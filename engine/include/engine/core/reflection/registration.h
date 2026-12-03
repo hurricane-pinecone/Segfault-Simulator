@@ -14,7 +14,10 @@
 namespace sfs::reflect
 {
 
-/** Type-erased component operations for T. */
+/**
+ * Type-erased component operations for T. A relationship can't be added
+ * without a target, so its `add` is null and its `remove` unrelates.
+ */
 template <typename T>
 ComponentOps componentOps()
 {
@@ -22,10 +25,45 @@ ComponentOps componentOps()
   ops.has = [](const Entity& entity) { return entity.hasComponent<T>(); };
   ops.get = [](const Entity& entity) -> void*
   { return entity.getComponent<T>(); };
-  ops.add = [](const Entity& entity) { Entity(entity).addComponent<T>(); };
-  ops.remove = [](const Entity& entity) { entity.removeComponent<T>(); };
+
+  if constexpr (detail::IS_RELATION<T>)
+    ops.remove = [](const Entity& entity) { entity.removeRelation<T>(); };
+  else
+  {
+    ops.add = [](const Entity& entity) { entity.addComponent<T>(); };
+    ops.remove = [](const Entity& entity) { entity.removeComponent<T>(); };
+  }
+
   ops.holders = [](Registry& registry) -> const std::vector<Entity>&
   { return registry.query<T>(); };
+  return ops;
+}
+
+/** Type-erased relationship operations for R, a [[sfs::relationship]]. */
+template <typename R>
+RelationOps relationOps()
+{
+  using Traits = detail::RelationTraits<R>;
+  RelationOps ops;
+  ops.onDeleteTarget = Traits::ON_DELETE_TARGET;
+  ops.oneToOne = Traits::ONE_TO_ONE;
+  ops.hidden = Traits::HIDDEN;
+  ops.target = [](const EntityView& source) { return source.target<R>(); };
+  ops.relate = [](const Entity& source, const EntityView& target)
+  {
+    if (const R* had = source.getComponent<const R>())
+    {
+      R kept = *had;
+      return source.addRelation<R>(target, std::move(kept));
+    }
+
+    return source.addRelation<R>(target);
+  };
+  ops.unrelate = [](const Entity& source) { source.removeRelation<R>(); };
+  ops.targeted = [](const EntityView& target)
+  { return relations::isTargeted<R>(target); };
+  ops.sources = [](const EntityView& target, std::vector<EntityView>& out)
+  { relations::findSources<R>(target, out); };
   return ops;
 }
 
@@ -40,8 +78,15 @@ componentType(std::string name, std::string displayName, std::string module)
   type.displayName = std::move(displayName);
   type.module = std::move(module);
   type.kind = TypeKind::Component;
-  type.tag = std::is_empty_v<T>;
+  type.tag = std::is_empty_v<T> && !detail::IS_RELATION<T>;
   type.component = componentOps<T>();
+
+  if constexpr (detail::IS_RELATION<T>)
+  {
+    type.relation = true;
+    type.relationOps = relationOps<T>();
+  }
+
   return type;
 }
 

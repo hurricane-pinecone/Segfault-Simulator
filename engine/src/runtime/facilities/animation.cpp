@@ -27,17 +27,19 @@ AnimationSystem* Animation::backend() const
   return m_animation;
 }
 
-std::vector<std::string> Animation::clipNames(const Entity& animator) const
+std::vector<std::string> Animation::clipNames(const EntityView& animator) const
 {
   const AnimationSystem* animation = backend();
-  return animation ? animation->clipNames(animator)
-                   : std::vector<std::string>{};
+  return animation
+             ? animation->clipNames(detail::EntityAccess::entity(animator))
+             : std::vector<std::string>{};
 }
 
-const AnimationSet* Animation::clips(const Entity& animator) const
+const AnimationSet* Animation::clips(const EntityView& animator) const
 {
   const AnimationSystem* animation = backend();
-  return animation ? animation->clips(animator) : nullptr;
+  return animation ? animation->clips(detail::EntityAccess::entity(animator))
+                   : nullptr;
 }
 
 Animation Animation::in(Registry* registry)
@@ -46,10 +48,12 @@ Animation Animation::in(Registry* registry)
                             : nullptr);
 }
 
-float Animation::length(const Entity& animator, std::string_view clip) const
+float Animation::length(const EntityView& animator, std::string_view clip) const
 {
   const AnimationSystem* animation = backend();
-  return animation ? animation->length(animator, clip) : 0.0f;
+  return animation
+             ? animation->length(detail::EntityAccess::entity(animator), clip)
+             : 0.0f;
 }
 
 void Animation::play(const Entity& animator,

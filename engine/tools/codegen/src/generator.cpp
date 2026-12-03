@@ -289,9 +289,14 @@ void emitType(std::ostringstream& out,
   {
     const bool isSystem = type.kind == TypeKind::System;
     const bool isService = type.kind == TypeKind::Service;
-    const char* base = isSystem    ? "sfs::System"
-                       : isService ? "sfs::Service"
-                                   : "sfs::GameObject";
+    const char* kindName = "GameObject";
+
+    if (isSystem)
+      kindName = "System";
+    else if (isService)
+      kindName = "Service";
+
+    const std::string base = std::string("sfs::") + kindName;
     out << "    static_assert(std::is_base_of_v<" << base << ", "
         << type.qualifiedName << ">,\n                  "
         << literal(type.name + " must derive from " + base) << ");\n";
@@ -335,11 +340,7 @@ void emitType(std::ostringstream& out,
         << "    type.displayName = " << literal(displayName(type.name, false))
         << ";\n"
         << "    type.module = " << module << ";\n"
-        << "    type.kind = TypeKind::"
-        << (isSystem    ? "System"
-            : isService ? "Service"
-                        : "GameObject")
-        << ";\n";
+        << "    type.kind = TypeKind::" << kindName << ";\n";
     break;
   }
   }
@@ -762,7 +763,50 @@ std::string generateSceneDataTraits(const std::vector<TypeModel>& types)
 
   for (const TypeModel* type : marked)
     out << "template <>\nstruct SceneDataTraits<::" << type->qualifiedName
-        << ">\n{\n  static constexpr bool marked = true;\n};\n";
+        << ">\n{\n  static constexpr bool MARKED = true;\n};\n";
+
+  out << "} // namespace sfs::detail\n";
+  return out.str();
+}
+
+std::string generateRelationTraits(const std::vector<TypeModel>& types)
+{
+  std::vector<const TypeModel*> marked;
+
+  for (const TypeModel& type : types)
+    if (type.relation.marked &&
+        std::none_of(marked.begin(),
+                     marked.end(),
+                     [&](const TypeModel* seen)
+                     { return seen->qualifiedName == type.qualifiedName; }))
+      marked.push_back(&type);
+
+  if (marked.empty())
+    return {};
+
+  std::ostringstream out;
+  out << "\n// From [[sfs::relationship]]: what the compiler knows of each "
+         "relationship\n// type (engine/core/ecs/relationTraits.h).\n"
+         "#include <engine/core/ecs/relationTraits.h>\n\n";
+
+  for (const TypeModel* type : marked)
+    declare(out, type->scopes, type->classKey, type->name);
+
+  out << "\nnamespace sfs::detail\n{\n";
+
+  for (const TypeModel* type : marked)
+  {
+    const RelationModel& relation = type->relation;
+    out << "template <>\nstruct RelationTraits<::" << type->qualifiedName
+        << ">\n{\n  static constexpr bool MARKED = true;\n"
+        << "  static constexpr OnDeleteTarget ON_DELETE_TARGET = "
+        << (relation.deleteSources ? "OnDeleteTarget::Delete"
+                                   : "OnDeleteTarget::Remove")
+        << ";\n  static constexpr bool ONE_TO_ONE = "
+        << (relation.oneToOne ? "true" : "false")
+        << ";\n  static constexpr bool HIDDEN = "
+        << (relation.hidden ? "true" : "false") << ";\n};\n";
+  }
 
   out << "} // namespace sfs::detail\n";
   return out.str();

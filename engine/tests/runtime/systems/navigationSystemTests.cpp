@@ -15,6 +15,7 @@
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/reflection/registration.h"
 #include "engine/runtime/assetStore/assetStore.h"
+#include "engine/runtime/facilities/navigation.h"
 #include "engine/runtime/navigation/agentEvent.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/coarseGraph.h"
@@ -784,6 +785,34 @@ int main()
     }
 
     CHECK(std::abs(world.navigation.fleet().hitch(id) - -0.2f) < 1.0e-3f);
+  }
+
+  TEST("solid() should go by a speed cap written in the same step")
+  {
+    Specs specs;
+    World world;
+    Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
+    world.scene.update(FRAME);
+    const auto id = static_cast<nav::Fleet::AgentId>(car.getId());
+    NavAgentComponent* agent = car.getComponent<NavAgentComponent>();
+    const nav::AgentSpec* spec = world.navigation.fleet().spec(id);
+    CHECK(spec != nullptr);
+    const nav::AgentSpec planned = spec ? *spec : nav::AgentSpec{};
+    world.navigation.setPath(car, straightPath(planned, 0.0f, 30.0f, 0.0f));
+    world.step();
+
+    // Written with no update since: the fleet still has the old cap, and
+    // solid() judges by the new one without changing it. (In the fleet the
+    // cap decides only for an agent bound for a wait spot.)
+    for (const float cap : {0.0f, 4.0f})
+    {
+      const float taken = world.navigation.fleet().speedCap(id);
+      agent->speedCap = cap;
+      const bool now = world.scene.navigation().solid(car);
+      CHECK(now == world.navigation.fleet().solid(id, cap));
+      CHECK(world.navigation.solid(car) == now);
+      CHECK(world.navigation.fleet().speedCap(id) == taken);
+    }
   }
 
   TEST("a speed cap written on NavAgentComponent should hold the agent, and "

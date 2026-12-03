@@ -604,6 +604,42 @@ int main()
     CHECK(frames < 60 * 60);
   }
 
+  TEST("following should reach a cusp a few millimetres ahead from rest and "
+       "change gear")
+  {
+    // (A path handed over from where a vehicle stands, just short of its
+    // cusp: its profile is 0 there, so only creeping brings it up to it.)
+    VehiclePath path;
+    path.points = {{0.0f, {{0.0f, 0.0f}, 0.0f}},
+                   {0.005f, {{0.005f, 0.0f}, 0.0f}},
+                   {0.005f, {{0.005f, 0.0f}, 0.0f}, 0.0f, -1},
+                   {1.0f, {{-0.99f, 0.0f}, 0.0f}, 0.0f, -1}};
+    Follower f;
+    f.setPath(path);
+    int frames = 0;
+
+    while (!f.step(1.0f / 60.0f).done && frames < 60 * 30)
+      ++frames;
+
+    CHECK(f.s() >= 1.0f - 1.0e-4f);
+    CHECK(frames < 60 * 30);
+  }
+
+  TEST("following should reach its end a few millimetres ahead from rest")
+  {
+    VehiclePath path;
+    path.points = {
+        {0.0f, {{0.0f, 0.0f}, 0.0f}}, {0.005f, {{0.005f, 0.0f}, 0.0f}}};
+    Follower f;
+    f.setPath(path);
+    int frames = 0;
+
+    while (!f.step(1.0f / 60.0f).done && frames < 60 * 10)
+      ++frames;
+
+    CHECK(frames < 60 * 10);
+  }
+
   TEST("the stopping distance should be the one the follower stands by: "
        "braking from speed v to a stop named that far ahead, it stands there "
        "without a hard stop")

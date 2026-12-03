@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/core/ecs/entity.h"
+#include "engine/core/ecs/relationTraits.h"
 
 #include <cstdint>
 #include <string>
@@ -100,12 +101,53 @@ enum class TypeKind : uint8_t
 /** Type-erased access to component T on an entity. */
 struct ComponentOps
 {
+  /** Whether the entity has a T. */
   bool (*has)(const Entity& entity) = nullptr;
-  void* (*get)(const Entity& entity) = nullptr; // nullptr if absent
-  void (*add)(const Entity& entity) = nullptr;  // default-constructed
+  /** The entity's T; null if it has none. */
+  void* (*get)(const Entity& entity) = nullptr;
+  /**
+   * Gives the entity a default-made T; null for a relationship, which needs
+   * a target (RelationOps::relate).
+   */
+  void (*add)(const Entity& entity) = nullptr;
+  /** Takes the entity's T away; for a relationship, RelationOps::unrelate. */
   void (*remove)(const Entity& entity) = nullptr;
   /** The registry's entities with T, as of its last flush (its query list). */
   const std::vector<Entity>& (*holders)(Registry& registry) = nullptr;
+};
+
+/**
+ * What a relationship type R (a component marked [[sfs::relationship]]) is,
+ * and type-erased access to its links, for the serializer and the editor.
+ * What they reach comes as read-only views, as everywhere: a tool holding the
+ * scene takes a handle with `scene.getEntity(view)`.
+ */
+struct RelationOps
+{
+  /** What its sources do when a target is destroyed. */
+  OnDeleteTarget onDeleteTarget = OnDeleteTarget::Remove;
+  /** Whether a target takes one source. */
+  bool oneToOne = false;
+  /** Runtime only: never saved, read-only in the editor. */
+  bool hidden = false;
+  /** The source's target, read-only; invalid when it has none. */
+  EntityView (*target)(const EntityView& source) = nullptr;
+  /**
+   * Gives the source R to `target` (addRelation<R>()), keeping R's data when
+   * it had R, else a default-made R.
+   * @return false when it's refused (logged)
+   */
+  bool (*relate)(const Entity& source, const EntityView& target) = nullptr;
+  /** Takes R from the source (removeRelation<R>()). */
+  void (*unrelate)(const Entity& source) = nullptr;
+  /** Whether any source of R points at the entity. */
+  bool (*targeted)(const EntityView& target) = nullptr;
+  /**
+   * The target's sources of R, in id order, read-only, into `out` (cleared
+   * first).
+   */
+  void (*sources)(const EntityView& target,
+                  std::vector<EntityView>& out) = nullptr;
 };
 
 /**
@@ -141,18 +183,36 @@ struct ScriptableOps
  */
 struct TypeInfo
 {
-  std::string name;        // C++ name, e.g. "TransformComponent"
-  std::string displayName; // for the editor, e.g. "Transform"
-  std::string module;      // which module registered it (e.g. "engine")
+  /** Its C++ name, e.g. "TransformComponent". */
+  std::string name;
+  /** Its name in the editor, e.g. "Transform". */
+  std::string displayName;
+  /** The module that registered it, e.g. "engine". */
+  std::string module;
+  /** What it is, which decides how the editor uses it. */
   TypeKind kind = TypeKind::Component;
-  /** A component with no data (an empty struct): it marks an entity; the
-   * editor lists it under Tags. */
+  /**
+   * A component with no data (an empty struct): it marks an entity; the
+   * editor lists it under Tags.
+   */
   bool tag = false;
-  std::string base; // the reflected type it derives from (empty: none)
+  /**
+   * A component marked [[sfs::relationship]]: its source points at a target
+   * (`relationOps` holds the rest). The editor lists it under Relationships.
+   */
+  bool relation = false;
+  /** The reflected type it derives from; empty for none. */
+  std::string base;
+  /** Its fields, a base's first (FieldInfo::owner says whose). */
   std::vector<FieldInfo> fields;
-  ComponentOps component;   // valid when kind == Component
-  ScriptableOps scriptable; // valid when kind == Data
-  SceneDataOps sceneData;   // valid when kind == SceneData
+  /** Its component calls; valid when kind == Component. */
+  ComponentOps component;
+  /** Its relationship's facts and calls; valid when relation is set. */
+  RelationOps relationOps;
+  /** Making and freeing it; valid when kind == ScriptableObject. */
+  ScriptableOps scriptable;
+  /** Its scene data calls; valid when kind == SceneData. */
+  SceneDataOps sceneData;
 };
 
 /**
@@ -169,6 +229,11 @@ public:
   /** `type` and the reflected types it derives from, nearest first. */
   std::vector<std::string> chain(std::string_view type) const;
 
+  /**
+   * The type registered as `name`.
+   * @param name its C++ name, e.g. "TransformComponent"
+   * @return it (valid until the registry next changes), or null
+   */
   const TypeInfo* find(std::string_view name) const;
 
   /**
@@ -190,6 +255,7 @@ public:
   /** Drop every type a module registered, e.g. before unloading it. */
   void removeModule(std::string_view module);
 
+  /** Every registered type, in registration order. */
   const std::vector<TypeInfo>& types() const { return m_types; }
 
 private:

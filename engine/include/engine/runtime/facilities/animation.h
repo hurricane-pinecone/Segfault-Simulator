@@ -42,14 +42,14 @@ public:
    * @param animator the entity with the AnimatorComponent
    * @return the names; empty until its model has loaded
    */
-  std::vector<std::string> clipNames(const Entity& animator) const;
+  std::vector<std::string> clipNames(const EntityView& animator) const;
 
   /**
    * An animator's clips, valid for this step only.
    * @param animator the entity with the AnimatorComponent
    * @return its clips; null before its model has loaded, or with none
    */
-  const AnimationSet* clips(const Entity& animator) const;
+  const AnimationSet* clips(const EntityView& animator) const;
 
   /**
    * The animation of a registry's scene, as the accessors give it.
@@ -64,7 +64,7 @@ public:
    * @param clip the clip (empty: the one playing)
    * @return seconds; 0 for no such clip, or before its model has loaded
    */
-  float length(const Entity& animator, std::string_view clip = {}) const;
+  float length(const EntityView& animator, std::string_view clip = {}) const;
 
   /**
    * Plays a clip from its start, cross-fading from what's playing over

@@ -1,8 +1,11 @@
 #include "engine/core/ecs/registry.h"
 
 #include "engine/core/ecs/entity.h"
+#include "engine/core/ecs/entityView.h"
 #include "engine/core/ecs/hierarchyLinks.h"
+#include "engine/core/ecs/links.h"
 #include "engine/core/ecs/query.h"
+#include "engine/core/ecs/relationTraits.h"
 #include "engine/core/ecs/service.h"
 #include "engine/core/ecs/system.h"
 #include "engine/core/events/eventOwner.h"
@@ -76,10 +79,73 @@ void Registry::attach(System& system)
   }
 }
 
+void Registry::cascadeDeletes()
+{
+  std::vector<Entity::EntityId>& work = m_relationScratch;
+  work.clear();
+
+  for (const Entity::EntityId id : m_marked)
+    if (alive(id) &&
+        (entityComponentSignatures[id] & m_deleteTargetedBits).any())
+      work.push_back(id);
+
+  // A source taken by a `delete` policy goes with its branch, as a branch
+  // destroy takes it; whatever joins that's a `delete`-policy target takes
+  // its own sources in turn, each once, so a cycle ends where it began.
+  const auto take = [&](Entity::EntityId id)
+  {
+    if (!alive(id))
+      return;
+
+    const bool added = entitiesToBeRemoved.insert(getEntity(id)).second;
+    markRemoving(id);
+
+    if (added && (entityComponentSignatures[id] & m_deleteTargetedBits).any())
+      work.push_back(id);
+  };
+
+  while (!work.empty())
+  {
+    const Entity::EntityId id = work.back();
+    work.pop_back();
+    forEachDeleteSource(
+        id, [&](Entity::EntityId source) { forEachInBranch(source, take); });
+  }
+}
+
 void Registry::clearSceneData()
 {
   for (std::unique_ptr<void, void (*)(void*)>& data : m_sceneData)
     data.reset();
+}
+
+void Registry::clearSources(const Entity& target, std::size_t relation)
+{
+  RelationTable* table =
+      relation < m_relationOf.size() ? m_relationOf[relation] : nullptr;
+
+  if (!table || !isValid(target))
+    return;
+
+  // A copy, as each removal changes the list; taken from the reused scratch,
+  // which a nested clear (from a hook) finds empty.
+  std::vector<Entity::EntityId> sources;
+  sources.swap(m_relationScratch);
+  sources.clear();
+  const LinkNode* node = table->links.find(target.getId());
+
+  for (Entity::EntityId id = node ? node->first : NO_LINK; id != NO_LINK;
+       id = table->links.find(id)->next)
+    sources.push_back(id);
+
+  for (const Entity::EntityId id : sources)
+    if (alive(id))
+      unrelate(getEntity(id), *table);
+
+  sources.clear();
+
+  if (sources.capacity() > m_relationScratch.capacity())
+    m_relationScratch.swap(sources);
 }
 
 void Registry::componentsChanged(const Entity& entity,
@@ -90,8 +156,9 @@ void Registry::componentsChanged(const Entity& entity,
   const Signature& after = entityComponentSignatures[id];
   ++m_componentChanges[componentId];
 
-  // Not in any query yet: it joins them, as it is then, at the next flush.
-  if (isPending(id))
+  // No list names it, or the entity is in no query yet (it joins them, as it
+  // is then, at the next flush): nothing to sync.
+  if (m_queriesNaming[componentId].empty() || isPending(id))
     return;
 
   syncQueries(id, before, true, after, true, &m_queriesNaming[componentId]);
@@ -99,21 +166,8 @@ void Registry::componentsChanged(const Entity& entity,
 
 void Registry::countChanges(const Signature& before, const Signature& after)
 {
-  const Signature changed = before ^ after;
-#if defined(__GLIBCXX__)
-  // Straight from set bit to set bit.
-  for (std::size_t id = changed._Find_first(); id < changed.size();
-       id = changed._Find_next(id))
-    ++m_componentChanges[id];
-#else
-  // Stops after the last set bit.
-  for (std::size_t id = 0, left = changed.count(); left > 0; ++id)
-    if (changed.test(id))
-    {
-      --left;
-      ++m_componentChanges[id];
-    }
-#endif
+  forEachBit(
+      before ^ after, [this](std::size_t id) { ++m_componentChanges[id]; });
 }
 
 Entity Registry::createEntity()
@@ -137,8 +191,7 @@ Entity Registry::createEntity()
   }
 
   entityDebugIds[id] = nextDebugId++;
-  constexpr Entity::EntityId NONE = HierarchyLinks::kNone;
-  m_links.nodes[id] = {NONE, NONE, NONE, NONE};
+  m_links.nodes[id] = LinkNode();
   ++m_entitySetVersion;
 
   Entity entity{id, m_generations[id], entityDebugIds[id]};
@@ -149,12 +202,43 @@ Entity Registry::createEntity()
   return entity;
 }
 
+void Registry::deletedWith(const std::vector<Entity>& entities,
+                           std::vector<Entity>& out)
+{
+  out.clear();
+  std::vector<uint8_t> seen(entityCount, 0);
+  std::vector<Entity::EntityId> work;
+
+  for (const Entity& entity : entities)
+    if (isValid(entity) && entity.registryOf() == this)
+    {
+      seen[entity.getId()] = 1;
+      work.push_back(entity.getId());
+    }
+
+  // As the flush's cascade: each source with its branch, transitively.
+  const auto take = [&](Entity::EntityId id)
+  {
+    if (seen[id] || !alive(id))
+      return;
+
+    seen[id] = 1;
+    out.push_back(getEntity(id));
+    work.push_back(id);
+  };
+
+  while (!work.empty())
+  {
+    const Entity::EntityId id = work.back();
+    work.pop_back();
+    forEachDeleteSource(
+        id, [&](Entity::EntityId source) { forEachInBranch(source, take); });
+  }
+}
+
 void Registry::destroyEntity(const Entity& entity)
 {
   if (!isValid(entity))
-    return;
-
-  if (entitiesToBeRemoved.contains(entity))
     return;
 
   entitiesToBeRemoved.insert(entity);
@@ -179,6 +263,16 @@ void Registry::findOnDead(Entity::EntityId id, std::string_view type) const
 
 void Registry::flushEntities()
 {
+  if (!m_relations.empty())
+  {
+    for (const Entity& entity : entitiesToBeRemoved)
+      if (isValid(entity))
+        markRemoving(entity.getId());
+
+    if (m_deleteTargetedBits.any() && !m_marked.empty())
+      cascadeDeletes();
+  }
+
   for (const auto& entity : entitiesToBeRemoved)
   {
     if (!isValid(entity))
@@ -194,29 +288,29 @@ void Registry::flushEntities()
                   entityComponentSignatures[id],
                   false);
 
-    if (id < entityComponentSignatures.size())
-    {
-      countChanges(entityComponentSignatures[id], Signature());
-      entityComponentSignatures[id].reset();
-    }
-
+    // What it has as it goes: the pools to empty, and its relationships.
+    const Signature had = entityComponentSignatures[id];
+    countChanges(had, Signature());
+    entityComponentSignatures[id].reset();
     unlinkRemoved(id);
-
-    for (auto& pool : componentPools)
-    {
-      if (pool)
-      {
-        pool->remove(id);
-      }
-    }
+    forEachBit(had,
+               [&](std::size_t componentId)
+               { componentPools[componentId]->remove(id); });
 
     m_events.entityRemoved(id, m_generations[id]);
     m_generations[id] = (m_generations[id] + 1) | kDead;
     ++m_entitySetVersion;
 
+    if ((had & m_relationBits).any() || (had & m_targetedBits).any())
+      relationsRemoved(id, had);
+
     freeEntityIds.insert(id);
   }
 
+  for (const Entity::EntityId id : m_marked)
+    m_removing[id] = 0;
+
+  m_marked.clear();
   entitiesToBeRemoved.clear();
 
   // One at a time, in id order: the others stay pending (their component
@@ -253,6 +347,47 @@ void Registry::follow(System& system, std::size_t index)
     system.tellJoined(index, entity);
 }
 
+template <typename Fn>
+void Registry::forEachDeleteSource(Entity::EntityId id, Fn&& fn) const
+{
+  forEachBit(entityComponentSignatures[id] & m_deleteTargetedBits,
+             [&](std::size_t targeted)
+             {
+               const RelationTable& table = *m_relationOf[targeted];
+               const LinkNode* node = table.links.find(id);
+
+               for (Entity::EntityId source = node ? node->first : NO_LINK;
+                    source != NO_LINK;
+                    source = table.links.find(source)->next)
+                 fn(source);
+             });
+}
+
+template <typename Fn>
+void Registry::forEachInBranch(Entity::EntityId root, Fn&& fn) const
+{
+  const DenseLinks& nodes = m_links.nodes;
+  fn(root);
+
+  // Down to the first child, else across to the next sibling of the nearest
+  // entity on the way back up that has one.
+  for (Entity::EntityId at = nodes[root].first; at != NO_LINK;)
+  {
+    fn(at);
+
+    if (nodes[at].first != NO_LINK)
+    {
+      at = nodes[at].first;
+      continue;
+    }
+
+    while (at != root && nodes[at].next == NO_LINK)
+      at = nodes[at].to;
+
+    at = at == root ? NO_LINK : nodes[at].next;
+  }
+}
+
 void Registry::forgetSystemLookups()
 {
   // Counted before the slots are cleared: a lookup storing after the clear
@@ -264,6 +399,12 @@ void Registry::forgetSystemLookups()
 
   for (std::atomic<const std::type_info*>& type : m_systemSlotTypes)
     type.store(nullptr, std::memory_order_relaxed);
+}
+
+Entity Registry::getEntity(const EntityView& view)
+{
+  const Entity entity = detail::EntityAccess::entity(view);
+  return entity.registryOf() == this && isValid(entity) ? entity : Entity();
 }
 
 bool Registry::isPending(Entity::EntityId id) const
@@ -281,6 +422,65 @@ void Registry::lateUpdateSystem(System& system, double deltaTime)
   owner.begin();
   system.lateUpdate(deltaTime);
   owner.end();
+}
+
+Registry::Linked Registry::linkRelation(const Entity& source,
+                                        const EntityView& target,
+                                        RelationTable& table)
+{
+  if (!isValid(source) || detail::EntityAccess::registry(target) != this ||
+      !target.isValid() || source.getId() == target.getId())
+  {
+    refuseRelation(source, target, table);
+    return Linked::Refused;
+  }
+
+  const Entity::EntityId id = source.getId();
+  const bool had = entityComponentSignatures[id].test(table.relation);
+  const LinkNode* node = table.links.find(id);
+
+  if (had && node && node->to == target.getId())
+    return Linked::Same;
+
+  // Linked but without R: its removal is under way, and this is one of its
+  // hooks giving it R again.
+  if (!had && node && node->to != NO_LINK)
+  {
+    LOG_ERROR(relationAction(table) + "entity " + std::to_string(id) +
+              " is losing the relationship (this is from one of its removal "
+              "hooks); nothing added");
+    return Linked::Refused;
+  }
+
+  const LinkNode* above = table.links.find(target.getId());
+
+  if (table.oneToOne && above && above->first != NO_LINK)
+  {
+    LOG_ERROR(relationAction(table) + "entity " +
+              std::to_string(target.getId()) +
+              " already has one, from entity " + std::to_string(above->first) +
+              ", and takes one source; entity " + std::to_string(id) +
+              " keeps what it had");
+    return Linked::Refused;
+  }
+
+  // A retarget is a removal, with its hooks, and then an addition.
+  if (had)
+    unrelate(source, table);
+
+  if (entityComponentSignatures[id].test(table.relation))
+  {
+    LOG_ERROR(relationAction(table) + "a removal hook of entity " +
+              std::to_string(id) +
+              " gave it the relationship again; nothing added");
+    return Linked::Refused;
+  }
+
+  above = table.links.find(target.getId());
+  const bool first = !above || above->first == NO_LINK;
+  links::link(table.links, id, target.getId());
+  ++table.changes;
+  return first ? Linked::AddedFirst : Linked::Added;
 }
 
 void Registry::listChangedInLoop(const detail::QueryList& list,
@@ -329,6 +529,53 @@ uint32_t Registry::listOf(const QuerySignature& signature)
   return index;
 }
 
+RelationTable& Registry::makeRelationTable(
+    std::size_t relation,
+    std::size_t targeted,
+    OnDeleteTarget onDeleteTarget,
+    bool oneToOne,
+    std::string_view typeKey,
+    void (*fillTargeted)(IPool&, Entity::EntityId, bool),
+    IPool& targetedPool)
+{
+  RelationTable& table =
+      *m_relations.emplace_back(std::make_unique<RelationTable>());
+  table.relation = static_cast<uint16_t>(relation);
+  table.targeted = static_cast<uint16_t>(targeted);
+  table.onDeleteTarget = onDeleteTarget;
+  table.oneToOne = oneToOne;
+  table.typeKey = typeKey;
+  table.fillTargeted = fillTargeted;
+  table.targetedPool = &targetedPool;
+  m_relationOf[relation] = &table;
+  m_relationOf[targeted] = &table;
+  m_relationBits.set(relation);
+  m_targetedBits.set(targeted);
+
+  if (onDeleteTarget == OnDeleteTarget::Delete)
+    m_deleteTargetedBits.set(targeted);
+
+  return table;
+}
+
+void Registry::markRemoving(Entity::EntityId id)
+{
+  const Signature& components = entityComponentSignatures[id];
+
+  if ((components & m_relationBits).none() &&
+      (components & m_targetedBits).none())
+    return;
+
+  if (m_removing.size() < entityCount)
+    m_removing.resize(entityCount, 0);
+
+  if (m_removing[id] != 0)
+    return;
+
+  m_removing[id] = 1;
+  m_marked.push_back(id);
+}
+
 const std::vector<HierarchyLinks::Placed>& Registry::preorder()
 {
   constexpr Entity::EntityId NONE = HierarchyLinks::kNone;
@@ -341,11 +588,11 @@ const std::vector<HierarchyLinks::Placed>& Registry::preorder()
   m_links.preorderBuiltAt = now;
   out.clear();
   out.reserve(entityCount);
-  const std::vector<HierarchyNode>& nodes = m_links.nodes;
+  const DenseLinks& nodes = m_links.nodes;
 
   for (Entity::EntityId root = 0; root < entityCount; ++root)
   {
-    if (!alive(root) || nodes[root].parent != NONE)
+    if (!alive(root) || nodes[root].to != NONE)
       continue;
 
     // Down to the first child, else across to the next sibling of the
@@ -356,7 +603,7 @@ const std::vector<HierarchyLinks::Placed>& Registry::preorder()
 
     while (true)
     {
-      if (const Entity::EntityId child = nodes[at].firstChild; child != NONE)
+      if (const Entity::EntityId child = nodes[at].first; child != NONE)
       {
         out.push_back({child, atPos});
         at = child;
@@ -364,7 +611,7 @@ const std::vector<HierarchyLinks::Placed>& Registry::preorder()
         continue;
       }
 
-      while (at != root && nodes[at].nextSibling == NONE)
+      while (at != root && nodes[at].next == NONE)
       {
         atPos = out[atPos].parentPos;
         at = out[atPos].id;
@@ -373,7 +620,7 @@ const std::vector<HierarchyLinks::Placed>& Registry::preorder()
       if (at == root)
         break;
 
-      at = nodes[at].nextSibling;
+      at = nodes[at].next;
       out.push_back({at, out[atPos].parentPos});
       atPos = static_cast<uint32_t>(out.size() - 1);
     }
@@ -403,59 +650,133 @@ void Registry::refuseAdd(const Entity& entity,
   LOG_ERROR(what + why + "; nothing added");
 }
 
+void Registry::refuseRelation(const Entity& source,
+                              const EntityView& target,
+                              const RelationTable& table) const
+{
+  const Registry* targetRegistry = detail::EntityAccess::registry(target);
+  std::string why;
+
+  if (!isValid(source))
+    why = source.getId() == Entity::InvalidId
+              ? "the source isn't an entity (a default-made Entity)"
+              : "the source, entity " + std::to_string(source.getId()) +
+                    ", was destroyed";
+  else if (!targetRegistry || target.getId() == Entity::InvalidId)
+    why = "the target isn't an entity (a default-made Entity)";
+  else if (targetRegistry != this)
+    why = "the target, entity " + std::to_string(target.getId()) +
+          ", is in another registry";
+  else if (!target.isValid())
+    why = "the target, entity " + std::to_string(target.getId()) +
+          ", was destroyed";
+  else
+    why =
+        "entity " + std::to_string(source.getId()) + " can't be its own target";
+
+  LOG_ERROR(relationAction(table) + why + "; nothing added");
+}
+
+std::string Registry::relationAction(const RelationTable& table)
+{
+  return "addRelation<" + detail::readableTypeName(table.typeKey) + ">: ";
+}
+
+void Registry::relationsRemoved(Entity::EntityId id, const Signature& had)
+{
+  // As a source: it leaves its target's list, and a target left with none
+  // stops being targeted. One being removed too keeps its tag for its own
+  // removal, which takes it out of the lists naming it.
+  forEachBit(
+      had & m_relationBits,
+      [&](std::size_t relation)
+      {
+        RelationTable& table = *m_relationOf[relation];
+        const Entity::EntityId target = links::unlink(table.links, id);
+
+        if (target == NO_LINK)
+          return;
+
+        ++table.changes;
+
+        if (table.links.find(target)->first == NO_LINK && !removing(target))
+          setTargeted(target, table, false);
+      });
+
+  // As a target: each source left (a `remove` policy) loses the relationship
+  // with its hooks, which read its data and an invalid target; one being
+  // removed too is unlinked and left to its own removal.
+  forEachBit(had & m_targetedBits,
+             [&](std::size_t targeted)
+             {
+               RelationTable& table = *m_relationOf[targeted];
+               std::vector<Entity::EntityId> sources;
+               sources.swap(m_relationScratch);
+               sources.clear();
+               const LinkNode* node = table.links.find(id);
+
+               for (Entity::EntityId source = node ? node->first : NO_LINK;
+                    source != NO_LINK;
+                    source = table.links.find(source)->next)
+                 sources.push_back(source);
+
+               for (const Entity::EntityId source : sources)
+               {
+                 // A hook run for an earlier source may have moved this one.
+                 if (table.links.find(source)->to != id)
+                   continue;
+
+                 ++table.changes;
+
+                 if (removing(source))
+                 {
+                   links::unlink(table.links, source);
+                   continue;
+                 }
+
+                 const Signature before = entityComponentSignatures[source];
+
+                 if (before.test(table.relation))
+                 {
+                   entityComponentSignatures[source].reset(table.relation);
+                   componentsChanged(getEntity(source), before, table.relation);
+                 }
+
+                 links::unlink(table.links, source);
+                 componentPools[table.relation]->remove(source);
+               }
+
+               sources.clear();
+
+               if (sources.capacity() > m_relationScratch.capacity())
+                 m_relationScratch.swap(sources);
+             });
+}
+
 void Registry::relink(Entity::EntityId child, Entity::EntityId parent)
 {
-  constexpr Entity::EntityId NONE = HierarchyLinks::kNone;
-  std::vector<HierarchyNode>& nodes = m_links.nodes;
-
-  if (nodes[child].parent == parent)
+  if (m_links.nodes[child].to == parent)
     return;
 
-  unlink(child);
+  links::unlink(m_links.nodes, child);
   ++m_links.linkVersion;
 
-  if (parent == NONE)
-    return;
+  if (parent != NO_LINK)
+    links::link(m_links.nodes, child, parent);
+}
 
-  HierarchyNode& node = nodes[child];
-  HierarchyNode& above = nodes[parent];
-  node.parent = parent;
+void Registry::removeRelation(const Entity& source, std::size_t relation)
+{
+  RelationTable* table =
+      relation < m_relationOf.size() ? m_relationOf[relation] : nullptr;
 
-  if (above.firstChild == NONE)
-  {
-    above.firstChild = child;
-    node.prevSibling = child;
-    return;
-  }
+  if (table && table->relation == relation && isValid(source))
+    unrelate(source, *table);
+}
 
-  const Entity::EntityId first = above.firstChild;
-  const Entity::EntityId last = nodes[first].prevSibling;
-
-  if (child < first)
-  {
-    node.nextSibling = first;
-    node.prevSibling = last;
-    nodes[first].prevSibling = child;
-    above.firstChild = child;
-    return;
-  }
-
-  // Loads and spawns make children in rising id order, so the tail is
-  // nearly always the place; a reused lower id walks back to its own.
-  Entity::EntityId before = last;
-
-  while (before > child)
-    before = nodes[before].prevSibling;
-
-  node.prevSibling = before;
-  node.nextSibling = nodes[before].nextSibling;
-
-  if (node.nextSibling != NONE)
-    nodes[node.nextSibling].prevSibling = child;
-  else
-    nodes[first].prevSibling = child;
-
-  nodes[before].nextSibling = child;
+bool Registry::removing(Entity::EntityId id) const
+{
+  return !alive(id) || (id < m_removing.size() && m_removing[id] != 0);
 }
 
 void Registry::runServices()
@@ -488,6 +809,27 @@ void Registry::sceneDataExists(std::string_view type)
 {
   LOG_ERROR("addSceneData<" + detail::readableTypeName(type) +
             ">: the scene has one already; kept it, nothing added");
+}
+
+void Registry::setTargeted(Entity::EntityId target,
+                           RelationTable& table,
+                           bool on)
+{
+  const Signature before = entityComponentSignatures[target];
+
+  if (before.test(table.targeted) == on)
+    return;
+
+  // Filled before its hooks when set; emptied after them when cleared, so a
+  // hook still finds it, as a removed component's hooks do.
+  if (on)
+    table.fillTargeted(*table.targetedPool, target, true);
+
+  entityComponentSignatures[target].set(table.targeted, on);
+  componentsChanged(getEntity(target), before, table.targeted);
+
+  if (!on)
+    table.fillTargeted(*table.targetedPool, target, false);
 }
 
 void Registry::syncQueries(Entity::EntityId id,
@@ -570,62 +912,37 @@ void Registry::syncQueries(Entity::EntityId id,
     }
 }
 
-void Registry::unlink(Entity::EntityId id)
-{
-  constexpr Entity::EntityId NONE = HierarchyLinks::kNone;
-  std::vector<HierarchyNode>& nodes = m_links.nodes;
-  HierarchyNode& node = nodes[id];
-
-  if (node.parent == NONE)
-    return;
-
-  HierarchyNode& parent = nodes[node.parent];
-
-  if (parent.firstChild == id)
-  {
-    // The first child's prevSibling is the last child, which stays so.
-    parent.firstChild = node.nextSibling;
-
-    if (node.nextSibling != NONE)
-      nodes[node.nextSibling].prevSibling = node.prevSibling;
-  }
-  else
-  {
-    nodes[node.prevSibling].nextSibling = node.nextSibling;
-
-    if (node.nextSibling != NONE)
-      nodes[node.nextSibling].prevSibling = node.prevSibling;
-    else
-      nodes[parent.firstChild].prevSibling = node.prevSibling;
-  }
-
-  node.parent = NONE;
-  node.nextSibling = NONE;
-  node.prevSibling = NONE;
-}
-
 void Registry::unlinkRemoved(Entity::EntityId id)
 {
-  constexpr Entity::EntityId NONE = HierarchyLinks::kNone;
-  std::vector<HierarchyNode>& nodes = m_links.nodes;
-  HierarchyNode& node = nodes[id];
+  const LinkNode& node = m_links.nodes[id];
 
-  if (node.parent == NONE && node.firstChild == NONE)
+  if (node.to == NO_LINK && node.first == NO_LINK)
     return;
 
-  unlink(id);
-
-  for (Entity::EntityId child = node.firstChild; child != NONE;)
-  {
-    HierarchyNode& orphan = nodes[child];
-    child = orphan.nextSibling;
-    orphan.parent = NONE;
-    orphan.nextSibling = NONE;
-    orphan.prevSibling = NONE;
-  }
-
-  node.firstChild = NONE;
+  links::unlink(m_links.nodes, id);
+  links::orphanSources(m_links.nodes, id);
   ++m_links.linkVersion;
+}
+
+void Registry::unrelate(const Entity& source, RelationTable& table)
+{
+  const Entity::EntityId id = source.getId();
+  const Signature before = entityComponentSignatures[id];
+
+  if (!before.test(table.relation))
+    return;
+
+  // Its hooks read its data and its target, both still there.
+  entityComponentSignatures[id].reset(table.relation);
+  componentsChanged(source, before, table.relation);
+
+  const Entity::EntityId target = links::unlink(table.links, id);
+  ++table.changes;
+  componentPools[table.relation]->remove(id);
+
+  if (target != NO_LINK && table.links.find(target)->first == NO_LINK &&
+      alive(target))
+    setTargeted(target, table, false);
 }
 
 void Registry::updateSystem(System& system, double deltaTime)

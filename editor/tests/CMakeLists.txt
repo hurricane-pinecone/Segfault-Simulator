@@ -82,6 +82,31 @@ add_editor_test(prefabsTests prefabsTests.cpp
     "${EDITOR_SRC_DIR}/history/historySteps.cpp")
 target_link_libraries(prefabsTests PRIVATE sfs::engine)
 
+# Relationship types declared in the test get their compile-time traits, as a
+# game module's do (the engine's codegen: a host one in a cross build); without
+# a codegen to write them, the test is left out.
+if(SFS_CODEGEN_EXECUTABLE)
+    set(SFS_CODEGEN_COMMAND "${SFS_CODEGEN_EXECUTABLE}")
+    set(SFS_CODEGEN_DEPENDS "${SFS_CODEGEN_EXECUTABLE}")
+elseif(TARGET sfs-codegen)
+    set(SFS_CODEGEN_COMMAND sfs-codegen)
+    set(SFS_CODEGEN_DEPENDS sfs-codegen)
+endif()
+if(SFS_CODEGEN_COMMAND)
+    add_editor_test(relationshipsTests relationshipsTests.cpp
+        "${EDITOR_SRC_DIR}/scene/deletion.cpp"
+        "${EDITOR_SRC_DIR}/scene/prefabs.cpp"
+        "${EDITOR_SRC_DIR}/scene/editorScene.cpp"
+        "${EDITOR_SRC_DIR}/scene/sceneDocument.cpp"
+        "${EDITOR_SRC_DIR}/scene/references.cpp"
+        "${EDITOR_SRC_DIR}/scene/parts.cpp"
+        "${EDITOR_SRC_DIR}/scene/unusedOverrides.cpp"
+        "${EDITOR_SRC_DIR}/history/editorHistory.cpp"
+        "${EDITOR_SRC_DIR}/history/historySteps.cpp")
+    target_link_libraries(relationshipsTests PRIVATE sfs::engine)
+    sfs_event_traits(relationshipsTests FILES "${CMAKE_CURRENT_SOURCE_DIR}/relationshipsTests.cpp")
+endif()
+
 add_editor_test(codeFontTests codeFontTests.cpp "${EDITOR_SRC_DIR}/widgets/codeFont.cpp")
 target_link_libraries(codeFontTests PRIVATE sfs::engine)
 target_compile_definitions(codeFontTests PRIVATE

@@ -23,8 +23,9 @@
 // With --ui-previews, the headers are UI headers (*.ui.h) and the output is
 // the editor's UI preview module: their views, filled with placeholders.
 // --event-traits also writes the traits header of the files' event types
-// (generateEventTraits()) and [[sfs::scene_data]] types
-// (generateSceneDataTraits()), which the target includes first, with those
+// (generateEventTraits()), [[sfs::scene_data]] types
+// (generateSceneDataTraits()) and [[sfs::relationship]] types
+// (generateRelationTraits()), which the target includes first, with those
 // of each --event-source file (scanned for traits alone); --events-only
 // writes only that, from any source files (a test's .cpp).
 //
@@ -71,24 +72,27 @@ void writeIfChanged(const std::filesystem::path& path, const std::string& text)
   std::ofstream(path, std::ios::binary) << text;
 }
 
-// Whether a diagnostic is about what the traits header says (event and
-// scene data declarations): all that a file scanned for traits alone shows.
+// Whether a diagnostic is about what the traits header says (event, scene
+// data and relationship declarations): all that a file scanned for traits
+// alone shows.
 bool aboutTraits(const sfs::codegen::Diagnostic& diagnostic)
 {
   using sfs::codegen::RuleId;
   return diagnostic.rule == RuleId::EventDeclaration ||
          diagnostic.rule == RuleId::EventAndComponent ||
-         diagnostic.rule == RuleId::SceneDataDeclaration;
+         diagnostic.rule == RuleId::SceneDataDeclaration ||
+         diagnostic.rule == RuleId::RelationshipDeclaration;
 }
 
-// The traits header for the event types and scene data types `results`
-// declare; false if a declaration is wrong.
+// The traits header for the event, scene data and relationship types
+// `results` declare; false if a declaration is wrong.
 bool generateTraits(const std::vector<sfs::codegen::ParseResult>& results,
                     std::string& generated)
 {
   std::vector<sfs::codegen::EventModel> events;
   std::vector<std::string> plainTypes;
   std::vector<sfs::codegen::TypeModel> sceneData;
+  std::vector<sfs::codegen::TypeModel> relations;
 
   for (const sfs::codegen::ParseResult& result : results)
   {
@@ -99,15 +103,21 @@ bool generateTraits(const std::vector<sfs::codegen::ParseResult>& results,
     if (result.type && result.type->kind == sfs::codegen::TypeKind::SceneData)
       sceneData.push_back(*result.type);
 
+    if (result.type && result.type->relation.marked)
+      relations.push_back(*result.type);
+
     for (const sfs::codegen::TypeModel& type : result.components)
       if (type.kind == sfs::codegen::TypeKind::SceneData)
         sceneData.push_back(type);
+      else if (type.relation.marked)
+        relations.push_back(type);
   }
 
   std::vector<sfs::codegen::Diagnostic> diagnostics;
   generated =
       sfs::codegen::generateEventTraits(events, plainTypes, diagnostics) +
-      sfs::codegen::generateSceneDataTraits(sceneData);
+      sfs::codegen::generateSceneDataTraits(sceneData) +
+      sfs::codegen::generateRelationTraits(relations);
 
   for (const sfs::codegen::Diagnostic& diagnostic : diagnostics)
     print(diagnostic);
@@ -115,9 +125,9 @@ bool generateTraits(const std::vector<sfs::codegen::ParseResult>& results,
   return diagnostics.empty();
 }
 
-// Parses each of `files` for its traits alone (event types, scene data
-// types) into `results`, printing those diagnostics; false if one is an
-// error.
+// Parses each of `files` for its traits alone (event, scene data and
+// relationship types) into `results`, printing those diagnostics; false if
+// one is an error.
 bool scanEvents(const std::vector<std::filesystem::path>& files,
                 std::vector<sfs::codegen::ParseResult>& results)
 {

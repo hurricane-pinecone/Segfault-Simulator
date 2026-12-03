@@ -59,11 +59,14 @@ it. The standard engine approach is the baseline; do better where the data allow
   lookup; engine systems use them too.
 - A **Service** (`sfs::Service`) is logic that runs only when its events bring it something, at the start of each step
   before the systems: it has no update, never queries or iterates the registry, and works on the entities its events
-  hand it (and what those lead to through entity fields, parent and children) and the scene's data, its own included;
-  it may create and destroy entities, and use the engine's facilities in its handlers (a raycast, a path order, a
-  spawn), reading but never changing an entity a facility query returns. It makes its consumers (each with a handler)
-  and requesters in `create()` and keeps them as members; slow work goes to a job it owns, which answers through the
-  Responder it copied. Work over lists of entities, or that needs time to pass, is a System.
+  hand it (and what those lead to through entity fields, relationships, parent and children) and the scene's data, its
+  own included; it may create and destroy entities, and use the engine's facilities in its handlers (a raycast, a path
+  order, a spawn). It reads what it reaches but changes only what its events hand it and what it makes, enforced where
+  the engine hands it what it reached: a relationship's other side and a facility's answers about entities (a hit, a
+  pick, the active camera, a snapshot's filter, an agent event's other) are `sfs::EntityView`s, read-only handles only
+  the registry or scene converts back; entity fields and the hierarchy from a handed entity are the rule's, not the
+  compiler's. It makes its consumers (each with a handler) and requesters in `create()` and keeps them as members;
+  slow work goes to a job it owns, which answers through the Responder it copied. Work over lists of entities, or that needs time to pass, is a System.
 - The registry is the engine's, its systems' and render modules': an `sfs::Entity`, a GameObject or a Service doesn't
   lead to it. Code that searches takes the list it searches (a query view) from its system or scene. Game code never
   uses `sfs::detail`.
@@ -85,6 +88,10 @@ it. The standard engine approach is the baseline; do better where the data allow
 - One concern per component: a component holds one concern's data. Add a component for a new concern rather than
   adding its fields to an existing one. Shared per-model data goes in a ScriptableObject asset, not a component.
 - Components are never extended by inheritance (ECS lookups are by exact type).
+- A link between two entities that code reads from either side, or that must end with its target, is a relationship
+  (`[[sfs::relationship]]`, docs/core/relationships): the engine keeps both sides and cleans up when the target goes.
+  Don't store it as an entity field and scan for the reverse. A plain entity field stays for a model's own parts, a
+  task's orders, records, caches and per-update picks.
 
 ### Data and assets
 

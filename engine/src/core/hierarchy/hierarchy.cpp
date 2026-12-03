@@ -72,14 +72,14 @@ void composeChain(Registry& registry,
                   bool useCaches,
                   Composed& out)
 {
-  const std::vector<HierarchyNode>& nodes = registry.links().nodes;
+  const DenseLinks& nodes = registry.links().nodes;
   // The links hold living ids only.
   const auto transforms = registry.finder<TransformComponent>();
   Level chain[CHAIN_LEVELS];
   int levels = 0;
   Entity::EntityId at = id;
 
-  for (; at != NONE && levels < CHAIN_LEVELS; at = nodes[at].parent)
+  for (; at != NONE && levels < CHAIN_LEVELS; at = nodes[at].to)
     if (const TransformComponent* local = transforms(at))
       chain[levels++] = {at, local, nullptr};
 
@@ -159,7 +159,7 @@ TransformComponent worldTransformOf(const Entity& entity, WorldOf world)
 }
 
 // The entity's links, or null for a destroyed or stale handle.
-const HierarchyNode* nodeOf(const Entity& entity)
+const LinkNode* nodeOf(const Entity& entity)
 {
   if (!entity.isValid())
     return nullptr;
@@ -172,16 +172,16 @@ DescendantRange::iterator DescendantRange::begin() const
 {
   return {m_registry,
           m_root,
-          m_registry ? m_registry->links().nodes[m_root].firstChild : NONE};
+          m_registry ? m_registry->links().nodes[m_root].first : NONE};
 }
 
 DescendantRange::iterator& DescendantRange::iterator::operator++()
 {
-  const std::vector<HierarchyNode>& nodes = m_registry->links().nodes;
+  const DenseLinks& nodes = m_registry->links().nodes;
 
-  if (!m_skipChildren && nodes[m_id].firstChild != NONE)
+  if (!m_skipChildren && nodes[m_id].first != NONE)
   {
-    m_id = nodes[m_id].firstChild;
+    m_id = nodes[m_id].first;
     return *this;
   }
 
@@ -190,10 +190,10 @@ DescendantRange::iterator& DescendantRange::iterator::operator++()
   // An entity reparented out of the walk, or removed, during it ends the
   // climb at a root (kNone above it) instead of at m_root.
   for (Entity::EntityId at = m_id; at != m_root && at != NONE;
-       at = nodes[at].parent)
-    if (nodes[at].nextSibling != NONE)
+       at = nodes[at].to)
+    if (nodes[at].next != NONE)
     {
-      m_id = nodes[at].nextSibling;
+      m_id = nodes[at].next;
       return *this;
     }
 
@@ -219,11 +219,11 @@ void RootRange::iterator::settle()
   if (m_id == NONE)
     return;
 
-  const std::vector<HierarchyNode>& nodes = m_registry->links().nodes;
+  const DenseLinks& nodes = m_registry->links().nodes;
 
   // A free id's node is all kNone too: getEntity() tells it isn't alive.
   while (m_id < nodes.size() &&
-         (nodes[m_id].parent != NONE || !m_registry->getEntity(m_id).isValid()))
+         (nodes[m_id].to != NONE || !m_registry->getEntity(m_id).isValid()))
     ++m_id;
 
   if (m_id >= nodes.size())
@@ -232,12 +232,12 @@ void RootRange::iterator::settle()
 
 Entity parentOf(const Entity& entity)
 {
-  const HierarchyNode* node = nodeOf(entity);
+  const LinkNode* node = nodeOf(entity);
 
-  if (!node || node->parent == NONE)
+  if (!node || node->to == NONE)
     return {};
 
-  return registryOf(entity)->getEntity(node->parent);
+  return registryOf(entity)->getEntity(node->to);
 }
 
 Entity rootOf(const Entity& entity)
@@ -245,13 +245,29 @@ Entity rootOf(const Entity& entity)
   if (!entity.isValid())
     return {};
 
-  const std::vector<HierarchyNode>& nodes = registryOf(entity)->links().nodes;
+  const DenseLinks& nodes = registryOf(entity)->links().nodes;
   Entity::EntityId at = entity.getId();
 
-  while (nodes[at].parent != NONE)
-    at = nodes[at].parent;
+  while (nodes[at].to != NONE)
+    at = nodes[at].to;
 
   return at == entity.getId() ? entity : registryOf(entity)->getEntity(at);
+}
+
+EntityView parentOf(const EntityView& entity)
+{
+  return parentOf(detail::EntityAccess::entity(entity));
+}
+
+EntityView rootOf(const EntityView& entity)
+{
+  return rootOf(detail::EntityAccess::entity(entity));
+}
+
+bool isAncestor(const EntityView& ancestor, const EntityView& entity)
+{
+  return isAncestor(detail::EntityAccess::entity(ancestor),
+                    detail::EntityAccess::entity(entity));
 }
 
 bool isAncestor(const Entity& ancestor, const Entity& entity)
@@ -260,10 +276,10 @@ bool isAncestor(const Entity& ancestor, const Entity& entity)
       registryOf(ancestor) != registryOf(entity))
     return false;
 
-  const std::vector<HierarchyNode>& nodes = registryOf(entity)->links().nodes;
+  const DenseLinks& nodes = registryOf(entity)->links().nodes;
 
-  for (Entity::EntityId at = nodes[entity.getId()].parent; at != NONE;
-       at = nodes[at].parent)
+  for (Entity::EntityId at = nodes[entity.getId()].to; at != NONE;
+       at = nodes[at].to)
     if (at == ancestor.getId())
       return true;
 
@@ -319,16 +335,20 @@ bool setParentKeepWorld(Entity child, const Entity& parent)
   return true;
 }
 
-bool hasChildren(const Entity& entity)
+bool hasChildren(const EntityView& entity)
 {
-  const HierarchyNode* node = nodeOf(entity);
-  return node && node->firstChild != NONE;
+  const LinkNode* node = nodeOf(detail::EntityAccess::entity(entity));
+  return node && node->first != NONE;
 }
 
 ChildRange childrenOf(const Entity& entity)
 {
-  const HierarchyNode* node = nodeOf(entity);
-  return node ? ChildRange(registryOf(entity), node->firstChild) : ChildRange();
+  const LinkNode* node = nodeOf(entity);
+  return node
+             ? ChildRange(registryOf(entity),
+                          detail::DenseStep{&registryOf(entity)->links().nodes},
+                          node->first)
+             : ChildRange();
 }
 
 DescendantRange descendants(const Entity& root)
@@ -496,6 +516,52 @@ void recordRestPose(Entity entity)
   rest->position = transform->position;
   rest->rotation = transform->rotation;
   rest->scale = transform->scale;
+}
+
+ChildViewRange childrenOf(const EntityView& entity)
+{
+  const Entity handle = detail::EntityAccess::entity(entity);
+  const LinkNode* node = nodeOf(handle);
+  return node ? ChildViewRange(
+                    registryOf(handle),
+                    detail::DenseStep{&registryOf(handle)->links().nodes},
+                    node->first)
+              : ChildViewRange();
+}
+
+DescendantViewRange descendants(const EntityView& root)
+{
+  return DescendantViewRange(descendants(detail::EntityAccess::entity(root)));
+}
+
+glm::mat4 worldMatrix(const EntityView& entity)
+{
+  return worldMatrix(detail::EntityAccess::entity(entity));
+}
+
+glm::mat4 cachedWorldMatrix(const EntityView& entity)
+{
+  return cachedWorldMatrix(detail::EntityAccess::entity(entity));
+}
+
+TransformComponent cachedWorldTransform(const EntityView& entity)
+{
+  return cachedWorldTransform(detail::EntityAccess::entity(entity));
+}
+
+glm::mat4 parentWorldMatrix(const EntityView& entity)
+{
+  return parentWorldMatrix(detail::EntityAccess::entity(entity));
+}
+
+glm::vec3 worldPosition(const EntityView& entity)
+{
+  return worldPosition(detail::EntityAccess::entity(entity));
+}
+
+TransformComponent worldTransform(const EntityView& entity)
+{
+  return worldTransform(detail::EntityAccess::entity(entity));
 }
 
 } // namespace sfs::hierarchy

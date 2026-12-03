@@ -22,7 +22,7 @@ at the end of `sceneData.h` and `eventTraits.h`), a declaration of the type and
 template <>
 struct SceneDataTraits<::game::Scoreboard>
 {
-  static constexpr bool marked = true;
+  static constexpr bool MARKED = true;
 };
 ```
 

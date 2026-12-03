@@ -58,7 +58,7 @@ public:
    * @param entity the body's entity
    * @return radians a second about each axis; zero for no dynamic body
    */
-  glm::vec3 angularVelocity(const Entity& entity) const;
+  glm::vec3 angularVelocity(const EntityView& entity) const;
 
   /** @return whether the scene has physics behind this facade */
   inline bool available() const { return m_physics != nullptr; }
@@ -71,7 +71,7 @@ public:
    * @param entity the entity
    * @return true if it has one
    */
-  bool hasBody(const Entity& entity) const;
+  bool hasBody(const EntityView& entity) const;
 
   /**
    * The physics of a registry's scene, as the accessors give it.
@@ -122,18 +122,19 @@ public:
    * A frozen copy of the solid bodies that aren't dynamic, as of the last
    * update, for queries on any thread (a planner trying shapes at many
    * poses). It outlives the physics: hand it to workers.
-   * @param include which entities' bodies to copy (none given: all)
+   * @param include which entities' bodies to copy (none given: all), each
+   *        read-only
    * @return the copy; null without physics
    */
   std::shared_ptr<const CollisionWorld3D>
-  snapshot(const std::function<bool(const Entity&)>& include = {}) const;
+  snapshot(const std::function<bool(const EntityView&)>& include = {}) const;
 
   /**
    * A dynamic body's motion.
    * @param entity the body's entity
    * @return world units a second; zero for no dynamic body
    */
-  glm::vec3 velocity(const Entity& entity) const;
+  glm::vec3 velocity(const EntityView& entity) const;
 
 private:
   inline explicit Physics3D(PhysicsSystem3D* physics) : m_physics(physics) {}

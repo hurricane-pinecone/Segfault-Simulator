@@ -76,6 +76,19 @@ struct FieldModel
   SourceRange nameRange;
 };
 
+/** A component's [[sfs::relationship(...)]] options. */
+struct RelationModel
+{
+  /** Whether the type is marked [[sfs::relationship]]. */
+  bool marked = false;
+  /** `on_delete_target = delete`: its sources are destroyed with a target. */
+  bool deleteSources = false;
+  /** `one_to_one`: a target takes one source. */
+  bool oneToOne = false;
+  /** `hidden`: runtime only, never saved, read-only in the editor. */
+  bool hidden = false;
+};
+
 struct TypeModel
 {
   std::string name;          // unqualified, e.g. "Player"
@@ -87,8 +100,13 @@ struct TypeModel
   TypeKind kind = TypeKind::Component;
   bool uiLayer = false; // a GameObject that's an sfs::ui::Layer
   std::string base;     // Derived: the base's name, unqualified ("VehicleSpec")
-  /** Whether it's marked [[sfs::component]] or [[sfs::scene_data]]. */
+  /**
+   * Whether it's marked [[sfs::component]], [[sfs::scene_data]] or
+   * [[sfs::relationship]].
+   */
   bool marked = false;
+  /** A component marked [[sfs::relationship]]: its options. */
+  RelationModel relation;
   std::vector<FieldModel> fields;
   std::filesystem::path header;
   unsigned line = 0; // 1-based, where it's declared

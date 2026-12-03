@@ -219,6 +219,14 @@ public:
    * every planner world takes (the fleet's own, and a game's).
    */
   bool solid(AgentId id) const;
+  /**
+   * solid(), as if its speed cap were `speedCap` (the one its game wrote
+   * since the fleet last took it), changing nothing.
+   * @param id the agent
+   * @param speedCap the cap to judge it by
+   * @return whether it's a static obstacle
+   */
+  bool solid(AgentId id, float speedCap) const;
   const AgentSpec* spec(AgentId id) const;
   float speed(AgentId id) const; // signed
   /**
@@ -287,6 +295,8 @@ private:
   static std::optional<AgentPlan> finished(PlanScheduler* scheduler, Job& job);
   std::string nameOf(AgentId id) const;
   bool parked(const Agent& a) const;
+  // parked(), judged by `speedCap` in place of the agent's own.
+  bool parked(const Agent& a, float speedCap) const;
   Round planRound(AgentId id, Agent& a, const AgentPlan& plan);
   World planWorld(AgentId except, const std::vector<Footprint>& more) const;
   void poll(AgentId id, Agent& a);
@@ -298,6 +308,8 @@ private:
                     const std::vector<AgentId>& cycle,
                     const std::vector<AgentId>& group);
   bool solid(const Agent& a) const;
+  // solid(), judged by `speedCap` in place of the agent's own.
+  bool solid(const Agent& a, float speedCap) const;
   bool standing(const Agent& a) const;
   std::shared_ptr<Job> start(AgentId id,
                              const Agent& a,

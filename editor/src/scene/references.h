@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -21,11 +22,12 @@ struct FieldInfo;
 } // namespace reflect
 } // namespace sfs
 
-// The editor's side of entity reference fields (reflect::FieldKind Entity and
-// EntityList): where an entity's references are named from, the saved value a
-// reference keeps while its target is missing, copying a reference from one
-// selected object to another, and keeping references into an instance that is
-// rebuilt.
+// The editor's side of entity references: entity fields (reflect::FieldKind
+// Entity and EntityList) and relationships (reflect::TypeInfo::relation).
+// Where an entity's references are named from, what a reference may name, the
+// saved value a reference keeps while its target is missing, copying a
+// reference from one selected object to another, and keeping references into
+// an instance that is rebuilt.
 namespace references
 {
 
@@ -87,6 +89,42 @@ void eraseKeptItem(const sfs::Entity& entity,
                    const sfs::reflect::TypeInfo& type,
                    const sfs::reflect::FieldInfo& field,
                    std::size_t item);
+
+/**
+ * Why `holders` can't be given `target` as an entity field's value or a
+ * relationship's target, for the slot's tooltip: it's gone; it's in another
+ * scene; a prefab's content can only name its own entities; and for a
+ * relationship, an entity can't point at itself, and a `one_to_one` type's
+ * target takes one source (several holders at once, or a target another
+ * source already has).
+ *
+ * @param scene         the scene the holders are in
+ * @param holders       the entities given the target (several selected)
+ * @param target        the entity to name
+ * @param prefabContent the scene is a prefab's content (a prefab's tab)
+ * @param relation      the relationship type, or null for an entity field
+ * @return why not, or empty if it may
+ */
+std::string refusal(sfs::Scene& scene,
+                    std::span<const sfs::Entity> holders,
+                    const sfs::Entity& target,
+                    bool prefabContent,
+                    const sfs::reflect::TypeInfo* relation = nullptr);
+
+/**
+ * One reference's target as several selected objects are compared by: its
+ * path from the holder's context root (contextRoot()) when it's under it with
+ * a path, so objects that each name their own part compare equal, else its
+ * id; null for none.
+ *
+ * @param holder        the entity holding the reference
+ * @param target        the reference's target
+ * @param prefabContent the scene is a prefab's content (a prefab's tab)
+ * @return the value to compare
+ */
+nlohmann::json comparableTarget(const sfs::Entity& holder,
+                                const sfs::Entity& target,
+                                bool prefabContent);
 
 /**
  * A reference field's value as several selected objects are compared by: each
@@ -153,15 +191,16 @@ bool copy(const sfs::reflect::TypeInfo& type,
 
 /**
  * A reference held outside an instance to an entity in it, to be found again
- * once the instance is rebuilt (its entities made anew).
+ * once the instance is rebuilt (its entities made anew): an entity field's,
+ * or a relationship's.
  */
 struct Inbound
 {
   /** The entity holding the reference (outside the instance). */
   sfs::Entity holder;
-  /** The component's type. */
+  /** The component's type, or the relationship's. */
   const sfs::reflect::TypeInfo* type = nullptr;
-  /** The Entity or EntityList field. */
+  /** The Entity or EntityList field; null for a relationship. */
   const sfs::reflect::FieldInfo* field = nullptr;
   /** The list's item, or kNoItem. */
   uint32_t item = kNoItem;
@@ -173,6 +212,22 @@ struct Inbound
   std::optional<uint32_t> sceneId;
   /** The target's path from that entry, or from the instance's root. */
   std::string path;
+  /**
+   * A relationship's data (SceneSerializer::saveObject()), given back with
+   * its target once the instance is rebuilt.
+   */
+  nlohmann::json data;
+  /**
+   * A relationship's entity fields, in its fields' order (an Entity field's
+   * as one item), which `data` leaves out. Those into the instance are
+   * pointed at its rebuilt entities as an entity field's are.
+   */
+  std::vector<std::vector<sfs::Entity>> entities;
+  /**
+   * Whether the target could be named for finding again; a relationship
+   * whose target can't is still detached, and removed (logged).
+   */
+  bool located = true;
 };
 
 /**
@@ -186,8 +241,20 @@ struct Inbound
 std::vector<Inbound> inboundTo(sfs::Scene& scene, const sfs::Entity& root);
 
 /**
- * Point the references inboundTo() found at the rebuilt instance's entities.
- * One whose target the rebuilt instance doesn't have is left empty (logged).
+ * Take the relationships inboundTo() found off their sources before the
+ * instance is destroyed, so its destruction neither removes them through
+ * their hooks nor, for a `delete` policy, destroys their sources. restore()
+ * gives them back.
+ *
+ * @param refs what inboundTo() gave
+ */
+void detach(const std::vector<Inbound>& refs);
+
+/**
+ * Point the references inboundTo() found at the rebuilt instance's entities,
+ * and relate the relationships detach() took off to them again, with their
+ * data. One whose target the rebuilt instance doesn't have is left empty
+ * (logged).
  *
  * @param refs  what inboundTo() gave before the rebuild
  * @param root  the rebuilt instance's root

@@ -2,8 +2,11 @@
 
 #include "engine/core/ecs/component.h"
 #include "engine/core/ecs/entityDeclaration.h"
+#include "engine/core/ecs/entityView.h"
+#include "engine/core/ecs/links.h"
 #include "engine/core/ecs/pool.h"
 #include "engine/core/ecs/registry.h"
+#include "engine/core/ecs/relationTraits.h"
 #include "engine/core/ecs/sceneData.h"
 #include "engine/core/ecs/service.h"
 #include "engine/core/ecs/system.h"
@@ -34,13 +37,29 @@ Pool<std::remove_cv_t<TComponent>>* Registry::poolOf()
              : nullptr;
 }
 
+template <typename TComponent>
+Pool<TComponent>& Registry::ensurePool()
+{
+  const auto componentId =
+      static_cast<std::size_t>(Component<TComponent>::getId());
+
+  if (componentId >= componentPools.size())
+    componentPools.resize(componentId + 1);
+
+  if (!componentPools[componentId])
+    componentPools[componentId] = std::make_unique<Pool<TComponent>>();
+
+  return *static_cast<Pool<TComponent>*>(componentPools[componentId].get());
+}
+
 template <typename TComponent, typename... TArgs>
 void Registry::add(const char* action, const Entity& entity, TArgs&&... args)
 {
   static_assert(!std::is_const_v<TComponent> && !std::is_volatile_v<TComponent>,
                 "add the component itself, not a const one: const is for "
                 "reading it (getComponent<const T>, a const query term)");
-  const auto componentId = Component<TComponent>::getId();
+  (void)sizeof(detail::NotARelation<TComponent>);
+  (void)sizeof(detail::NotTargeted<TComponent>);
 
   if (!isValid(entity))
   {
@@ -48,28 +67,134 @@ void Registry::add(const char* action, const Entity& entity, TArgs&&... args)
     return;
   }
 
+  put<TComponent>(entity, std::forward<TArgs>(args)...);
+}
+
+template <typename TComponent, typename... TArgs>
+void Registry::put(const Entity& entity, TArgs&&... args)
+{
+  const auto componentId =
+      static_cast<std::size_t>(Component<TComponent>::getId());
   const auto entityId = entity.getId();
-
-  if (static_cast<std::size_t>(componentId) >= componentPools.size())
-  {
-    componentPools.resize(componentId + 1);
-  }
-
-  if (!componentPools[componentId])
-  {
-    componentPools[componentId] = std::make_unique<Pool<TComponent>>();
-  }
-
-  auto componentPool =
-      static_cast<Pool<TComponent>*>(componentPools[componentId].get());
-
-  componentPool->set(entityId, std::forward<TArgs>(args)...);
+  ensurePool<TComponent>().set(entityId, std::forward<TArgs>(args)...);
 
   const Signature before = entityComponentSignatures[entityId];
   entityComponentSignatures[entityId].set(componentId, true);
 
   if (!before.test(componentId))
-    componentsChanged(entity, before, static_cast<std::size_t>(componentId));
+    componentsChanged(entity, before, componentId);
+}
+
+template <typename R, typename... TArgs>
+bool Registry::addRelation(const Entity& source,
+                           const EntityView& target,
+                           TArgs&&... args)
+{
+  (void)sizeof(detail::RequireRelation<R>);
+  static_assert(!std::is_const_v<R> && !std::is_volatile_v<R>,
+                "add the relationship itself, not a const one: const is for "
+                "reading it");
+  RelationTable& table = relationTableOf<R>();
+  const Linked linked = linkRelation(source, target, table);
+
+  if (linked == Linked::Refused)
+    return false;
+
+  // The same target again: the pair's data is replaced in place, as
+  // addComponent() over a component replaces it.
+  if (linked == Linked::Same)
+  {
+    ensurePool<R>().set(source.getId(), std::forward<TArgs>(args)...);
+    return true;
+  }
+
+  put<R>(source, std::forward<TArgs>(args)...);
+
+  // A hook of R's may have taken it away again.
+  const LinkNode* above = table.links.find(target.getId());
+
+  if (linked == Linked::AddedFirst && above && above->first != NO_LINK)
+    setTargeted(target.getId(), table, true);
+
+  return true;
+}
+
+template <typename R>
+void Registry::removeRelation(const Entity& source)
+{
+  (void)sizeof(detail::RequireRelation<R>);
+  removeRelation(
+      source,
+      static_cast<std::size_t>(Component<std::remove_cv_t<R>>::getId()));
+}
+
+template <typename R>
+Entity Registry::target(const EntityView& source)
+{
+  (void)sizeof(detail::RequireRelation<R>);
+  const RelationTable* table = m_relationOf[static_cast<std::size_t>(
+      Component<std::remove_cv_t<R>>::getId())];
+
+  if (!table || !source.isValid())
+    return {};
+
+  const LinkNode* node = table->links.find(source.getId());
+  return node && node->to != NO_LINK ? getEntity(node->to) : Entity();
+}
+
+template <typename R>
+uint64_t Registry::relationChanges() const
+{
+  (void)sizeof(detail::RequireRelation<R>);
+  const RelationTable* table = m_relationOf[static_cast<std::size_t>(
+      Component<std::remove_cv_t<R>>::getId())];
+  return table ? table->changes : 0;
+}
+
+template <typename R>
+RelationTable& Registry::relationTableOf()
+{
+  const auto relation = static_cast<std::size_t>(Component<R>::getId());
+
+  if (RelationTable* table = m_relationOf[relation])
+    return *table;
+
+  using Traits = detail::RelationTraits<R>;
+  return makeRelationTable(
+      relation,
+      static_cast<std::size_t>(Component<Targeted<R>>::getId()),
+      Traits::ON_DELETE_TARGET,
+      Traits::ONE_TO_ONE,
+      detail::componentTypeKey<R>(),
+      [](IPool& pool, Entity::EntityId id, bool on)
+      {
+        auto& targeted = static_cast<Pool<Targeted<R>>&>(pool);
+
+        if (on)
+          targeted.set(id);
+        else
+          targeted.remove(static_cast<std::size_t>(id));
+      },
+      ensurePool<Targeted<R>>());
+}
+
+template <typename Fn>
+void Registry::forEachBit(const Signature& bits, Fn&& fn)
+{
+#if defined(__GLIBCXX__)
+  // Straight from set bit to set bit.
+  for (std::size_t id = bits._Find_first(); id < bits.size();
+       id = bits._Find_next(id))
+    fn(id);
+#else
+  // Stops after the last set bit.
+  for (std::size_t id = 0, left = bits.count(); left > 0; ++id)
+    if (bits.test(id))
+    {
+      --left;
+      fn(id);
+    }
+#endif
 }
 
 template <typename TComponent>
@@ -78,6 +203,8 @@ void Registry::removeComponent(const Entity& entity)
   static_assert(!std::is_const_v<TComponent> && !std::is_volatile_v<TComponent>,
                 "remove the component itself, not a const one: const is for "
                 "reading it (getComponent<const T>, a const query term)");
+  (void)sizeof(detail::NotARelation<TComponent>);
+  (void)sizeof(detail::NotTargeted<TComponent>);
   const int componentId = Component<TComponent>::getId();
 
   if (!isValid(entity))

@@ -23,10 +23,11 @@ struct [[sfs::event_entity_news]] AgentEvent
   Fleet::Event what;
   /**
    * The other agent it's about (whose way it gives way to, whose stop it
-   * waits for), to ask the navigation about (navigation().pose(other));
-   * invalid when it names none.
+   * waits for), to ask the navigation about (navigation().pose(other)):
+   * read-only, as it's reached rather than handed over. Invalid when it names
+   * none.
    */
-  Entity other;
+  EntityView other;
 };
 
 } // namespace sfs::nav

@@ -183,6 +183,17 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      "named plain struct or class at namespace scope with no base, never on "
      "a component, an event, a system, a service, a game object or a "
      "scriptable object."},
+    {RelationshipDeclaration,
+     "relationship-declaration",
+     E,
+     C,
+     false,
+     false,
+     false,
+     "`[[sfs::relationship]]` marks a component as a relationship, so it goes "
+     "on a named plain struct at namespace scope with no base, never on scene "
+     "data or an event, and takes only its options, each once: "
+     "`on_delete_target = remove` or `delete`, `one_to_one` and `hidden`."},
     {SingleAny,
      "single-any",
      W,
@@ -499,6 +510,15 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      false,
      "A facility is valid for the step that got it: get it where you use it, "
      "and hand workers its snapshots."},
+    {ReverseScan,
+     "reverse-scan",
+     W,
+     L,
+     false,
+     false,
+     false,
+     "This loop finds who points at an entity. Make the link a relationship "
+     "(`[[sfs::relationship]]`) and walk `relations::sourcesOf<R>(target)`."},
     {BadIgnore,
      "bad-ignore",
      W,

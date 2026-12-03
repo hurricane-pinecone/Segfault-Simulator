@@ -190,6 +190,44 @@ none: their references are scene-absolute. For example:
   and `jsonText(value, depth)` a value as files write it (to edit one in place
   with `findJsonValue` and `applyTextEdits` from `core/util/jsonTokens.h`).
 
+### Relationships
+
+A [relationship](../../core/relationships/index.md) is saved on its source,
+under its component's name: its fields, as any component's, and `"$target"`,
+its target in the reference forms above, in the same context as the source's
+`sfs::Entity` fields. A tag relationship saves only its target:
+
+```json
+// a scene: a guard in a team, and a rider on a horse
+{ "NameComponent": { "name": "Guard" },
+  "MemberOf": { "$target": "/7", "rank": 2 } }
+{ "NameComponent": { "name": "Rider" },
+  "MountedOn": { "$target": "1/2318043377" } }
+```
+
+- The target's side is never written: loading the sources rebuilds it. A type
+  marked `hidden` (runtime only) is never written either; one found in a file
+  (saved before it was marked) is skipped, with a warning.
+- A relationship waits with the load's references, and is added once they
+  resolve and then given its saved fields.
+- A relationship's target counts as a reference: it's what gives a scene entry
+  its `$sceneId`.
+- In a prefab, targets are paths from its root, so each instance relates its
+  own parts. One outside the prefab is saved as `"$target": null`, with a
+  warning. An instance's added, changed or removed relationship is an
+  override, as any component's is, and a changed target is one like a changed
+  field: `"$overrides": { "1": { "MountedOn": { "$target": "3" } } }`.
+- A copy (`saveEntity`, duplicating, copy and paste) relates its sources to the
+  copies of targets inside the branch, and to the same targets as the original
+  outside it. A copied `one_to_one` source whose target is outside the copy is
+  refused there, since its target already has the original's: the copy has
+  none, with a warning.
+- A relationship a file holds that can't be added (its target isn't there, its
+  target is `null`, or `one_to_one` refuses it) is logged, once per prefab,
+  type and value however often the prefab is spawned. Its saved component is kept
+  (`UnresolvedComponents::components`) and saved back while the entity has no
+  such relationship; adding one drops it.
+
 ## Prefabs
 
 A prefab is a saved branch of entities that scenes place copies of. A
@@ -347,4 +385,6 @@ A scene still loads after the code it was saved with has changed:
 | Override or path naming an entity the prefab no longer has | Kept, unused, and saved back unchanged; a warning is logged |
 | Entity reference naming an entity that isn't there | Left empty, and saved back unchanged while it stays so; a warning is logged |
 | Entity reference saved as an entity id (an integer) | None; a warning is logged |
+| Relationship whose target isn't there, or that its type refuses | Not added, and saved back unchanged while the entity has none; a warning is logged |
+| Relationship type marked `hidden` since it was saved | Skipped; a warning is logged |
 | File from a newer format | Refused |

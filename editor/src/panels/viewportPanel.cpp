@@ -12,12 +12,14 @@
 #include "engine/core/ecs/ecs.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
+#include "engine/core/reflection/reflection.h"
 #include "engine/core/rendering/aabb.h"
 #include "engine/core/rendering/camera.h"
 #include "engine/core/rendering/debugLines.h"
 #include "engine/core/rendering/grass.h"
 #include "engine/core/rendering/mesh.h"
 #include "engine/core/rendering/terrain.h"
+#include "engine/core/util/hash.h"
 #include "engine/runtime/assetStore/textureImporter.h"
 #include "engine/runtime/rendering/backend/iRenderBackend.h"
 #include "engine/runtime/rendering/debug/colliderLines.h"
@@ -33,6 +35,7 @@
 #include "scene/editorScene.h"
 #include "scene/entityLabel.h"
 #include "scene/prefabs.h"
+#include "scene/references.h"
 
 #include <glm/glm/common.hpp>
 #include <glm/glm/ext/matrix_transform.hpp>
@@ -102,6 +105,30 @@ terrainOf(const EditorContext& context, const sfs::Entity& entity)
   const sfs::MeshMaterial* drawn =
       meshes.materialData(meshes.material(meshRenderer->materials[0]));
   return drawn ? drawn->terrain : nullptr;
+}
+
+// A relationship type's colour in the viewport: a hue from its name, so each
+// type keeps its own; `alpha` dims a source's line.
+ImU32 relationColor(const std::string& name, int alpha)
+{
+  // The same hue for a name on every run and platform.
+  const float hue = static_cast<float>(sfs::fnv1a64(name) % 360u) / 360.0f;
+  ImVec4 rgb(0.0f, 0.0f, 0.0f, static_cast<float>(alpha) / 255.0f);
+  ImGui::ColorConvertHSVtoRGB(hue, 0.55f, 0.95f, rgb.x, rgb.y, rgb.z);
+  return ImGui::ColorConvertFloat4ToU32(rgb);
+}
+
+// How far a point is from the segment between `a` and `b`, in pixels.
+float distanceToSegment(const ImVec2& point, const ImVec2& a, const ImVec2& b)
+{
+  const glm::vec2 p(point.x, point.y), from(a.x, a.y), to(b.x, b.y);
+  const glm::vec2 along = to - from;
+  const float length2 = glm::dot(along, along);
+  const float t =
+      length2 > 0.0f
+          ? std::clamp(glm::dot(p - from, along) / length2, 0.0f, 1.0f)
+          : 0.0f;
+  return glm::length(p - (from + along * t));
 }
 
 // What a click on `hit` selects: the outermost prefab instance it's part of
@@ -270,6 +297,9 @@ void ViewportPanel::drawContents(EditorContext& context)
     drawSelectionOutline(context, view);
     drawColliders(context, view);
 
+    if (m_relationLines)
+      drawRelationLines(context, view);
+
     if (m_tool == Tool::GrassBrush && !context.playing)
       gizmoActive = paintGrass(context, view, imageHovered);
     else if (m_tool == Tool::TerrainBrush && !context.playing)
@@ -278,6 +308,14 @@ void ViewportPanel::drawContents(EditorContext& context)
       gizmoActive = drawGizmo(context, view);
 
     ImGui::PopClipRect();
+  }
+
+  // An eyedropper waits for a click while editing; Esc, or Play, puts it
+  // down.
+  if (context.eyedropper.slot != 0 &&
+      (context.playing || ImGui::IsKeyPressed(ImGuiKey_Escape)))
+  {
+    context.eyedropper = {};
   }
 
   if (context.playing)
@@ -312,7 +350,9 @@ void ViewportPanel::drawContents(EditorContext& context)
   {
     handleShortcuts(context);
 
-    if (!gizmoActive && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+    if (context.eyedropper.slot != 0)
+      eyedrop(context, view);
+    else if (!gizmoActive && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
       pick(context, view);
 
     navigate(context, available.y);
@@ -885,6 +925,74 @@ bool ViewportPanel::drawPlanarGizmo(EditorContext& context,
   return usingNow || ImGuizmo::IsOver();
 }
 
+void ViewportPanel::drawRelationLines(const EditorContext& context,
+                                      const View& view)
+{
+  const ImVec2 mouse = ImGui::GetMousePos();
+  ImDrawList* drawList = ImGui::GetWindowDrawList();
+  // The hovered line's type and middle, named once they're all drawn.
+  const std::string* hoveredName = nullptr;
+  ImVec2 hoveredAt;
+
+  const auto line = [&](const sfs::Entity& from,
+                        const sfs::Entity& to,
+                        const sfs::reflect::TypeInfo& type,
+                        bool outgoing)
+  {
+    if (!from.hasComponent<sfs::TransformComponent>() ||
+        !to.hasComponent<sfs::TransformComponent>())
+      return;
+
+    const std::optional<ImVec2> a =
+        toScreen(view, glm::vec3(sfs::hierarchy::worldMatrix(from)[3]));
+    const std::optional<ImVec2> b =
+        toScreen(view, glm::vec3(sfs::hierarchy::worldMatrix(to)[3]));
+
+    if (!a || !b)
+      return;
+
+    const ImU32 color = relationColor(type.name, outgoing ? 255 : 110);
+    drawList->AddLine(*a, *b, color, outgoing ? 2.0f : 1.5f);
+    drawList->AddCircleFilled(*b, outgoing ? 3.5f : 2.5f, color);
+
+    if (distanceToSegment(mouse, *a, *b) < 5.0f)
+    {
+      hoveredName = &type.displayName;
+      hoveredAt = ImVec2((a->x + b->x) * 0.5f, (a->y + b->y) * 0.5f);
+    }
+  };
+
+  for (const sfs::Entity& entity : context.selected())
+    for (const sfs::reflect::TypeInfo& type : sfs::reflect::types().types())
+    {
+      if (!type.relation)
+        continue;
+
+      if (const sfs::EntityView target = type.relationOps.target(entity);
+          target.isValid())
+        line(entity, context.scene->getEntity(target), type, true);
+
+      if (!type.relationOps.targeted(entity))
+        continue;
+
+      type.relationOps.sources(entity, m_relationSources);
+
+      for (const sfs::EntityView& source : m_relationSources)
+        line(context.scene->getEntity(source), entity, type, false);
+    }
+
+  if (!hoveredName)
+    return;
+
+  const ImVec2 size = ImGui::CalcTextSize(hoveredName->c_str());
+  const ImVec2 at(hoveredAt.x - size.x * 0.5f, hoveredAt.y - size.y * 0.5f);
+  drawList->AddRectFilled(ImVec2(at.x - 4.0f, at.y - 2.0f),
+                          ImVec2(at.x + size.x + 4.0f, at.y + size.y + 2.0f),
+                          IM_COL32(20, 22, 21, 210),
+                          3.0f);
+  drawList->AddText(at, IM_COL32(235, 235, 230, 255), hoveredName->c_str());
+}
+
 void ViewportPanel::drawSelectionOutline(const EditorContext& context,
                                          const View& view) const
 {
@@ -906,6 +1014,22 @@ void ViewportPanel::drawToolbar(const EditorContext& context)
   ImGui::SetItemTooltip(
       "Show light icons, the selection outline and the gizmo\n(remembered "
       "separately for editing and Play)");
+  // The overlays that are off until asked for.
+  ImGui::SameLine(0.0f, 2.0f);
+
+  if (ImGui::ArrowButton("##gizmoMenu", ImGuiDir_Down))
+    ImGui::OpenPopup("GizmoMenu");
+
+  ImGui::SetItemTooltip("More gizmos");
+
+  if (ImGui::BeginPopup("GizmoMenu"))
+  {
+    ImGui::MenuItem("Relationships", nullptr, &m_relationLines);
+    ImGui::SetItemTooltip(
+        "Lines from the selection to what its relationships point at, and "
+        "(dimmer) from what points at it");
+    ImGui::EndPopup();
+  }
 
   // While editing, whether animated materials and grass's wind move; Play
   // always does.
@@ -1194,9 +1318,9 @@ void ViewportPanel::dropAsset(EditorContext& context, const View& view)
               assetDrop::materialFor(*context.assets, *dragged);
           !material.empty())
       {
-        assetDrop::setSlot(
-            hit->entity, hit->section, material, context.history);
-        context.selection = hit->entity;
+        const sfs::Entity entity = context.scene->getEntity(hit->entity);
+        assetDrop::setSlot(entity, hit->section, material, context.history);
+        context.selection = entity;
         context.selectedAsset = {};
       }
   }
@@ -1296,6 +1420,53 @@ void ViewportPanel::endTerrainStroke(EditorContext& context)
                                  was->size() + now->size());
 }
 
+void ViewportPanel::eyedrop(EditorContext& context, const View& view) const
+{
+  // The entity under the cursor, and why the slot won't take it, if it won't.
+  const std::optional<sfs::Entity> hit = hitAtCursor(context, view);
+  std::string why;
+
+  if (hit && context.scene)
+  {
+    const EditorContext::Eyedropper& eyedropper = context.eyedropper;
+    why = references::refusal(
+        *context.scene,
+        eyedropper.holders,
+        *hit,
+        context.editingPrefab,
+        eyedropper.relation.empty()
+            ? nullptr
+            : sfs::reflect::types().find(eyedropper.relation));
+  }
+
+  // A click on nothing, or on one it refuses, leaves it waiting.
+  if (hit && why.empty() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+    context.eyedropper.pick = *hit;
+
+  // What a click would do, at the bottom of the image.
+  ImGui::SetMouseCursor(why.empty() ? ImGuiMouseCursor_Hand
+                                    : ImGuiMouseCursor_NotAllowed);
+  std::string hint = "Click an entity to pick it (Esc cancels)";
+
+  if (hit && why.empty())
+    hint = "Pick " + entityLabel(*hit) + " (Esc cancels)";
+  else if (hit)
+    hint = entityLabel(*hit) + ": " + why;
+
+  const ImVec2 size = ImGui::CalcTextSize(hint.c_str());
+  const ImVec2 at(view.origin.x + (view.size.x - size.x) * 0.5f,
+                  view.origin.y + view.size.y - size.y - 14.0f);
+  ImDrawList* drawList = ImGui::GetWindowDrawList();
+  drawList->AddRectFilled(ImVec2(at.x - 8.0f, at.y - 4.0f),
+                          ImVec2(at.x + size.x + 8.0f, at.y + size.y + 4.0f),
+                          IM_COL32(20, 22, 21, 200),
+                          4.0f);
+  drawList->AddText(at,
+                    why.empty() ? ImGui::GetColorU32(ImGuiCol_Text)
+                                : IM_COL32(255, 150, 90, 255),
+                    hint.c_str());
+}
+
 bool ViewportPanel::gizmosVisible(const EditorContext& context) const
 {
   return context.playing ? m_gizmosInPlay : m_gizmosInEdit;
@@ -1327,6 +1498,23 @@ void ViewportPanel::handleShortcuts(EditorContext& context)
 
   if (ImGui::IsKeyPressed(ImGuiKey_F, false) && context.hasSelection())
     context.focusRequest = context.selection;
+}
+
+std::optional<sfs::Entity>
+ViewportPanel::hitAtCursor(const EditorContext& context, const View& view) const
+{
+  const ImVec2 mouse = ImGui::GetMousePos();
+  const sfs::Ray ray = context.render->camera().screenRay(
+      {mouse.x - view.origin.x, mouse.y - view.origin.y},
+      {view.size.x, view.size.y});
+
+  const std::optional<sfs::PickHit> hit = sfs::pickEntity(
+      *context.scene, context.render->meshes(), ray, context.render);
+
+  if (!hit)
+    return std::nullopt;
+
+  return clickTarget(context.scene->getEntity(hit->entity), context.selection);
 }
 
 std::vector<sfs::Entity>
@@ -1567,23 +1755,14 @@ bool ViewportPanel::paintTerrain(EditorContext& context,
 
 void ViewportPanel::pick(EditorContext& context, const View& view)
 {
-  const ImVec2 mouse = ImGui::GetMousePos();
-  const sfs::Ray ray = context.render->camera().screenRay(
-      {mouse.x - view.origin.x, mouse.y - view.origin.y},
-      {view.size.x, view.size.y});
-
-  std::optional<sfs::PickHit> hit = sfs::pickEntity(
-      *context.scene, context.render->meshes(), ray, context.render);
-
-  if (hit)
-    hit->entity = clickTarget(hit->entity, context.selection);
+  const std::optional<sfs::Entity> hit = hitAtCursor(context, view);
 
   // Ctrl: add what's clicked to the selection, or take it out.
   if (ImGui::GetIO().KeyCtrl && hit)
   {
     std::vector<sfs::Entity> group = context.selected();
 
-    if (const auto it = std::find(group.begin(), group.end(), hit->entity);
+    if (const auto it = std::find(group.begin(), group.end(), *hit);
         it != group.end())
     {
       group.erase(it);
@@ -1591,15 +1770,15 @@ void ViewportPanel::pick(EditorContext& context, const View& view)
     }
     else
     {
-      group.push_back(hit->entity);
-      context.selection = hit->entity;
+      group.push_back(*hit);
+      context.selection = *hit;
     }
 
     context.selectionGroup = std::move(group);
     return;
   }
 
-  context.selection = hit ? hit->entity : sfs::Entity();
+  context.selection = hit ? *hit : sfs::Entity();
 }
 
 void ViewportPanel::saveSplat(EditorContext& context,

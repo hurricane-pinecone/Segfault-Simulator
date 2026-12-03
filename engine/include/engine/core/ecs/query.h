@@ -2,6 +2,7 @@
 
 #include "engine/core/ecs/component.h"
 #include "engine/core/ecs/entityDeclaration.h"
+#include "engine/core/ecs/relationTraits.h"
 #include "engine/core/util/hash.h"
 
 #include <cstddef>
@@ -135,8 +136,8 @@ namespace detail
 {
 
 /**
- * Whether T is a filter group (Any, With or Excluding) or a term list (Query)
- * rather than a component.
+ * Whether T is a filter group (Any, With or Excluding), a term list (Query) or
+ * a relationship's Target<R> rather than a component.
  */
 template <typename T>
 inline constexpr bool isQueryFilter = false;
@@ -148,6 +149,8 @@ template <typename... Ts>
 inline constexpr bool isQueryFilter<Excluding<Ts...>> = true;
 template <typename... Ts>
 inline constexpr bool isQueryFilter<Query<Ts...>> = true;
+template <typename R>
+inline constexpr bool isQueryFilter<Target<R>> = true;
 
 /** Whether T is a term list (Query<...>). */
 template <typename T>
@@ -244,6 +247,18 @@ struct QueryTerm<Excluding<TComponents...>>
   static void addTo(QuerySignature& signature)
   {
     (signature.excluding.set(Component<TComponents>::getId()), ...);
+  }
+
+  static constexpr int anyGroups = 0;
+};
+
+// Target<R> lists what R does: R's sources, whatever their target.
+template <typename R>
+struct QueryTerm<Target<R>>
+{
+  static void addTo(QuerySignature& signature)
+  {
+    signature.all.set(Component<R>::getId());
   }
 
   static constexpr int anyGroups = 0;

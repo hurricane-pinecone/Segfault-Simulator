@@ -1492,10 +1492,10 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
     CHECK(nested.components.empty());
     CHECK(hasDiagnostic(nested,
                         Severity::Error,
-                        "The scene data type Inner is nested or a template"));
+                        "The scene data type Inner is nested, a template"));
     CHECK(hasDiagnostic(nested,
                         Severity::Error,
-                        "The scene data type Box is nested or a template"));
+                        "The scene data type Box is nested, a template"));
     CHECK(hasDiagnostic(nested,
                         Severity::Error,
                         "An unnamed type can't be [[sfs::scene_data]]"));
@@ -1540,7 +1540,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
     CHECK(has("namespace game { class Rules; }\n"));
     CHECK(has("namespace { struct Local; }\n"));
     CHECK(has("template <>\nstruct SceneDataTraits<::game::Scoreboard>\n{\n"
-              "  static constexpr bool marked = true;\n};\n"));
+              "  static constexpr bool MARKED = true;\n};\n"));
     CHECK(has("struct SceneDataTraits<::game::Rules>\n"));
     CHECK(has("struct SceneDataTraits<::Local>\n"));
     CHECK(traits.find("Player") == std::string::npos);
@@ -1549,6 +1549,115 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
     // None marked: nothing at all.
     CHECK(generateSceneDataTraits({}).empty());
     CHECK(generateSceneDataTraits({parsed.components[1]}).empty());
+  }
+
+  TEST("[[sfs::relationship]] should read its options in any order")
+  {
+    const ParseResult parsed = parseHeader(R"(
+      namespace game {
+      struct [[sfs::relationship(hidden, on_delete_target = delete,
+                                 one_to_one)]] FiredBy {};
+      struct [[sfs::relationship]] MemberOf { int rank = 0; };
+      struct [[sfs::relationship(on_delete_target = remove)]] Near {};
+      }
+    )",
+                                           "FiredBy.h");
+    CHECK(parsed.diagnostics.empty());
+    CHECK(parsed.type && parsed.type->relation.marked);
+    CHECK(parsed.type->relation.deleteSources);
+    CHECK(parsed.type->relation.oneToOne);
+    CHECK(parsed.type->relation.hidden);
+    CHECK(parsed.type->kind == TypeKind::Component);
+    CHECK(parsed.components.size() == 2u);
+    const RelationModel& member = parsed.components[0].relation;
+    CHECK(member.marked && !member.deleteSources && !member.oneToOne &&
+          !member.hidden);
+    CHECK(parsed.components[0].fields.size() == 1u);
+    CHECK(parsed.components[1].relation.marked);
+    CHECK(!parsed.components[1].relation.deleteSources);
+  }
+
+  TEST("a misdeclared [[sfs::relationship]] should be an error")
+  {
+    const auto errs = [](std::string_view source, std::string_view says)
+    {
+      const ParseResult result = parseHeader(source, "Link.h");
+      return hasDiagnostic(result, Severity::Error, says);
+    };
+    CHECK(errs("struct [[sfs::relationship(one_too_one)]] Link {};",
+               "Use one_to_one if that's what you meant."));
+    CHECK(errs("struct [[sfs::relationship(on_delete_target = keep)]] Link {};",
+               "on_delete_target is remove"));
+    CHECK(errs("struct [[sfs::relationship(hidden, hidden)]] Link {};",
+               "names its option hidden twice"));
+    CHECK(errs(
+        "struct [[sfs::relationship(hidden = 1)]] Link {};", "takes no value"));
+    CHECK(errs("struct [[sfs::relationship, sfs::scene_data]] Link {};",
+               "both [[sfs::scene_data]] and [[sfs::relationship]]"));
+    CHECK(errs("struct [[sfs::relationship, sfs::event_news]] Link {};",
+               "can't be a [[sfs::relationship]] too"));
+    CHECK(errs("struct [[sfs::relationship]] Link : Base {};",
+               "a relationship is a plain component"));
+    CHECK(errs("struct [[sfs::relationship]] [[sfs::relationship(hidden)]] "
+               "Link {};",
+               "A type takes one [[sfs::relationship]]"));
+    CHECK(errs("struct Outer { struct [[sfs::relationship]] Inner {}; };",
+               "The relationship Inner is nested"));
+    CHECK(errs("inline namespace v1 { struct [[sfs::relationship]] Link {}; }",
+               "in an inline namespace"));
+    CHECK(errs("struct [[sfs::relationship]] {} link;",
+               "An unnamed type can't be [[sfs::relationship]]"));
+
+    const ParseResult empty =
+        parseHeader("struct [[sfs::relationship()]] Link {};", "Link.h");
+    CHECK(empty.diagnostics.empty());
+    CHECK(empty.type && empty.type->relation.marked);
+  }
+
+  TEST("relationship traits should give each type its options, once")
+  {
+    const ParseResult parsed = parseHeader(R"(
+      namespace game {
+      struct [[sfs::relationship(one_to_one, on_delete_target = delete)]]
+      MountedOn {};
+      struct [[sfs::relationship(hidden)]] MemberOf { int rank = 0; };
+      struct [[sfs::component]] Player {};
+      }
+    )",
+                                           "MountedOn.h");
+    CHECK(parsed.diagnostics.empty());
+    std::vector<TypeModel> types = parsed.components;
+    types.push_back(*parsed.type);
+    types.push_back(*parsed.type);
+    const std::string traits = generateRelationTraits(types);
+    const auto has = [&](std::string_view text)
+    {
+      const bool found = traits.find(text) != std::string::npos;
+
+      if (!found)
+        std::fprintf(
+            stderr, "the traits lack:\n%s\n", std::string(text).c_str());
+
+      return found;
+    };
+    CHECK(has("#include <engine/core/ecs/relationTraits.h>\n"));
+    CHECK(has("namespace game { struct MountedOn; }\n"));
+    CHECK(has("template <>\nstruct RelationTraits<::game::MountedOn>\n{\n"
+              "  static constexpr bool MARKED = true;\n"
+              "  static constexpr OnDeleteTarget ON_DELETE_TARGET = "
+              "OnDeleteTarget::Delete;\n"
+              "  static constexpr bool ONE_TO_ONE = true;\n"
+              "  static constexpr bool HIDDEN = false;\n};\n"));
+    CHECK(has("struct RelationTraits<::game::MemberOf>\n{\n"
+              "  static constexpr bool MARKED = true;\n"
+              "  static constexpr OnDeleteTarget ON_DELETE_TARGET = "
+              "OnDeleteTarget::Remove;\n"
+              "  static constexpr bool ONE_TO_ONE = false;\n"
+              "  static constexpr bool HIDDEN = true;\n};\n"));
+    CHECK(traits.find("Player") == std::string::npos);
+    CHECK(traits.find("RelationTraits<::game::MountedOn>") ==
+          traits.rfind("RelationTraits<::game::MountedOn>"));
+    CHECK(generateRelationTraits({}).empty());
   }
 
   TEST("an unknown [[sfs::...]] attribute on a type should warn")
@@ -1889,7 +1998,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
        "and ignorable")
   {
     // After stale-saved-name, in this order, before bad-ignore.
-    const std::array<std::string_view, 18> names = {
+    const std::array<std::string_view, 19> names = {
         "has-then-get",
         "is-alive",
         "row-lookup",
@@ -1907,7 +2016,8 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
         "service-update-method",
         "engine-internal",
         "system-lookup",
-        "keeps-facility"};
+        "keeps-facility",
+        "reverse-scan"};
     std::size_t at = static_cast<std::size_t>(RuleId::StaleSavedName);
 
     for (const std::string_view name : names)

@@ -79,7 +79,7 @@ struct EventTraits<::FireDamageEvent>
   engine event type is seen wherever it's declared (such as
   `runtime/navigation/agentEvent.h`) with no list to keep. Any engine header
   edited reruns that scan (about half a second); the traits header is
-  rewritten only when an event changes. It only forward-declares each type,
+  rewritten only when an event, scene data or relationship type changes. It only forward-declares each type,
   so core never includes a runtime header. A game module's scan
   covers its headers and, through `--event-source`, its .cpp files.
   Configuring writes each target's header if it's missing, the engine's own

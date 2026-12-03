@@ -24,6 +24,12 @@ terrain are meshes and materials too, just placed on its plane.
   [Light, sky, wind and global shader parameters](../../runtime/rendering/light-and-sky/index.md)).
 - **Grass:** the ground grass grows on, its painted maps and trampling
   (`grass.h`).
+- **Colour spaces:** `engine/core/Color/colorSpace.h` converts between sRGB
+  (what's picked in an editor, written as hex, or stored in an 8-bit texture)
+  and linear light (what lighting maths works in), as Unity's `Color.linear`
+  and `ColorUtility` do: `srgbToLinear()` and `linearToSrgb()` (a channel or a
+  `glm::vec3`), `linearToSrgb8()` (a byte), and `hexToLinear("#ff0000")` for
+  a health bar's red written in an asset.
 - **Culling and lights:** `Frustum` and `Aabb` for culling, the light
   clusters (`lightClusters.h`), and the lights a glowing material gives off
   (`emissionLights.h`).

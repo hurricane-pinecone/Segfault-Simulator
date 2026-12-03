@@ -97,6 +97,12 @@ void* Scene::addSceneData(const reflect::TypeInfo& type)
 
 Entity Scene::createEntity() { return m_registry.createEntity(); }
 
+void Scene::deletedWith(const std::vector<Entity>& entities,
+                        std::vector<Entity>& out)
+{
+  m_registry.deletedWith(entities, out);
+}
+
 void Scene::destroyBranch(const Entity& entity)
 {
   m_registry.destroyEntity(entity);
@@ -121,6 +127,11 @@ Game& Scene::game() const
 Entity Scene::getEntity(Entity::EntityId id)
 {
   return m_registry.getEntity(id);
+}
+
+Entity Scene::getEntity(const EntityView& view)
+{
+  return m_registry.getEntity(view);
 }
 
 const std::vector<Entity>& Scene::holdersOf(const reflect::TypeInfo& type)

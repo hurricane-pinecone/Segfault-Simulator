@@ -3,6 +3,7 @@
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/ecs/entity.h"
 #include "project/project.h"
+#include "scene/deletion.h"
 
 #include <glm/glm/ext/vector_int4.hpp>
 
@@ -11,6 +12,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace sfs
@@ -28,6 +30,23 @@ class SceneDocument;
 // being edited, and the current selection.
 struct EditorContext
 {
+  // An entity slot's eyedropper (the Inspector's), waiting for the
+  // viewport's next click on an entity; Esc or a new selection disarms it.
+  struct Eyedropper
+  {
+    // The ImGui id of the slot it's for; 0 while none is armed.
+    uint32_t slot = 0;
+    // The slot's entities (its holder, then for a relationship the rest of a
+    // multi-selection) and its relationship type's name (empty for an entity
+    // field): what the viewport checks a hovered entity against
+    // (references::refusal()).
+    std::vector<sfs::Entity> holders;
+    std::string relation;
+    // What the click picked, for the slot to take next frame (which then
+    // disarms it).
+    std::optional<sfs::Entity> pick;
+  };
+
   bool hasSelection() const { return selection.isValid(); }
 
   /** Whether an entity is among the selected. */
@@ -126,6 +145,13 @@ struct EditorContext
   // An entity for the viewport to frame (any panel may ask; the viewport does
   // it next frame and clears this).
   sfs::Entity focusRequest;
+
+  // A Delete that would take other entities with it (relationships whose
+  // targets' deletion deletes their sources): the app asks to confirm, then
+  // deletes them (deletion::destroy()) or not, and clears this.
+  std::optional<deletion::Request> deleteToConfirm;
+
+  Eyedropper eyedropper;
 
   // The project's asset catalogue (its assets/ folder); null without a project.
   sfs::AssetDatabase* assets = nullptr;

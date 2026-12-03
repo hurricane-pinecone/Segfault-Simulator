@@ -668,6 +668,15 @@ void NavigationSystem::setSpace(std::shared_ptr<const nav::Space> space)
   m_revision = ~0ull;
 }
 
+bool NavigationSystem::solid(const Entity& agent) const
+{
+  const auto id = static_cast<nav::Fleet::AgentId>(agent.getId());
+  const NavAgentComponent* component =
+      agent.getComponent<const NavAgentComponent>();
+  return component ? m_fleet->solid(id, component->speedCap)
+                   : m_fleet->solid(id);
+}
+
 nav::AgentSpec NavigationSystem::specOf(const Tracked& t,
                                         const nav::AgentSpec& params) const
 {
@@ -920,7 +929,8 @@ void NavigationSystem::syncWorld()
     o.layers = any ? layers : ~0u;
     o.ground = m_ground;
     auto statics =
-        solids.snapshot([this](const Entity& e) { return !partOfAgent(e); });
+        solids.snapshot([this](const EntityView& e)
+                        { return !partOfAgent(registry->getEntity(e)); });
     m_space = std::make_shared<nav::CollisionSpace>(
         std::vector<std::shared_ptr<const CollisionWorld3D>>{statics}, o);
     rebuilt = true;

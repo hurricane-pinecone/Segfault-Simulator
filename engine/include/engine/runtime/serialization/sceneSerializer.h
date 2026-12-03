@@ -141,6 +141,21 @@ struct FieldInfo;
  * or of a LoadSession). One whose target doesn't exist is logged and left
  * empty, its saved value kept in UnresolvedComponents::refs and saved back
  * while the field stays empty.
+ *
+ * A relationship (a component marked [[sfs::relationship]]) is saved on its
+ * source, under its component's name: its fields, and "$target" naming its
+ * target in the forms above, in the same context as the source's entity
+ * fields. The target side is never written: loading the sources rebuilds it.
+ * A relationship marked hidden (runtime only) is never written.
+ *
+ *   "MemberOf": { "$target": "/7", "rank": 2 },
+ *   "MountedOn": { "$target": "1/2318043377" }
+ *
+ * A loaded relationship waits with the load's references and is related when
+ * they resolve, then given its fields. One whose target doesn't exist (or is
+ * null), or that the relationship refuses (one_to_one taken), is logged and
+ * not added; its saved component is kept in UnresolvedComponents::components
+ * and saved back while the entity has no such relationship.
  */
 class SceneSerializer
 {
@@ -152,7 +167,8 @@ public:
   /**
    * An entity reference read from a file whose target wasn't made yet:
    * resolved once it is (internal to the serializer; a LoadSession holds
-   * them).
+   * them). It's an Entity or EntityList field's, or a relationship's target
+   * (no `field`), which is related once its target is found.
    */
   struct PendingRef
   {
@@ -160,7 +176,9 @@ public:
     Entity entity;
     /** The component's type. */
     const reflect::TypeInfo* type = nullptr;
-    /** The Entity or EntityList field of it. */
+    /**
+     * The Entity or EntityList field of it; null for a relationship's target.
+     */
     const reflect::FieldInfo* field = nullptr;
     /** The item of an EntityList field; kNoItem for an Entity field. */
     uint32_t item = 0;
@@ -171,6 +189,11 @@ public:
      * of the loaded entry's "$prefab", which outlives the load.
      */
     std::string_view source;
+    /**
+     * A relationship's saved component (its fields and "$target"), read
+     * into it once it's related; null for a field's reference.
+     */
+    nlohmann::json component;
   };
 
   /**
@@ -352,7 +375,9 @@ public:
    * saveEntity() output (e.g. to duplicate a branch) or a scene file entry,
    * under `parent` (none: a root). Unknown component types are kept, as in
    * load(). Its references resolve at its end, except scene-absolute ones
-   * with a `session`, which wait for finish().
+   * with a `session`, which wait for finish(). A relationship refused where
+   * they resolve at its end (a copied one_to_one source whose target is
+   * outside the copy) is logged and dropped, not kept.
    *
    * @return the top entity created
    */
@@ -554,6 +579,9 @@ private:
   // The entities added to an instance (not its prefab's), each the top of
   // what's added there, in the order its entry lists them.
   std::vector<Entity> addedTops(const Entity& root) const;
+  // A component type's fields as a default-made one saves them (a
+  // relationship's without its "$target"), made once per type.
+  const nlohmann::json& defaultsOf(const reflect::TypeInfo& type) const;
   // What an entry alone gives (for an instance entry, its prefab and its own
   // overrides): path -> (parent path, components), with every known
   // component's fields filled in, for comparing an instance against.
@@ -573,6 +601,17 @@ private:
   // How an instance differs from its prefab, its references saved in `refs`.
   nlohmann::json instanceEntry(const Entity& root,
                                const RefContext& refs) const;
+  // A reference value a load kept (relative to the entity's nearest instance
+  // root, see UnresolvedComponents::refs), as `refs` saves it.
+  static nlohmann::json keptRef(const std::string& value,
+                                const RefContext& refs,
+                                const Entity& entity);
+  // A relationship's saved component as UnresolvedComponents::components
+  // keeps it when it can't be related: its fields filled in as a save writes
+  // them, and its "$target" set to `target`.
+  nlohmann::json keptRelation(const reflect::TypeInfo& type,
+                              const nlohmann::json& component,
+                              nlohmann::json target) const;
   void loadComponents(const nlohmann::json& components,
                       Entity& entity,
                       std::set<std::string>* unresolvedTypes,
@@ -596,14 +635,29 @@ private:
                       const Entity& parent,
                       LoadOp& op,
                       std::vector<Entity>* made = nullptr) const;
+  // A relationship's saved component: pending until its target resolves, or
+  // kept in `unresolved` (logged) when it names none.
+  void loadRelation(const reflect::TypeInfo& type,
+                    const nlohmann::json& component,
+                    const Entity& entity,
+                    nlohmann::json& unresolved,
+                    std::vector<PendingRef>& pending,
+                    std::string_view source) const;
   // A scene file's "sceneData": each type the scene hasn't got yet added and
   // loaded; an unregistered type's kept, unresolved.
   void loadSceneData(const nlohmann::json& data, Scene& scene) const;
+  // Give a pending relationship's source the relationship to `target`, then
+  // its saved fields (their own references go to `more`). False if the
+  // relationship refuses it (it logs why).
+  bool relate(const PendingRef& ref,
+              const Entity& target,
+              std::vector<PendingRef>& more) const;
   // Resolve references, emptying `refs`: paths into an instance through
   // `made` (its entities by expansion key), "#n" through `entries` (a
   // loadEntity() call's), scene-absolute ones through the scene's
   // SceneIdComponents. With `defer`, what `made` doesn't cover (with no
-  // `made`, the scene-absolute ones) moves there instead.
+  // `made`, the scene-absolute ones) moves there instead. A relationship is
+  // related as its target resolves.
   void resolveRefs(std::vector<PendingRef>& refs,
                    Scene& scene,
                    const std::vector<Entity>* entries,
@@ -618,12 +672,13 @@ private:
                             void* object,
                             const Entity& entity,
                             const RefContext* refs) const;
-  // One Entity value, or the saved value kept for an empty one.
+  // One Entity value, or the saved value kept for an empty one. `field`
+  // null: a relationship's target, which keeps none.
   nlohmann::json saveRef(const Entity& target,
                          const RefContext& refs,
                          const Entity& entity,
                          const reflect::TypeInfo& type,
-                         const reflect::FieldInfo& field,
+                         const reflect::FieldInfo* field,
                          uint32_t item) const;
   // The scene's scene data, by type name, the unresolved kept included
   // (empty when it has none).

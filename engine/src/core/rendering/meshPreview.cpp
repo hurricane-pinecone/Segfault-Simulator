@@ -1,5 +1,6 @@
 #include "engine/core/rendering/meshPreview.h"
 
+#include "engine/core/Color/colorSpace.h"
 #include "engine/core/rendering/materialGraphCompiler.h"
 #include "engine/core/rendering/materialNodes.h"
 #include "engine/core/rendering/mesh.h"
@@ -36,20 +37,6 @@ struct Pixel
   float alpha = 0.0f;
 };
 
-float toLinear(uint8_t value)
-{
-  const float c = value / 255.0f;
-  return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-}
-
-uint8_t toSrgb(float linear)
-{
-  const float c = std::clamp(linear, 0.0f, 1.0f);
-  const float s =
-      c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
-  return static_cast<uint8_t>(std::lround(s * 255.0f));
-}
-
 // A texel (repeating), as linear colour and alpha (or as stored, for data).
 glm::vec4 sample(const sfs::TextureData& texture, glm::vec2 uv)
 {
@@ -64,9 +51,9 @@ glm::vec4 sample(const sfs::TextureData& texture, glm::vec2 uv)
   if (texture.linear)
     return glm::vec4(texel[0], texel[1], texel[2], texel[3]) / 255.0f;
 
-  return {toLinear(texel[0]),
-          toLinear(texel[1]),
-          toLinear(texel[2]),
+  return {sfs::color::srgbToLinear(texel[0] / 255.0f),
+          sfs::color::srgbToLinear(texel[1] / 255.0f),
+          sfs::color::srgbToLinear(texel[2] / 255.0f),
           texel[3] / 255.0f};
 }
 
@@ -404,9 +391,9 @@ render(const sfs::MeshData& mesh, int size, const sfs::MeshMaterial* material)
       if (alpha > 0.0f)
       {
         color /= alpha;
-        texel[0] = toSrgb(color.r);
-        texel[1] = toSrgb(color.g);
-        texel[2] = toSrgb(color.b);
+        texel[0] = sfs::color::linearToSrgb8(color.r);
+        texel[1] = sfs::color::linearToSrgb8(color.g);
+        texel[2] = sfs::color::linearToSrgb8(color.b);
       }
 
       texel[3] = static_cast<uint8_t>(

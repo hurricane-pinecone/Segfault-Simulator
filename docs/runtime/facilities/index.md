@@ -84,12 +84,27 @@ What the engine keeps on a component is written there, not called:
   it (and those it makes itself). A service has no update, so a
   debug line it draws shows for one frame: drawing every frame is a System's
   job.
+
 - **Game objects** (UI layers included): the same, as their scene's.
 - **Scenes**: the same, public: a scene's own code (its `onInit()`, its
   `onUpdate()`) and the host that runs it.
 - **Utils** take what they need as a parameter: a facility by value
   (`sfs::facility::Navigation navigation`), or what it handed out (a
   snapshot, a module), never a registry or a scene to get it from.
+
+An answer about an entity the code reached is read-only, an `sfs::EntityView`
+([relationships](../../core/relationships/index.md#what-a-lookup-gives-entityview)):
+a raycast's hit (`RaycastHit3D::entity`), a mesh pick's (`PickHit::entity`
+and `part`), the active camera (`cameras().active()`), the entity a
+snapshot's filter is shown (`snapshot([](const sfs::EntityView& e) { ... })`),
+and a navigation event's other agent (`nav::AgentEvent::other`). The facilities' questions
+about an entity (`velocity(e)`, `hasBody(e)`, `pose(agent)`, `speed(agent)`,
+`state(agent)`, `clips(animator)`, ...) take a view, so they answer for a
+reached entity too, and their orders (`addForce`, `setVelocity`,
+`requestGoal`, `cancel`, `play`, ...) take an `sfs::Entity`, so a service
+gives them only to the entities it was handed. A system that means to order a
+reached entity takes its handle from the registry, `registry->getEntity(view)`
+(a game object from its scene, `scene().getEntity(view)`).
 
 ```cpp
 // A util: what it needs comes in.

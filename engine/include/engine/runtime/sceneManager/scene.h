@@ -143,6 +143,16 @@ public:
   // game-specific debug controls.
   void debugUI() { onDebugUI(); }
 
+  /**
+   * What destroying `entities` would destroy besides them: the sources of
+   * `delete`-policy relationships pointing at them, transitively
+   * (Registry::deletedWith()). For a tool's confirmation before a delete.
+   * @param entities what is to be destroyed
+   * @param out what goes with them (cleared first)
+   */
+  void deletedWith(const std::vector<Entity>& entities,
+                   std::vector<Entity>& out);
+
   // Destroy an entity and everything below it (at the next flush).
   void destroyBranch(const Entity& entity);
 
@@ -222,6 +232,15 @@ public:
   double gameTime() const { return m_registry.gameTime(); }
 
   Entity getEntity(Entity::EntityId id);
+
+  /**
+   * The handle of the entity a view refers to, for code that means to change
+   * an entity it reached (a relationship's other side, a raycast's hit):
+   * Registry::getEntity(const EntityView&).
+   * @param view the view
+   * @return its handle, or an invalid one when the view isn't valid here
+   */
+  Entity getEntity(const EntityView& view);
 
   template <typename TSystem>
   TSystem& getSystem() const;

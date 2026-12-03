@@ -32,8 +32,9 @@ endfunction()
 # sfs_generate_reflection: run sfs-codegen over script headers and compile the
 # generated registration into a target. The same scan writes the headers'
 # event traits (the compile-time kinds, responses and ancestors of their
-# [[sfs::event_...]] types) and their [[sfs::scene_data]] types' traits, which
-# every file of the target includes first.
+# [[sfs::event_...]] types) and their [[sfs::scene_data]] and
+# [[sfs::relationship]] types' traits, which every file of the target includes
+# first.
 #
 #   sfs_generate_reflection(<target>
 #       MODULE <name>              # stored on each registered type

@@ -11,8 +11,8 @@ endfunction()
 add_core_test(luaTests scripting/luaTests.cpp)
 add_core_test(ecsTests ecs/ecsTests.cpp)
 add_core_test(ecsBenchTests ecs/ecsBenchTests.cpp)
-# Tests that declare event types get their compile-time traits, as a game
-# module does (sfs_event_traits). Without a codegen to write them (a core-only
+# Tests that declare event, scene data or relationship types get their
+# compile-time traits, as a game module does (sfs_event_traits). Without a codegen to write them (a core-only
 # build given no SFS_CODEGEN_EXECUTABLE) they're left out.
 function(add_core_event_test name source)
     if(NOT SFS_CODEGEN_COMMAND)
@@ -26,6 +26,11 @@ if(NOT SFS_CODEGEN_COMMAND)
                    "SFS_CODEGEN_EXECUTABLE=<native-build>/bin/sfs-codegen)")
 endif()
 
+# The ECS benches declare relationship types, so they get their traits where
+# there's a codegen to write them.
+if(SFS_CODEGEN_COMMAND)
+    sfs_event_traits(ecsBenchTests FILES "${CMAKE_CURRENT_SOURCE_DIR}/ecs/ecsBenchTests.cpp")
+endif()
 add_core_event_test(eventsTests events/eventsTests.cpp)
 add_core_event_test(eventsBenchTests events/eventsBenchTests.cpp)
 add_core_event_test(eventKindsTests events/eventKindsTests.cpp)
@@ -33,6 +38,7 @@ add_core_event_test(systemEventsTests ecs/systemEventsTests.cpp)
 add_core_event_test(serviceTests ecs/serviceTests.cpp)
 add_core_event_test(serviceBenchTests ecs/serviceBenchTests.cpp)
 add_core_event_test(sceneDataTests ecs/sceneDataTests.cpp)
+add_core_event_test(relationTests ecs/relationTests.cpp)
 # Compile-fail tests: each case of a compile-fail source is its own target
 # (<prefix><number>), left out of the build, which the test builds and expects
 # to fail with its static_assert's message (or the failing template's or
@@ -125,6 +131,14 @@ add_ecs_compile_test(18 "read-only|const-qualified|const object|assign to a vari
 add_ecs_compile_test(19 "sfs::With<> needs at least one component")
 add_ecs_compile_test(20 "sfs::With takes components, not filter groups")
 add_ecs_compile_test(21 "const goes on the components inside an sfs::Any, sfs::With")
+add_ecs_compile_test(22 "NotARelation")
+add_ecs_compile_test(23 "NotARelation")
+add_ecs_compile_test(24 "RequireRelation")
+add_ecs_compile_test(25 "NotTargeted")
+add_ecs_compile_test(26 "has no member named .*addComponent|no member named .*addComponent|addComponent.*is not a member")
+add_ecs_compile_test(27 "read-only|const-qualified|const object|assign to a variable that is const")
+add_ecs_compile_test(28 "conversion from .*EntityView|no viable conversion|cannot convert")
+add_ecs_compile_test(29 "read-only|const-qualified|const object|assign to a variable that is const")
 add_core_test(assetDatabaseTests assets/assetDatabaseTests.cpp)
 add_core_test(workerPoolTests jobs/workerPoolTests.cpp)
 add_core_test(hierarchyTests hierarchy/hierarchyTests.cpp)

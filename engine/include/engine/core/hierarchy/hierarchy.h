@@ -25,6 +25,7 @@
 #include "engine/core/components/worldTransformComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/hierarchyLinks.h"
+#include "engine/core/ecs/linkWalks.h"
 #include "engine/core/ecs/query.h"
 #include "engine/core/ecs/registry.h"
 #include "engine/core/util/debugFeatures.h"
@@ -44,8 +45,19 @@ namespace sfs::hierarchy
 /** The entity's parent; invalid for a root, a destroyed or a stale handle. */
 Entity parentOf(const Entity& entity);
 
+/**
+ * A reached entity's parent, read-only as the entity is (a relationship's
+ * target is often a part, and its parent the entity it's part of).
+ * @param entity the entity
+ * @return its parent; invalid for a root, a destroyed or a stale view
+ */
+EntityView parentOf(const EntityView& entity);
+
 /** True if `ancestor` is `entity`'s parent, grandparent, and so on. */
 bool isAncestor(const Entity& ancestor, const Entity& entity);
+
+/** isAncestor() for reached entities. */
+bool isAncestor(const EntityView& ancestor, const EntityView& entity);
 
 /**
  * The top of an entity's branch (as Unity's Transform.root).
@@ -55,6 +67,14 @@ bool isAncestor(const Entity& ancestor, const Entity& entity);
  *         a destroyed or stale handle
  */
 Entity rootOf(const Entity& entity);
+
+/**
+ * rootOf() for a reached entity, read-only as it is.
+ * @param entity the entity
+ * @return its root ancestor, or the entity itself if it's a root; invalid for
+ *         a destroyed or stale view
+ */
+EntityView rootOf(const EntityView& entity);
 
 /**
  * True if setParent(child, parent) would accept it. Making an entity a root
@@ -86,67 +106,18 @@ bool setParent(Entity child, const Entity& parent);
 bool setParentKeepWorld(Entity child, const Entity& parent);
 
 /** Whether the entity has children (false for a destroyed or stale handle). */
-bool hasChildren(const Entity& entity);
+bool hasChildren(const EntityView& entity);
 
 /**
- * An entity's children, in id order, as a forward range of Entity. It reads
- * the registry's links as it goes and allocates nothing. Reparenting the
- * children while walking it isn't safe: walk a copy (destroying is, as it
- * waits for the flush).
+ * An entity's children, in id order, as a forward range of Entity (a
+ * LinkRange over the hierarchy's links). It reads the registry's links as it
+ * goes and allocates nothing. Reparenting the children while walking it isn't
+ * safe: walk a copy (destroying is, as it waits for the flush).
  */
-class ChildRange
-{
-public:
-  class iterator
-  {
-  public:
-    using iterator_category = std::forward_iterator_tag;
-    using value_type = Entity;
-    using difference_type = std::ptrdiff_t;
-    using pointer = void;
-    using reference = Entity;
+using ChildRange = LinkRange<Entity, detail::DenseStep>;
 
-    iterator() = default;
-    iterator(Registry* registry, Entity::EntityId id)
-        : m_registry(registry), m_id(id)
-    {
-    }
-
-    /** The child here. */
-    Entity operator*() const { return m_registry->getEntity(m_id); }
-    iterator& operator++()
-    {
-      m_id = m_registry->links().nodes[m_id].nextSibling;
-      return *this;
-    }
-    iterator operator++(int)
-    {
-      iterator before = *this;
-      ++*this;
-      return before;
-    }
-    bool operator==(const iterator& other) const { return m_id == other.m_id; }
-
-  private:
-    Registry* m_registry = nullptr;
-    Entity::EntityId m_id = HierarchyLinks::kNone;
-  };
-
-  ChildRange() = default;
-  ChildRange(Registry* registry, Entity::EntityId first)
-      : m_registry(registry), m_first(first)
-  {
-  }
-
-  iterator begin() const { return {m_registry, m_first}; }
-  /** Whether there are no children. */
-  bool empty() const { return m_first == HierarchyLinks::kNone; }
-  iterator end() const { return {m_registry, HierarchyLinks::kNone}; }
-
-private:
-  Registry* m_registry = nullptr;
-  Entity::EntityId m_first = HierarchyLinks::kNone;
-};
+/** A reached entity's children, in id order, read-only. */
+using ChildViewRange = LinkRange<EntityView, detail::DenseStep>;
 
 /**
  * The entity's children, in id order; empty for a destroyed or stale handle.
@@ -155,99 +126,30 @@ private:
 ChildRange childrenOf(const Entity& entity);
 
 /**
+ * A reached entity's children, in id order, read-only; empty for a destroyed
+ * or stale view.
+ */
+ChildViewRange childrenOf(const EntityView& entity);
+
+/**
  * An entity's children that match TTerms (as a query matches them: required
  * components, one Any<...> group, With<...> and Excluding<...> groups), in
  * id order, as the rows a query gives (queryView.h): `for (auto [child,
  * wheel] : childrenOf<Wheel>(root))`, or `for (Wheel& wheel : ...)` without
- * the entity. Unlike a query it includes children still waiting for their first
- * flush, as childrenOf() does. It reads the links as it goes and allocates
- * nothing; per child, one signature test plus the fetches bound.
- * Reparenting the children, or adding or removing the terms' components,
- * while walking it isn't safe: walk a copy.
+ * the entity. A LinkRows over the hierarchy's links: see there.
  */
 template <typename... TTerms>
-class ChildRows
-{
-public:
-  class iterator
-  {
-  public:
-    using iterator_concept = std::forward_iterator_tag;
-    using iterator_category = std::input_iterator_tag;
-    using value_type = QueryRow<TTerms...>;
-    using difference_type = std::ptrdiff_t;
-    using reference = QueryRow<TTerms...>;
+using ChildRows = LinkRows<QueryRow<TTerms...>, detail::DenseStep, TTerms...>;
 
-    iterator() = default;
-    iterator(Registry* registry, Entity::EntityId first)
-        : m_registry(registry), m_fetch(*registry), m_id(first)
-    {
-      settle();
-    }
-
-    /** The row of the child here, valid for this step. */
-    QueryRow<TTerms...> operator*() const { return {&m_current, &m_fetch}; }
-    iterator& operator++()
-    {
-      m_id = m_registry->links().nodes[m_id].nextSibling;
-      settle();
-      return *this;
-    }
-    iterator operator++(int)
-    {
-      iterator before = *this;
-      ++*this;
-      return before;
-    }
-    bool operator==(const iterator& other) const { return m_id == other.m_id; }
-
-  private:
-    // Moves on to the first matching child at or after m_id.
-    void settle()
-    {
-      const QuerySignature& signature = detail::querySignature<TTerms...>();
-      const std::vector<HierarchyNode>& nodes = m_registry->links().nodes;
-
-      while (m_id != HierarchyLinks::kNone &&
-             !m_registry->matches(m_id, signature))
-        m_id = nodes[m_id].nextSibling;
-
-      if (m_id != HierarchyLinks::kNone)
-        m_current = m_registry->getEntity(m_id);
-    }
-
-    Registry* m_registry = nullptr;
-    detail::Fetchers<TTerms...> m_fetch;
-    Entity::EntityId m_id = HierarchyLinks::kNone;
-    Entity m_current;
-  };
-
-  ChildRows() = default;
-  ChildRows(Registry* registry, Entity::EntityId first)
-      : m_registry(registry), m_first(first)
-  {
-  }
-
-  iterator begin() const
-  {
-    return m_registry ? iterator(m_registry, m_first) : iterator();
-  }
-  /**
-   * The same rows without their entity: `for (auto [wheel, transform] :
-   * childrenOf<Wheel, TransformComponent>(root).components())`.
-   */
-  ComponentView<ChildRows> components() const
-  {
-    return ComponentView<ChildRows>(*this);
-  }
-  /** Whether no child matches. */
-  bool empty() const { return begin() == end(); }
-  iterator end() const { return {}; }
-
-private:
-  Registry* m_registry = nullptr;
-  Entity::EntityId m_first = HierarchyLinks::kNone;
-};
+/**
+ * A reached entity's children that match TTerms, read-only: rows of an
+ * EntityView and const components (ViewRow).
+ */
+template <typename... TTerms>
+using ChildViewRows =
+    LinkRows<ViewRow<typename detail::ConstTerm<TTerms>::type...>,
+             detail::DenseStep,
+             typename detail::ConstTerm<TTerms>::type...>;
 
 /**
  * The entity's children that match the terms, in id order, as rows (see
@@ -260,7 +162,23 @@ ChildRows<TTerm, TTerms...> childrenOf(const Entity& entity)
     return {};
 
   Registry* registry = detail::EntityAccess::registry(entity);
-  return {registry, registry->links().nodes[entity.getId()].firstChild};
+  const DenseLinks& nodes = registry->links().nodes;
+  return {registry, detail::DenseStep{&nodes}, nodes[entity.getId()].first};
+}
+
+/**
+ * A reached entity's children that match the terms, read-only (see
+ * ChildViewRows); empty for a destroyed or stale view.
+ */
+template <typename TTerm, typename... TTerms>
+ChildViewRows<TTerm, TTerms...> childrenOf(const EntityView& entity)
+{
+  if (!entity.isValid())
+    return {};
+
+  Registry* registry = detail::EntityAccess::registry(entity);
+  const DenseLinks& nodes = registry->links().nodes;
+  return {registry, detail::DenseStep{&nodes}, nodes[entity.getId()].first};
 }
 
 /**
@@ -271,9 +189,14 @@ ChildRows<TTerm, TTerms...> childrenOf(const Entity& entity)
 template <typename TTerm, typename... TTerms>
 Entity findChild(const Entity& entity)
 {
-  const ChildRows<TTerm, TTerms...> rows = childrenOf<TTerm, TTerms...>(entity);
-  const auto first = rows.begin();
-  return first == rows.end() ? Entity{} : Entity((*first).entity());
+  return detail::firstOf(childrenOf<TTerm, TTerms...>(entity));
+}
+
+/** findChild() of a reached entity, read-only. */
+template <typename TTerm, typename... TTerms>
+EntityView findChild(const EntityView& entity)
+{
+  return detail::firstOf(childrenOf<TTerm, TTerms...>(entity));
 }
 
 /**
@@ -283,10 +206,14 @@ Entity findChild(const Entity& entity)
 template <typename TTerm, typename... TTerms>
 void findChildren(const Entity& entity, std::vector<Entity>& out)
 {
-  out.clear();
+  detail::collect(childrenOf<TTerm, TTerms...>(entity), out);
+}
 
-  for (const Entity& child : childrenOf<TTerm, TTerms...>(entity))
-    out.push_back(child);
+/** findChildren() of a reached entity, read-only. */
+template <typename TTerm, typename... TTerms>
+void findChildren(const EntityView& entity, std::vector<EntityView>& out)
+{
+  detail::collect(childrenOf<TTerm, TTerms...>(entity), out);
 }
 
 /**
@@ -295,7 +222,7 @@ void findChildren(const Entity& entity, std::vector<Entity>& out)
  * entity is the current one's first child, else the next sibling of the
  * nearest of it and its ancestors below the root that has one. Its iterator's
  * skipChildren() leaves out what is below the current entity (a nested
- * machine, say). As with ChildRange, reparent while walking a copy.
+ * prefab instance, say). As with ChildRange, reparent while walking a copy.
  */
 class DescendantRange
 {
@@ -358,6 +285,65 @@ private:
 DescendantRange descendants(const Entity& root);
 
 /**
+ * Everything below a reached root, parents first, read-only: the same walk as
+ * DescendantRange, giving views.
+ */
+class DescendantViewRange
+{
+public:
+  class iterator
+  {
+  public:
+    using iterator_category = std::forward_iterator_tag;
+    using value_type = EntityView;
+    using difference_type = std::ptrdiff_t;
+    using pointer = void;
+    using reference = EntityView;
+
+    iterator() = default;
+    /** At where `at` is. */
+    explicit iterator(DescendantRange::iterator at) : m_at(at) {}
+
+    /** The entity here. */
+    EntityView operator*() const { return *m_at; }
+    iterator& operator++()
+    {
+      ++m_at;
+      return *this;
+    }
+    iterator operator++(int)
+    {
+      iterator before = *this;
+      ++*this;
+      return before;
+    }
+    bool operator==(const iterator& other) const { return m_at == other.m_at; }
+
+    /** The next step goes past what is below the current entity. */
+    void skipChildren() { m_at.skipChildren(); }
+
+  private:
+    DescendantRange::iterator m_at;
+  };
+
+  DescendantViewRange() = default;
+  /** The views of `range`'s walk. */
+  explicit DescendantViewRange(DescendantRange range) : m_range(range) {}
+
+  iterator begin() const { return iterator(m_range.begin()); }
+  iterator end() const { return iterator(m_range.end()); }
+
+private:
+  DescendantRange m_range;
+};
+
+/**
+ * Everything below a reached root, parents first, read-only; empty for a
+ * destroyed or stale view.
+ */
+DescendantViewRange descendants(const EntityView& root);
+
+/**
  * The entities below a root that match TTerms (as a query matches them), in
  * preorder, as the rows a query gives (queryView.h). It walks every entity
  * below the root and yields the matching ones; its iterator's skipChildren()
@@ -366,8 +352,8 @@ DescendantRange descendants(const Entity& root);
  * waiting for their first flush, and allocates nothing. As with ChildRows,
  * reparent or change the terms' components while walking a copy.
  */
-template <typename... TTerms>
-class DescendantRows
+template <typename TRow, typename... TTerms>
+class BasicDescendantRows
 {
 public:
   class iterator
@@ -375,9 +361,9 @@ public:
   public:
     using iterator_concept = std::forward_iterator_tag;
     using iterator_category = std::input_iterator_tag;
-    using value_type = QueryRow<TTerms...>;
+    using value_type = TRow;
     using difference_type = std::ptrdiff_t;
-    using reference = QueryRow<TTerms...>;
+    using reference = TRow;
 
     iterator() = default;
     iterator(Registry* registry, Entity::EntityId root, Entity::EntityId first)
@@ -388,7 +374,7 @@ public:
     }
 
     /** The row of the entity here, valid for this step. */
-    QueryRow<TTerms...> operator*() const { return {&m_current, &m_fetch}; }
+    TRow operator*() const { return {&m_current, &m_fetch}; }
     iterator& operator++()
     {
       ++m_walk;
@@ -425,12 +411,12 @@ public:
 
     DescendantRange::iterator m_walk;
     Registry* m_registry = nullptr;
-    detail::Fetchers<TTerms...> m_fetch;
+    typename TRow::Fetch m_fetch;
     Entity m_current;
   };
 
-  DescendantRows() = default;
-  DescendantRows(Registry* registry, Entity::EntityId root)
+  BasicDescendantRows() = default;
+  BasicDescendantRows(Registry* registry, Entity::EntityId root)
       : m_registry(registry), m_root(root)
   {
   }
@@ -439,16 +425,16 @@ public:
   {
     return m_registry ? iterator(m_registry,
                                  m_root,
-                                 m_registry->links().nodes[m_root].firstChild)
+                                 m_registry->links().nodes[m_root].first)
                       : iterator();
   }
   /**
    * The same rows without their entity (its iterator has no
    * skipChildren()).
    */
-  ComponentView<DescendantRows> components() const
+  ComponentView<BasicDescendantRows> components() const
   {
-    return ComponentView<DescendantRows>(*this);
+    return ComponentView<BasicDescendantRows>(*this);
   }
   iterator end() const { return {}; }
 
@@ -456,6 +442,19 @@ private:
   Registry* m_registry = nullptr;
   Entity::EntityId m_root = HierarchyLinks::kNone;
 };
+
+/** The entities below a root that match TTerms, as a query's rows. */
+template <typename... TTerms>
+using DescendantRows = BasicDescendantRows<QueryRow<TTerms...>, TTerms...>;
+
+/**
+ * The entities below a reached root that match TTerms, read-only: rows of an
+ * EntityView and const components (ViewRow).
+ */
+template <typename... TTerms>
+using DescendantViewRows =
+    BasicDescendantRows<ViewRow<typename detail::ConstTerm<TTerms>::type...>,
+                        typename detail::ConstTerm<TTerms>::type...>;
 
 /**
  * The entities below `root` that match the terms, parents first, as rows
@@ -478,10 +477,27 @@ DescendantRows<TTerm, TTerms...> descendants(const Entity& root)
 template <typename TTerm, typename... TTerms>
 Entity findDescendant(const Entity& root)
 {
-  const DescendantRows<TTerm, TTerms...> rows =
-      descendants<TTerm, TTerms...>(root);
-  const auto first = rows.begin();
-  return first == rows.end() ? Entity{} : Entity((*first).entity());
+  return detail::firstOf(descendants<TTerm, TTerms...>(root));
+}
+
+/**
+ * The entities below a reached root that match the terms, read-only (see
+ * DescendantViewRows); empty for a destroyed or stale view.
+ */
+template <typename TTerm, typename... TTerms>
+DescendantViewRows<TTerm, TTerms...> descendants(const EntityView& root)
+{
+  return root.isValid()
+             ? DescendantViewRows<TTerm, TTerms...>(
+                   detail::EntityAccess::registry(root), root.getId())
+             : DescendantViewRows<TTerm, TTerms...>();
+}
+
+/** findDescendant() below a reached root, read-only. */
+template <typename TTerm, typename... TTerms>
+EntityView findDescendant(const EntityView& root)
+{
+  return detail::firstOf(descendants<TTerm, TTerms...>(root));
 }
 
 /**
@@ -606,6 +622,9 @@ inline bool cacheCurrent(const WorldTransformComponent& cache,
  */
 glm::mat4 worldMatrix(const Entity& entity);
 
+/** worldMatrix() of a reached entity. */
+glm::mat4 worldMatrix(const EntityView& entity);
+
 /**
  * The entity's world matrix as this frame's transform pass cached it, for code
  * that runs after the pass in the same frame (the render phase): a read, with
@@ -631,12 +650,18 @@ glm::mat4 cachedWorldMatrix(const Entity& entity,
  */
 glm::mat4 cachedWorldMatrix(const Entity& entity);
 
+/** cachedWorldMatrix() of a reached entity. */
+glm::mat4 cachedWorldMatrix(const EntityView& entity);
+
 /**
  * worldTransform() for the render phase: a root's own transform, else its
  * cached world matrix taken apart (see cachedWorldMatrix()). Needs a
  * TransformComponent.
  */
 TransformComponent cachedWorldTransform(const Entity& entity);
+
+/** cachedWorldTransform() of a reached entity. */
+TransformComponent cachedWorldTransform(const EntityView& entity);
 
 /**
  * The transform check's test of one cache (see
@@ -658,8 +683,14 @@ bool checkWorldCache(const Entity& entity,
 /** The parent's world matrix (identity for a root). */
 glm::mat4 parentWorldMatrix(const Entity& entity);
 
+/** parentWorldMatrix() of a reached entity. */
+glm::mat4 parentWorldMatrix(const EntityView& entity);
+
 /** The entity's world position (its TransformComponent's origin). */
 glm::vec3 worldPosition(const Entity& entity);
+
+/** worldPosition() of a reached entity. */
+glm::vec3 worldPosition(const EntityView& entity);
 
 /**
  * Set the local transform so the entity's world matrix becomes `world`.
@@ -674,6 +705,9 @@ void setWorldMatrix(Entity entity, const glm::mat4& world);
  * Needs a TransformComponent.
  */
 TransformComponent worldTransform(const Entity& entity);
+
+/** worldTransform() of a reached entity. */
+TransformComponent worldTransform(const EntityView& entity);
 
 /**
  * Set the local transform so the entity's world transform becomes `world`

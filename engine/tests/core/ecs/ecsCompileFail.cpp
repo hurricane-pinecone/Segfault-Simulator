@@ -4,6 +4,7 @@
 // and must compile.
 
 #include "engine/core/ecs/ecs.h"
+#include "engine/core/ecs/relations.h"
 #include "engine/core/events/events.h"
 #include "engine/core/events/responder.h"
 
@@ -26,6 +27,10 @@ struct Hidden
 struct [[sfs::scene_data]] Score
 {
   int points = 0;
+};
+
+struct [[sfs::relationship(one_to_one)]] MountedOn
+{
 };
 
 struct [[sfs::event_news]] HitEvent
@@ -54,6 +59,7 @@ struct [[sfs::event_request(FoundResponse)]] SearchRequest
 #if SFS_COMPILE_FAIL_CASE == 0
   // A handle's constness is the handle's: a const one adds, reads and removes.
   entity.addComponent<Health>(Health{3}).addTag<Hidden>();
+  // sfs-ignore-next-line(has-then-get, mutable-read)
   if (entity.hasComponent<Health>() && entity.getComponent<Health>())
     entity.removeComponent<Hidden>();
 #elif SFS_COMPILE_FAIL_CASE == 10
@@ -92,7 +98,9 @@ protected:
 
                          entity.addComponent<Health>().addTag<Hidden>();
 
+                         // sfs-ignore-next-line(has-then-get)
                          if (entity.hasComponent<Health>() &&
+                             // sfs-ignore-next-line(mutable-read)
                              entity.getComponent<Health>())
                            entity.removeComponent<Hidden>();
 
@@ -131,6 +139,36 @@ protected:
     // A component isn't scene data.
     (void)sceneData<Health>();
 #endif
+    // A service reads what it reaches and changes what it's handed.
+    m_mounted = consumer<DiedEvent>().onEvent(
+        [](const sfs::Entity& rider, const DiedEvent&)
+        {
+          const sfs::EntityView mount = rider.target<MountedOn>();
+#if SFS_COMPILE_FAIL_CASE == 0
+          if (mount.getComponent<const Health>() &&
+              mount.hasComponent<Hidden>())
+            rider.removeRelation<MountedOn>();
+
+          for (const sfs::EntityView& other :
+               sfs::relations::sourcesOf<MountedOn>(mount))
+            (void)other.getComponent<const Health>();
+
+          rider.addRelation<MountedOn>(mount);
+#elif SFS_COMPILE_FAIL_CASE == 26
+          // What it reaches is read-only: no component can be added to it.
+          mount.addComponent<Health>();
+#elif SFS_COMPILE_FAIL_CASE == 27
+          mount.getComponent<Health>()->value = 1;
+#elif SFS_COMPILE_FAIL_CASE == 28
+          // And nothing converts a view back to a handle.
+          const sfs::Entity handle = mount;
+          handle.addComponent<Health>();
+#elif SFS_COMPILE_FAIL_CASE == 29
+          for (auto [other, health] :
+               sfs::relations::sourcesOf<MountedOn, Health>(mount))
+            health.value = 1;
+#endif
+        });
   }
 
 #if SFS_COMPILE_FAIL_CASE == 7
@@ -143,6 +181,7 @@ private:
   sfs::EventConsumer<DiedEvent> m_latest;
   sfs::EventConsumer<SearchRequest> m_searches;
   sfs::EventRequester<SearchRequest> m_asks;
+  sfs::EventConsumer<DiedEvent> m_mounted;
 };
 
 // A service with no create(): it would make no handles and never run.
@@ -185,6 +224,18 @@ class SomeSystem : public sfs::System
 #elif SFS_COMPILE_FAIL_CASE == 18
   // A reader takes it const, and can't write through it.
   registry.sceneData<const Score>()->points = 1;
+#elif SFS_COMPILE_FAIL_CASE == 22
+  // A relationship needs its target: it's added and removed as one.
+  registry.createEntity().addComponent<MountedOn>();
+#elif SFS_COMPILE_FAIL_CASE == 23
+  registry.createEntity().removeComponent<MountedOn>();
+#elif SFS_COMPILE_FAIL_CASE == 24
+  // Only a type marked [[sfs::relationship]] relates.
+  const sfs::Entity rider = registry.createEntity();
+  rider.addRelation<Health>(registry.createEntity());
+#elif SFS_COMPILE_FAIL_CASE == 25
+  // The engine keeps Targeted<R>.
+  registry.createEntity().addTag<sfs::Targeted<MountedOn>>();
 #elif SFS_COMPILE_FAIL_CASE == 8
   registry.addService<NoCreate>();
 #elif SFS_COMPILE_FAIL_CASE == 9

@@ -5,6 +5,7 @@
 #include "engine/core/components/nameComponent.h"
 #include "engine/core/components/sceneIdComponent.h"
 #include "engine/core/ecs/entity.h"
+#include "engine/core/ecs/entityView.h"
 #include "engine/core/ecs/registry.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
@@ -77,6 +78,14 @@ std::string followPath(std::string_view base, std::string_view path)
   return joined;
 }
 
+bool firstTime(std::string key)
+{
+  static std::mutex mutex;
+  static std::set<std::string> logged;
+  const std::lock_guard lock(mutex);
+  return logged.insert(std::move(key)).second;
+}
+
 std::string relativePath(std::string_view to, std::string_view from)
 {
   // The segments both keys start with.
@@ -139,15 +148,7 @@ std::string describe(const Entity& entity)
   return "entity " + std::to_string(entity.getId());
 }
 
-// Whether a message keyed `key` hasn't been logged yet in this process (and
-// now has): what every spawn of a prefab would repeat is logged once.
-bool firstTime(std::string key)
-{
-  static std::mutex mutex;
-  static std::set<std::string> logged;
-  const std::lock_guard lock(mutex);
-  return logged.insert(std::move(key)).second;
-}
+using entityRefs::firstTime;
 
 // The number a "/7/..." or "#3/..." value (without its first character)
 // starts with, and the path after it.
@@ -264,6 +265,29 @@ void checkPart(const SceneSerializer::PendingRef& ref, const Entity& target)
            pattern + "\" (stale part reference: model re-imported?)");
 }
 
+// Remove an entity's UnresolvedComponents once it keeps nothing.
+void dropIfEmpty(Entity entity, UnresolvedComponents& unresolved)
+{
+  if (unresolved.refs.is_null() && unresolved.overrides.is_null() &&
+      unresolved.components.empty())
+    entity.removeComponent<UnresolvedComponents>();
+}
+
+// Keep a relationship's component that couldn't be related, to be saved back.
+void keepComponent(const SceneSerializer::PendingRef& ref, json kept)
+{
+  if (!ref.entity.isValid())
+    return;
+
+  Entity entity = ref.entity;
+
+  if (!entity.hasComponent<UnresolvedComponents>())
+    entity.addComponent<UnresolvedComponents>();
+
+  entity.getComponent<UnresolvedComponents>()->components[ref.type->name] =
+      std::move(kept);
+}
+
 void setRef(const SceneSerializer::PendingRef& ref, const Entity& target)
 {
   void* object = ref.type->component.get(ref.entity);
@@ -281,17 +305,20 @@ void setRef(const SceneSerializer::PendingRef& ref, const Entity& target)
 }
 
 // Log a reference whose target doesn't exist (once per source, field and
-// value: each spawn of a prefab would repeat it), and keep `kept` (when
-// given) to be saved back while the field stays empty.
+// value: each spawn of a prefab would repeat it), and keep a field's `kept`
+// (when given) to be saved back while the field stays empty.
 void failRef(const SceneSerializer::PendingRef& ref, const std::string* kept)
 {
-  if (firstTime("missing " + std::string(ref.source) + " " + ref.type->name +
-                "." + ref.field->name + " " + ref.value))
-    LOG_WARN(std::string(ref.source) + ": " + describe(ref.entity) + " " +
-             ref.type->name + "." + ref.field->name + " -> no entity at '" +
-             ref.value + "'; left empty");
+  const std::string what =
+      ref.field ? ref.type->name + "." + ref.field->name : ref.type->name;
 
-  if (!kept || !ref.entity.isValid())
+  if (firstTime("missing " + std::string(ref.source) + " " + what + " " +
+                ref.value))
+    LOG_WARN(std::string(ref.source) + ": " + describe(ref.entity) + " " +
+             what + " -> no entity at '" + ref.value + "'; " +
+             (ref.field ? "left empty" : "not added, kept as it was saved"));
+
+  if (!kept || !ref.entity.isValid() || !ref.field)
     return;
 
   Entity entity = ref.entity;
@@ -432,9 +459,7 @@ void SceneSerializer::forgetSetRefs(const Entity& entity,
   if (unresolved->refs.empty())
     unresolved->refs = nullptr;
 
-  if (unresolved->refs.is_null() && unresolved->overrides.is_null() &&
-      unresolved->components.empty())
-    holder.removeComponent<UnresolvedComponents>();
+  dropIfEmpty(holder, *unresolved);
 }
 
 void SceneSerializer::giveSceneIds(Scene& scene, SaveOp& op) const
@@ -443,6 +468,24 @@ void SceneSerializer::giveSceneIds(Scene& scene, SaveOp& op) const
   // referencing type's holders: the cost follows the references, not the
   // scene. Ids are handed out after, so no list changes while it's read.
   std::vector<Entity> holders;
+  // A target `entity` names, unless its entry's context root reaches it.
+  const auto need = [&](const Entity& entity,
+                        std::optional<RefContext>& refs,
+                        const Entity& target)
+  {
+    if (!target.isValid())
+      return;
+
+    if (!refs)
+      refs = sceneContext(entity, op);
+
+    if (refs->fileRoot.isValid() && pathInInstance(target, refs->fileRoot))
+      return;
+
+    if (const Entity holder = sceneHolderOf(target).first;
+        !holder.hasComponent<SceneIdComponent>())
+      holders.push_back(holder);
+  };
 
   for (const reflect::TypeInfo* type : m_types.referencingTypes())
   {
@@ -454,28 +497,26 @@ void SceneSerializer::giveSceneIds(Scene& scene, SaveOp& op) const
         continue;
 
       std::optional<RefContext> refs;
-      const auto need = [&](const Entity& target)
-      {
-        if (!target.isValid())
-          return;
-
-        if (!refs)
-          refs = sceneContext(entity, op);
-
-        if (refs->fileRoot.isValid() && pathInInstance(target, refs->fileRoot))
-          return;
-
-        if (const Entity holder = sceneHolderOf(target).first;
-            !holder.hasComponent<SceneIdComponent>())
-          holders.push_back(holder);
-      };
 
       for (const reflect::FieldInfo& field : type->fields)
         if (field.kind == reflect::FieldKind::Entity)
-          need(field.in<Entity>(object));
+          need(entity, refs, field.in<Entity>(object));
         else if (field.kind == reflect::FieldKind::EntityList)
           for (const Entity& target : field.in<std::vector<Entity>>(object))
-            need(target);
+            need(entity, refs, target);
+    }
+  }
+
+  // A relationship's target counts as referenced, as an entity field's does.
+  for (const reflect::TypeInfo& type : m_types.types())
+  {
+    if (!type.relation || type.relationOps.hidden)
+      continue;
+
+    for (const Entity& entity : scene.holdersOf(type))
+    {
+      std::optional<RefContext> refs;
+      need(entity, refs, scene.getEntity(type.relationOps.target(entity)));
     }
   }
 
@@ -501,6 +542,34 @@ SceneSerializer::instanceContext(const Entity& root, const RefContext& outer)
   return refs;
 }
 
+json SceneSerializer::keptRef(const std::string& value,
+                              const RefContext& refs,
+                              const Entity& entity)
+{
+  if (refs.fileRoot.isValid() && entityRefs::isRelative(value))
+    if (const std::optional<std::string> base =
+            pathInInstance(keptBase(entity), refs.fileRoot))
+      return entityRefs::relativePath(
+          entityRefs::followPath(*base, value), refs.fromKey);
+
+  return value;
+}
+
+json SceneSerializer::keptRelation(const reflect::TypeInfo& type,
+                                   const json& component,
+                                   json target) const
+{
+  json kept = defaultsOf(type);
+
+  if (component.is_object())
+    for (const auto& [name, value] : component.items())
+      if (kept.contains(name))
+        kept[name] = value;
+
+  kept[entityRefs::TARGET_KEY] = std::move(target);
+  return kept;
+}
+
 Entity SceneSerializer::loadEntity(const json& entry,
                                    Scene& scene,
                                    const Entity& parent,
@@ -515,6 +584,27 @@ Entity SceneSerializer::loadEntity(const json& entry,
   return top;
 }
 
+bool SceneSerializer::relate(const PendingRef& ref,
+                             const Entity& target,
+                             std::vector<PendingRef>& more) const
+{
+  // Gone since it loaded (a session's entity destroyed before finish()).
+  if (!ref.entity.isValid())
+    return true;
+
+  // The relationship logs why it refuses (one_to_one taken, or itself).
+  if (!ref.type->relationOps.relate(ref.entity, target))
+    return false;
+
+  loadFields(*ref.type,
+             ref.type->component.get(ref.entity),
+             ref.component,
+             ref.entity,
+             &more,
+             ref.source);
+  return true;
+}
+
 void SceneSerializer::resolveRefs(
     std::vector<PendingRef>& refs,
     Scene& scene,
@@ -523,108 +613,165 @@ void SceneSerializer::resolveRefs(
     std::vector<PendingRef>* defer) const
 {
   std::optional<std::unordered_map<uint32_t, Entity>> holders;
+  // The references in the fields of relationships related on the way.
+  std::vector<PendingRef> more;
 
-  for (PendingRef& ref : refs)
+  // The value kept for one that doesn't resolve: a relative one is kept
+  // relative to its entity's instance root, which a save finds again (only
+  // an instance's entry has a context root).
+  const auto keptOf = [&](const PendingRef& ref)
   {
-    const std::string& value = ref.value;
-
-    if (entityRefs::isRelative(value))
+    if (made && entityRefs::isRelative(ref.value))
     {
-      if (!made)
-      {
-        failRef(ref, &value); // only an instance's entry has a context root
-        continue;
-      }
-
-      if (const auto it = made->find(value); it != made->end())
-      {
-        setRef(ref, it->second);
-        continue;
-      }
-
-      // Kept relative to the entity's instance root, which a save finds again.
-      std::string kept = value;
       const Entity base = instanceRootOf(ref.entity);
 
       for (const auto& [key, entity] : *made)
         if (entity == base)
-        {
-          kept = entityRefs::relativePath(value, key);
-          break;
-        }
-
-      failRef(ref, &kept);
-      continue;
+          return entityRefs::relativePath(ref.value, key);
     }
 
-    const bool branch = value.front() == '#';
-
-    if (defer && (made || !branch))
+    return ref.value;
+  };
+  // A relationship that can't be related keeps its component instead.
+  const auto keep = [&](const PendingRef& ref, json target)
+  {
+    keepComponent(
+        ref, keptRelation(*ref.type, ref.component, std::move(target)));
+  };
+  const auto resolve = [&](const PendingRef& ref, const Entity& target)
+  {
+    if (ref.field)
     {
-      // A session outlives the entries it was given: its messages name the
-      // scene.
-      if (!made)
-        ref.source = entityRefs::kSceneSource;
-
-      defer->push_back(std::move(ref));
-      continue;
-    }
-
-    std::string_view path;
-    const std::optional<uint32_t> number =
-        leadingNumber(std::string_view(value).substr(1), path);
-    Entity top;
-
-    if (branch)
-    {
-      if (entries && number && *number < entries->size())
-        top = (*entries)[*number];
-    }
-    else if (number)
-    {
-      if (!holders)
-        holders = sceneIdHolders(scene);
-
-      if (const auto it = holders->find(*number); it != holders->end())
-        top = it->second;
-    }
-
-    const Entity target =
-        top.isValid() && !path.empty() ? entityAtPath(top, path) : top;
-
-    if (target.isValid())
       setRef(ref, target);
-    else
-      failRef(ref, branch ? nullptr : &value); // "#n" is never in a file
-  }
+      return;
+    }
 
-  refs.clear();
+    if (relate(ref, target, more))
+      return;
+
+    // A copy's (a loadEntity() call's own: "#n", and scene-absolute ones
+    // without a session) is dropped: its target has the original's. A
+    // file's is kept, as it was saved.
+    if (entries)
+    {
+      LOG_WARN("Copying " + describe(ref.entity) + ": its " + ref.type->name +
+               " -> " + describe(target) +
+               " was refused, so the copy has none");
+      return;
+    }
+
+    if (firstTime("refused " + std::string(ref.source) + " " + ref.type->name +
+                  " " + ref.value))
+      LOG_WARN(std::string(ref.source) + ": " + describe(ref.entity) + " " +
+               ref.type->name + " -> " + describe(target) +
+               " was refused; not added, kept as it was saved");
+
+    keep(ref, keptOf(ref));
+  };
+  // "#n" (`saved` false) is never in a file, so nothing of it is kept.
+  const auto fail = [&](const PendingRef& ref, bool saved)
+  {
+    const std::string kept = saved ? keptOf(ref) : std::string();
+    failRef(ref, saved ? &kept : nullptr);
+
+    if (!ref.field)
+      keep(ref, saved ? json(kept) : json(nullptr));
+  };
+
+  while (!refs.empty())
+  {
+    for (PendingRef& ref : refs)
+    {
+      const std::string& value = ref.value;
+
+      if (entityRefs::isRelative(value))
+      {
+        Entity target;
+
+        if (made)
+          if (const auto it = made->find(value); it != made->end())
+            target = it->second;
+
+        if (target.isValid())
+          resolve(ref, target);
+        else
+          fail(ref, true);
+
+        continue;
+      }
+
+      const bool branch = value.front() == '#';
+
+      if (defer && (made || !branch))
+      {
+        // A session outlives the entries it was given: its messages name the
+        // scene.
+        if (!made)
+          ref.source = entityRefs::SCENE_SOURCE;
+
+        defer->push_back(std::move(ref));
+        continue;
+      }
+
+      std::string_view path;
+      const std::optional<uint32_t> number =
+          leadingNumber(std::string_view(value).substr(1), path);
+      Entity top;
+
+      if (branch)
+      {
+        if (entries && number && *number < entries->size())
+          top = (*entries)[*number];
+      }
+      else if (number)
+      {
+        if (!holders)
+          holders = sceneIdHolders(scene);
+
+        if (const auto it = holders->find(*number); it != holders->end())
+          top = it->second;
+      }
+
+      const Entity target =
+          top.isValid() && !path.empty() ? entityAtPath(top, path) : top;
+
+      if (target.isValid())
+        resolve(ref, target);
+      else
+        fail(ref, !branch);
+    }
+
+    // Then the references a related relationship's fields hold.
+    refs.clear();
+    refs.swap(more);
+  }
 }
 
 json SceneSerializer::saveRef(const Entity& target,
                               const RefContext& refs,
                               const Entity& entity,
                               const reflect::TypeInfo& type,
-                              const reflect::FieldInfo& field,
+                              const reflect::FieldInfo* field,
                               uint32_t item) const
 {
+  // A relationship being saved drops what was kept of it while it wasn't
+  // there.
+  if (!field && refs.op)
+    if (UnresolvedComponents* unresolved =
+            entity.getComponent<UnresolvedComponents>();
+        unresolved && unresolved->components.erase(type.name) > 0)
+      dropIfEmpty(entity, *unresolved);
+
   if (target == Entity{})
   {
     // Empty: what didn't resolve when it loaded is saved back as it was.
-    const json* kept = keptReference(entity, type, field, item);
+    const json* kept =
+        field ? keptReference(entity, type, *field, item) : nullptr;
 
     if (!kept)
       return nullptr;
 
-    const std::string& value = kept->get_ref<const std::string&>();
-
-    if (refs.fileRoot.isValid() && entityRefs::isRelative(value))
-      if (const std::optional<std::string> base =
-              pathInInstance(keptBase(entity), refs.fileRoot))
-        return entityRefs::relativePath(
-            entityRefs::followPath(*base, value), refs.fromKey);
-
-    return value;
+    return keptRef(kept->get_ref<const std::string&>(), refs, entity);
   }
 
   // Set to an entity that's gone: saved as none.
@@ -638,7 +785,8 @@ json SceneSerializer::saveRef(const Entity& target,
 
   const auto where = [&]
   {
-    return describe(entity) + " " + type.name + "." + field.name + " -> " +
+    return describe(entity) + " " + type.name +
+           (field ? "." + field->name : std::string()) + " -> " +
            describe(target);
   };
 
@@ -740,6 +888,8 @@ std::optional<uint32_t> SceneSerializer::sceneIdFor(const Entity& holder,
       {
         keptSceneIds(kept->refs, op->usedSceneIds);
         keptSceneIds(kept->overrides, op->usedSceneIds);
+
+        keptSceneIds(kept->components, op->usedSceneIds);
       }
 
       if (MissingPrefabComponent* missingPrefab =

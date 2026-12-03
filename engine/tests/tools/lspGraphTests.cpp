@@ -458,6 +458,82 @@ int main()
         !edge(graph, "system:MoveSystem", "reads-system", "system:MoveSystem"));
   }
 
+  TEST("relationships should add, remove and read R and its Targeted<R>")
+  {
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "sfsLspGraphRelations";
+    std::filesystem::remove_all(root);
+    lspTest::writeFile(root / "project.sfsproj", "{}");
+    lspTest::writeFile(root / "scripts/components/Ride.h",
+                       "#pragma once\nstruct [[sfs::relationship]] Ride {};\n");
+    lspTest::writeFile(root / "scripts/systems/StableSystem.h",
+                       "#pragma once\nclass StableSystem : public "
+                       "sfs::System\n{\nprotected:\n  void update(double) "
+                       "override;\n};\n");
+    const std::string source =
+        "#include \"systems/StableSystem.h\"\n\n"
+        "void StableSystem::update(double)\n{\n"
+        "  for (auto [rider, mount] : registry->query<sfs::Target<Ride>>())\n"
+        "    rider.removeRelation<Ride>();\n"
+        "  for (const sfs::Entity& e : "
+        "registry->query<sfs::Targeted<Ride>>())\n"
+        "    e.addRelation<Ride>(e);\n"
+        "  sfs::relations::clearSources<Ride>(m_mount);\n"
+        "  sfs::relations::sourcesOf<Ride>(m_mount);\n"
+        "  m_mount.target<Ride>();\n}\n";
+    lspTest::writeFile(root / "scripts/systems/StableSystem.cpp", source);
+    const std::vector<std::filesystem::path> files = {
+        (root / "scripts/components/Ride.h").lexically_normal(),
+        (root / "scripts/systems/StableSystem.cpp").lexically_normal(),
+        (root / "scripts/systems/StableSystem.h").lexically_normal()};
+    const Json related = exportGraph(root, files);
+    const std::string stable = "scripts/systems/StableSystem.cpp";
+    const std::string system = "system:StableSystem";
+    const std::string ride = "component:Ride";
+    const std::string targeted = "component:sfs::Targeted<Ride>";
+
+    CHECK(hasSite(edge(related, system, "reads", ride),
+                  stable,
+                  lineOf(source, "query<sfs::Target"),
+                  "query",
+                  "required"));
+    CHECK(hasSite(edge(related, system, "filters", targeted),
+                  stable,
+                  lineOf(source, "query<sfs::Targeted"),
+                  "query",
+                  "required"));
+    CHECK(hasSite(edge(related, system, "removes", ride),
+                  stable,
+                  lineOf(source, "removeRelation"),
+                  "removeRelation"));
+    CHECK(hasSite(edge(related, system, "removes", targeted),
+                  stable,
+                  lineOf(source, "removeRelation"),
+                  "removeRelation"));
+    CHECK(hasSite(edge(related, system, "adds", ride),
+                  stable,
+                  lineOf(source, "addRelation"),
+                  "addRelation"));
+    CHECK(hasSite(edge(related, system, "adds", targeted),
+                  stable,
+                  lineOf(source, "addRelation"),
+                  "addRelation"));
+    CHECK(hasSite(edge(related, system, "removes", targeted),
+                  stable,
+                  lineOf(source, "clearSources"),
+                  "clearSources"));
+    CHECK(hasSite(edge(related, system, "reads", ride),
+                  stable,
+                  lineOf(source, "sourcesOf"),
+                  "sourcesOf"));
+    CHECK(hasSite(edge(related, system, "reads", ride),
+                  stable,
+                  lineOf(source, "target<Ride>"),
+                  "target"));
+    CHECK(!edge(related, system, "writes", ride));
+    std::filesystem::remove_all(root);
+  }
+
   TEST("every edge's ends should be nodes, and its sites sorted and once each")
   {
     for (const Json& item : graph["edges"])

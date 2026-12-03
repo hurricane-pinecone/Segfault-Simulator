@@ -869,11 +869,13 @@ std::string Fleet::nameOf(AgentId id) const
 // Stood still a while with no plan on the way, not for traffic or held by
 // its game (a speed cap of 0, whatever traffic says). One standing for
 // traffic moves on once the one above has passed: never a solid for that.
-bool Fleet::parked(const Agent& a) const
+bool Fleet::parked(const Agent& a) const { return parked(a, a.speedCap); }
+
+bool Fleet::parked(const Agent& a, float speedCap) const
 {
   return a.standingFor >= m_settings.parkedAfter && a.want == Want::None &&
          !a.job && !a.gamePlanning &&
-         (a.speedCap <= 0.0f ||
+         (speedCap <= 0.0f ||
           (a.why == Traffic::Schedule::Why::None && !a.toWaitSpot));
 }
 
@@ -1346,15 +1348,23 @@ void Fleet::setWorld(World world)
     m_traffic.setNoWait({});
 }
 
-bool Fleet::solid(const Agent& a) const
+bool Fleet::solid(const Agent& a) const { return solid(a, a.speedCap); }
+
+bool Fleet::solid(const Agent& a, float speedCap) const
 {
-  return still(a) || parked(a) || a.stuck;
+  return still(a) || parked(a, speedCap) || a.stuck;
 }
 
 bool Fleet::solid(AgentId id) const
 {
   const auto it = m_agents.find(id);
   return it != m_agents.end() && solid(*it->second);
+}
+
+bool Fleet::solid(AgentId id, float speedCap) const
+{
+  const auto it = m_agents.find(id);
+  return it != m_agents.end() && solid(*it->second, std::max(speedCap, 0.0f));
 }
 
 const AgentSpec* Fleet::spec(AgentId id) const

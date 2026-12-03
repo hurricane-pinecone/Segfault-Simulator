@@ -76,25 +76,35 @@ These rules decide what is reflected:
   component, and codegen writes its compile-time traits too. Marked on a
   component, an event, a type with a base, or an unnamed, nested or template
   type, it's an error.
+- **Relationships:** a struct marked `[[sfs::relationship(...)]]` is a
+  component that's a [relationship](../relationships/index.md), the file's
+  type or another in the header: reflected with its fields (the pair's data)
+  as a component, with `TypeInfo::relation` set and `TypeInfo::relationOps`
+  holding its options and the calls tools use (`target`, `relate`,
+  `unrelate`, `targeted`, `sources`). Its `ComponentOps::add` is null, as it
+  can't exist without a target, and its `remove` unrelates. Codegen writes its
+  compile-time traits too. An unknown or repeated option, or a relationship
+  that's also scene data, an event or a type with a base, is an error.
 
 ```cpp
-// TipParts.h: the parts a tipping trailer's model is made of.
+// DoorParts.h: the parts a door's model is made of.
 namespace game
 {
-struct [[sfs::component]] TipBody {};
-struct [[sfs::component]] TipPivot
+struct [[sfs::component]] DoorPanel {};
+struct [[sfs::component]] DoorHinge
 {
-  float maxAngle = 50.0f;
+  float maxAngle = 110.0f;
 };
 } // namespace game
 ```
 
 ### Tags
 
-A component with no data, an empty struct such as `TipBody` above or the
+A component with no data, an empty struct such as `DoorPanel` above or the
 engine's `sfs::SolidObject`, is a **tag**: it marks an entity (`TypeInfo::tag`,
-from `std::is_empty_v`). It is still a component everywhere (saved as
-`"TipBody": {}`, queried and added like any other); only the editor treats it
+from `std::is_empty_v`; an empty relationship isn't a tag, as its target is
+its point). It is still a component everywhere (saved as
+`"DoorPanel": {}`, queried and added like any other); only the editor treats it
 differently, listing it as a chip under the Inspector's Tags. A component with
 only `[[sfs::hide]]` fields isn't empty, so it isn't a tag.
 
@@ -125,8 +135,9 @@ completion and hovers also read:
 | `[[sfs::emissionLight]]` | Any field | A setting of the light the component's glowing materials give off: the Inspector shows it only while one of its materials can glow. | `[[sfs::emissionLight]] bool lightCastsShadows = true;` |
 | `[[sfs::showIf(field)]]` | Any field | The Inspector shows it only while the named `bool` field of the same object is on; `showIf(!field)` shows it only while that field is off. | `bool orthographic = false;`<br>`[[sfs::showIf(orthographic)]] float orthoHeight = 20.0f;`<br>`[[sfs::showIf(!orthographic)]] float fieldOfView = 46.0f;` |
 | `[[sfs::part("node-name")]]` | `sfs::Entity` and `std::vector<sfs::Entity>` fields | The model node the editor fills it from, by name; on a list, a glob pattern (`"blade-*"`) for every node it takes. In development, a reference to a node not named so logs a warning. Never used at runtime. | `[[sfs::part("deck")]] sfs::Entity deck;`<br>`[[sfs::part("blade-*")]] std::vector<sfs::Entity> blades;` |
-| `[[sfs::component]]` | A type | Register the type as a component besides the file's type. | `struct [[sfs::component]] TipBody {};` |
+| `[[sfs::component]]` | A type | Register the type as a component besides the file's type. | `struct [[sfs::component]] DoorPanel {};` |
 | `[[sfs::scene_data]]` | A type | Mark the type as scene data: data the scene holds one of, apart from every entity, read with `sceneData<T>()` and added with `addSceneData<T>()`, never a component. | `struct [[sfs::scene_data]] Scoreboard { int home = 0; int away = 0; };` |
+| `[[sfs::relationship(on_delete_target = delete, one_to_one, hidden)]]` | A type | Mark the component as a relationship: its source points at one target per type, added with `addRelation<R>(target)`, and the engine keeps the link both ways. `on_delete_target = delete` destroys the sources with their target (default: `remove`, they lose it), `one_to_one` lets a target take one source, and `hidden` keeps it out of files. | `struct [[sfs::relationship(one_to_one)]] MountedOn {};` |
 | `[[sfs::event_news]]` | A type | Mark the type as news, an event sent with `send(event)` and read by every consumer of it or of its news bases: never a component or reflected, and it may be named after its header. | `struct [[sfs::event_news]] EnemyDiedEvent { sfs::Entity enemy; };` |
 | `[[sfs::event_entity_news]]` | A type | Mark the type as news about one entity, sent with `send(entity, event)`: rows give the entity, and `readLatest()` its newest. | `struct [[sfs::event_entity_news]] AlertedEvent { float level; };` |
 | `[[sfs::event_request(Success, progress = Progress, failure = Failure)]]` | A type | Mark the type as a request about one entity, asked with a requester and answered (through a `Responder`, or later by entity) with its success response, and with progress and failure responses where it names them (each type `[[sfs::event_response]]`, in one role). | `struct [[sfs::event_request(PathFoundResponse,`<br>`failure = PathFailedResponse)]]`<br>`PathRequest { glm::vec3 goal; };` |

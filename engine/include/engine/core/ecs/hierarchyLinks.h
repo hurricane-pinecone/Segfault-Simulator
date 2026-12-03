@@ -1,35 +1,20 @@
 #pragma once
 
 // The parent/child structure of a registry's entities, kept by the Registry
-// beside its other per-id arrays. Read it through hierarchy.h; only
-// hierarchy::setParent and the flush that removes an entity change it.
+// beside its other per-id arrays, in the links every relationship shares
+// (links.h): a child's node links `to` its parent, and a parent's `first` is
+// its first child, its children listed in id order through `next` and
+// `prev`. Read it through hierarchy.h; only hierarchy::setParent and the flush
+// that removes an entity change it.
 
 #include "engine/core/ecs/entityDeclaration.h"
+#include "engine/core/ecs/links.h"
 
 #include <cstdint>
 #include <vector>
 
 namespace sfs
 {
-
-/**
- * One entity's links, by its id: 16 bytes, so a walk down or up the tree is
- * one cache access per hop. Siblings are kept in id order.
- */
-struct HierarchyNode
-{
-  /** The parent's id; HierarchyLinks::kNone for a root. */
-  Entity::EntityId parent;
-  /** The first (lowest id) child's id; kNone when it has none. */
-  Entity::EntityId firstChild;
-  /** The next sibling's id; kNone for the last child (and for a root). */
-  Entity::EntityId nextSibling;
-  /**
-   * The previous sibling's id. A first child's is its parent's last child, so
-   * appending needs no other field. kNone for a root.
-   */
-  Entity::EntityId prevSibling;
-};
 
 /**
  * The hierarchy of a registry: its links by entity id, a version that moves
@@ -47,9 +32,9 @@ struct HierarchyLinks
   };
 
   /** No entity: a root's parent, a leaf's first child, a last sibling. */
-  static constexpr Entity::EntityId kNone = Entity::InvalidId;
+  static constexpr Entity::EntityId kNone = NO_LINK;
   /** Each entity's links, by id; sized with the registry's per-id arrays. */
-  std::vector<HierarchyNode> nodes;
+  DenseLinks nodes;
   /**
    * Goes up whenever a link changes (setParent, or an entity with a parent or
    * children removed at a flush). Creating an entity doesn't move it.

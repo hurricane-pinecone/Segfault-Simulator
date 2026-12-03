@@ -19,9 +19,10 @@ sfs::hierarchy::worldPosition(crate); // (10, 1, 0.5)
 ```
 
 The registry keeps the links, both ways: each entity's parent, first child and
-next and previous siblings, by entity id. There's no component to write, so
-`hierarchy::setParent` is the one way to change them, and it refuses to make a
-loop (an entity under its own child). A change shows at once: `childrenOf`
+next and previous siblings, by entity id, in the same link structure
+[relationships](../relationships/index.md) use. There's no component to
+write, so `hierarchy::setParent` is the one way to change them, and it
+refuses to make a loop (an entity under its own child). A change shows at once: `childrenOf`
 lists a new child straight away, before any flush.
 
 ## Functions
@@ -35,6 +36,7 @@ All are in `sfs::hierarchy`.
 | `parentOf(entity)` | The parent, or an invalid entity for a root (or a destroyed or stale handle) |
 | `isAncestor(a, entity)` | Whether `a` is above `entity` (parent, grandparent, ...) |
 | `rootOf(entity)` | The top of its branch: its root ancestor, or itself for a root |
+| `parentOf(view)`, `rootOf(view)`, `isAncestor(a, b)` | The same for an entity you reached (an `sfs::EntityView`, such as a [relationship](../relationships/index.md)'s target): read-only in, read-only out |
 | `canParent(child, parent)` | Whether `setParent` would accept it: always for a default-made parent (a root); otherwise the child must be alive and in the parent's registry, and a living parent must not be the child or below it (a destroyed one makes it a root) |
 | `childrenOf(entity)` | The children, in id order, as a range of `Entity` |
 | `childrenOf<Terms...>(entity)` | The children that match the terms (as a query matches them: components, one `Any` group, `With` and `Excluding` groups), in id order, as rows that unpack their components like a query's |

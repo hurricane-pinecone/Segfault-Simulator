@@ -1,5 +1,6 @@
 #include "../../testHarness.h"
 #include "engine/core/Color/Color.h"
+#include "engine/core/Color/colorSpace.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/util/allocationMetrics.h"
 #include "engine/core/util/atomicFile.h"
@@ -9,6 +10,7 @@
 #include "engine/core/util/readFileText.h"
 #include "engine/core/util/string.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -59,6 +61,38 @@ int main()
     CHECK(Colors::Red.r == 255 && Colors::Red.g == 0 && Colors::Red.b == 0);
     CHECK(Colors::Transparent.a == 0);
     CHECK(Colors::Black.r == 0 && Colors::Black.a == 255);
+  }
+
+  TEST("colorSpace should convert between sRGB and linear, both ways, and "
+       "parse hex")
+  {
+    const auto near = [](float a, float b)
+    { return std::abs(a - b) < 1.0e-4f; };
+    // The transfer function's ends and its linear toe.
+    CHECK(near(sfs::color::srgbToLinear(0.0f), 0.0f));
+    CHECK(near(sfs::color::srgbToLinear(1.0f), 1.0f));
+    CHECK(near(sfs::color::srgbToLinear(0.04f), 0.04f / 12.92f));
+    // Mid grey: 0.5 encoded is about 0.214 linear.
+    CHECK(near(sfs::color::srgbToLinear(0.5f), 0.21404f));
+    CHECK(near(sfs::color::linearToSrgb(0.21404f), 0.5f));
+    // Out of range is clamped when encoding.
+    CHECK(near(sfs::color::linearToSrgb(2.0f), 1.0f));
+    CHECK(near(sfs::color::linearToSrgb(-1.0f), 0.0f));
+
+    // Round trips through a byte.
+    for (int value = 0; value < 256; value += 17)
+      CHECK(sfs::color::linearToSrgb8(sfs::color::srgbToLinear(
+                static_cast<float>(value) / 255.0f)) == value);
+
+    // A health bar's red, as an asset writes it.
+    const std::optional<glm::vec3> red = sfs::color::hexToLinear("#ff0000");
+    CHECK(red.has_value());
+    CHECK(near(red->r, 1.0f));
+    CHECK(near(red->g, 0.0f));
+    CHECK(near(sfs::color::hexToLinear("808080")->g,
+               sfs::color::srgbToLinear(128.0f / 255.0f)));
+    CHECK(!sfs::color::hexToLinear("#12345").has_value());
+    CHECK(!sfs::color::hexToLinear("#12345g").has_value());
   }
 
   TEST("allocationMetrics should account for allocations during a phase")

@@ -40,6 +40,7 @@
 #include "engine/runtime/scripting/scriptRegistry.h"
 #include "engine/runtime/serialization/prefabComponents.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
+#include "engine/runtime/serialization/unresolvedComponents.h"
 #include "engine/runtime/systems/colliderFit.h"
 #include "panels/inspectable.h"
 #include "platform/shell.h"
@@ -489,13 +490,39 @@ bool shaderParameterList(const char* label,
 
 // What an entity reference slot needs beyond its value: the entity and the
 // component holding it, the editor (to select a target, and whether a
-// prefab's content is edited on its own), and its picker's search.
+// prefab's content is edited on its own), and its picker's search. For a
+// relationship's target, `relation` is set, `type` is the relationship's and
+// `others` the rest of a multi-selection, set with it.
 struct RefSlot
 {
   EditorContext& context;
   sfs::Entity holder;
   const TypeInfo& type;
   EntityPickerSearch& search;
+  bool relation = false;
+  std::span<const sfs::Entity> others = {};
+};
+
+// How an entity slot is drawn: with an "x" that clears it (a list's rows have
+// their own), several selected objects' differing values as "Mixed", read-only
+// (Play: its target can still be selected), its picker opened at once, and
+// as one being made (a relationship being added: its "x" drops it).
+struct SlotLook
+{
+  bool clear = true;
+  bool mixed = false;
+  bool readOnly = false;
+  bool openPicker = false;
+  bool pending = false;
+  /** A relationship's saved target that didn't resolve, shown as missing. */
+  const std::string* missing = nullptr;
+};
+
+// What a slot was given this frame: an entity, or none ("x").
+struct SlotChoice
+{
+  sfs::Entity target;
+  bool cleared = false;
 };
 
 // The root a slot's references are named from (references::contextRoot()).
@@ -504,29 +531,71 @@ sfs::Entity contextOf(const RefSlot& slot)
   return references::contextRoot(slot.holder, slot.context.editingPrefab);
 }
 
-// Whether a slot may name `target`: in a prefab's tab only the prefab's own
-// entities (a prefab can't point outside itself); in a scene any. Null if it
-// may, else why not.
-const char* refusal(const RefSlot& slot, const sfs::Entity& target)
+// Whether a slot may name `target` (references::refusal()): in a prefab's
+// tab only the prefab's own entities, in a scene any of its own; a
+// relationship's target also not its source, nor a one_to_one target another
+// source has. Empty if it may, else why not.
+std::string refusal(const RefSlot& slot, const sfs::Entity& target)
 {
-  if (!target.isValid())
-    return "That entity is gone";
+  if (!slot.context.scene)
+    return "There's no scene open";
 
-  if (slot.context.editingPrefab &&
-      sfs::hierarchy::rootOf(target) != sfs::hierarchy::rootOf(slot.holder))
-    return "A prefab can only name its own entities";
+  std::vector<sfs::Entity> holders{slot.holder};
 
-  return nullptr;
+  if (slot.relation)
+    holders.insert(holders.end(), slot.others.begin(), slot.others.end());
+
+  return references::refusal(*slot.context.scene,
+                             holders,
+                             target,
+                             slot.context.editingPrefab,
+                             slot.relation ? &slot.type : nullptr);
 }
 
-// A pick list row: the entity's name, then where it is, dimmed.
-bool pickRow(const sfs::Entity& entity,
+// A choice of target for a slot, if it may name it (refusal()); else logged,
+// and nothing.
+std::optional<SlotChoice> allowed(const RefSlot& slot,
+                                  const sfs::Entity& target)
+{
+  const std::string why = refusal(slot, target);
+
+  if (why.empty())
+    return SlotChoice{target};
+
+  LOG_WARN(why + "; " + entityLabel(target) + " wasn't set");
+  return std::nullopt;
+}
+
+// Whether a slot (none: nothing is refused) refuses the entity of the picker
+// row just drawn, worked out only while it's hovered (as it is when clicked),
+// its tooltip then saying why.
+bool refusedHere(const RefSlot* slot, const sfs::Entity& entity)
+{
+  if (!slot || !ImGui::IsItemHovered())
+    return false;
+
+  const std::string why = refusal(*slot, entity);
+
+  if (why.empty())
+    return false;
+
+  ImGui::SetTooltip("%s", why.c_str());
+  return true;
+}
+
+// A pick list row: the entity's name, then where it is, dimmed. True when
+// it's picked (one the slot refuses can't be).
+bool pickRow(const RefSlot& slot,
+             const sfs::Entity& entity,
              const sfs::Entity& base,
              const sfs::Entity& current)
 {
   ImGui::PushID(static_cast<int>(entity.getId()));
-  const bool picked =
-      ImGui::Selectable(entityLabel(entity).c_str(), entity == current);
+  const bool clicked =
+      ImGui::Selectable(entityLabel(entity).c_str(),
+                        entity == current,
+                        ImGuiSelectableFlags_NoAutoClosePopups);
+  const bool picked = !refusedHere(&slot, entity) && clicked;
   const std::string where =
       references::namePath(sfs::hierarchy::parentOf(entity), base);
 
@@ -541,10 +610,11 @@ bool pickRow(const sfs::Entity& entity,
 }
 
 // An entity and what's below it as a tree to pick from: a click on a name
-// picks it, the arrow opens it.
+// picks it (unless `slot`, if given, refuses it), the arrow opens it.
 void pickTree(const sfs::Entity& entity,
               const sfs::Entity& current,
-              std::optional<sfs::Entity>& picked)
+              std::optional<sfs::Entity>& picked,
+              const RefSlot* slot = nullptr)
 {
   const bool leaf = !sfs::hierarchy::hasChildren(entity);
   ImGuiTreeNodeFlags flags =
@@ -560,13 +630,15 @@ void pickTree(const sfs::Entity& entity,
   const bool open =
       ImGui::TreeNodeEx("##node", flags, "%s", entityLabel(entity).c_str());
 
-  if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
+  const bool clicked = ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen();
+
+  if (!refusedHere(slot, entity) && clicked)
     picked = entity;
 
   if (open && !leaf)
   {
     for (const sfs::Entity& child : sfs::hierarchy::childrenOf(entity))
-      pickTree(child, current, picked);
+      pickTree(child, current, picked, slot);
 
     ImGui::TreePop();
   }
@@ -575,8 +647,9 @@ void pickTree(const sfs::Entity& entity,
 }
 
 // Look the picker's lists up again if what they were made for has changed.
+// `field`: the entity field's slot, or null for a relationship's.
 void refreshSearch(const RefSlot& slot,
-                   const FieldInfo& field,
+                   const FieldInfo* field,
                    const sfs::Entity& own)
 {
   EntityPickerSearch& search = slot.search;
@@ -585,13 +658,13 @@ void refreshSearch(const RefSlot& slot,
       slot.context.history ? slot.context.history->revision() : 0;
 
   if (search.madeFor == text && search.revision == revision &&
-      search.holder == slot.holder && search.field == &field)
+      search.holder == slot.holder && search.field == field)
     return;
 
   search.madeFor = text;
   search.revision = revision;
   search.holder = slot.holder;
-  search.field = &field;
+  search.field = field;
   search.named.clear();
   search.own.clear();
   search.scene.clear();
@@ -600,9 +673,9 @@ void refreshSearch(const RefSlot& slot,
   const auto found = [&](const sfs::Entity& entity)
   { return toLower(entityLabel(entity)).find(text) != std::string::npos; };
 
-  if (!field.attributes.part.empty())
+  if (field && !field->attributes.part.empty())
     for (const sfs::Entity& entity : sfs::hierarchy::descendants(slot.holder))
-      if (sfs::matchesPart(entityLabel(entity), field.attributes.part) &&
+      if (sfs::matchesPart(entityLabel(entity), field->attributes.part) &&
           found(entity))
         search.named.push_back(entity);
 
@@ -642,11 +715,12 @@ void refreshSearch(const RefSlot& slot,
       collect(root, search.scene);
 }
 
-// The pick button's popup: the holder's [[sfs::part]] matches first, then the
-// prefab's or instance's entities as a tree and, in a scene, the whole scene;
-// with a search, the entities whose names have it. Nothing until one's picked.
+// The pick button's popup: the holder's [[sfs::part]] matches first (an
+// entity field's, `field`; null for a relationship), then the prefab's or
+// instance's entities as a tree and, in a scene, the whole scene; with a
+// search, the entities whose names have it. Nothing until one's picked.
 std::optional<sfs::Entity> entityPicker(const RefSlot& slot,
-                                        const FieldInfo& field,
+                                        const FieldInfo* field,
                                         const sfs::Entity& current)
 {
   std::optional<sfs::Entity> picked;
@@ -680,13 +754,13 @@ std::optional<sfs::Entity> entityPicker(const RefSlot& slot,
       [&](const std::vector<sfs::Entity>& entities, const sfs::Entity& base)
   {
     for (const sfs::Entity& entity : entities)
-      if (entity.isValid() && pickRow(entity, base, current))
+      if (entity.isValid() && pickRow(slot, entity, base, current))
         picked = entity;
   };
 
-  if (!field.attributes.part.empty())
+  if (field && !field->attributes.part.empty())
   {
-    ImGui::SeparatorText(("Named \"" + field.attributes.part + "\"").c_str());
+    ImGui::SeparatorText(("Named \"" + field->attributes.part + "\"").c_str());
     rows(search.named, slot.holder);
 
     if (search.named.empty())
@@ -700,7 +774,7 @@ std::optional<sfs::Entity> entityPicker(const RefSlot& slot,
     if (searching)
       rows(search.own, own);
     else
-      pickTree(own, current, picked);
+      pickTree(own, current, picked, &slot);
   }
 
   if (!slot.context.editingPrefab && slot.context.scene)
@@ -711,7 +785,7 @@ std::optional<sfs::Entity> entityPicker(const RefSlot& slot,
       rows(search.scene, {});
     else
       for (const sfs::Entity& root : slot.context.scene->roots())
-        pickTree(root, current, picked);
+        pickTree(root, current, picked, &slot);
   }
 
   if (search.more)
@@ -720,49 +794,93 @@ std::optional<sfs::Entity> entityPicker(const RefSlot& slot,
   ImGui::EndChild();
 
   if (picked)
-  {
-    if (const char* why = refusal(slot, *picked))
-    {
-      LOG_WARN(std::string(why) + "; " + entityLabel(*picked) + " wasn't set");
-      picked.reset();
-    }
-
     ImGui::CloseCurrentPopup();
-  }
 
   ImGui::EndPopup();
   return picked;
 }
 
+// The eyedropper beside a slot: armed, the viewport's next click on an entity
+// (EditorContext::Eyedropper) is the slot's; Esc, or a click on it again,
+// disarms it. What it picked, once.
+std::optional<sfs::Entity> eyedropper(const RefSlot& slot)
+{
+  EditorContext& context = slot.context;
+  const ImGuiID id = ImGui::GetID("##eye");
+  const bool armed = context.eyedropper.slot == id;
+
+  if (widgets::eyedropperButton("##eye", armed))
+  {
+    context.eyedropper = {};
+
+    if (!armed)
+    {
+      context.eyedropper.slot = id;
+      context.eyedropper.holders.push_back(slot.holder);
+
+      if (slot.relation)
+      {
+        context.eyedropper.holders.insert(context.eyedropper.holders.end(),
+                                          slot.others.begin(),
+                                          slot.others.end());
+        context.eyedropper.relation = slot.type.name;
+      }
+    }
+  }
+
+  ImGui::SetItemTooltip(armed ? "Click an entity in the viewport (Esc cancels)"
+                              : "Pick an entity in the viewport");
+
+  if (context.eyedropper.slot != id)
+    return std::nullopt;
+
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+  {
+    context.eyedropper = {};
+    return std::nullopt;
+  }
+
+  if (!context.eyedropper.pick)
+    return std::nullopt;
+
+  const sfs::Entity picked = *context.eyedropper.pick;
+  context.eyedropper = {};
+  return picked;
+}
+
 // One entity reference, beside its label (drawn by the caller): its target's
 // name and, dimmed, where that is; a click selects the target. An entity can
-// be dropped on it from the Hierarchy, or picked with the target button. With
-// `clear`, an "x" empties it (a list's rows have their own "x"). A reference
-// whose saved target was missing shows that until it's set or cleared. Each
-// change is an undo step. True when it's changed.
-bool entitySlot(const RefSlot& slot,
-                const FieldInfo& field,
-                uint32_t item,
-                sfs::Entity& value,
-                EditorHistory* history,
-                bool clear)
+// be dropped on it from the Hierarchy, picked with the target button, or
+// clicked in the viewport after the eyedropper; with `look.clear`, an "x"
+// empties it. `field` is the entity field's (with `item`, its list's item),
+// null for a relationship's target: a field's reference whose saved target
+// was missing shows that until it's set or cleared. What it was given this
+// frame, if anything (a refused target is logged, and not given).
+std::optional<SlotChoice> slotWidget(const RefSlot& slot,
+                                     const FieldInfo* field,
+                                     uint32_t item,
+                                     const sfs::Entity& value,
+                                     const SlotLook& look)
 {
   const ImGuiStyle& style = ImGui::GetStyle();
   const float button = ImGui::GetFrameHeight();
-  // Room for the pick button, and the clear "x" (a list row's own "x" has
-  // room left by listRows()).
-  const float width =
-      std::max(button,
-               ImGui::CalcItemWidth() -
-                   (clear ? 2.0f : 1.0f) * (button + style.ItemInnerSpacing.x));
+  // Room for the pick and eyedropper buttons, and the clear "x" (a list row's
+  // own "x" has room left by listRows()).
+  // The eyedropper picks from the viewport while editing only.
+  const bool eye = !slot.context.playing;
+  const float editButtons = (look.clear ? 2.0f : 1.0f) + (eye ? 1.0f : 0.0f);
+  const float buttons = look.readOnly ? 0.0f : editButtons;
+  const float width = std::max(
+      button,
+      ImGui::CalcItemWidth() - buttons * (button + style.ItemInnerSpacing.x));
   const bool alive = value.isValid();
-  const std::string* kept =
-      alive ? nullptr
-            : references::keptValue(slot.holder, slot.type, field, item);
+  const std::string* kept = nullptr;
 
-  bool changed = false;
-  bool forget = false;
-  std::optional<sfs::Entity> next;
+  if (!alive)
+    kept = field ? references::keptValue(slot.holder, slot.type, *field, item)
+                 : look.missing;
+
+  std::optional<SlotChoice> next;
 
   // The name (and where it is), drawn into a button's frame.
   const bool clicked = ImGui::Button("##slot", ImVec2(width, 0.0f));
@@ -774,7 +892,9 @@ bool entitySlot(const RefSlot& slot,
                      true);
   const ImVec2 text(min.x + style.FramePadding.x, min.y + style.FramePadding.y);
 
-  if (alive)
+  if (look.mixed)
+    draw->AddText(text, ImGui::GetColorU32(ImGuiCol_TextDisabled), "Mixed");
+  else if (alive)
   {
     const std::string name = entityLabel(value);
     draw->AddText(text, ImGui::GetColorU32(ImGuiCol_Text), name.c_str());
@@ -798,22 +918,30 @@ bool entitySlot(const RefSlot& slot,
 
   if (ImGui::BeginItemTooltip())
   {
-    if (alive)
+    if (look.mixed)
+      ImGui::TextUnformatted(
+          "Differs between the selected objects: setting it sets them all");
+    else if (alive)
       ImGui::Text(
           "%s\nClick to select it", references::namePath(value, {}).c_str());
     else if (kept)
       ImGui::TextUnformatted(
           "What it named when it was saved isn't there (a model node "
           "renamed?): set it again, or clear it");
+    else if (!look.readOnly)
+      ImGui::TextUnformatted("Drop an entity from the Hierarchy here, pick "
+                             "one, or click one in the viewport");
     else
-      ImGui::TextUnformatted(
-          "Drop an entity from the Hierarchy here, or pick one");
+      ImGui::TextUnformatted("None");
 
     ImGui::EndTooltip();
   }
 
-  if (alive && clicked)
+  if (alive && !look.mixed && clicked)
     slot.context.selection = value;
+
+  if (look.readOnly)
+    return next;
 
   if (ImGui::BeginDragDropTarget())
   {
@@ -824,11 +952,12 @@ bool entitySlot(const RefSlot& slot,
     {
       const sfs::Entity dragged = slot.context.scene->getEntity(
           *static_cast<const sfs::Entity::EntityId*>(payload->Data));
+      const std::string why = refusal(slot, dragged);
 
-      if (const char* why = refusal(slot, dragged))
-        ImGui::SetTooltip("%s", why);
+      if (!why.empty())
+        ImGui::SetTooltip("%s", why.c_str());
       else if (ImGui::AcceptDragDropPayload(assetDrop::kEntityPayload))
-        next = dragged;
+        next = SlotChoice{dragged};
     }
 
     ImGui::EndDragDropTarget();
@@ -836,47 +965,66 @@ bool entitySlot(const RefSlot& slot,
 
   ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
 
-  if (widgets::targetButton("##pick"))
+  if (widgets::targetButton("##pick") || look.openPicker)
     ImGui::OpenPopup("pick");
 
   ImGui::SetItemTooltip("Pick an entity");
 
   if (const std::optional<sfs::Entity> picked =
           entityPicker(slot, field, value))
-    next = picked;
+    next = allowed(slot, *picked);
 
-  if (clear)
+  if (eye)
   {
     ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-    ImGui::BeginDisabled(!value.isValid() && !kept);
+
+    if (const std::optional<sfs::Entity> picked = eyedropper(slot))
+      next = allowed(slot, *picked);
+  }
+
+  if (look.clear)
+  {
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::BeginDisabled(!alive && !kept && !look.mixed && !look.pending);
 
     if (ImGui::Button("x", ImVec2(button, button)))
-    {
-      next = sfs::Entity();
-      forget = true;
-    }
+      next = SlotChoice{sfs::Entity(), true};
 
     ImGui::EndDisabled();
-    ImGui::SetItemTooltip("Clear it");
+    ImGui::SetItemTooltip(slot.relation ? "Remove the relationship"
+                                        : "Clear it");
   }
 
-  if (next && (*next != value || forget))
-  {
-    if (history)
-      history->beginChange();
+  return next;
+}
 
-    value = *next;
+// An entity field's slot (slotWidget()), setting the field: each change is an
+// undo step. True when it's changed.
+bool entitySlot(const RefSlot& slot,
+                const FieldInfo& field,
+                uint32_t item,
+                sfs::Entity& value,
+                EditorHistory* history,
+                bool clear)
+{
+  const std::optional<SlotChoice> next =
+      slotWidget(slot, &field, item, value, SlotLook{.clear = clear});
 
-    if (forget)
-      references::forgetKept(slot.holder, slot.type, field, item);
+  if (!next || (next->target == value && !next->cleared))
+    return false;
 
-    if (history)
-      history->endChange();
+  if (history)
+    history->beginChange();
 
-    changed = true;
-  }
+  value = next->target;
 
-  return changed;
+  if (next->cleared)
+    references::forgetKept(slot.holder, slot.type, field, item);
+
+  if (history)
+    history->endChange();
+
+  return true;
 }
 
 // An entity list: a row per item, set as an Entity field is, taken out with
@@ -2156,6 +2304,149 @@ void planarTransform(const sfs::Entity& entity,
   ImGui::SetItemTooltip("Negative mirrors it");
 }
 
+/**
+ * Marks the row just drawn (the last item) as a prefab instance's override:
+ * a sage bar at the window's edge, `tooltip` on hover, and Revert to Prefab
+ * on right-click.
+ *
+ * @param tooltip what the hover says
+ * @return true when Revert to Prefab is chosen
+ */
+bool overrideMark(const char* tooltip)
+{
+  const float x = ImGui::GetWindowPos().x + 3.0f;
+  ImGui::GetWindowDrawList()->AddRectFilled(
+      ImVec2(x, ImGui::GetItemRectMin().y),
+      ImVec2(x + 3.0f, ImGui::GetItemRectMax().y),
+      theme::kAccent,
+      1.5f);
+  bool revert = false;
+
+  if (ImGui::BeginPopupContextItem("override"))
+  {
+    revert = ImGui::MenuItem("Revert to Prefab");
+    ImGui::EndPopup();
+  }
+
+  ImGui::SetItemTooltip("%s", tooltip);
+  return revert;
+}
+
+/**
+ * The rows of a component's fields (or a relationship's data), each with the
+ * widget its kind and attributes call for, every edit an undo step.
+ *
+ * @param type the component's type
+ * @param entity the entity shown
+ * @param object its component
+ * @param meshes the mesh library a mesh field picks from; may be null
+ * @param scene what the special fields (animator, materials) need
+ * @param history where edits are recorded
+ * @param overridden the fields a prefab instance overrides here (marked, with
+ *        Revert to Prefab on right-click, which calls `revert`); null if none
+ * @param revert reverts one field to the prefab's
+ * @param scriptActions what a script field's icons do
+ * @param materialActions what a material field's icons do
+ * @param others the rest of a multi-selection: edits go to them too, and
+ *        fields whose values differ between them are dimmed
+ * @param refs what entity reference slots need; null: none drawn
+ * @param prefabContent the scene is a prefab's content (a prefab's tab)
+ */
+void fieldRows(const TypeInfo& type,
+               const sfs::Entity& entity,
+               void* object,
+               sfs::MeshLibrary* meshes,
+               const MeshScene& scene,
+               EditorHistory* history,
+               const std::set<std::string>* overridden,
+               const std::function<void(const std::string& field)>& revert,
+               const ScriptActions* scriptActions,
+               const MaterialActions* materialActions,
+               std::span<const sfs::Entity> others,
+               const RefSlot* refs,
+               bool prefabContent)
+{
+  const RefHolder holder{entity, &type, prefabContent};
+  const bool glows = materialsCanGlow(type, object, meshes);
+
+  for (const FieldInfo& field : type.fields)
+  {
+    if (field.attributes.emissionLight && !glows)
+      continue; // nothing of it glows: no light to set
+
+    if (!fieldShown(type, object, field))
+      continue; // its switch is off
+
+    // Each field in its own ID scope: a label may repeat the header's (the
+    // Script component's "Script" field) and must not share its ID.
+    ImGui::PushID(field.name.c_str());
+    // Several selected: what it was, and whether theirs differ.
+    nlohmann::json before;
+    bool mixed = false;
+
+    if (!others.empty())
+    {
+      before = fieldValue(field, object, &holder);
+
+      for (const sfs::Entity& other : others)
+      {
+        const RefHolder theirs{other, &type, prefabContent};
+        mixed = mixed ||
+                fieldValue(field, type.component.get(other), &theirs) != before;
+      }
+    }
+
+    if (mixed)
+      ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);
+
+    ImGui::BeginGroup();
+
+    if (type.name == "AnimatorComponent" && field.name == "clip")
+      animatorClipField(field, object, entity, scene, history);
+    else if (type.name == "AnimatorComponent" && field.name == "source")
+      animatorSourceField(field, object, scene, history);
+    else if (field.attributes.materials && field.kind == FieldKind::StringList)
+      materialsField(
+          type, field, object, meshes, scene.assets, history, materialActions);
+    else
+      fieldWidget(field,
+                  object,
+                  meshes,
+                  history,
+                  scriptActions,
+                  materialActions,
+                  refs ? &*refs : nullptr);
+
+    ImGui::EndGroup();
+
+    if (mixed)
+    {
+      ImGui::PopStyleVar();
+      ImGui::SetItemTooltip("Differs between the selected objects: "
+                            "editing it sets it on them all");
+    }
+
+    // Edited: the same on every selected object, in the same undo step
+    // (folded into one just recorded, if the edit made its own).
+    if (!others.empty() && fieldValue(field, object, &holder) != before)
+    {
+      for (const sfs::Entity& other : others)
+        copyField(field, object, type.component.get(other), &holder, other);
+
+      if (history && !history->changing())
+        history->amendLast();
+    }
+
+    if (overridden && overridden->contains(field.name) &&
+        overrideMark("Changed on this copy of the prefab (right-click to "
+                     "revert)") &&
+        revert)
+      revert(field.name);
+
+    ImGui::PopID();
+  }
+}
+
 // A collapsible section for one component, with Remove (and, with
 // [[sfs::part]] fields, Fill Parts) in its context menu.
 // `overridden`: the fields a prefab instance overrides here (marked, with
@@ -2226,7 +2517,6 @@ void componentSection(
       refs.emplace(RefSlot{*context, entity, type, *pickSearch});
 
     const bool prefabContent = context && context->editingPrefab;
-    const RefHolder holder{entity, &type, prefabContent};
 
     if (type.name == "TransformComponent")
       if (const sfs::Entity parent = sfs::hierarchy::parentOf(entity);
@@ -2236,7 +2526,6 @@ void componentSection(
             "Relative to parent \"%s\"", entityLabel(parent).c_str());
       }
 
-    const bool glows = materialsCanGlow(type, object, meshes);
     // A 2D game's transform is edited as it's used: on the plane.
     const bool planar = type.name == "TransformComponent" && scene.render &&
                         scene.render->space2D();
@@ -2248,108 +2537,20 @@ void componentSection(
                       scene.render->space2D()->projection ==
                           sfs::Space2D::Projection::Isometric);
 
-    static const std::vector<FieldInfo> kNoFields;
-
-    for (const FieldInfo& field : planar ? kNoFields : type.fields)
-    {
-      if (field.attributes.emissionLight && !glows)
-        continue; // nothing of it glows: no light to set
-
-      if (!fieldShown(type, object, field))
-        continue; // its switch is off
-
-      // Each field in its own ID scope: a label may repeat the header's (the
-      // Script component's "Script" field) and must not share its ID.
-      ImGui::PushID(field.name.c_str());
-      // Several selected: what it was, and whether theirs differ.
-      nlohmann::json before;
-      bool mixed = false;
-
-      if (!others.empty())
-      {
-        before = fieldValue(field, object, &holder);
-
-        for (const sfs::Entity& other : others)
-        {
-          const RefHolder theirs{other, &type, prefabContent};
-          mixed =
-              mixed ||
-              fieldValue(field, type.component.get(other), &theirs) != before;
-        }
-      }
-
-      if (mixed)
-        ImGui::PushStyleVar(
-            ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);
-
-      ImGui::BeginGroup();
-
-      if (type.name == "AnimatorComponent" && field.name == "clip")
-        animatorClipField(field, object, entity, scene, history);
-      else if (type.name == "AnimatorComponent" && field.name == "source")
-        animatorSourceField(field, object, scene, history);
-      else if (field.attributes.materials &&
-               field.kind == FieldKind::StringList)
-        materialsField(type,
-                       field,
-                       object,
-                       meshes,
-                       scene.assets,
-                       history,
-                       materialActions);
-      else
-        fieldWidget(field,
-                    object,
-                    meshes,
-                    history,
-                    scriptActions,
-                    materialActions,
-                    refs ? &*refs : nullptr);
-
-      ImGui::EndGroup();
-
-      if (mixed)
-      {
-        ImGui::PopStyleVar();
-        ImGui::SetItemTooltip("Differs between the selected objects: "
-                              "editing it sets it on them all");
-      }
-
-      // Edited: the same on every selected object, in the same undo step
-      // (folded into one just recorded, if the edit made its own).
-      if (!others.empty() && fieldValue(field, object, &holder) != before)
-      {
-        for (const sfs::Entity& other : others)
-          copyField(field, object, type.component.get(other), &holder, other);
-
-        if (history && !history->changing())
-          history->amendLast();
-      }
-
-      if (overridden && overridden->contains(field.name))
-      {
-        // A sage bar at the window's edge: this copy differs from its prefab.
-        const float x = ImGui::GetWindowPos().x + 3.0f;
-        ImGui::GetWindowDrawList()->AddRectFilled(
-            ImVec2(x, ImGui::GetItemRectMin().y),
-            ImVec2(x + 3.0f, ImGui::GetItemRectMax().y),
-            theme::kAccent,
-            1.5f);
-
-        if (ImGui::BeginPopupContextItem("override"))
-        {
-          if (ImGui::MenuItem("Revert to Prefab") && revert)
-            revert(field.name);
-
-          ImGui::EndPopup();
-        }
-
-        ImGui::SetItemTooltip(
-            "Changed on this copy of the prefab (right-click to revert)");
-      }
-
-      ImGui::PopID();
-    }
+    if (!planar)
+      fieldRows(type,
+                entity,
+                object,
+                meshes,
+                scene,
+                history,
+                overridden,
+                revert,
+                scriptActions,
+                materialActions,
+                others,
+                refs ? &*refs : nullptr,
+                prefabContent);
 
     if (type.fields.empty())
       ImGui::TextDisabled("No editable fields");
@@ -2400,32 +2601,43 @@ void componentSection(
   ImGui::PopID();
 }
 
+// What an Add button lists: components, tags, or relationship types.
+enum class AddKind
+{
+  Component,
+  Tag,
+  Relationship,
+};
+
 /**
- * A button opening a picker of the components (or, with `tags`, the tags) that
- * can be added, grouped by the module that registered them (the engine's
- * first, then the game's), narrowed by a search box. A collider starts out
- * fitted to the entity's meshes, and [[sfs::part]] fields filled from the
- * names below it.
+ * A button opening a picker of the components, tags or relationship types
+ * that can be added, grouped by the module that registered them (the
+ * engine's first, then the game's), narrowed by a search box. A component or
+ * tag is added at once: a collider starts out fitted to the entity's meshes,
+ * and [[sfs::part]] fields filled from the names below it. A relationship
+ * needs a target first, so a picked one goes to `pick`.
  *
  * @param label The button's text.
  * @param popup The picker popup's ID.
- * @param tags List tags (TypeInfo::tag) instead of the other components.
+ * @param kind What it lists.
  * @param size The button's size (ImGui's: 0 fits, -1 fills).
  * @param entity The entity to add to.
  * @param scene What fitting a collider needs.
  * @param history Takes the addition as one undo step.
  * @param filter The search box's text, kept between frames.
  * @param others The rest of a multi-selection, given the type too.
+ * @param pick Takes a picked relationship type.
  */
 void addTypeButton(const char* label,
                    const char* popup,
-                   bool tags,
+                   AddKind kind,
                    ImVec2 size,
                    const sfs::Entity& entity,
                    const MeshScene& scene,
                    EditorHistory* history,
                    std::string& filter,
-                   std::span<const sfs::Entity> others = {})
+                   std::span<const sfs::Entity> others = {},
+                   const std::function<void(const TypeInfo&)>& pick = {})
 {
   if (ImGui::Button(label, size))
   {
@@ -2443,16 +2655,28 @@ void addTypeButton(const char* label,
   const std::string search = toLower(filter);
 
   std::vector<const TypeInfo*> candidates;
+  const auto listed = [&](const TypeInfo& type)
+  {
+    if (type.kind != sfs::reflect::TypeKind::Component ||
+        type.name == NAME_TYPE ||
+        toLower(type.displayName).find(search) == std::string::npos)
+      return false;
+
+    // A relationship the entity has is listed too: picking it goes to its
+    // row, to set its target.
+    if (kind == AddKind::Relationship)
+      return type.relation && !type.relationOps.hidden;
+
+    return !type.relation && type.tag == (kind == AddKind::Tag) &&
+           (!type.component.has(entity) ||
+            std::any_of(others.begin(),
+                        others.end(),
+                        [&](const sfs::Entity& other)
+                        { return !type.component.has(other); }));
+  };
 
   for (const TypeInfo& type : sfs::reflect::types().types())
-    if (type.kind == sfs::reflect::TypeKind::Component && type.tag == tags &&
-        type.name != NAME_TYPE &&
-        (!type.component.has(entity) ||
-         std::any_of(others.begin(),
-                     others.end(),
-                     [&](const sfs::Entity& other)
-                     { return !type.component.has(other); })) &&
-        toLower(type.displayName).find(search) != std::string::npos)
+    if (listed(type))
       candidates.push_back(&type);
 
   std::stable_sort(candidates.begin(),
@@ -2481,31 +2705,44 @@ void addTypeButton(const char* label,
       ImGui::SeparatorText(*section == "engine" ? "Engine" : section->c_str());
     }
 
-    if (ImGui::MenuItem(type->displayName.c_str()))
-      history->change(
-          [&]
-          {
-            if (!type->component.has(entity))
-            {
-              type->component.add(entity);
-              fitCollider(*type, entity, scene);
-              parts::fill(entity, *type, true);
-            }
+    if (!ImGui::MenuItem(type->displayName.c_str()))
+      continue;
 
-            // To every selected object that hasn't one.
-            for (const sfs::Entity& other : others)
-              if (!type->component.has(other))
-              {
-                type->component.add(other);
-                fitCollider(*type, other, scene);
-                parts::fill(other, *type, true);
-              }
-          });
+    if (kind == AddKind::Relationship)
+    {
+      if (pick)
+        pick(*type);
+
+      continue;
+    }
+
+    history->change(
+        [&]
+        {
+          if (!type->component.has(entity))
+          {
+            type->component.add(entity);
+            fitCollider(*type, entity, scene);
+            parts::fill(entity, *type, true);
+          }
+
+          // To every selected object that hasn't one.
+          for (const sfs::Entity& other : others)
+            if (!type->component.has(other))
+            {
+              type->component.add(other);
+              fitCollider(*type, other, scene);
+              parts::fill(other, *type, true);
+            }
+        });
   }
 
   if (candidates.empty())
   {
-    if (tags)
+    if (kind == AddKind::Relationship)
+      ImGui::TextDisabled(search.empty() ? "No relationship types"
+                                         : "No relationship matches");
+    else if (kind == AddKind::Tag)
       ImGui::TextDisabled(search.empty() ? "Every tag is already added"
                                          : "No tag matches");
     else
@@ -2608,13 +2845,406 @@ void tagsSection(const sfs::Entity& entity,
   flow(ImGui::CalcTextSize("+ Add Tag").x + style.FramePadding.x * 2.0f);
   addTypeButton("+ Add Tag",
                 "AddTag",
-                true,
+                AddKind::Tag,
                 ImVec2(0.0f, 0.0f),
                 entity,
                 scene,
                 history,
                 filter,
                 others);
+}
+
+// What a relationship row is of: a relationship the entity has, one being
+// added (no target yet), or one kept from its file because its target
+// didn't resolve (sfs::UnresolvedComponents).
+enum class RowKind
+{
+  Has,
+  Fresh,
+  Kept,
+};
+
+/**
+ * One relationship's row: its name (a fold for its data's fields, if it has
+ * any), then its target's slot, setting it on every selected entity in one
+ * undo step. A prefab instance's own or changed relationship is marked, with
+ * Revert to Prefab on right-click. A kept one shows its saved target as
+ * missing: setting a target relates it with its saved data, and its "x"
+ * forgets it. True when a fresh row's "x" drops it.
+ *
+ * @param type the relationship type
+ * @param entity the entity shown, its source
+ * @param others the rest of a multi-selection
+ * @param kind what the row is of
+ * @param kept for a kept one, its saved component (fields and "$target")
+ * @param overrides what its prefab instance overrides (prefabs::overridesOf)
+ * @param meshes the mesh library its data's mesh fields pick from
+ * @param scene what its data's fields need
+ * @param context the editor (its scene, selection and Play)
+ * @param search the target picker's search
+ * @param openPicker the type whose picker opens now (cleared once opened)
+ * @param revert reverts a type's override (and a field of it, if named)
+ */
+bool relationRow(const TypeInfo& type,
+                 const sfs::Entity& entity,
+                 std::span<const sfs::Entity> others,
+                 RowKind kind,
+                 const nlohmann::json* kept,
+                 const std::map<std::string, std::set<std::string>>& overrides,
+                 sfs::MeshLibrary* meshes,
+                 const MeshScene& scene,
+                 EditorContext& context,
+                 EntityPickerSearch& search,
+                 std::string& openPicker,
+                 const std::function<void(const std::string& type,
+                                          const std::string& field)>& revert)
+{
+  ImGui::PushID(type.name.c_str());
+  EditorHistory* history = context.history;
+  const bool prefabContent = context.editingPrefab;
+  const sfs::reflect::RelationOps& ops = type.relationOps;
+  // The game keeps a relationship in step with what depends on it, so in Play
+  // it's only shown; a hidden type is runtime-only, never saved or edited.
+  const bool readOnly = context.playing || ops.hidden;
+  const bool fresh = kind != RowKind::Has;
+  const sfs::Entity target =
+      fresh ? sfs::Entity() : context.scene->getEntity(ops.target(entity));
+  bool mixed = false;
+
+  if (!fresh && !others.empty())
+  {
+    const nlohmann::json mine =
+        references::comparableTarget(entity, target, prefabContent);
+
+    for (const sfs::Entity& other : others)
+      mixed = mixed || references::comparableTarget(
+                           other,
+                           context.scene->getEntity(ops.target(other)),
+                           prefabContent) != mine;
+  }
+
+  // A kept one's saved target, as the slot shows it.
+  std::string missing;
+
+  if (kept)
+  {
+    const nlohmann::json saved = kept->value("$target", nlohmann::json());
+    missing = saved.is_string() ? saved.get<std::string>() : saved.dump();
+  }
+
+  const auto overridden = overrides.find(type.name);
+  const bool changed =
+      overridden != overrides.end() &&
+      (overridden->second.empty() || overridden->second.contains("$target"));
+  const std::string label =
+      ops.hidden ? type.displayName + " (runtime)" : type.displayName;
+
+  ImGui::BeginGroup();
+
+  if (changed)
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::kAccent);
+  else if (ops.hidden)
+    ImGui::PushStyleColor(
+        ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+
+  const bool open = !fresh && !type.fields.empty() &&
+                    widgets::propertyFoldLabel(label.c_str());
+
+  if (fresh || type.fields.empty())
+    widgets::propertyLabel(label.c_str());
+
+  if (changed || ops.hidden)
+    ImGui::PopStyleColor();
+
+  const RefSlot slot{context, entity, type, search, true, others};
+  SlotLook look;
+  look.mixed = mixed;
+  look.readOnly = readOnly;
+  look.openPicker = openPicker == type.name;
+  look.pending = kind == RowKind::Fresh;
+  look.missing = kept ? &missing : nullptr;
+
+  if (look.openPicker)
+    openPicker.clear();
+
+  const std::optional<SlotChoice> choice =
+      slotWidget(slot, nullptr, references::kNoItem, target, look);
+  ImGui::EndGroup();
+
+  if (changed && !readOnly &&
+      overrideMark("Added or changed on this copy of the prefab (right-click "
+                   "to revert)") &&
+      revert)
+    revert(type.name, "");
+
+  if (choice && choice->cleared && kind == RowKind::Fresh)
+  {
+    ImGui::PopID();
+    return true;
+  }
+
+  // A kept one is forgotten once it's cleared or given a target.
+  const auto forget = [&]
+  {
+    if (auto* unresolved = entity.getComponent<sfs::UnresolvedComponents>())
+      unresolved->components.erase(type.name);
+  };
+
+  if (choice && choice->cleared && kind == RowKind::Kept)
+    history->change(forget);
+  else if (choice && choice->cleared)
+    history->change(
+        [&]
+        {
+          ops.unrelate(entity);
+
+          for (const sfs::Entity& other : others)
+            ops.unrelate(other);
+        });
+  else if (choice && (fresh || mixed || choice->target != target))
+    history->change(
+        [&]
+        {
+          if (ops.relate(entity, choice->target) && kept)
+          {
+            nlohmann::json fields = *kept;
+            fields.erase("$target");
+            context.scene->serializer().loadObject(
+                type, type.component.get(entity), fields);
+          }
+
+          if (kept)
+            forget();
+
+          // Each of the others to its own part where the target is one of
+          // the entity's, else to the same entity.
+          for (const sfs::Entity& other : others)
+            if (const std::optional<sfs::Entity> theirs = references::copied(
+                    choice->target, entity, other, prefabContent))
+              ops.relate(other, *theirs);
+        });
+
+  if (open && type.component.has(entity))
+  {
+    const std::set<std::string>* fields =
+        overridden != overrides.end() ? &overridden->second : nullptr;
+    const RefSlot dataRefs{context, entity, type, search};
+    ImGui::Indent();
+    ImGui::BeginDisabled(readOnly);
+    fieldRows(
+        type,
+        entity,
+        type.component.get(entity),
+        meshes,
+        scene,
+        history,
+        fields,
+        [&](const std::string& field) { revert(type.name, field); },
+        nullptr,
+        nullptr,
+        others,
+        &dataRefs,
+        prefabContent);
+    ImGui::EndDisabled();
+    ImGui::Unindent();
+  }
+
+  ImGui::PopID();
+  return false;
+}
+
+/**
+ * The Relationships section, under the Tags row: a row per relationship the
+ * entity (and every other selected one) has (relationRow()), then Add
+ * Relationship. A type picked there that it already has opens its row's
+ * target picker; a new one gets a row of its own, its picker open, until a
+ * target is set (a relationship can't exist without one). In Play the rows
+ * are only shown, hidden (runtime-only) types among them. Left out when there
+ * are no relationship types, or in Play when it has none.
+ *
+ * @param context the editor
+ * @param entity the entity shown
+ * @param others the rest of a multi-selection
+ * @param overrides what its prefab instance overrides (prefabs::overridesOf)
+ * @param meshes the mesh library its data's mesh fields pick from
+ * @param scene what adding and its data's fields need
+ * @param search the target picker's search
+ * @param filter the Add Relationship search box's text
+ * @param adding the type being added (its row waiting for a target), or empty
+ * @param openPicker the type whose row's target picker opens next, or empty
+ * @param revert reverts a type's override (and a field of it, if named)
+ */
+void relationshipsSection(
+    EditorContext& context,
+    const sfs::Entity& entity,
+    std::span<const sfs::Entity> others,
+    const std::map<std::string, std::set<std::string>>& overrides,
+    sfs::MeshLibrary* meshes,
+    const MeshScene& scene,
+    EntityPickerSearch& search,
+    std::string& filter,
+    std::string& adding,
+    std::string& openPicker,
+    const std::function<void(const std::string& type,
+                             const std::string& field)>& revert)
+{
+  const auto allHave = [&](const TypeInfo& type)
+  {
+    return type.component.has(entity) &&
+           std::all_of(others.begin(),
+                       others.end(),
+                       [&](const sfs::Entity& other)
+                       { return type.component.has(other); });
+  };
+
+  // Kept ones (their saved targets didn't resolve), shown for one entity.
+  const sfs::UnresolvedComponents* unresolved =
+      others.empty() ? entity.getComponent<const sfs::UnresolvedComponents>()
+                     : nullptr;
+  const auto keptOf = [&](const TypeInfo& type) -> const nlohmann::json*
+  {
+    if (!unresolved || type.component.has(entity))
+      return nullptr;
+
+    const auto it = unresolved->components.find(type.name);
+    return it != unresolved->components.end() ? &*it : nullptr;
+  };
+
+  bool anyType = false;
+  bool anyRow = false;
+
+  for (const TypeInfo& type : sfs::reflect::types().types())
+    if (type.relation)
+    {
+      anyType = true;
+      anyRow = anyRow || allHave(type) || keptOf(type);
+    }
+
+  const TypeInfo* fresh =
+      adding.empty() ? nullptr : sfs::reflect::types().find(adding);
+
+  // Given its target, the new one is an ordinary row.
+  if (!fresh || !fresh->relation || allHave(*fresh) || keptOf(*fresh) ||
+      context.playing)
+  {
+    adding.clear();
+    fresh = nullptr;
+  }
+
+  if (!anyType || (context.playing && !anyRow))
+    return;
+
+  ImGui::TextUnformatted("Relationships");
+
+  for (const TypeInfo& type : sfs::reflect::types().types())
+  {
+    if (!type.relation)
+      continue;
+
+    const nlohmann::json* kept = keptOf(type);
+
+    if (allHave(type) || kept)
+      relationRow(type,
+                  entity,
+                  others,
+                  kept ? RowKind::Kept : RowKind::Has,
+                  kept,
+                  overrides,
+                  meshes,
+                  scene,
+                  context,
+                  search,
+                  openPicker,
+                  revert);
+  }
+
+  if (fresh && relationRow(*fresh,
+                           entity,
+                           others,
+                           RowKind::Fresh,
+                           nullptr,
+                           overrides,
+                           meshes,
+                           scene,
+                           context,
+                           search,
+                           openPicker,
+                           revert))
+    adding.clear();
+
+  if (context.playing)
+    return;
+
+  addTypeButton("+ Add Relationship",
+                "AddRelationship",
+                AddKind::Relationship,
+                ImVec2(0.0f, 0.0f),
+                entity,
+                scene,
+                context.history,
+                filter,
+                others,
+                [&](const TypeInfo& type)
+                {
+                  if (!allHave(type) && !keptOf(type))
+                    adding = type.name;
+
+                  openPicker = type.name;
+                });
+}
+
+/**
+ * Targeted by: each entity whose relationship points at this one, with the
+ * relationship's name; a click selects it. Read-only, and left out when
+ * nothing points at it.
+ *
+ * @param context the editor (its selection)
+ * @param entity the entity shown
+ * @param sources scratch for each type's sources, kept between frames
+ */
+void targetedBySection(EditorContext& context,
+                       const sfs::Entity& entity,
+                       std::vector<sfs::EntityView>& sources)
+{
+  bool any = false;
+
+  for (const TypeInfo& type : sfs::reflect::types().types())
+  {
+    if (!type.relation || !type.relationOps.targeted(entity))
+      continue;
+
+    if (!any)
+      ImGui::TextUnformatted("Targeted by");
+
+    any = true;
+    type.relationOps.sources(entity, sources);
+    const std::string relation = type.relationOps.hidden
+                                     ? type.displayName + " (runtime)"
+                                     : type.displayName;
+
+    for (const sfs::EntityView& view : sources)
+    {
+      const sfs::Entity source = context.scene->getEntity(view);
+      ImGui::PushID(static_cast<int>(source.getId()));
+      ImGui::PushID(type.name.c_str());
+      const std::string name = entityLabel(source);
+      ImGui::Indent();
+
+      if (ImGui::Selectable(name.c_str(),
+                            false,
+                            ImGuiSelectableFlags_None,
+                            ImGui::CalcTextSize(name.c_str())))
+        context.selection = source;
+
+      ImGui::SetItemTooltip(
+          "%s\nClick to select it", references::namePath(source, {}).c_str());
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", relation.c_str());
+      ImGui::Unindent();
+      ImGui::PopID();
+      ImGui::PopID();
+    }
+  }
 }
 
 } // namespace
@@ -3486,6 +4116,15 @@ void InspectorPanel::drawContents(EditorContext& context)
   if (newEntity || newAsset)
     context.inspected = nullptr;
 
+  // A relationship being added, and an eyedropper waiting for a pick, are
+  // the entity's that was shown.
+  if (newEntity || !context.hasSelection())
+  {
+    m_newRelation.clear();
+    m_openRelationPicker.clear();
+    context.eyedropper = {};
+  }
+
   if (context.inspected)
   {
     context.inspected->drawInspector(context);
@@ -3623,11 +4262,29 @@ void InspectorPanel::drawContents(EditorContext& context)
 
   const auto overrides = prefabs::overridesOf(context, entity);
   tagsSection(entity, others, overrides, scene, history, m_tagFilter);
+  relationshipsSection(context,
+                       entity,
+                       others,
+                       overrides,
+                       meshes,
+                       scene,
+                       m_pickSearch,
+                       m_relationFilter,
+                       m_newRelation,
+                       m_openRelationPicker,
+                       [&](const std::string& type, const std::string& field) {
+                         m_pendingRevert = {type, field};
+                       });
+
+  if (others.empty())
+    targetedBySection(context, entity, m_sources);
+
   ImGui::Separator();
 
   for (const TypeInfo& type : sfs::reflect::types().types())
     if (type.kind == sfs::reflect::TypeKind::Component && !type.tag &&
-        type.name != NAME_TYPE && type.component.has(entity) &&
+        !type.relation && type.name != NAME_TYPE &&
+        type.component.has(entity) &&
         std::all_of(others.begin(),
                     others.end(),
                     [&](const sfs::Entity& other)
@@ -3654,7 +4311,7 @@ void InspectorPanel::drawContents(EditorContext& context)
   ImGui::Spacing();
   addTypeButton("Add Component",
                 "AddComponent",
-                false,
+                AddKind::Component,
                 ImVec2(-1.0f, 0.0f),
                 entity,
                 scene,

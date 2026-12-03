@@ -157,6 +157,15 @@ public:
   {
     return m_scheduler;
   }
+  /**
+   * Whether an agent is a static obstacle in others' plans now, by the speed
+   * cap on its NavAgentComponent now: one the game wrote this step counts at
+   * once. It reads the component and changes nothing; main thread only, as
+   * it reads the scene.
+   * @param agent the agent's entity
+   * @return true if it is
+   */
+  bool solid(const Entity& agent) const;
   nav::Fleet::State state(const Entity& agent) const;
   /**
    * A driver takes the wheel (a player): the agent's goal or path dropped,

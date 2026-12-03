@@ -88,7 +88,10 @@ A service works on:
 - **The entities named in the event's fields** (and in a response's).
 - **What those lead to**: the entities their components name in entity
   fields, their parent and children (`sfs::hierarchy::parentOf()`,
-  `childrenOf()`, `descendants()`).
+  `childrenOf()`, `descendants()`), and their
+  [relationships](../relationships/index.md) either way: a target
+  (`entity.target<R>()`) and a target's sources
+  (`sfs::relations::sourcesOf<R>()`).
 - **The scene's data**, `sceneData<T>()` ([scene data](../ecs/index.md#scene-data)):
   a clock, the weather, or the service's own state. A service may keep its
   state in scene data as its one writer, taking it mutable with
@@ -118,17 +121,33 @@ void create() override
 Its handlers may use the engine's
 [facilities](../../runtime/facilities/index.md), as a system does: a raycast
 (`physics()`), a path order (`navigation()`), a prefab copy (`prefabs()`), a
-debug line (`debugDraw()`). A facility hands out answers, never lists. An
-entity a facility query gives (a raycast's hit), and what it leads to
-(its parent, its parts), the service may read, but it changes only the
-entities its events hand it (and those it makes itself: `createEntity()`, a
-prefab copy). A service has no update, so a debug line it draws shows for one frame: drawing
+debug line (`debugDraw()`). A facility hands out answers, never lists. A
+service has no update, so a debug line it draws shows for one frame: drawing
 every frame is a System's job.
+
+What it reaches, it reads; it changes only the entities its events hand it
+(and those it makes itself: `createEntity()`, a prefab copy). Where the
+engine hands it what it reached, the compiler enforces it: a relationship's
+other side (`target<R>()`, the `sfs::relations` walks), a raycast's or a
+mesh pick's hit, the active camera, the entities a physics snapshot's filter
+is shown and a navigation event's other agent all come as an
+`sfs::EntityView`, a read-only handle: it reads components (as `const`),
+relationships, parts and pose, and only the registry or the scene (which a
+service never holds) converts it back to an `sfs::Entity`. An entity field of
+a component, and the parent and children of an entity it was handed, are
+still `sfs::Entity`: there it's the rule, not the compiler.
+
+A service may add and remove relationships on the entities it was handed,
+with a reached entity as the target. `relations::clearSources<R>(target)` on
+a handed target counts as changing that target's relationship: its sources
+lose R, with their hooks.
 
 What it can't reach is a list: it has no registry, can't query, has no
 entities of its own and can't observe a list. A reverse lookup ("who carries
-this pickup?") needs a list, so what a service needs must come in the event,
-or be stored on the side it's handed.
+this pickup?") is a [relationship](../relationships/index.md) walked from its
+target (`sfs::relations::sourcesOf<Carrying>(pickup)`), bounded by that
+entity's own links; anything else a service needs must come in the event, or
+be stored on the side it's handed.
 
 A component a service adds or removes changes the lists at once, as a
 system's change does: systems' hooks and observers run inside its handler.

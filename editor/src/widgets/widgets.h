@@ -23,6 +23,17 @@ namespace widgets
  */
 void propertyLabel(const char* label, float width = 0.0f);
 
+/**
+ * propertyLabel() with a fold arrow before the label, for a row with more
+ * rows of its own below it (drawn by the caller while it's open). A click on
+ * the label opens or closes it; it stays as it was left.
+ *
+ * @param label the row's label ("##" and after it: hidden, part of its id)
+ * @param width as propertyLabel()'s
+ * @return whether it's open
+ */
+bool propertyFoldLabel(const char* label, float width = 0.0f);
+
 /** propertyLabel() then a checkbox flush right. @return true when toggled */
 bool propertyCheckbox(const char* label, bool* value);
 
@@ -64,7 +75,18 @@ bool searchInput(const char* id,
 bool editButton(const char* id);
 bool targetButton(const char* id);
 
+/**
+ * A square eyedropper button a frame high (pick something from the viewport),
+ * drawn lit while it waits for the pick.
+ *
+ * @param id the button's ImGui id
+ * @param armed it waits for a pick
+ * @return true when clicked
+ */
+bool eyedropperButton(const char* id, bool armed);
+
 /** The icons themselves, `size` across, for drawing into other widgets. */
+void drawEyedropper(ImDrawList* draw, ImVec2 centre, float size, ImU32 color);
 void drawPencil(ImDrawList* draw, ImVec2 centre, float size, ImU32 color);
 void drawTarget(ImDrawList* draw, ImVec2 centre, float size, ImU32 color);
 

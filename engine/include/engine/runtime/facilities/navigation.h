@@ -66,7 +66,7 @@ public:
    * @param agent the agent's entity
    * @return metres along; 0 with no path
    */
-  float along(const Entity& agent) const;
+  float along(const EntityView& agent) const;
 
   /** @return whether the scene has navigation behind this facade */
   inline bool available() const { return m_navigation != nullptr; }
@@ -104,21 +104,21 @@ public:
    * @param agent the agent's entity
    * @return its counters; zero for one that isn't an agent
    */
-  nav::Fleet::Counters counters(const Entity& agent) const;
+  nav::Fleet::Counters counters(const EntityView& agent) const;
 
   /**
    * How sharply an agent is turning.
    * @param agent the agent's entity
    * @return 1/m, positive to its left; 0 for one that isn't an agent
    */
-  float curvature(const Entity& agent) const;
+  float curvature(const EntityView& agent) const;
 
   /**
    * The ground an agent's body covers where it stands.
    * @param agent the agent's entity
    * @return its footprints; empty for one that isn't an agent
    */
-  std::vector<nav::Footprint> footprint(const Entity& agent) const;
+  std::vector<nav::Footprint> footprint(const EntityView& agent) const;
 
   /**
    * Stands a hand-driven agent where it is and gives it back to the
@@ -132,14 +132,14 @@ public:
    * @param agent the agent's entity
    * @return true while it's driven by hand
    */
-  bool handDriven(const Entity& agent) const;
+  bool handDriven(const EntityView& agent) const;
 
   /**
    * The angle between an agent and what it tows.
    * @param agent the agent's entity
    * @return radians; 0 with nothing towed
    */
-  float hitchAngle(const Entity& agent) const;
+  float hitchAngle(const EntityView& agent) const;
 
   /**
    * The navigation of a registry's scene, as the accessors give it.
@@ -154,7 +154,7 @@ public:
    * @param agent the entity
    * @return true if it is
    */
-  bool isAgent(const Entity& agent) const;
+  bool isAgent(const EntityView& agent) const;
 
   /**
    * A lane graph the game gave (setLaneGraph()). It outlives the
@@ -171,7 +171,7 @@ public:
    * @param agent the agent's entity
    * @return its path; null with none
    */
-  const nav::AgentPath* path(const Entity& agent) const;
+  const nav::AgentPath* path(const EntityView& agent) const;
 
   /**
    * Plans an agent's next way ahead, from where its path ends, needed by
@@ -196,7 +196,7 @@ public:
    * @param agent the agent's entity
    * @return its pose; the origin for one that isn't an agent
    */
-  nav::Pose2 pose(const Entity& agent) const;
+  nav::Pose2 pose(const EntityView& agent) const;
 
   /**
    * Whether one agent ranks above another in traffic (reserves its way
@@ -205,7 +205,7 @@ public:
    * @param b the other's
    * @return true if a ranks above b
    */
-  bool ranksAbove(const Entity& a, const Entity& b) const;
+  bool ranksAbove(const EntityView& a, const EntityView& b) const;
 
   /**
    * Reads an agent's colliders and fields again, after changing them.
@@ -239,7 +239,7 @@ public:
    * @param agent the agent's entity
    * @return its schedule; on its way for one that isn't an agent
    */
-  nav::Traffic::Schedule schedule(const Entity& agent) const;
+  nav::Traffic::Schedule schedule(const EntityView& agent) const;
 
   /**
    * THE planning scheduler: every path job of the scene (the agents', the
@@ -329,34 +329,34 @@ public:
   const nav::Fleet::Settings& settings() const;
 
   /**
-   * Whether an agent is a static obstacle in others' plans now. It reads the
-   * speed cap the navigation last took from NavAgentComponent (its update,
-   * or an order that plans): one written since counts from then.
+   * Whether an agent is a static obstacle in others' plans now, by the speed
+   * cap on its NavAgentComponent now: a cap written this step counts at once.
+   * It changes nothing; main thread only (it reads the scene).
    * @param agent the agent's entity
    * @return true if it is
    */
-  bool solid(const Entity& agent) const;
+  bool solid(const EntityView& agent) const;
 
   /**
    * The spec an agent is planned and driven by, valid for this step only.
    * @param agent the agent's entity
    * @return its spec; null for one that isn't an agent
    */
-  const nav::AgentSpec* spec(const Entity& agent) const;
+  const nav::AgentSpec* spec(const EntityView& agent) const;
 
   /**
    * How fast an agent is going.
    * @param agent the agent's entity
    * @return m/s, negative backing up; 0 for one that isn't an agent
    */
-  float speed(const Entity& agent) const;
+  float speed(const EntityView& agent) const;
 
   /**
    * What an agent is doing.
    * @param agent the agent's entity
    * @return its state; Idle for one that isn't an agent
    */
-  nav::Fleet::State state(const Entity& agent) const;
+  nav::Fleet::State state(const EntityView& agent) const;
 
   /**
    * A driver takes the wheel (a player): the agent's goal or path dropped,
@@ -376,7 +376,7 @@ private:
   NavigationSystem* backend() const;
 
   // The fleet's id for an agent's entity.
-  static nav::Fleet::AgentId idOf(const Entity& agent);
+  static nav::Fleet::AgentId idOf(const EntityView& agent);
 
   NavigationSystem* m_navigation = nullptr;
 };

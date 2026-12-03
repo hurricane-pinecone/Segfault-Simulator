@@ -1,9 +1,10 @@
 // The entity API rules: has-then-get, is-alive, row-lookup, filter-in-loop,
-// unused-row-entity, row-component-copy, mutable-read, setup-in-constructor
-// and component-pointer. Each looks around a site the walk found (a
-// hasComponent, isAlive, getComponent or sceneData call, a range-for loop, a
-// constructor) once the walk is done, and fixes what it can rewrite exactly. A
-// fix that can't be made safely is left out and the warning stands.
+// unused-row-entity, row-component-copy, mutable-read, reverse-scan,
+// setup-in-constructor and component-pointer. Each looks around a site the
+// walk found (a hasComponent, isAlive, getComponent or sceneData call, a
+// range-for loop, a constructor) once the walk is done, and fixes what it can
+// rewrite exactly. A fix that can't be made safely is left out and the
+// warning stands.
 
 #include "document.h"
 #include "lints.h"
@@ -898,25 +899,26 @@ struct Rules
   {
     const std::string_view root = rootOf(entity);
     bool changed = false;
-    walkTree(scope,
-             [&](TSNode node)
-             {
-               if (end(node) <= from || start(node) >= to)
-                 return Next::Skip;
+    walkTree(
+        scope,
+        [&](TSNode node)
+        {
+          if (end(node) <= from || start(node) >= to)
+            return Next::Skip;
 
-               const Kind k = kind(node);
-               const TSNode changes =
-                   k == Kind::AssignmentExpression ? field(node, "left")
-                   : k == Kind::UpdateExpression   ? field(node, "argument")
-                                                   : TSNode{};
-               changed = (!ts_node_is_null(changes) &&
-                          (sameSpelling(text(changes), text(entity)) ||
-                           (!root.empty() && text(changes) == root))) ||
-                         (!root.empty() && k == Kind::Identifier &&
-                          start(node) >= from && text(node) == root &&
-                          declaresHere(node));
-               return changed ? Next::Stop : Next::Descend;
-             });
+          const Kind k = kind(node);
+          const TSNode updated =
+              k == Kind::UpdateExpression ? field(node, "argument") : TSNode{};
+          const TSNode changes =
+              k == Kind::AssignmentExpression ? field(node, "left") : updated;
+          changed =
+              (!ts_node_is_null(changes) &&
+               (sameSpelling(text(changes), text(entity)) ||
+                (!root.empty() && text(changes) == root))) ||
+              (!root.empty() && k == Kind::Identifier && start(node) >= from &&
+               text(node) == root && declaresHere(node));
+          return changed ? Next::Stop : Next::Descend;
+        });
     return changed;
   }
 
@@ -1225,11 +1227,12 @@ struct Rules
         return entityTyped(declaration, receiver);
     }
 
-    const std::string_view name =
-        kind(receiver) == Kind::FieldExpression
-            ? text(field(receiver, "field"))
-            : (kind(receiver) == Kind::Identifier ? text(receiver)
-                                                  : std::string_view{});
+    const std::string_view named = kind(receiver) == Kind::Identifier
+                                       ? text(receiver)
+                                       : std::string_view{};
+    const std::string_view name = kind(receiver) == Kind::FieldExpression
+                                      ? text(field(receiver, "field"))
+                                      : named;
 
     if (name.empty())
       return false;
@@ -2395,6 +2398,13 @@ struct Rules
     const bool read = f.termMembers(at, owner, term, m_members);
 
     for (const lint::TermMember& member : m_members)
+    {
+      // A relationship's Targeted<R> is a tag the engine keeps: a plain
+      // term of it filters and binds nothing.
+      if ((member.group == Wrapper::None || member.group == Wrapper::Query) &&
+          relationTerm(at, member.spelling, "Targeted"))
+        continue;
+
       switch (member.group)
       {
       case Wrapper::Any:
@@ -2416,6 +2426,7 @@ struct Rules
         out.push_back({member.spelling, false, {}});
         break;
       }
+    }
 
     return read;
   }
@@ -3558,10 +3569,20 @@ struct Rules
     return text(left) == "nullptr" ? right : TSNode{};
   }
 
-  // Whether `scope` adds or removes the component `type` on any entity.
+  // Whether `scope` adds or removes the component `type` on any entity: a
+  // component or tag call of it; for a relationship R, addRelation<R>,
+  // removeRelation<R> and clearSources<R> (an entity's, the registry's or
+  // relations::); and for Targeted<R>, which the engine keeps on R's
+  // targets, those calls of R too.
   bool changesMembership(TSNode scope, std::string_view type) const
   {
-    const std::string_view plain = lastName(trimmed(type));
+    const std::string_view spelled = unconst(type);
+    const std::size_t open = spelled.find('<');
+    const bool targeted = relationTerm(scope, spelled, "Targeted");
+    const std::string_view plain =
+        targeted ? lastName(trimmed(
+                       spelled.substr(open + 1, spelled.size() - open - 2)))
+                 : lastName(spelled);
     bool changes = false;
     walkTree(
         scope,
@@ -3571,10 +3592,26 @@ struct Rules
             return Next::Descend;
 
           TSNode templateArguments;
-          const std::string_view name = f.calleeName(node, templateArguments);
+          std::string_view name = f.calleeName(node, templateArguments);
+          TSNode function = field(node, "function");
 
-          if (name != "addComponent" && name != "addTag" &&
-              name != "removeComponent")
+          // `sfs::relations::clearSources<R>(t)`.
+          while (name.empty() && kind(function) == Kind::QualifiedIdentifier)
+            function = field(function, "name");
+
+          if (name.empty() && kind(function) == Kind::TemplateFunction)
+          {
+            name = text(field(function, "name"));
+            templateArguments = field(function, "arguments");
+          }
+
+          const bool component = name == "addComponent" || name == "addTag" ||
+                                 name == "removeComponent";
+          const bool relation = name == "addRelation" ||
+                                name == "removeRelation" ||
+                                name == "clearSources";
+
+          if ((!component || targeted) && !relation)
             return Next::Descend;
 
           const uint32_t count = ts_node_is_null(templateArguments)
@@ -3626,9 +3663,8 @@ struct Rules
     {
       const TSNode left = unparenthesised(field(node, "left"));
       const TSNode right = unparenthesised(field(node, "right"));
-      tested = text(right) == "nullptr"  ? left
-               : text(left) == "nullptr" ? right
-                                         : TSNode{};
+      const TSNode leftNull = text(left) == "nullptr" ? right : TSNode{};
+      tested = text(right) == "nullptr" ? left : leftNull;
     }
 
     if (kind(tested) == Kind::Identifier)
@@ -3878,10 +3914,9 @@ struct Rules
                 "and not yet added, so check the loop doesn't need those.";
     else
     {
+      const std::string_view from = query ? "in the query" : "of the system";
       message = "This loop goes through every entity " +
-                std::string(row.walk ? "in the walk"
-                            : query  ? "in the query"
-                                     : "of the system") +
+                std::string(row.walk ? "in the walk" : from) +
                 " and skips those without " + without + ". ";
 
       if (query && row.inPlace)
@@ -4638,6 +4673,17 @@ struct Rules
     return true;
   }
 
+  // Whether a query term written at `at` is SFS's relationship term
+  // `name<R>` (`sfs::Target<Mount>`, `const sfs::Targeted<Mount>`).
+  bool
+  relationTerm(TSNode at, std::string_view spelled, std::string_view name) const
+  {
+    spelled = unconst(spelled);
+    const std::size_t open = spelled.find('<');
+    return open != std::string_view::npos && spelled.ends_with(">") &&
+           f.isSfsNameAt(at, trimmed(spelled.substr(0, open)), name);
+  }
+
   /*
    * Whether a query term written at `at` names a component, not a Query alias
    * the rules can't see (which can't be made const): in a project, a type its
@@ -4647,6 +4693,12 @@ struct Rules
    */
   bool componentTerm(TSNode at, std::string_view spelled) const
   {
+    // A relationship's terms bind its target entity (Target<R>) or nothing
+    // (Targeted<R>), never a component.
+    if (relationTerm(at, spelled, "Target") ||
+        relationTerm(at, spelled, "Targeted"))
+      return false;
+
     if (!f.index || !f.index->enabled())
       return true;
 
@@ -5018,6 +5070,734 @@ struct Rules
     }
 
     return false;
+  }
+
+  // ---------------------------------------------------------- reverse-scan
+
+  // What a reverse-scan loop goes through: a query's rows, or a list of
+  // entities.
+  enum class ScanList : uint8_t
+  {
+    None,
+    Rows,
+    Entities,
+  };
+
+  // The loop reverse-scan is checking: the loop, its entity's name, and the
+  // comparison found with the side of it read from the row.
+  struct Scan
+  {
+    TSNode loop{};
+    std::string_view entity;
+    TSNode test{};
+    TSNode link{};
+    // The row's names bound to a relationship's target (Target<R> terms).
+    std::vector<std::string_view> targets;
+    // The link is a relationship's already: target<R>(), or a Target<R>
+    // binding.
+    bool relation = false;
+  };
+
+  /*
+   * reverse-scan: a range-for over a query's rows or a list of entities
+   * (scanList()) that only finds the rows whose entity field points at an
+   * entity from outside the loop, then returns, keeps, collects or counts
+   * them, or clears the link (findsSources()). Reported on the comparison;
+   * a loop reading a relationship's target already (a Target<R> binding,
+   * `e.target<R>()`) is told to walk the relationship's sources instead.
+   */
+  void reverseScan(TSNode loop)
+  {
+    Scan scan;
+    scan.loop = loop;
+    const TSNode body = field(loop, "body");
+    const ScanList list = scanList(loop);
+
+    if (ts_node_is_null(body) || list == ScanList::None)
+      return;
+
+    // An unpacked row's first name; else a loop variable declared as an
+    // entity, or `auto` over a list of entities.
+    const TSNode declarator = field(loop, "declarator");
+
+    if (const TSNode unpacking = unpackingOf(loop); !ts_node_is_null(unpacking))
+    {
+      if (list != ScanList::Rows || namedCount(unpacking) < 2)
+        return;
+
+      scan.entity = text(namedChild(unpacking, 0));
+
+      if (namedRowOf(loop, m_named))
+        for (std::size_t i = 0; i < m_named.bound.size(); ++i)
+          if (relationTerm(loop, m_named.bound[i]->spelling, "Target"))
+            scan.targets.push_back(text(m_named.names[i]));
+    }
+    else
+    {
+      const TSNode type = typeOf(loop);
+      const bool placeholder =
+          std::strcmp(typeName(type), "placeholder_type_specifier") == 0;
+
+      if (kind(declarator) == Kind::PointerDeclarator ||
+          (placeholder ? list != ScanList::Entities : !entityType(type, loop)))
+        return;
+
+      scan.entity = f.declaredName(declarator);
+    }
+
+    if (scan.entity.empty() || !findsSources(body, scan))
+      return;
+
+    if (scan.relation)
+    {
+      f.report(RuleId::ReverseScan,
+               scan.test,
+               "This loop finds a relationship's sources by going through "
+               "every row. Walk relations::sourcesOf<R>(target) instead, or "
+               "take relations::sourceOf<R>(target) for one.");
+      return;
+    }
+
+    f.report(RuleId::ReverseScan,
+             scan.test,
+             "This loop finds who points at an entity. Make the link a "
+             "relationship ([[sfs::relationship]]) and walk "
+             "relations::sourcesOf<R>(target).");
+  }
+
+  // Whether a written type is SFS's Entity or EntityView.
+  bool entityType(TSNode type, TSNode at) const
+  {
+    return !ts_node_is_null(type) &&
+           (f.isSfsNameAt(at, text(type), "Entity") ||
+            f.isSfsNameAt(at, text(type), "EntityView"));
+  }
+
+  /*
+   * What a range-for goes through, for reverse-scan: a query's rows
+   * (`query<...>()`, `getEntities<...>()`, or a variable or parameter
+   * holding one, declared `auto` or `sfs::QueryView<...>`) or a list of
+   * entities (the registry's or a query's `entities()`, a system's own
+   * `getEntities()`, or a variable, parameter or field declared
+   * `std::vector<sfs::Entity>` or `std::span` of them). None for anything
+   * else: a hierarchy walk, a braced list, another call's list.
+   */
+  ScanList scanList(TSNode loop)
+  {
+    TSNode range = unparenthesised(field(loop, "right"));
+
+    if (kind(range) == Kind::Identifier)
+    {
+      const TSNode declaration = declarationOf(range, text(range));
+      const TSNode type = typeOf(declaration);
+
+      if (ts_node_is_null(declaration) || ts_node_is_null(type))
+        return ScanList::None;
+
+      if (std::strcmp(typeName(type), "placeholder_type_specifier") != 0)
+        return viewType(type) ? ScanList::Rows : entityListType(type, range);
+
+      // `auto` holds what its initialiser gives.
+      const TSNode init = field(declaration, "declarator");
+      range = kind(init) == Kind::InitDeclarator
+                  ? unparenthesised(field(init, "value"))
+                  : TSNode{};
+    }
+
+    if (kind(range) != Kind::CallExpression ||
+        namedCount(field(range, "arguments")) != 0)
+      return ScanList::None;
+
+    TSNode templateArguments;
+    const std::string_view callee = f.calleeName(range, templateArguments);
+    const TSNode receiver = f.receiverOf(range);
+    const bool own = ts_node_is_null(receiver) || kind(receiver) == Kind::This;
+
+    if (callee == "query" && !ts_node_is_null(templateArguments))
+      return ScanList::Rows;
+
+    if (callee == "getEntities" && own)
+      return ts_node_is_null(templateArguments) ? ScanList::Entities
+                                                : ScanList::Rows;
+
+    if (callee != "entities" || !ts_node_is_null(templateArguments))
+      return ScanList::None;
+
+    TSNode inner;
+    const std::string_view of = kind(receiver) == Kind::CallExpression
+                                    ? f.calleeName(receiver, inner)
+                                    : std::string_view{};
+    return registryReceiver(receiver) || of == "query" || of == "getEntities"
+               ? ScanList::Entities
+               : ScanList::None;
+  }
+
+  // Whether a declared type is a list of entities: `std::vector<sfs::Entity>`
+  // or `std::span<const sfs::Entity>` (or of sfs::EntityView).
+  ScanList entityListType(TSNode type, TSNode at) const
+  {
+    const std::string spelled = tidy(text(type));
+
+    for (const std::string_view list : {"std::vector<", "std::span<"})
+      if (spelled.starts_with(list) && spelled.ends_with(">"))
+      {
+        const std::string_view element = std::string_view(spelled).substr(
+            list.size(), spelled.size() - list.size() - 1);
+        const bool entities = f.isSfsNameAt(at, unconst(element), "Entity") ||
+                              f.isSfsNameAt(at, unconst(element), "EntityView");
+        return entities ? ScanList::Entities : ScanList::None;
+      }
+
+    return ScanList::None;
+  }
+
+  /*
+   * Whether a block of a reverse-scan loop only finds who points at an entity:
+   * lookups of the loop's entity (`const T* t = e.getComponent<T>();`) and
+   * `if (...) continue;` filters, then either an `if`, with no else, whose
+   * condition or one of its `&&` operands is the test (linkTest()) and whose
+   * body only acts on the match (matchActions()), or `if (...) continue;` on
+   * the test's `!=` (alone or among `||` operands) followed only by more
+   * lookups and filters, then such steps. A last `if` that only filters (a
+   * lookup it declares, or a test free of side effects) may hold that shape in
+   * turn. `scan` gets the test.
+   */
+  bool findsSources(TSNode block, Scan& scan)
+  {
+    std::vector<TSNode> statements;
+    statementsOf(block, statements);
+
+    for (std::size_t i = 0; i < statements.size(); ++i)
+    {
+      const TSNode statement = statements[i];
+      Lookup lookup;
+      std::string_view name;
+
+      if (kind(statement) == Kind::Declaration)
+      {
+        if (!declaresLookup(statement, scan.loop, scan.entity, lookup, name))
+          return false;
+
+        continue;
+      }
+
+      if (!plainIf(statement))
+        return false;
+
+      const TSNode condition = field(statement, "condition");
+      const TSNode init = field(condition, "initializer");
+      const TSNode value = field(condition, "value");
+      const TSNode consequence = field(statement, "consequence");
+
+      if (!ts_node_is_null(init) &&
+          (namedCount(init) != 1 ||
+           !declaresLookup(
+               namedChild(init, 0), scan.loop, scan.entity, lookup, name)))
+        return false;
+
+      if (kind(consequence) == Kind::ContinueStatement)
+      {
+        if (linkTest(value, "!=", "||", scan))
+        {
+          // Further lookups and filters may come before the steps.
+          std::size_t at = i + 1;
+
+          while (at < statements.size() &&
+                 (declaresLookup(
+                      statements[at], scan.loop, scan.entity, lookup, name) ||
+                  pureContinue(statements[at])))
+            ++at;
+
+          const std::vector<TSNode> rest(
+              statements.begin() + static_cast<std::ptrdiff_t>(at),
+              statements.end());
+          return matchActions(rest, scan);
+        }
+
+        if (!sideEffectFree(value))
+          return false;
+
+        continue;
+      }
+
+      if (i + 1 != statements.size())
+        return false;
+
+      if (kind(value) == Kind::Declaration)
+        return loopLookup(
+                   field(value, "value"), scan.loop, scan.entity, lookup) &&
+               findsSources(consequence, scan);
+
+      if (linkTest(value, "==", "&&", scan))
+      {
+        statementsOf(consequence, statements);
+        return matchActions(statements, scan);
+      }
+
+      return sideEffectFree(value) && findsSources(consequence, scan);
+    }
+
+    return false;
+  }
+
+  // Whether a statement is `if (...) continue;` on a test free of side
+  // effects, with no else and no init-statement.
+  bool pureContinue(TSNode statement) const
+  {
+    const TSNode condition = field(statement, "condition");
+    return plainIf(statement) &&
+           ts_node_is_null(field(condition, "initializer")) &&
+           kind(field(statement, "consequence")) == Kind::ContinueStatement &&
+           sideEffectFree(field(condition, "value"));
+  }
+
+  // The handle `x` of `x.getId()`, or null for anything else.
+  TSNode idOf(TSNode node) const
+  {
+    TSNode templateArguments;
+    const TSNode function = field(node, "function");
+
+    if (kind(node) != Kind::CallExpression ||
+        kind(function) != Kind::FieldExpression ||
+        namedCount(field(node, "arguments")) != 0 ||
+        f.calleeName(node, templateArguments) != "getId")
+      return {};
+
+    return unparenthesised(field(function, "argument"));
+  }
+
+  // Whether `condition` is the test, or has it among its `join` operands,
+  // the others free of side effects: an `op` comparison of a row's entity
+  // field (rowLink()) and an entity from outside the loop (outsideEntity()).
+  // `scan` gets the comparison and its row side.
+  bool linkTest(TSNode condition,
+                std::string_view op,
+                std::string_view join,
+                Scan& scan)
+  {
+    std::vector<TSNode> terms;
+    operands(condition, join, terms);
+    TSNode test{};
+
+    for (const TSNode term : terms)
+    {
+      const TSNode inner = unparenthesised(term);
+
+      if (ts_node_is_null(test) && isBinary(inner, op))
+      {
+        TSNode left = unparenthesised(field(inner, "left"));
+        TSNode right = unparenthesised(field(inner, "right"));
+
+        // `a.getId() == b.getId()` compares the handles.
+        if (!ts_node_is_null(idOf(left)) && !ts_node_is_null(idOf(right)))
+        {
+          left = idOf(left);
+          right = idOf(right);
+        }
+
+        if (outsideEntity(right, scan) && rowLink(left, scan))
+        {
+          test = inner;
+          scan.link = left;
+          continue;
+        }
+
+        if (outsideEntity(left, scan) && rowLink(right, scan))
+        {
+          test = inner;
+          scan.link = right;
+          continue;
+        }
+      }
+
+      if (!sideEffectFree(term))
+        return false;
+    }
+
+    scan.test = test;
+    return !ts_node_is_null(test);
+  }
+
+  // Whether `node` names an entity from outside the loop: a variable,
+  // parameter or field declared `sfs::Entity` or `sfs::EntityView` before
+  // it, or a field of one (`this->m_target`, `event.target`) declared so in
+  // a class of the file or in the header of the variable's type.
+  bool outsideEntity(TSNode node, const Scan& scan)
+  {
+    if (kind(node) == Kind::FieldExpression && plainChain(node))
+    {
+      TSNode root = node;
+
+      while (kind(root) == Kind::FieldExpression)
+        root = field(root, "argument");
+
+      const TSNode rootDeclaration = kind(root) == Kind::Identifier
+                                         ? declarationOf(root, text(root))
+                                         : TSNode{};
+
+      if (kind(root) == Kind::Identifier &&
+          (ts_node_is_null(rootDeclaration) ||
+           within(rootDeclaration, scan.loop)))
+        return false;
+
+      return entityField(node, rootDeclaration);
+    }
+
+    if (kind(node) != Kind::Identifier)
+      return false;
+
+    const TSNode declaration = declarationOf(node, text(node));
+
+    return !ts_node_is_null(declaration) && !within(declaration, scan.loop) &&
+           entityType(typeOf(declaration), node);
+  }
+
+  // Whether the field a chain ends in (`event.target`) is declared as an
+  // entity: in a class of the file, or, for a variable's own field, in the
+  // header of the variable's type (`rootDeclaration`).
+  bool entityField(TSNode chain, TSNode rootDeclaration)
+  {
+    const std::string_view name = text(field(chain, "field"));
+
+    for (const FileClass& owner : f.fileClasses)
+      if (const TSNode member = fieldOf(owner.node, name);
+          !ts_node_is_null(member))
+        return entityType(typeOf(member), chain);
+
+    const TSNode type = typeOf(rootDeclaration);
+
+    if (ts_node_is_null(type) ||
+        kind(field(chain, "argument")) != Kind::Identifier)
+      return false;
+
+    std::string_view owner = unconst(text(type));
+
+    if (owner.find('<') != std::string_view::npos)
+      return false;
+
+    owner = lastName(owner);
+    const ClassHeader* header = classHeader(owner);
+
+    if (!header)
+      return false;
+
+    const std::string_view source = header->file->text;
+    const TSNode body = field(header->node, "body");
+
+    for (uint32_t i = 0; i < namedCount(body); ++i)
+    {
+      const TSNode member = namedChild(body, i);
+
+      if (kind(member) != Kind::FieldDeclaration ||
+          lint::declaredName(field(member, "declarator"), source) != name)
+        continue;
+
+      const std::string_view spelled =
+          codegen::nodeText(source, typeOf(member));
+      return f.isSfsNameAt(chain, spelled, "Entity") ||
+             f.isSfsNameAt(chain, spelled, "EntityView");
+    }
+
+    return false;
+  }
+
+  /*
+   * Whether `node` reads a field of one of the row's components: a chain of
+   * fields (`ride.mount`, `door->owner.player`) of a component the row
+   * unpacks, of a pointer the loop sets from a lookup of its entity, or of
+   * such a lookup itself (`e.getComponent<T>()->owner`); or a call of a
+   * helper of the file given the loop's entity alone that returns an entity
+   * it reads from a component (`ownerOf(e)`). A relationship read already,
+   * `e.target<R>()` or a Target<R> binding, sets `scan.relation`.
+   */
+  bool rowLink(TSNode node, Scan& scan)
+  {
+    if (kind(node) == Kind::Identifier &&
+        std::find(scan.targets.begin(), scan.targets.end(), text(node)) !=
+            scan.targets.end() &&
+        same(declarationOf(node, text(node)), scan.loop))
+      return scan.relation = true;
+
+    if (kind(node) == Kind::CallExpression && targetRead(node, scan))
+      return scan.relation = true;
+
+    if (kind(node) == Kind::CallExpression)
+      return entityHelper(node, scan);
+
+    if (kind(node) != Kind::FieldExpression ||
+        kind(field(node, "field")) != Kind::FieldIdentifier)
+      return false;
+
+    TSNode root = node;
+
+    while (kind(root) == Kind::FieldExpression &&
+           kind(field(root, "field")) == Kind::FieldIdentifier)
+      root = unparenthesised(field(root, "argument"));
+
+    Lookup lookup;
+
+    if (kind(root) == Kind::CallExpression)
+      return loopLookup(root, scan.loop, scan.entity, lookup) &&
+             text(lookup.name) == "getComponent";
+
+    if (kind(root) != Kind::Identifier || text(root) == scan.entity)
+      return false;
+
+    const TSNode declaration = declarationOf(root, text(root));
+
+    if (same(declaration, scan.loop))
+      return unpacks(unpackingOf(scan.loop), text(root));
+
+    if (kind(declaration) != Kind::Declaration ||
+        !within(declaration, field(scan.loop, "body")))
+      return false;
+
+    // A block's `T* t = ...;`, or a condition's `T* t = ...`.
+    const TSNode init = field(declaration, "declarator");
+    TSNode value = kind(init) == Kind::InitDeclarator
+                       ? field(init, "value")
+                       : field(declaration, "value");
+    value = unparenthesised(value);
+
+    if (kind(value) == Kind::PointerExpression &&
+        text(field(value, "operator")) == "*")
+      value = field(value, "argument");
+
+    return loopLookup(value, scan.loop, scan.entity, lookup) &&
+           text(lookup.name) == "getComponent";
+  }
+
+  // Whether a call reads the loop's entity's target of a relationship:
+  // `e.target<R>()`, or the registry's `registry->target<R>(e)`.
+  bool targetRead(TSNode call, const Scan& scan) const
+  {
+    TSNode templateArguments;
+    const TSNode arguments = field(call, "arguments");
+    const TSNode receiver = f.receiverOf(call);
+
+    if (f.calleeName(call, templateArguments) != "target" ||
+        namedCount(templateArguments) != 1 || ts_node_is_null(receiver))
+      return false;
+
+    if (namedCount(arguments) == 0)
+      return loopEntity(receiver, scan);
+
+    return namedCount(arguments) == 1 &&
+           loopEntity(namedChild(arguments, 0), scan) &&
+           registryReceiver(receiver);
+  }
+
+  // Whether a call is `helper(e)` of the loop's entity, where `helper` is a
+  // function of the file taking one parameter and returning an entity that
+  // it reads from a field of a component it looked up (returnsLookedUp()).
+  bool entityHelper(TSNode call, const Scan& scan)
+  {
+    const TSNode arguments = field(call, "arguments");
+
+    if (namedCount(arguments) != 1 ||
+        !loopEntity(namedChild(arguments, 0), scan))
+      return false;
+
+    TSNode function = field(call, "function");
+
+    while (kind(function) == Kind::QualifiedIdentifier)
+      function = field(function, "name");
+
+    if (kind(function) != Kind::Identifier)
+      return false;
+
+    for (const TSNode definition : ownDefinitions(call))
+    {
+      TSNode declared = memberName(definition);
+
+      while (kind(declared) == Kind::QualifiedIdentifier)
+        declared = field(declared, "name");
+
+      const TSNode type = typeOf(definition);
+
+      if (text(declared) != text(function) ||
+          namedCount(parametersOf(definition)) != 1 ||
+          !entityType(type, definition))
+        continue;
+
+      if (returnsLookedUp(field(definition, "body")))
+        return true;
+    }
+
+    return false;
+  }
+
+  // Whether a function body returns a field of a component it looked up:
+  // `return t->owner;` (or a ternary's branch, `t ? t->owner : {}`) for a
+  // pointer it set from a getComponent call, or of the call itself.
+  bool returnsLookedUp(TSNode body) const
+  {
+    bool reads = false;
+    walkTree(body,
+             [&](TSNode node)
+             {
+               if (kind(node) == Kind::LambdaExpression)
+                 return Next::Skip;
+
+               if (kind(node) != Kind::ReturnStatement || namedCount(node) != 1)
+                 return Next::Descend;
+
+               const TSNode returned = unparenthesised(namedChild(node, 0));
+               reads =
+                   kind(returned) == Kind::ConditionalExpression
+                       ? lookedUpField(field(returned, "consequence"), body) ||
+                             lookedUpField(field(returned, "alternative"), body)
+                       : lookedUpField(returned, body);
+               return reads ? Next::Stop : Next::Skip;
+             });
+    return reads;
+  }
+
+  // Whether `node` is a field chain of a getComponent call, or of a pointer
+  // or reference declared in `body` from one.
+  bool lookedUpField(TSNode node, TSNode body) const
+  {
+    node = unparenthesised(node);
+
+    if (kind(node) != Kind::FieldExpression)
+      return false;
+
+    while (kind(node) == Kind::FieldExpression)
+      node = unparenthesised(field(node, "argument"));
+
+    if (kind(node) == Kind::Identifier)
+    {
+      const TSNode declaration = declarationOf(node, text(node));
+
+      if (kind(declaration) != Kind::Declaration || !within(declaration, body))
+        return false;
+
+      const TSNode init = field(declaration, "declarator");
+      node = unparenthesised(kind(init) == Kind::InitDeclarator
+                                 ? field(init, "value")
+                                 : field(declaration, "value"));
+
+      if (kind(node) == Kind::PointerExpression &&
+          text(field(node, "operator")) == "*")
+        node = unparenthesised(field(node, "argument"));
+    }
+
+    TSNode templateArguments;
+    return kind(node) == Kind::CallExpression &&
+           f.calleeName(node, templateArguments) == "getComponent";
+  }
+
+  // Whether `node` is the reverse-scan loop's own entity.
+  bool loopEntity(TSNode node, const Scan& scan) const
+  {
+    node = unparenthesised(node);
+    return kind(node) == Kind::Identifier && text(node) == scan.entity &&
+           same(declarationOf(node, scan.entity), scan.loop);
+  }
+
+  /*
+   * Whether the statements run on a match only act on it: `return e;` or
+   * `return true;`, `found = e;` or `found.push_back(e);` (also emplace_back,
+   * insert, push, emplace) for the loop's entity `e` and a variable from
+   * outside the loop, counting into one (`++count`, `count += 1`), an
+   * assignment to the link the test read (`door->owner = {}`), and `break;`.
+   * At least one that isn't a break.
+   */
+  bool matchActions(const std::vector<TSNode>& statements,
+                    const Scan& scan) const
+  {
+    bool acts = false;
+
+    for (const TSNode statement : statements)
+    {
+      if (kind(statement) == Kind::BreakStatement)
+        continue;
+
+      // `return e;`, or `return true;` for whether any points at it.
+      if (kind(statement) == Kind::ReturnStatement)
+      {
+        if (namedCount(statement) != 1 ||
+            (!loopEntity(namedChild(statement, 0), scan) &&
+             text(namedChild(statement, 0)) != "true"))
+          return false;
+
+        acts = true;
+        continue;
+      }
+
+      const TSNode expression = kind(statement) == Kind::ExpressionStatement
+                                    ? unparenthesised(namedChild(statement, 0))
+                                    : TSNode{};
+
+      // A count of them: `++count`, `count++`, `count += 1`.
+      const bool counted = (kind(expression) == Kind::UpdateExpression &&
+                            text(field(expression, "operator")) == "++" &&
+                            outsideName(field(expression, "argument"), scan)) ||
+                           (kind(expression) == Kind::AssignmentExpression &&
+                            text(field(expression, "operator")) == "+=" &&
+                            text(field(expression, "right")) == "1" &&
+                            outsideName(field(expression, "left"), scan));
+
+      if (counted)
+      {
+        acts = true;
+        continue;
+      }
+
+      if (kind(expression) == Kind::AssignmentExpression &&
+          text(field(expression, "operator")) == "=")
+      {
+        const TSNode left = unparenthesised(field(expression, "left"));
+
+        if (!sameSpelling(text(left), text(scan.link)) &&
+            !(outsideName(left, scan) &&
+              loopEntity(field(expression, "right"), scan)))
+          return false;
+
+        acts = true;
+        continue;
+      }
+
+      if (kind(expression) != Kind::CallExpression)
+        return false;
+
+      TSNode templateArguments;
+      const std::string_view callee =
+          f.calleeName(expression, templateArguments);
+      const TSNode arguments = field(expression, "arguments");
+
+      if ((callee != "push_back" && callee != "emplace_back" &&
+           callee != "insert" && callee != "push" && callee != "emplace") ||
+          namedCount(arguments) != 1 ||
+          !loopEntity(namedChild(arguments, 0), scan) ||
+          !outsideName(f.receiverOf(expression), scan))
+        return false;
+
+      acts = true;
+    }
+
+    return acts;
+  }
+
+  // Whether `node` is a variable from outside the loop, or a field of one
+  // (`this->m_found`, `result.list`).
+  bool outsideName(TSNode node, const Scan& scan) const
+  {
+    if (!plainChain(node))
+      return false;
+
+    const std::string_view root = rootOf(node);
+
+    if (root.empty())
+      return true;
+
+    TSNode first = node;
+
+    while (kind(first) == Kind::FieldExpression)
+      first = field(first, "argument");
+
+    const TSNode declaration = declarationOf(first, root);
+    return root != scan.entity && !within(declaration, scan.loop);
   }
 
   // -------------------------------------------------- setup-in-constructor
@@ -5937,6 +6717,8 @@ struct Rules
         unusedRowComponent(loop, m_named);
         mutableRow(loop, m_named);
       }
+
+      reverseScan(loop);
     }
 
     for (const TSNode call : f.lookups)

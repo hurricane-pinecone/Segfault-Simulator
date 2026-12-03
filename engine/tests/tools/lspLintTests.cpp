@@ -223,6 +223,12 @@ std::vector<std::pair<std::string, std::string>> everyRuleFixtures()
        "    use(e, a);\n}\n"},
       {"t/reads.cpp",
        "float h(sfs::Entity e) { return e.getComponent<A>()->x; }\n"},
+      {"t/Side.h", "struct [[sfs::relationship(sideways)]] Side {};\n"},
+      {"t/scan.cpp",
+       "sfs::Entity riderOf(const sfs::Entity& mount)\n{\n"
+       "  for (auto [rider, ride] : registry->query<const Ride>())\n"
+       "    if (ride.mount == mount)\n      return rider;\n\n"
+       "  return {};\n}\n"},
       {"t/events.cpp",
        "class Spinner : public sfs::GameObject\n{\n"
        "  void onCreate(sfs::Scene& scene) override { auto once = "
@@ -2721,6 +2727,20 @@ int main()
           "registry->query<const Health, Motion>())\n"
           "    motion.speed += health.points;\n}\n");
 
+    // A relationship's terms aren't components: Target<R> binds the target
+    // entity, and Targeted<R> binds nothing, so the names after it are still
+    // the components'.
+    const auto related = loop(
+        "  for (auto [rider, mount] : registry->query<sfs::Target<Ride>>())\n"
+        "    show(mount);\n"
+        "  for (auto [e, health] : registry->query<sfs::Targeted<Ride>, "
+        "Health>())\n    total += health.points;\n");
+    CHECK(lspTest::count(*related, RuleId::MutableRead) == 1u);
+    const auto* relatedFound = lspTest::first(*related, RuleId::MutableRead);
+    CHECK(relatedFound &&
+          relatedFound->message.starts_with("This loop only reads Health."));
+    CHECK(lspTest::count(*related, RuleId::UnusedRowComponent) == 0u);
+
     const std::pair<std::string, std::string> forms[] = {
         {"  for (auto [health, motion] : registry->query<Health, "
          "Motion>().components())\n    motion.speed += health.points;\n",
@@ -3628,6 +3648,213 @@ int main()
         "  for (const sfs::Entity& e : registry->query<A>())\n"
         "    if (e.isValid() && e.hasComponent<Tag>())\n      count(e);\n}\n");
     CHECK(lspTest::count(*doc, RuleId::FilterInLoop) == 2u);
+  }
+
+  TEST("reverse-scan should flag loops that find who points at an entity")
+  {
+    // Return the row's entity: unpacked, or looked up (a pointer filtered
+    // first, a lookup in the test, a helper reading the link).
+    const auto returns = lspTest::analysed(
+        "sfs::Entity mountOf(const sfs::Entity& rider)\n{\n"
+        "  const Ride* ride = rider.getComponent<const Ride>();\n"
+        "  return ride ? ride->mount : sfs::Entity{};\n}\n"
+        "sfs::Entity a(sfs::QueryView<Riders> riders, const sfs::Entity& "
+        "mount)\n{\n"
+        "  for (auto [rider, ride] : riders)\n"
+        "    if (ride.mount == mount)\n      return rider;\n"
+        "  return {};\n}\n"
+        "sfs::Entity b(const std::vector<sfs::Entity>& list, sfs::Entity "
+        "mount)\n{\n"
+        "  for (const sfs::Entity& e : list)\n  {\n"
+        "    const Ride* ride = e.getComponent<const Ride>();\n\n"
+        "    if (!ride)\n      continue;\n\n"
+        "    if (mount == ride->mount)\n      return e;\n  }\n"
+        "  for (const sfs::Entity& e : list)\n"
+        "    if (e.getComponent<Ride>()->mount == mount)\n      return e;\n"
+        "  for (const sfs::Entity& e : list)\n"
+        "    if (const Ride* ride = e.getComponent<const Ride>())\n"
+        "    {\n      if (ride->mount == mount)\n        return e;\n    }\n"
+        "  for (const sfs::Entity& rider : list)\n"
+        "    if (mountOf(rider) == mount)\n      return rider;\n"
+        "  return {};\n}\n");
+    CHECK(lspTest::count(*returns, RuleId::ReverseScan) == 5u);
+    const auto* found = lspTest::first(*returns, RuleId::ReverseScan);
+    CHECK(found && found->message ==
+                       "This loop finds who points at an entity. Make the "
+                       "link a relationship ([[sfs::relationship]]) and walk "
+                       "relations::sourcesOf<R>(target).");
+    // Reported on the comparison.
+    CHECK(found && found->range.startRow == 8 && found->range.startColumn == 8);
+
+    // Keep it in an outer variable, then break.
+    const auto keeps = lspTest::analysed(
+        "class Teams : public sfs::System\n{\n"
+        "  sfs::Entity m_captain;\n"
+        "  void update(double) override\n  {\n"
+        "    sfs::Entity found;\n    const sfs::Entity team = pick();\n"
+        "    for (auto [player, member] : registry->query<const Member>())\n"
+        "      if (member.team == team)\n      {\n"
+        "        found = player;\n        break;\n      }\n"
+        "    for (const sfs::Entity& e : getEntities())\n"
+        "      if (const Member* m = e.getComponent<const Member>(); "
+        "m && m->team == team)\n"
+        "        m_captain = e;\n  }\n};\n");
+    CHECK(lspTest::count(*keeps, RuleId::ReverseScan) == 2u);
+
+    // Collect them into an outer list, or clear the link.
+    const auto collects = lspTest::analysed(
+        "void f(sfs::Entity team, sfs::Entity player, "
+        "std::vector<sfs::Entity>& out)\n{\n"
+        "  auto members = registry->query<Member>();\n"
+        "  for (auto [p, member] : members)\n"
+        "    if (member.team == team)\n      out.push_back(p);\n"
+        "  for (const sfs::Entity& e : registry->entities())\n  {\n"
+        "    const Member* m = e.getComponent<const Member>();\n\n"
+        "    if (!m || m->team != team)\n      continue;\n\n"
+        "    out.emplace_back(e);\n  }\n"
+        "  for (const sfs::Entity& door : registry->query<Lock>())\n"
+        "    if (Lock* lock = door.getComponent<Lock>(); lock && lock->holder "
+        "== player)\n"
+        "      lock->holder = {};\n}\n");
+    CHECK(lspTest::count(*collects, RuleId::ReverseScan) == 3u);
+  }
+
+  TEST("reverse-scan should read ids, outside fields, counts, views and "
+       "relationships")
+  {
+    // Ids compared, the outside entity a field (of the class, or of an
+    // event declared in the file), a scene's query, `return true;`, a
+    // count, filters after the `!=`, and lists and loops of views.
+    const auto shapes = lspTest::analysed(
+        "struct DismountEvent { sfs::Entity mount; int why = 0; };\n"
+        "class Stable : public sfs::System\n{\n"
+        "  sfs::Entity m_mount;\n"
+        "  bool ridden(const std::vector<sfs::EntityView>& list,\n"
+        "              const DismountEvent& event)\n  {\n"
+        "    int count = 0;\n"
+        "    for (auto [e, ride] : registry->query<const Ride>())\n"
+        "      if (ride.mount.getId() == m_mount.getId())\n        return "
+        "true;\n"
+        "    for (auto [e, ride] : scene().query<const Ride>())\n"
+        "      if (ride.mount == this->m_mount)\n        ++count;\n"
+        "    for (const sfs::EntityView& e : list)\n    {\n"
+        "      const Ride* ride = e.getComponent<const Ride>();\n\n"
+        "      if (!ride || ride->mount != event.mount)\n        continue;\n\n"
+        "      if (!ride->saddled)\n        continue;\n\n"
+        "      count += 1;\n    }\n"
+        "    return count > 0;\n  }\n};\n");
+    CHECK(lspTest::count(*shapes, RuleId::ReverseScan) == 3u);
+    const auto* found = lspTest::first(*shapes, RuleId::ReverseScan);
+    CHECK(found && found->message.starts_with("This loop finds who points"));
+
+    // Going through every row of a relationship to find its sources.
+    const auto related = lspTest::analysed(
+        "sfs::Entity f(sfs::Entity mount)\n{\n"
+        "  for (auto [rider, target] : registry->query<sfs::Target<Ride>>())\n"
+        "    if (target == mount)\n      return rider;\n"
+        "  for (const sfs::Entity& rider : registry->entities())\n"
+        "    if (rider.target<Ride>() == mount)\n      return rider;\n"
+        "  return {};\n}\n");
+    CHECK(lspTest::count(*related, RuleId::ReverseScan) == 2u);
+    const auto* slow = lspTest::first(*related, RuleId::ReverseScan);
+    CHECK(slow && slow->message ==
+                      "This loop finds a relationship's sources by going "
+                      "through every row. Walk relations::sourcesOf<R>(target) "
+                      "instead, or take relations::sourceOf<R>(target) for "
+                      "one.");
+
+    // A helper that looks a component up but returns something else isn't
+    // a link read.
+    const auto helper = lspTest::analysed(
+        "sfs::Entity rootOf(const sfs::Entity& e)\n{\n"
+        "  const auto* t = e.getComponent<const sfs::TransformComponent>();\n"
+        "  return t ? sfs::hierarchy::parentOf(e) : sfs::Entity{};\n}\n"
+        "sfs::Entity f(const std::vector<sfs::Entity>& list, sfs::Entity "
+        "root)\n{\n"
+        "  for (const sfs::Entity& e : list)\n"
+        "    if (rootOf(e) == root)\n      return e;\n"
+        "  return {};\n}\n");
+    CHECK(lspTest::count(*helper, RuleId::ReverseScan) == 0u);
+  }
+
+  TEST("hook-mutates and filter-in-loop should know a relationship's changes")
+  {
+    // Relating, unrelating and clearing change other entities' lists, even
+    // from the hook's own entity.
+    const auto hooks = lspTest::analysed(
+        "class Stable : public sfs::System\n{\n"
+        "  void create() override\n  {\n"
+        "    observe<Ride>([this](sfs::Entity e)\n    {\n"
+        "      e.addRelation<Ride>(m_mount);\n"
+        "      e.removeRelation<Ride>();\n"
+        "      registry->clearSources<Ride>(e);\n"
+        "      sfs::relations::clearSources<Ride>(e);\n    });\n  }\n"
+        "  sfs::Entity m_mount;\n};\n");
+    CHECK(lspTest::count(*hooks, RuleId::HookMutates) == 4u);
+
+    // A loop that unrelates R, or clears R's sources, mustn't go through a
+    // list of R or Targeted<R>.
+    const auto loops = lspTest::analysed(
+        "void f()\n{\n"
+        "  for (const sfs::Entity& e : registry->query<A>())\n"
+        "    if (Ride* ride = e.getComponent<Ride>())\n"
+        "    {\n      ride->speed = 0;\n      e.removeRelation<Ride>();\n"
+        "    }\n"
+        "  for (const sfs::Entity& e : registry->query<A>())\n"
+        "    if (e.hasComponent<sfs::Targeted<Ride>>())\n"
+        "      sfs::relations::clearSources<Ride>(e);\n"
+        "  for (const sfs::Entity& e : registry->query<A>())\n"
+        "    if (e.hasComponent<sfs::Targeted<Ride>>())\n"
+        "      e.getComponent<A>()->n = 1;\n}\n");
+    CHECK(lspTest::count(*loops, RuleId::FilterInLoop) == 1u);
+  }
+
+  TEST("reverse-scan should leave loops that look alike")
+  {
+    const auto doc = lspTest::analysed(
+        "sfs::Entity f(sfs::QueryView<Riders> riders,\n"
+        "              const std::vector<sfs::Entity>& list,\n"
+        "              const std::map<sfs::Entity, Ride>& table,\n"
+        "              sfs::Entity mount, sfs::Entity other, int id)\n{\n"
+        "  std::vector<sfs::Entity> out;\n"
+        // The loop's own entity, a non-entity field, two fields of one row.
+        "  for (auto [e, ride] : riders)\n"
+        "    if (ride.mount == e)\n      return e;\n"
+        "  for (auto [e, ride] : riders)\n"
+        "    if (ride.id == id)\n      return e;\n"
+        "  for (auto [e, ride] : riders)\n"
+        "    if (ride.mount == ride.previous)\n      return e;\n"
+        // Other work per row, or on the match.
+        "  for (auto [e, ride] : riders)\n  {\n"
+        "    if (ride.mount == mount)\n      out.push_back(e);\n"
+        "    ride.speed = 0;\n  }\n"
+        "  for (auto [e, ride] : riders)\n"
+        "    if (ride.mount == mount)\n    {\n"
+        "      ride.speed = 0;\n      return e;\n    }\n"
+        "  for (auto [e, ride] : riders)\n"
+        "    if (ride.mount == mount)\n      return e;\n"
+        "    else\n      stop(e);\n"
+        "  for (const sfs::Entity& e : list)\n  {\n"
+        "    if (!tick(e))\n      continue;\n\n"
+        "    if (e.getComponent<Ride>()->mount == mount)\n      return e;\n"
+        "  }\n"
+        // Something else returned, another entity's lookup.
+        "  for (auto [e, ride] : riders)\n"
+        "    if (ride.mount == mount)\n      return other;\n"
+        "  for (const sfs::Entity& e : list)\n"
+        "    if (other.getComponent<Ride>()->mount == mount)\n      return e;\n"
+        // Not a list of the rows: children, a braced list, a map.
+        "  for (const sfs::Entity& part : sfs::hierarchy::childrenOf(mount))\n"
+        "    if (part.getComponent<Ride>()->mount == mount)\n      return "
+        "part;\n"
+        "  for (auto [part, ride] : sfs::hierarchy::childrenOf<Ride>(mount))\n"
+        "    if (ride.mount == mount)\n      return part;\n"
+        "  for (const sfs::Entity& m : {mount, other})\n"
+        "    if (m.getComponent<Ride>()->mount == mount)\n      return m;\n"
+        "  for (auto [key, ride] : table)\n"
+        "    if (ride.mount == mount)\n      return key;\n"
+        "  return {};\n}\n");
+    CHECK(lspTest::count(*doc, RuleId::ReverseScan) == 0u);
   }
 
   TEST("the entity rules should survive bodiless helpers and code being typed")

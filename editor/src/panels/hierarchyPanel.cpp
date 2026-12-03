@@ -11,6 +11,7 @@
 #include "engine/runtime/rendering/renderSystem.h"
 #include "engine/runtime/serialization/prefabComponents.h"
 #include "history/editorHistory.h"
+#include "scene/deletion.h"
 #include "scene/editorScene.h"
 #include "scene/entityLabel.h"
 #include "scene/prefabs.h"
@@ -156,33 +157,11 @@ void HierarchyPanel::applyPendingEdit(EditorContext& context)
     m_shownSelection = UINT32_MAX; // reveal it under its new parent
     break;
   case PendingEdit::Kind::Delete:
-    context.history->change(
-        [&]
-        {
-          // One of several selected: all of them.
-          const std::vector<sfs::Entity> doomed =
-              context.isSelected(edit.entity)
-                  ? context.selected()
-                  : std::vector<sfs::Entity>{edit.entity};
-
-          if (context.hasSelection() &&
-              std::any_of(doomed.begin(),
-                          doomed.end(),
-                          [&](const sfs::Entity& entity)
-                          {
-                            return context.selection == entity ||
-                                   sfs::hierarchy::isAncestor(
-                                       entity, context.selection);
-                          }))
-          {
-            context.selection = {};
-            context.selectionGroup.clear();
-          }
-
-          for (const sfs::Entity& entity : doomed)
-            if (entity.isValid())
-              context.scene->destroyBranch(entity);
-        });
+    // One of several selected: all of them.
+    deletion::request(context,
+                      context.isSelected(edit.entity)
+                          ? context.selected()
+                          : std::vector<sfs::Entity>{edit.entity});
     break;
   case PendingEdit::Kind::MakePrefab:
     prefabs::create(context, edit.entity, "prefabs");

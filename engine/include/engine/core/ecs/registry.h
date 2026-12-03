@@ -19,6 +19,8 @@
 #include "engine/core/ecs/entityDeclaration.h"
 #include "engine/core/ecs/facilityAccess.h"
 #include "engine/core/ecs/hierarchyLinks.h"
+#include "engine/core/ecs/links.h"
+#include "engine/core/ecs/relationTraits.h"
 #include "engine/core/events/events.h"
 #include "pool.h"
 #include "query.h"
@@ -32,6 +34,7 @@
 #include <deque>
 #include <memory>
 #include <set>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <typeinfo>
@@ -44,6 +47,18 @@ namespace sfs
 namespace hierarchy
 {
 bool setParent(Entity child, const Entity& parent);
+}
+
+template <typename... TTerms>
+class QueryRow;
+template <typename THandle, typename TStep>
+class LinkRange;
+template <typename TRow, typename TStep, typename... TTerms>
+class LinkRows;
+
+namespace detail
+{
+struct PagedStep;
 }
 
 class Registry
@@ -74,6 +89,16 @@ public:
     entity.setRegistry(this);
     return entity;
   }
+
+  /**
+   * The handle of the entity a view refers to, for code holding the registry
+   * (a System) that means to change an entity it reached: a relationship's
+   * other side, a raycast's hit. Checked as the view is.
+   * @param view the view
+   * @return its handle, or an invalid one when the view isn't valid in this
+   *         registry
+   */
+  Entity getEntity(const EntityView& view);
 
   void destroyEntity(const Entity& entity);
 
@@ -226,6 +251,107 @@ public:
   /** Takes the entity's TComponent away; nothing if it has none. */
   template <typename TComponent>
   void removeComponent(const Entity& entity);
+
+  /**
+   * Gives `source` relationship R to `target` (Entity::addRelation()).
+   * @return whether the source now has (R, target)
+   */
+  template <typename R, typename... TArgs>
+  bool
+  addRelation(const Entity& source, const EntityView& target, TArgs&&... args);
+
+  /** Takes `source`'s relationship R away (Entity::removeRelation()). */
+  template <typename R>
+  void removeRelation(const Entity& source);
+
+  /**
+   * Takes the relationship whose component id is `relation` away from
+   * `source`, as removeRelation<R>() does, for code that knows R only by id
+   * (reflection, the editor).
+   * @param source the source
+   * @param relation R's component id
+   */
+  void removeRelation(const Entity& source, std::size_t relation);
+
+  /**
+   * The target of `source`'s relationship R, as a handle a System may change
+   * (the registry is a System's; Entity::target() gives everyone a view).
+   * @return it, or an invalid handle when it has none
+   */
+  template <typename R>
+  Entity target(const EntityView& source);
+
+  /**
+   * The sources of relationship R that point at `target`, in id order, as
+   * handles a System may change (relations::sourcesOf() gives everyone
+   * views). Defined in relations.h.
+   * @return them; empty for a target that isn't valid here
+   */
+  /**
+   * The first source of relationship R (in id order) pointing at `target`,
+   * as a handle a System may change: for a `one_to_one` type, its only one
+   * (relations::sourceOf() gives everyone a view). Defined in relations.h.
+   * @return it, or an invalid handle when it has none
+   */
+  template <typename R>
+  Entity sourceOf(const EntityView& target);
+
+  template <typename R>
+  LinkRange<Entity, detail::PagedStep> sourcesOf(const EntityView& target);
+
+  /**
+   * The sources of R pointing at `target` that match the terms, as a query's
+   * rows (components bound as the terms write them). Defined in relations.h.
+   * @return the rows; empty for a target that isn't valid here
+   */
+  template <typename R, typename TTerm, typename... TTerms>
+  LinkRows<QueryRow<TTerm, TTerms...>, detail::PagedStep, TTerm, TTerms...>
+  sourcesOf(const EntityView& target);
+
+  /**
+   * Every source of R pointing at `target` that matches the terms, in id
+   * order, as handles, into `out` (cleared first): a copy to walk while
+   * changing the relationship. Defined in relations.h.
+   */
+  template <typename R, typename... TTerms>
+  void findSources(const EntityView& target, std::vector<Entity>& out);
+
+  /**
+   * Every source of the relationship whose component id is `relation` loses
+   * it (relations::clearSources()).
+   * @param target the target
+   * @param relation R's component id
+   */
+  void clearSources(const Entity& target, std::size_t relation);
+
+  /**
+   * What destroying `entities` would destroy besides them: the sources of
+   * `delete`-policy relationships that point at them, and at those in turn,
+   * each once, in the order found. For a tool's confirmation before a delete.
+   * @param entities what is to be destroyed
+   * @param out what goes with them (cleared first)
+   */
+  void deletedWith(const std::vector<Entity>& entities,
+                   std::vector<Entity>& out);
+
+  /**
+   * Goes up at every change of R's links: added, removed (a retarget is
+   * both), and every source a destroyed target loses. For a cache built from
+   * R's links, rebuilt when this has moved.
+   */
+  template <typename R>
+  uint64_t relationChanges() const;
+
+  /**
+   * The links of the relationship whose component id is `relation`, for the
+   * engine's walks (relations.h).
+   * @param relation R's component id
+   * @return its table, or null when R was never used in this registry
+   */
+  const RelationTable* relationTable(std::size_t relation) const
+  {
+    return relation < m_relationOf.size() ? m_relationOf[relation] : nullptr;
+  }
 
   /** Whether the handle is valid and its entity has a TComponent. */
   template <typename TComponent>
@@ -495,6 +621,13 @@ private:
   // addTag): a handle that isn't valid is refused and logged.
   template <typename TComponent, typename... TArgs>
   void add(const char* action, const Entity& entity, TArgs&&... args);
+  // Gives a living entity a TComponent made from `args`, replacing one it
+  // has: the store add() and addRelation() share.
+  template <typename TComponent, typename... TArgs>
+  void put(const Entity& entity, TArgs&&... args);
+  // TComponent's storage, made if it has none.
+  template <typename TComponent>
+  Pool<TComponent>& ensurePool();
   // An add to a handle that isn't valid: logged, naming the action, the
   // component type (its key) and why.
   static void
@@ -525,11 +658,73 @@ private:
   // id order among its new siblings. Both are living ids, and the caller has
   // refused loops (hierarchy::setParent, the one caller).
   void relink(Entity::EntityId child, Entity::EntityId parent);
-  // Takes `id` out of its parent's children, leaving it a root.
-  void unlink(Entity::EntityId id);
   // A removed entity's links go: it leaves its parent, and its children
   // become roots.
   void unlinkRemoved(Entity::EntityId id);
+
+  // How linkRelation() went.
+  enum class Linked : uint8_t
+  {
+    Refused,    // logged; nothing changed
+    Same,       // it had that target: only the data is replaced
+    Added,      // linked to a target that had other sources
+    AddedFirst, // linked to a target that had none: it becomes targeted
+  };
+  // R's table, made the first time.
+  template <typename R>
+  RelationTable& relationTableOf();
+  // A new table for a relationship, kept for the registry's life.
+  RelationTable&
+  makeRelationTable(std::size_t relation,
+                    std::size_t targeted,
+                    OnDeleteTarget onDeleteTarget,
+                    bool oneToOne,
+                    std::string_view typeKey,
+                    void (*fillTargeted)(IPool&, Entity::EntityId, bool),
+                    IPool& targetedPool);
+  // "addRelation<R>: ", for a refusal's log.
+  static std::string relationAction(const RelationTable& table);
+  // A refused addRelation() (an invalid source or target, another registry,
+  // itself): logged, saying which.
+  void refuseRelation(const Entity& source,
+                      const EntityView& target,
+                      const RelationTable& table) const;
+  // addRelation()'s checks and link: refusals logged, a link to another
+  // target removed first (with its hooks), then the new link made.
+  Linked linkRelation(const Entity& source,
+                      const EntityView& target,
+                      RelationTable& table);
+  // Takes a source's relationship away: its hooks run while its data and
+  // target are still there, then the link and the data go, and the target
+  // stops being targeted when it was the last source.
+  void unrelate(const Entity& source, RelationTable& table);
+  // Sets or clears the Targeted<R> tag of a living entity, with its hooks.
+  void setTargeted(Entity::EntityId target, RelationTable& table, bool on);
+  // The flush's first step: the sources of `delete`-policy relationships
+  // whose targets are being removed are removed too, and theirs, until no
+  // more are found.
+  void cascadeDeletes();
+  // An entity to be removed at the flush, if it's in a relationship: marked,
+  // so the flush tells it's going without searching the removals.
+  void markRemoving(Entity::EntityId id);
+  // During a flush: whether an entity in a relationship is removed already
+  // or is to be.
+  bool removing(Entity::EntityId id) const;
+  // The flush's step for a removed entity, after its own removal: it leaves
+  // its targets' lists (`had`: its components before the flush), and its
+  // own sources lose the relationship (with their hooks) or are left to
+  // their own removal.
+  void relationsRemoved(Entity::EntityId id, const Signature& had);
+  // Calls fn(source id) for each source of each `delete`-policy relationship
+  // the living entity `id` is a target of.
+  template <typename Fn>
+  void forEachDeleteSource(Entity::EntityId id, Fn&& fn) const;
+  // Calls fn(id) for `root` and then everything below it, parents first.
+  template <typename Fn>
+  void forEachInBranch(Entity::EntityId root, Fn&& fn) const;
+  // Calls fn(component id) for each component set in `bits`.
+  template <typename Fn>
+  static void forEachBit(const Signature& bits, Fn&& fn);
 
 private:
   friend class Entity;
@@ -562,6 +757,24 @@ private:
   bool alive(Entity::EntityId id) const { return !(m_generations[id] & kDead); }
   // The hierarchy, its nodes sized with the arrays above.
   HierarchyLinks m_links;
+  // By component id, R's or Targeted<R>'s: the table of relationship R, or
+  // null. One load from a type's id to its links.
+  std::array<RelationTable*, MAX_COMPONENTS> m_relationOf{};
+  // The relationship tables, in the order they were made.
+  std::vector<std::unique_ptr<RelationTable>> m_relations;
+  // The component ids of every relationship type, of every Targeted<R>, and
+  // of the Targeted<R> of `delete`-policy types: one AND tells an entity
+  // with none of them.
+  Signature m_relationBits;
+  Signature m_targetedBits;
+  Signature m_deleteTargetedBits;
+  // Reused ids for a flush's cascade, a target's sources as they're cleared.
+  std::vector<Entity::EntityId> m_relationScratch;
+  // By id: whether an entity in a relationship is to be removed at the next
+  // flush (markRemoving()), and the ids marked, to clear after it. Reused,
+  // grown with the ids.
+  std::vector<uint8_t> m_removing;
+  std::vector<Entity::EntityId> m_marked;
   // Goes up when an entity is created or removed: with the links' version,
   // what tells whether the preorder index is out of date.
   uint64_t m_entitySetVersion = 0;

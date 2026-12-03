@@ -292,6 +292,9 @@ private:
                      const std::function<bool()>& write,
                      const Workspace* source);
   void drawClosePrefabDialog();
+  // Confirms a Delete that takes other entities with it (through
+  // relationships: EditorContext::deleteToConfirm), listing them.
+  void drawDeleteDialog();
 
   /** Edit a node-graph material in its own tab (or bring its tab forward). */
   void openMaterial(const sfs::AssetId& material);

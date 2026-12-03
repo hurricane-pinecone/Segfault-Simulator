@@ -88,6 +88,15 @@ std::string followPath(std::string_view base, std::string_view path);
 std::string relativePath(std::string_view to, std::string_view from);
 
 /**
+ * Whether a message keyed `key` hasn't been logged yet in this process (and
+ * now has): what every spawn of a prefab would repeat is logged once.
+ *
+ * @param key what the message is about (its source, type and value)
+ * @return true the first time a key is given
+ */
+bool firstTime(std::string key);
+
+/**
  * An entry's prefab "$id" (PrefabLinkComponent::id).
  *
  * @return it, or nothing if the entry has none (or not an integer from 0 to
@@ -109,10 +118,13 @@ inline std::optional<uint32_t> idOf(const nlohmann::json& entry)
 }
 
 /** The source pending references from a scene's own entries name. */
-inline constexpr std::string_view kSceneSource = "Scene";
+inline constexpr std::string_view SCENE_SOURCE = "Scene";
+
+/** The key a relationship's target is saved under, in its component. */
+inline constexpr const char* TARGET_KEY = "$target";
 
 /** The key an entry's scene id (SceneIdComponent) is saved under. */
-inline constexpr const char* kSceneIdKey = "$sceneId";
+inline constexpr const char* SCENE_ID_KEY = "$sceneId";
 
 /**
  * An entry's "$sceneId".
@@ -122,7 +134,7 @@ inline constexpr const char* kSceneIdKey = "$sceneId";
  */
 inline std::optional<uint32_t> sceneIdOf(const nlohmann::json& entry)
 {
-  const auto it = entry.find(kSceneIdKey);
+  const auto it = entry.find(SCENE_ID_KEY);
 
   if (it == entry.end() || !it->is_number_integer())
     return std::nullopt;

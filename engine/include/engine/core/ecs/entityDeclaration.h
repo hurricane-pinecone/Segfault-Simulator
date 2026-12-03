@@ -21,22 +21,38 @@ typedef std::bitset<MAX_COMPONENTS> Signature;
 
 class Registry;
 class Entity;
+class EntityView;
 
 namespace detail
 {
 /**
  * The engine's own way from an entity to its registry, for its walks over
- * entities (the hierarchy, the scene serializer's id scan). Engine-internal:
- * game code never uses it (the engine-internal lint).
+ * entities (the hierarchy, relationships, the scene serializer's id scan).
+ * Engine-internal: game code never uses it (the engine-internal lint).
  */
 struct EntityAccess
 {
+  /**
+   * The handle a view holds, for the engine's own code that writes what it
+   * was given to read (the registry's checked getEntity(view)).
+   * @param view the view
+   * @return its handle
+   */
+  static Entity entity(const EntityView& view);
+
   /**
    * The registry an entity belongs to.
    * @param entity the handle
    * @return its registry, or null for a default-made handle
    */
   static Registry* registry(const Entity& entity);
+
+  /**
+   * The registry a view's entity belongs to.
+   * @param view the view
+   * @return its registry, or null for a default-made view
+   */
+  static Registry* registry(const EntityView& view);
 };
 } // namespace detail
 
@@ -67,6 +83,22 @@ public:
   template <typename TComponent, typename... TArgs>
   const Entity& addComponent(TArgs&&... args) const;
 
+  /**
+   * Gives the entity relationship R to `target` (docs/core/relationships),
+   * R made from `args` (the pair's data). An entity has at most one target
+   * of each relationship type: one it has to another target is removed first,
+   * with its hooks, then this one added; the same target again replaces the
+   * data. The link shows at once, both ways, before R is added, so R's hooks
+   * read the new target. Refused (false, logged, nothing changed) for a
+   * handle or target that isn't valid, a target in another registry, the
+   * entity itself, or a `one_to_one` target that has a source already.
+   * Compiles only for a type marked [[sfs::relationship]].
+   * @param target the target; a view will do
+   * @return whether the entity now has (R, target)
+   */
+  template <typename R, typename... TArgs>
+  bool addRelation(const EntityView& target, TArgs&&... args) const;
+
   /** addComponent(), for a tag (an empty component): it reads better. */
   template <typename TComponent, typename... TArgs>
   const Entity& addTag(TArgs&&... args) const;
@@ -87,6 +119,14 @@ public:
   /** Whether it's a living entity with a TComponent. */
   template <typename TComponent>
   bool hasComponent() const;
+
+  /**
+   * Whether it has relationship R to exactly `target`.
+   * @param target the target
+   * @return false when either isn't valid
+   */
+  template <typename R>
+  bool hasRelation(const EntityView& target) const;
 
   /**
    * Whether it refers to a living entity: false for a default-made handle,
@@ -141,6 +181,23 @@ public:
   /** Takes its TComponent away; nothing happens if it has none. */
   template <typename TComponent>
   void removeComponent() const;
+
+  /**
+   * Takes its relationship R away, as removeComponent() takes a component:
+   * the removal hooks still read R's data and its target. Nothing happens if
+   * it has none.
+   */
+  template <typename R>
+  void removeRelation() const;
+
+  /**
+   * The target of its relationship R, read-only: what it points at is
+   * reached, not handed to it.
+   * @return the target, or an invalid view when it has none (and in a removal
+   *         hook run because the target was destroyed)
+   */
+  template <typename R>
+  EntityView target() const;
 
   static constexpr EntityId InvalidId = std::numeric_limits<EntityId>::max();
   static constexpr DebugId InvalidDebugId = std::numeric_limits<DebugId>::max();

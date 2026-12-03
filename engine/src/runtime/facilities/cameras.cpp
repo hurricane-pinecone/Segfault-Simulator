@@ -20,7 +20,7 @@ std::atomic<bool> s_cameraWarned{false};
 std::atomic<bool> s_renderWarned{false};
 } // namespace
 
-Entity Cameras::active() const
+EntityView Cameras::active() const
 {
   const CameraSystem* cameras = cameraBackend();
   return cameras ? cameras->activeCamera() : Entity{};

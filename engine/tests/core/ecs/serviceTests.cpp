@@ -1,5 +1,6 @@
 #include "../../testHarness.h"
 #include "engine/core/ecs/ecs.h"
+#include "engine/core/ecs/relations.h"
 #include "engine/core/events/events.h"
 #include "engine/core/events/responder.h"
 #include "engine/core/hierarchy/hierarchy.h"
@@ -124,6 +125,11 @@ struct PatrolTask
 struct Holder
 {
   Entity target;
+};
+
+struct [[sfs::relationship]] MemberOf
+{
+  int rank = 0;
 };
 
 struct [[sfs::scene_data]] Clock
@@ -326,6 +332,8 @@ public:
         [responder, this]
         {
           std::this_thread::sleep_for(std::chrono::milliseconds(20));
+          // Each test service answers its own requests; one answers at a time.
+          // sfs-ignore-next-line(response-sent-twice)
           responder.respond(FoundResponse{1});
           ++answered;
         });
@@ -396,6 +404,8 @@ private:
     }
 
     responder.progress(LegResponse{search.value});
+    // Each test service answers its own requests; one answers at a time.
+    // sfs-ignore-next-line(response-sent-twice)
     responder.respond(FoundResponse{search.value});
   }
 
@@ -495,8 +505,8 @@ int main()
     step(registry, {&worker});
     CHECK(joinedInHandler == 1);
     CHECK((worker.seen.size() == 1u && worker.seen[0] == entity));
-    CHECK(entity.getComponent<Task>() &&
-          entity.getComponent<Task>()->value == 3);
+    CHECK(entity.getComponent<const Task>() &&
+          entity.getComponent<const Task>()->value == 3);
   }
 
   TEST("a coordinator should hand out a task, then the next by one add over "
@@ -511,13 +521,13 @@ int main()
           idle = h.consumer<GuardIdleEvent>().onLatest(
               [](const Entity& guard, const GuardIdleEvent&)
               {
-                if (const Guard* state = guard.getComponent<Guard>())
+                if (const Guard* state = guard.getComponent<const Guard>())
                   guard.addComponent<PatrolTask>(PatrolTask{state->firstRoute});
               });
           done = h.consumer<PatrolFinishedEvent>().onLatest(
               [](const Entity& guard, const PatrolFinishedEvent&)
               {
-                const Guard* state = guard.getComponent<Guard>();
+                const Guard* state = guard.getComponent<const Guard>();
 
                 if (!state)
                   return;
@@ -535,7 +545,7 @@ int main()
 
     // Route 1 twice (finished on the second), route 2 from the next step.
     CHECK((patrol.routes == std::vector<int>{1, 1, 2, 2}));
-    CHECK(guard.getComponent<PatrolTask>()->progress >= 1.0f);
+    CHECK(guard.getComponent<const PatrolTask>()->progress >= 1.0f);
   }
 
   TEST("requests served by a service should be answered through the row's "
@@ -693,7 +703,7 @@ int main()
     Host& host = registry.addService<Host>(
         [&](Host& h)
         {
-          missing = h.sceneData<Clock>() == nullptr;
+          missing = h.sceneData<const Clock>() == nullptr;
           pings = h.consumer<PingEvent>().onEvent(
               [&h, &readTime](const PingEvent&)
               {
@@ -715,14 +725,14 @@ int main()
     Worker& worker = registry.addSystem<Worker>();
     worker.body = [&](Worker& w)
     {
-      if (const Tally* tally = w.reg().sceneData<Tally>())
+      if (const Tally* tally = w.reg().sceneData<const Tally>())
         systemRead = tally->handled;
     };
     registry.events().send(PingEvent{1});
     step(registry, {&worker});
     CHECK(readTime == 4.5);
     CHECK(systemRead == 1);
-    CHECK(host.sceneData<Tally>() == &tally);
+    CHECK(host.sceneData<const Tally>() == &tally);
   }
 
   TEST("a service should create and destroy entities, and add its own scene "
@@ -750,7 +760,7 @@ int main()
                 ++h.sceneData<Tally>()->handled;
               });
         });
-    CHECK(host.sceneData<Tally>() != nullptr);
+    CHECK(host.sceneData<const Tally>() != nullptr);
     Worker& worker = registry.addSystem<Worker>();
     registry.events().send(SpawnEvent{5});
     step(registry, {&worker});
@@ -764,7 +774,7 @@ int main()
     step(registry, {&worker});
     CHECK(!first.isValid());
     CHECK(worker.seen.empty());
-    CHECK(host.sceneData<Tally>()->handled == 2);
+    CHECK(host.sceneData<const Tally>()->handled == 2);
   }
 
   TEST("a handler should be handed a dead entity safely: null, an add "
@@ -784,7 +794,7 @@ int main()
               [&](const Entity& entity, const TaskEvent&)
               {
                 valid = entity.isValid();
-                read = entity.getComponent<Health>() != nullptr;
+                read = entity.getComponent<const Health>() != nullptr;
                 entity.addComponent<Task>();
               });
           latest = h.consumer<TaskEvent>().onLatest(
@@ -813,16 +823,16 @@ int main()
           looks = h.consumer<LookEvent>().onEvent(
               [&](const LookEvent& look)
               {
-                if (const Health* health = look.at.getComponent<Health>())
+                if (const Health* health = look.at.getComponent<const Health>())
                   values.push_back(health->value);
 
                 for (const Entity& child : hierarchy::childrenOf(look.at))
-                  if (const Health* health = child.getComponent<Health>())
+                  if (const Health* health = child.getComponent<const Health>())
                     values.push_back(health->value);
 
-                if (const Holder* holder = look.at.getComponent<Holder>())
+                if (const Holder* holder = look.at.getComponent<const Holder>())
                   if (const Health* health =
-                          holder->target.getComponent<Health>())
+                          holder->target.getComponent<const Health>())
                     values.push_back(health->value);
               });
         });
@@ -837,6 +847,46 @@ int main()
     registry.events().send(LookEvent{door});
     step(registry);
     CHECK((values == std::vector<int>{1, 2, 3}));
+  }
+
+  TEST("a handler should walk relationships both ways from a handed entity, "
+       "reading what it reaches and changing what it's handed")
+  {
+    Registry registry;
+    EventConsumer<GuardIdleEvent> idle;
+    std::vector<int> seen;
+    registry.addService<Host>(
+        [&](Host& h)
+        {
+          idle = h.consumer<GuardIdleEvent>().onEvent(
+              [&](const Entity& guard, const GuardIdleEvent&)
+              {
+                const EntityView team = guard.target<MemberOf>();
+
+                for (auto [member, membership, health] :
+                     relations::sourcesOf<MemberOf, MemberOf, Health>(team))
+                  seen.push_back(membership.rank * 10 + health.value);
+
+                if (const Holder* holder = team.getComponent<const Holder>())
+                  guard.addRelation<MemberOf>(holder->target, MemberOf{9});
+              });
+        });
+    const Entity red = registry.createEntity();
+    const Entity blue = registry.createEntity();
+    const Entity guard = registry.createEntity();
+    const Entity other = registry.createEntity();
+    red.addComponent<Holder>(Holder{blue});
+    guard.addComponent<Health>(Health{1});
+    other.addComponent<Health>(Health{2});
+    guard.addRelation<MemberOf>(red, MemberOf{1});
+    other.addRelation<MemberOf>(red, MemberOf{3});
+    registry.events().send(guard, GuardIdleEvent{});
+    step(registry);
+
+    CHECK((seen == std::vector<int>{11, 32}));
+    CHECK(guard.target<MemberOf>() == blue);
+    CHECK(guard.getComponent<const MemberOf>()->rank == 9);
+    CHECK(relations::sourceOf<MemberOf>(red) == other);
   }
 
   TEST("a disabled service should miss nothing, and a paused registry still "

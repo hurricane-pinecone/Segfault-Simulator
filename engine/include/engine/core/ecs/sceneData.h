@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/core/ecs/traitsMade.h"
 #include "engine/core/util/typeKey.h"
 
 #include <cstddef>
@@ -23,12 +24,13 @@ template <typename T>
 struct SceneDataTraits
 {
   /** Whether it's marked `[[sfs::scene_data]]`. */
-  static constexpr bool marked = false;
+  static constexpr bool MARKED = false;
 };
 
 /** Whether a type is marked `[[sfs::scene_data]]`, const or not. */
 template <typename T>
-inline constexpr bool kSceneData = SceneDataTraits<std::remove_cv_t<T>>::marked;
+inline constexpr bool IS_SCENE_DATA =
+    SceneDataTraits<std::remove_cv_t<T>>::MARKED;
 
 /**
  * The scene data slot id for a type key, assigning the next free id on first
@@ -50,14 +52,6 @@ std::size_t sceneDataId()
       moduleTypeId<std::remove_cv_t<T>, &sceneDataTypeId>());
 }
 
-// Whether sfs-codegen made the traits that tell marked types apart. A build
-// without it (engine-core alone) has none, so it can't check the marking.
-#if __has_include("engine/generated/engineEventTraits.gen.h")
-inline constexpr bool SCENE_DATA_TRAITS_MADE = true;
-#else
-inline constexpr bool SCENE_DATA_TRAITS_MADE = false;
-#endif
-
 /**
  * Fails to compile, naming a type used as scene data that isn't marked
  * (RequireSceneData<Type>), or passes for one that is. Passes for any type in a
@@ -66,7 +60,7 @@ inline constexpr bool SCENE_DATA_TRAITS_MADE = false;
 template <typename T>
 struct RequireSceneData
 {
-  static_assert(!SCENE_DATA_TRAITS_MADE || kSceneData<T>,
+  static_assert(!TRAITS_MADE || IS_SCENE_DATA<T>,
                 "sceneData<T>(), addSceneData<T>() and removeSceneData<T>() "
                 "take a type marked [[sfs::scene_data]] (struct "
                 "[[sfs::scene_data]] Scoreboard {...}): data the scene holds "
@@ -81,7 +75,7 @@ struct RequireSceneData
 template <typename T>
 struct NotAComponent
 {
-  static_assert(!kSceneData<T>,
+  static_assert(!IS_SCENE_DATA<T>,
                 "This type (NotAComponent<Type>) is marked "
                 "[[sfs::scene_data]]: data the scene holds, not a component on "
                 "an entity. Read it with sceneData<T>() and add it with "

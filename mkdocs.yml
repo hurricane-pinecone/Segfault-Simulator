@@ -65,6 +65,7 @@ nav:
       - Events: core/events/index.md
       - Services: core/services/index.md
       - Parents & children: core/hierarchy/index.md
+      - Relationships: core/relationships/index.md
       - Asset database: core/assets/index.md
       - Rendering data:
           - core/rendering/index.md

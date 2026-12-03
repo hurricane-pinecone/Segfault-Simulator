@@ -189,8 +189,8 @@ void pickUnderCursor(Scene& scene,
 
   if (const std::optional<PickHit> hit = pickPickable(scene, meshes, ray))
   {
-    pick.picked = hit->entity;
-    pick.part = hit->part;
+    pick.picked = scene.getEntity(hit->entity);
+    pick.part = scene.getEntity(hit->part);
     pick.point = hit->point;
     pick.distance = hit->distance;
   }

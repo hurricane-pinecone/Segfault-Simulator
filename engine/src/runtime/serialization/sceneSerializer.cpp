@@ -2,6 +2,9 @@
 
 #include "engine/core/assets/scriptableObject.h"
 #include "engine/core/components/sceneIdComponent.h"
+#include "engine/core/ecs/entity.h"
+#include "engine/core/ecs/entityView.h"
+#include "engine/core/ecs/registry.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/reflection/reflection.h"
@@ -873,6 +876,16 @@ void SceneSerializer::loadComponents(const json& entry,
 
       // Keep it rather than lose it: its module may just not be loaded.
       unresolved[typeName] = fields;
+
+      if (unresolvedTypes)
+        unresolvedTypes->insert(typeName);
+
+      continue;
+    }
+
+    if (type->relation)
+    {
+      loadRelation(*type, fields, entity, unresolved, pending, source);
       continue;
     }
 
@@ -892,14 +905,8 @@ void SceneSerializer::loadComponents(const json& entry,
   }
 
   if (!unresolved.empty())
-  {
-    if (unresolvedTypes)
-      for (const auto& [typeName, fields] : unresolved.items())
-        unresolvedTypes->insert(typeName);
-
     entity.addComponent<UnresolvedComponents>(
         UnresolvedComponents{std::move(unresolved)});
-  }
 }
 
 Entity SceneSerializer::loadEntity(const json& entry,
@@ -922,7 +929,7 @@ Entity SceneSerializer::loadEntity(const json& entry,
     return entity;
 
   loadComponents(
-      entry, entity, op.unresolvedTypes, op.refs, entityRefs::kSceneSource);
+      entry, entity, op.unresolvedTypes, op.refs, entityRefs::SCENE_SOURCE);
 
   if (const std::optional<uint32_t> id = entityRefs::sceneIdOf(entry))
     entity.addComponent<SceneIdComponent>(SceneIdComponent{*id});
@@ -1032,6 +1039,61 @@ void SceneSerializer::loadObject(const reflect::TypeInfo& type,
                                  const json& fields) const
 {
   loadFields(type, object, fields, Entity(), nullptr, "");
+}
+
+void SceneSerializer::loadRelation(const reflect::TypeInfo& type,
+                                   const json& component,
+                                   const Entity& entity,
+                                   json& unresolved,
+                                   std::vector<PendingRef>& pending,
+                                   std::string_view source) const
+{
+  // A runtime-only relationship is never saved: one in a file is from before
+  // it was marked so.
+  if (type.relationOps.hidden)
+  {
+    if (entityRefs::firstTime("hidden " + std::string(source) + " " +
+                              type.name))
+      LOG_WARN("Loading " + std::string(source) + ": " + type.name +
+               " is a runtime-only relationship (hidden), which isn't "
+               "saved; skipped");
+
+    return;
+  }
+
+  if (!component.is_object())
+  {
+    if (entityRefs::firstTime("not an object " + std::string(source) + " " +
+                              type.name))
+      LOG_ERROR("Loading " + std::string(source) + ": the saved " + type.name +
+                " relationship isn't an object; kept as it was saved");
+
+    unresolved[type.name] = component;
+    return;
+  }
+
+  const auto target = component.find(entityRefs::TARGET_KEY);
+
+  if (target != component.end() && target->is_string())
+  {
+    pending.push_back({entity,
+                       &type,
+                       nullptr,
+                       kNoItem,
+                       target->get<std::string>(),
+                       source,
+                       component});
+    return;
+  }
+
+  // One a prefab couldn't name (outside it) was saved with a null target.
+  if (entityRefs::firstTime("untargeted " + std::string(source) + " " +
+                            type.name))
+    LOG_WARN("Loading " + std::string(source) + ": a " + type.name +
+             " has no target, so it isn't added; kept as it was saved");
+
+  unresolved[type.name] = keptRelation(
+      type, component, target == component.end() ? json(nullptr) : *target);
 }
 
 void SceneSerializer::loadSceneData(const json& data, Scene& scene) const
@@ -1172,20 +1234,51 @@ json SceneSerializer::saveComponents(const Entity& entity,
     if (type.kind != reflect::TypeKind::Component)
       continue;
 
+    // A runtime-only relationship is never saved.
+    if (type.relation && type.relationOps.hidden)
+      continue;
+
     void* object = type.component.get(entity);
 
     if (!object)
       continue;
 
-    components[type.name] = saveFields(type, object, entity, &refs);
+    json fields = saveFields(type, object, entity, &refs);
+
+    // Its target, as a handle: a save gives a target it names a scene id.
+    if (type.relation)
+      fields[entityRefs::TARGET_KEY] =
+          saveRef(detail::EntityAccess::registry(entity)->getEntity(
+                      type.relationOps.target(entity)),
+                  refs,
+                  entity,
+                  type,
+                  nullptr,
+                  kNoItem);
+
+    components[type.name] = std::move(fields);
   }
 
-  // Components that didn't load (type not registered) go back out as read.
+  // Components that didn't load (type not registered, or a relationship
+  // whose target wasn't there) go back out as read.
   if (UnresolvedComponents* unresolvedComponents =
           entity.getComponent<UnresolvedComponents>())
     for (const auto& [name, fields] : unresolvedComponents->components.items())
-      if (!components.contains(name))
-        components[name] = fields;
+    {
+      if (components.contains(name))
+        continue;
+
+      json& saved = components[name] = fields;
+      const auto target = saved.find(entityRefs::TARGET_KEY);
+
+      if (target == saved.end() || !target->is_string())
+        continue;
+
+      // A relationship's target is kept as its entity fields' are.
+      if (const reflect::TypeInfo* type = m_types.find(name);
+          type && type->relation)
+        *target = keptRef(target->get<std::string>(), refs, entity);
+    }
 
   return components;
 }
@@ -1239,7 +1332,7 @@ json SceneSerializer::saveFields(const reflect::TypeInfo& type,
                                           *refs,
                                           entity,
                                           type,
-                                          field,
+                                          &field,
                                           kNoItem)
                                 : json(nullptr);
     else if (field.kind == reflect::FieldKind::EntityList)
@@ -1252,7 +1345,7 @@ json SceneSerializer::saveFields(const reflect::TypeInfo& type,
                                       *refs,
                                       entity,
                                       type,
-                                      field,
+                                      &field,
                                       static_cast<uint32_t>(i))
                             : json(nullptr));
 
@@ -1312,7 +1405,7 @@ json SceneSerializer::saveSubtree(const Entity& entity,
     ids = SavedIds::None; // its "$id" is in what was read
 
     if (!refs.sceneIds)
-      entry.erase(entityRefs::kSceneIdKey);
+      entry.erase(entityRefs::SCENE_ID_KEY);
   }
   else if (entity.hasComponent<PrefabInstanceComponent>())
     // The prefab, and how this one differs.
@@ -1344,7 +1437,7 @@ json SceneSerializer::saveSubtree(const Entity& entity,
   if (const SceneIdComponent* sceneId =
           entity.getComponent<const SceneIdComponent>();
       refs.sceneIds && sceneId)
-    entry[entityRefs::kSceneIdKey] = sceneId->id;
+    entry[entityRefs::SCENE_ID_KEY] = sceneId->id;
 
   return entry;
 }

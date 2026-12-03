@@ -67,14 +67,18 @@ constexpr std::array<std::string_view, 7> ENTITY_MAPS = {"map",
                                                          "flat_map",
                                                          "flat_set"};
 
-// Calls that change the registry's lists.
-constexpr std::array<std::string_view, 7> MUTATORS = {"addComponent",
-                                                      "addTag",
-                                                      "removeComponent",
-                                                      "createEntity",
-                                                      "destroyEntity",
-                                                      "addSystem",
-                                                      "removeSystem"};
+// Calls that change the registry's lists. A relationship's changes reach
+// its target's Targeted<R> too, and clearSources() changes its sources.
+constexpr std::array<std::string_view, 10> MUTATORS = {"addComponent",
+                                                       "addTag",
+                                                       "removeComponent",
+                                                       "createEntity",
+                                                       "destroyEntity",
+                                                       "addSystem",
+                                                       "removeSystem",
+                                                       "addRelation",
+                                                       "removeRelation",
+                                                       "clearSources"};
 
 // Calls that look a system up, which game code never makes.
 constexpr std::array<std::string_view, 5> SYSTEM_LOOKUPS = {"getSystem",
@@ -659,7 +663,6 @@ struct Linter::Walk : lint::LintFile
     const FunctionScope* function =
         functions.empty() ? nullptr : &functions.back();
     const bool hasArguments = !ts_node_is_null(arguments);
-    const bool inObserve = !observeEntities.empty();
 
     if (name == "hasComponent" && hasArguments)
       hasCalls.push_back(call);
@@ -723,27 +726,7 @@ struct Linter::Walk : lint::LintFile
 
     if (contains(MUTATORS, name))
     {
-      const bool hook = function && function->system &&
-                        (function->method == "onEntityAdded" ||
-                         function->method == "onEntityRemoved");
-
-      if (!inObserve && !hook)
-        return;
-
-      // A hook may add components to its own entity, or remove them.
-      const std::string_view entity =
-          inObserve ? observeEntities.back() : function->entity;
-
-      if (contains(OWN_ENTITY_CHANGES, name) && changesEntity(call, entity))
-        return;
-
-      report(RuleId::HookMutates,
-             call,
-             runningCode() +
-                 " runs while the lists are being updated, so it should "
-                 "change only its own entity's components. Change other "
-                 "entities, and create or destroy entities and systems, in "
-                 "update().");
+      checkHookMutates(call, name);
       return;
     }
 
@@ -848,6 +831,38 @@ struct Linter::Walk : lint::LintFile
 
   // The code the walk is in, for a message: "This observe() callback" or
   // "This update()".
+  // hook-mutates: a call changing the registry's lists (`name`, one of
+  // MUTATORS) in a system's onEntityAdded() or onEntityRemoved() or an
+  // observe() callback, unless it adds or removes a component of the hook's
+  // own entity.
+  void checkHookMutates(TSNode call, std::string_view name)
+  {
+    const FunctionScope* function =
+        functions.empty() ? nullptr : &functions.back();
+    const bool inObserve = !observeEntities.empty();
+    const bool hook = function && function->system &&
+                      (function->method == "onEntityAdded" ||
+                       function->method == "onEntityRemoved");
+
+    if (!inObserve && !hook)
+      return;
+
+    // A hook may add components to its own entity, or remove them.
+    const std::string_view entity =
+        inObserve ? observeEntities.back() : function->entity;
+
+    if (contains(OWN_ENTITY_CHANGES, name) && changesEntity(call, entity))
+      return;
+
+    report(RuleId::HookMutates,
+           call,
+           runningCode() +
+               " runs while the lists are being updated, so it should "
+               "change only its own entity's components. Change other "
+               "entities, and create or destroy entities and systems, in "
+               "update().");
+  }
+
   std::string runningCode() const
   {
     if (!observeEntities.empty() || functions.empty())
@@ -859,7 +874,8 @@ struct Linter::Walk : lint::LintFile
   // ---------------------------------------------------------------- events
 
   // A call through a qualified name: `sfs::EventVerbs::consumer<E>()` is a
-  // system's own consumer<E>().
+  // system's own consumer<E>(), and `sfs::relations::clearSources<R>(t)`
+  // changes the lists.
   void readQualifiedCall(TSNode call)
   {
     TSNode name = field(call, "function");
@@ -869,6 +885,14 @@ struct Linter::Walk : lint::LintFile
     {
       scope = text(field(name, "scope"));
       name = field(name, "name");
+    }
+
+    if (kind(name) == Kind::TemplateFunction &&
+        lastName(scope) == "relations" &&
+        text(field(name, "name")) == "clearSources")
+    {
+      checkHookMutates(call, "clearSources");
+      return;
     }
 
     if (kind(name) != Kind::TemplateFunction || lastName(scope) != "EventVerbs")
@@ -1488,11 +1512,16 @@ struct Linter::Walk : lint::LintFile
       return Wrapper::None;
 
     const std::string_view name = text(field(type, "name"));
-    const Wrapper wrapper = name == "Any"         ? Wrapper::Any
-                            : name == "With"      ? Wrapper::With
-                            : name == "Excluding" ? Wrapper::Excluding
-                            : name == "Query"     ? Wrapper::Query
-                                                  : Wrapper::None;
+    Wrapper wrapper = Wrapper::None;
+
+    if (name == "Any")
+      wrapper = Wrapper::Any;
+    else if (name == "With")
+      wrapper = Wrapper::With;
+    else if (name == "Excluding")
+      wrapper = Wrapper::Excluding;
+    else if (name == "Query")
+      wrapper = Wrapper::Query;
 
     if (wrapper == Wrapper::None || (!qualified && !visible(name)))
       return Wrapper::None;

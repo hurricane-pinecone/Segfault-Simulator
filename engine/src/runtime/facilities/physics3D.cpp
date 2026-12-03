@@ -36,10 +36,12 @@ void Physics3D::addImpulse(const Entity& entity, const glm::vec3& impulse) const
     physics->addImpulse(entity, impulse);
 }
 
-glm::vec3 Physics3D::angularVelocity(const Entity& entity) const
+glm::vec3 Physics3D::angularVelocity(const EntityView& entity) const
 {
   const PhysicsSystem3D* physics = backend();
-  return physics ? physics->angularVelocity(entity) : glm::vec3(0.0f);
+  return physics
+             ? physics->angularVelocity(detail::EntityAccess::entity(entity))
+             : glm::vec3(0.0f);
 }
 
 PhysicsSystem3D* Physics3D::backend() const
@@ -56,10 +58,10 @@ glm::vec3 Physics3D::gravity() const
   return physics ? physics->gravity() : glm::vec3(0.0f);
 }
 
-bool Physics3D::hasBody(const Entity& entity) const
+bool Physics3D::hasBody(const EntityView& entity) const
 {
   const PhysicsSystem3D* physics = backend();
-  return physics && physics->hasBody(entity);
+  return physics && physics->hasBody(detail::EntityAccess::entity(entity));
 }
 
 Physics3D Physics3D::in(Registry* registry)
@@ -102,16 +104,25 @@ void Physics3D::setVelocity(const Entity& entity,
 }
 
 std::shared_ptr<const CollisionWorld3D>
-Physics3D::snapshot(const std::function<bool(const Entity&)>& include) const
+Physics3D::snapshot(const std::function<bool(const EntityView&)>& include) const
 {
   const PhysicsSystem3D* physics = backend();
-  return physics ? physics->snapshot(include) : nullptr;
+
+  if (!physics)
+    return nullptr;
+
+  if (!include)
+    return physics->snapshot();
+
+  return physics->snapshot([&include](const Entity& entity)
+                           { return include(entity); });
 }
 
-glm::vec3 Physics3D::velocity(const Entity& entity) const
+glm::vec3 Physics3D::velocity(const EntityView& entity) const
 {
   const PhysicsSystem3D* physics = backend();
-  return physics ? physics->velocity(entity) : glm::vec3(0.0f);
+  return physics ? physics->velocity(detail::EntityAccess::entity(entity))
+                 : glm::vec3(0.0f);
 }
 
 } // namespace sfs::facility

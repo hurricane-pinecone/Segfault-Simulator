@@ -74,6 +74,19 @@ std::string generateEventTraits(const std::vector<EventModel>& events,
 std::string generateSceneDataTraits(const std::vector<TypeModel>& types);
 
 /**
+ * The part of a target's traits header for its relationship types: a
+ * RelationTraits specialization (engine/core/ecs/relationTraits.h) for each
+ * component marked [[sfs::relationship]], with its options, after a
+ * declaration of each type. Each type is written once, however often it's
+ * seen.
+ *
+ * @param types the target's types; those that aren't relationships are
+ *        skipped
+ * @return the text; empty when none is a relationship
+ */
+std::string generateRelationTraits(const std::vector<TypeModel>& types);
+
+/**
  * The qualified names a type name written inside some namespaces may mean,
  * innermost first, as C++ looks a name up through the enclosing namespaces.
  *

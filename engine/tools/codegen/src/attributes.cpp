@@ -21,7 +21,7 @@ using enum AttributeId;
 constexpr AttributeTarget F = AttributeTarget::Field;
 constexpr AttributeTarget T = AttributeTarget::Type;
 
-constexpr std::array<AttributeInfo, 17> ATTRIBUTES = {{
+constexpr std::array<AttributeInfo, 18> ATTRIBUTES = {{
     {Range,
      "range",
      F,
@@ -141,7 +141,7 @@ constexpr std::array<AttributeInfo, 17> ATTRIBUTES = {{
      "",
      "",
      "Register the type as a component besides the file's type.",
-     "struct [[sfs::component]] TipBody {};"},
+     "struct [[sfs::component]] DoorPanel {};"},
     {SceneData,
      "scene_data",
      T,
@@ -153,6 +153,19 @@ constexpr std::array<AttributeInfo, 17> ATTRIBUTES = {{
      "from every entity, read with `sceneData<T>()` and added with "
      "`addSceneData<T>()`, never a component.",
      "struct [[sfs::scene_data]] Scoreboard { int home = 0; int away = 0; };"},
+    {Relationship,
+     "relationship",
+     T,
+     AttributeArgs::Options,
+     {},
+     "(on_delete_target = delete, one_to_one, hidden)",
+     "(${1:one_to_one})",
+     "Mark the component as a relationship: its source points at one target "
+     "per type, added with `addRelation<R>(target)`, and the engine keeps the "
+     "link both ways. `on_delete_target = delete` destroys the sources with "
+     "their target (default: `remove`, they lose it), `one_to_one` lets a "
+     "target take one source, and `hidden` keeps it out of files.",
+     "struct [[sfs::relationship(one_to_one)]] MountedOn {};"},
     {EventNews,
      "event_news",
      T,

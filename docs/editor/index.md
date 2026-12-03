@@ -142,7 +142,9 @@ In a 2D scene:
 | Input | Action |
 | --- | --- |
 | Left-click | Select the entity under the cursor (nothing, if empty space); the first click on a prefab instance selects the whole thing, and a second click reaches into the part actually under the cursor (see [Prefabs](#prefabs)) |
+| Left-click, with an entity slot's eyedropper on | Give the entity under the cursor to the slot instead of selecting it (see [Entity references](#entity-references)); Esc puts the eyedropper down |
 | Gizmos (toolbar) | Show or hide the overlays below and the gizmo; on while editing, off during Play by default |
+| The arrow beside Gizmos → Relationships | Lines from the selection to what its [relationships](#relationships) point at, and from what points at it (off by default) |
 | Animate (toolbar, while editing) | Untick it to hold animated materials and grass's wind still while you edit; Play always animates |
 | W / E / R | Move / rotate / scale gizmo (also in the viewport toolbar) |
 | World / Local (toolbar) | Gizmo axes aligned to the world or to the object |
@@ -341,6 +343,7 @@ as a slot: the target's name and, dimmed, where it is.
 | --- | --- |
 | Drag an entity from the Hierarchy onto the slot | Sets it (a tooltip says why when it can't be named) |
 | The target button beside it | A picker: the part matches first, then the prefab's or instance's entities as a tree and, in a scene, the whole scene, with a search box |
+| The eyedropper beside it (while editing) | The next click on an entity in the viewport sets it (as a click there would select it: an instance's root, or a part of the instance the slot's entity is in); the viewport says what's under the cursor, or why the slot won't take it. Esc, or the eyedropper again, cancels |
 | Click the name | Selects the target |
 | **x** | Clears it |
 
@@ -387,6 +390,66 @@ names, is left as it was and reported. A nested instance of another prefab is
 left to that prefab's own file. `--dry-run` writes no prefab, but the game
 module is still built, into the project's `.sfs/build`. Any other argument is
 refused.
+
+## Relationships
+
+A [relationship](../core/relationships/index.md) links its source to a target:
+a Rider is Mounted On a Mount, a Guard is a Member Of a Team. The Inspector
+lists the selected entity's relationships in the **Relationships** section,
+under the Tags row: a row per relationship, labelled with its type, its target
+in the same slot as an [entity reference](#entity-references) (drag from the
+Hierarchy, the picker, the eyedropper; click the name to select the target).
+Its **x** removes the relationship. A relationship with data (a Member Of's
+Rank) folds open to show its fields, edited as a component's.
+
+**+ Add Relationship** lists the relationship types, grouped by module with a
+search box. A relationship can't exist without a target, so picking one adds a
+row with its target picker open; it's added once a target is set (its **x**
+drops it unset). Picking a type the entity already has opens its row's picker:
+an entity has one target per type, so setting another replaces it. Add
+Component doesn't list relationship types.
+
+A target the slot can't take is refused, saying why as you drag it there,
+hover it in the picker, or point at it with the eyedropper: an entity gone,
+one in another scene, the entity itself, one outside a prefab in its tab, or,
+for a `one_to_one` type, a target another source already has ("Mount already
+has a Mounted On from Rider 2").
+
+A relationship whose saved target didn't load (a model node renamed, an
+entity deleted elsewhere, or a `one_to_one` target already taken) is kept and
+saved back as it was. Its row shows **Missing (was ...)**: set a target to
+relate it again with its saved data, or its **x** forgets it.
+
+**Targeted by**, under the section, lists the entities whose relationships
+point at the selected one, each with the relationship's type; click one to
+select it. It's shown only when something points at the entity.
+
+- **Several selected:** a row shows for a type they all have, its target
+  **Mixed** where theirs differ. Setting the target sets it on all of them as
+  one undo step, relatively as an entity reference is (each copy of a prefab
+  gets its own part). A `one_to_one` type refuses a target for more than one.
+  Targeted by is hidden.
+- **Prefab instances:** a relationship an instance adds or retargets is drawn
+  in the override colour; right-click it → **Revert to Prefab**.
+- **Play:** rows and Targeted by show what the game has now, read-only, the
+  game's runtime-only (`hidden`) types among them, greyed and marked
+  "(runtime)". The game keeps what depends on a relationship in step with it,
+  so it isn't edited by hand while playing.
+- **Viewport:** the arrow beside **Gizmos** → **Relationships** draws a line
+  from the selection to each of its targets, and a dimmer one from each of its
+  sources, each type in its own colour; hover a line for its type's name. It
+  shows in Play too, while gizmos are on.
+- **Deleting:** deleting a target applies its relationships' policies: the
+  sources of a `remove` type lose the relationship, and those of a `delete`
+  type go too, each with everything below it. When a delete would take other entities with it, the editor
+  asks first, naming them: "Deleting Turret also deletes 3 entities that
+  depend on it (Fired By)". The whole delete is one undo step.
+
+Relationships are saved on their source, with their target named as an entity
+reference is (see
+[Relationships](../runtime/serialization/index.md#relationships)), so undo,
+duplicating, copies of prefabs and reverting an instance keep them: in a
+duplicated branch, a relationship between its entities points at the copies.
 
 ## Animated characters
 
@@ -467,6 +530,8 @@ outlined, the one clicked last a little bolder.
   Moving it moves them all as far; rotating or scaling it turns or scales
   each one as much, about its own origin. To turn a set of objects about
   their shared middle instead, put them under one parent and turn that.
+- **Relationships** shared by all of them show a row each, set on all of them
+  at once (see [Relationships](#relationships)).
 - **Delete** and **Duplicate** work on all of them.
 
 To give every wheel of a vehicle a Grass Bender, for example, select the wheels
@@ -506,9 +571,10 @@ component you write appears in **Add Component** with no editor code.
 A [tag](../core/reflection/index.md#tags) (a component with no data, such as
 Solid Object) isn't a section: it's a chip in the **Tags** row under the name,
 its **x** removing it, drawn in the override colour when a prefab instance adds
-it. **+ Add Tag** lists only tags, and **Add Component** only the others, both
+it. **+ Add Tag** lists only tags, and **Add Component** only the other
+components (not relationships: see [Relationships](#relationships)), both
 grouped by module with a search box. On a prefab instance a tag is overridden
-like any component: adding one saves `"TipBody": {}` in its `$overrides`, and
+like any component: adding one saves `"DoorPanel": {}` in its `$overrides`, and
 removing one of the prefab's saves `null`.
 
 ## Code panel

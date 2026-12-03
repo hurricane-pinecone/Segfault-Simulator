@@ -2,6 +2,7 @@
 
 #include "engine/core/components/sceneIdComponent.h"
 #include "engine/core/ecs/ecs.h"
+#include "engine/core/ecs/entityView.h"
 #include "engine/core/ecs/registry.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
@@ -13,9 +14,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -38,6 +41,31 @@ sfs::Entity& slotOf(const FieldInfo& field, void* object, uint32_t item)
     return field.in<sfs::Entity>(object);
 
   return field.in<std::vector<sfs::Entity>>(object)[item];
+}
+
+// How an inbound reference finds `target` again once the instance under
+// `root` is rebuilt: through the scene entry that names it, or by its path
+// from the root. False if it has neither.
+bool locate(const sfs::Entity& target, const sfs::Entity& root, Inbound& ref)
+{
+  const auto& [through, path] = SceneSerializer::sceneHolderOf(target);
+
+  if (const sfs::SceneIdComponent* sceneId =
+          through.getComponent<const sfs::SceneIdComponent>())
+  {
+    ref.sceneId = sceneId->id;
+    ref.path = path;
+    return true;
+  }
+
+  const std::optional<std::string> fromRoot =
+      SceneSerializer::pathInInstance(target, root);
+
+  if (!fromRoot)
+    return false;
+
+  ref.path = *fromRoot;
+  return true;
 }
 } // namespace
 
@@ -91,24 +119,75 @@ void eraseKeptItem(const sfs::Entity& entity,
     kept->erase(kept->begin() + static_cast<std::ptrdiff_t>(item));
 }
 
+std::string refusal(sfs::Scene& scene,
+                    std::span<const sfs::Entity> holders,
+                    const sfs::Entity& target,
+                    bool prefabContent,
+                    const TypeInfo* relation)
+{
+  if (!target.isValid())
+    return "That entity is gone";
+
+  if (!scene.getEntity(sfs::EntityView(target)).isValid())
+    return "That entity is in another scene";
+
+  if (prefabContent && !holders.empty() &&
+      sfs::hierarchy::rootOf(target) != sfs::hierarchy::rootOf(holders[0]))
+    return "A prefab can only name its own entities";
+
+  if (!relation)
+    return {};
+
+  const auto among = [&](const sfs::Entity& entity) {
+    return std::find(holders.begin(), holders.end(), entity) != holders.end();
+  };
+
+  if (among(target))
+    return "An entity can't be its own " + relation->displayName;
+
+  if (!relation->relationOps.oneToOne)
+    return {};
+
+  if (holders.size() > 1)
+    return entityLabel(target) + " can have one " + relation->displayName +
+           ": set it on one entity at a time";
+
+  std::vector<sfs::EntityView> sources;
+  relation->relationOps.sources(target, sources);
+
+  for (const sfs::EntityView& view : sources)
+    if (const sfs::Entity source = scene.getEntity(view); !among(source))
+      return entityLabel(target) + " already has a " + relation->displayName +
+             " from " + entityLabel(source);
+
+  return {};
+}
+
+nlohmann::json comparableTarget(const sfs::Entity& holder,
+                                const sfs::Entity& target,
+                                bool prefabContent)
+{
+  if (!target.isValid())
+    return nullptr;
+
+  if (const std::optional<std::string> path = SceneSerializer::pathInInstance(
+          target, contextRoot(holder, prefabContent)))
+    return *path;
+
+  return target.getId();
+}
+
 nlohmann::json comparable(const sfs::Entity& holder,
                           const TypeInfo& type,
                           const FieldInfo& field,
                           void* object,
                           bool prefabContent)
 {
-  const sfs::Entity root = contextRoot(holder, prefabContent);
   const auto one = [&](const sfs::Entity& target,
                        uint32_t item) -> nlohmann::json
   {
     if (target.isValid())
-    {
-      if (const std::optional<std::string> path =
-              SceneSerializer::pathInInstance(target, root))
-        return *path;
-
-      return target.getId();
-    }
+      return comparableTarget(holder, target, prefabContent);
 
     if (const std::string* kept = keptValue(holder, type, field, item))
       return {{"missing", *kept}};
@@ -246,18 +325,8 @@ std::vector<Inbound> inboundTo(sfs::Scene& scene, const sfs::Entity& root)
           return;
 
         Inbound ref{holder, type, &field, item};
-        const auto& [through, path] = SceneSerializer::sceneHolderOf(target);
 
-        if (const sfs::SceneIdComponent* sceneId =
-                through.getComponent<const sfs::SceneIdComponent>())
-        {
-          ref.sceneId = sceneId->id;
-          ref.path = path;
-        }
-        else if (const std::optional<std::string> fromRoot =
-                     SceneSerializer::pathInInstance(target, root))
-          ref.path = *fromRoot;
-        else
+        if (!locate(target, root, ref))
         {
           LOG_WARN(entityLabel(holder) + " " + type->name + "." + field.name +
                    " names " + entityLabel(target) +
@@ -281,7 +350,69 @@ std::vector<Inbound> inboundTo(sfs::Scene& scene, const sfs::Entity& root)
     }
   }
 
+  // Relationships onto the instance's entities, found from their side: the
+  // sources of each relationship type that targets one of them.
+  std::vector<sfs::Entity> branch{root};
+
+  for (const sfs::Entity& entity : sfs::hierarchy::descendants(root))
+    branch.push_back(entity);
+
+  const SceneSerializer serializer(sfs::reflect::types(), nullptr);
+  std::vector<sfs::EntityView> sources;
+
+  for (const TypeInfo& type : sfs::reflect::types().types())
+  {
+    if (!type.relation)
+      continue;
+
+    for (const sfs::Entity& target : branch)
+    {
+      if (!type.relationOps.targeted(target))
+        continue;
+
+      type.relationOps.sources(target, sources);
+
+      for (const sfs::EntityView& view : sources)
+      {
+        const sfs::Entity source = scene.getEntity(view);
+
+        if (inside(source))
+          continue; // the instance's own: its entry names them
+
+        Inbound ref{source, &type};
+        void* object = type.component.get(source);
+        ref.data = serializer.saveObject(type, object);
+
+        // saveObject() leaves entity fields out: they're kept as they are.
+        for (const FieldInfo& field : type.fields)
+          if (field.kind == FieldKind::Entity)
+            ref.entities.push_back({field.in<sfs::Entity>(object)});
+          else if (field.kind == FieldKind::EntityList)
+            ref.entities.push_back(field.in<std::vector<sfs::Entity>>(object));
+
+        // One that can't be found again is still taken off before the
+        // rebuild, so the instance's destruction doesn't take its source
+        // with it; restore() then logs it as removed.
+        ref.located = locate(target, root, ref);
+
+        if (!ref.located)
+          LOG_WARN(entityLabel(source) + "'s " + type.displayName + " " +
+                   entityLabel(target) +
+                   " can't be named again once its instance is rebuilt");
+
+        out.push_back(std::move(ref));
+      }
+    }
+  }
+
   return out;
+}
+
+void detach(const std::vector<Inbound>& refs)
+{
+  for (const Inbound& ref : refs)
+    if (!ref.field && ref.holder.isValid())
+      ref.type->relationOps.unrelate(ref.holder);
 }
 
 void restore(const std::vector<Inbound>& refs,
@@ -289,19 +420,8 @@ void restore(const std::vector<Inbound>& refs,
              sfs::Scene& scene)
 {
   std::optional<std::unordered_map<uint32_t, sfs::Entity>> byId;
-
-  for (const Inbound& ref : refs)
+  const auto targetOf = [&](const Inbound& ref)
   {
-    void* object =
-        ref.holder.isValid() ? ref.type->component.get(ref.holder) : nullptr;
-
-    if (!object)
-      continue;
-
-    if (ref.item != kNoItem &&
-        ref.item >= ref.field->in<std::vector<sfs::Entity>>(object).size())
-      continue;
-
     sfs::Entity through = root;
 
     if (ref.sceneId)
@@ -313,9 +433,65 @@ void restore(const std::vector<Inbound>& refs,
       through = it != byId->end() ? it->second : sfs::Entity();
     }
 
-    const sfs::Entity target =
-        through.isValid() ? SceneSerializer::entityAtPath(through, ref.path)
-                          : sfs::Entity();
+    return through.isValid() ? SceneSerializer::entityAtPath(through, ref.path)
+                             : sfs::Entity();
+  };
+
+  // Relationships first: their data comes back with them, before any entity
+  // field in it is pointed at the instance again below.
+  const SceneSerializer serializer(sfs::reflect::types(), nullptr);
+
+  for (const Inbound& ref : refs)
+  {
+    if (ref.field || !ref.holder.isValid())
+      continue;
+
+    const sfs::Entity target = ref.located ? targetOf(ref) : sfs::Entity();
+
+    if (!target.isValid())
+    {
+      LOG_WARN(entityLabel(ref.holder) + "'s " + ref.type->displayName +
+               ": its target is gone from " + entityLabel(root) +
+               "; the relationship is removed");
+      continue;
+    }
+
+    if (!ref.type->relationOps.relate(ref.holder, target))
+      continue;
+
+    void* object = ref.type->component.get(ref.holder);
+    serializer.loadObject(*ref.type, object, ref.data);
+    std::size_t kept = 0;
+
+    for (const FieldInfo& field : ref.type->fields)
+    {
+      if (!sfs::reflect::isEntityField(field) || kept >= ref.entities.size())
+        continue;
+
+      const std::vector<sfs::Entity>& targets = ref.entities[kept++];
+
+      if (field.kind == FieldKind::Entity)
+        field.in<sfs::Entity>(object) =
+            targets.empty() ? sfs::Entity() : targets.front();
+      else
+        field.in<std::vector<sfs::Entity>>(object) = targets;
+    }
+  }
+
+  for (const Inbound& ref : refs)
+  {
+    void* object = ref.field && ref.holder.isValid()
+                       ? ref.type->component.get(ref.holder)
+                       : nullptr;
+
+    if (!object)
+      continue;
+
+    if (ref.item != kNoItem &&
+        ref.item >= ref.field->in<std::vector<sfs::Entity>>(object).size())
+      continue;
+
+    const sfs::Entity target = targetOf(ref);
 
     if (!target.isValid())
       LOG_WARN(entityLabel(ref.holder) + " " + ref.type->name + "." +

@@ -527,7 +527,10 @@ struct LintFile
   std::vector<TSNode> lookups;
   /** sceneData<T>() calls, for mutable-read. */
   std::vector<TSNode> sceneDataCalls;
-  /** Range-for loops, for the row rules (row-lookup, filter-in-loop, ...). */
+  /**
+   * Range-for loops, for the row rules (row-lookup, filter-in-loop, ...) and
+   * reverse-scan.
+   */
   std::vector<TSNode> loops;
   /** Constructor definitions (in class or out of line). */
   std::vector<TSNode> constructors;
@@ -536,8 +539,8 @@ struct LintFile
 /**
  * The entity API rules (entityLints.cpp): has-then-get, is-alive, row-lookup,
  * filter-in-loop, unused-row-entity, unused-row-component, row-component-copy,
- * mutable-read, setup-in-constructor and component-pointer, run over the
- * sites the walk found once it's done.
+ * mutable-read, reverse-scan, setup-in-constructor and component-pointer, run
+ * over the sites the walk found once it's done.
  * Their diagnostics go to file.out.
  *
  * @param file the run, with the walk done and the system registrations read

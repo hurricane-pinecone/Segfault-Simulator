@@ -124,10 +124,22 @@ int main()
     const auto head = complete("struct [[sfs::|]] Thing\n{\n  int a;\n};\n");
     CHECK((head == std::vector<std::string>{"component",
                                             "scene_data",
+                                            "relationship",
                                             "event_news",
                                             "event_entity_news",
                                             "event_request",
                                             "event_response"}));
+    // Its options are documented on the hover, written with them.
+    const std::string related = "struct [[sfs::relationship(on_delete_target "
+                                "= delete, one_to_one)]] Ride {};\n";
+    const json relatedHover =
+        hover(*lspTest::document(related, "/t/Ride.h"),
+              {0, static_cast<uint32_t>(related.find("relationship") + 2)},
+              snippets());
+    CHECK(relatedHover.is_object() &&
+          relatedHover["contents"]["value"].get<std::string>().find(
+              "[[sfs::relationship(on_delete_target = delete, one_to_one, "
+              "hidden)]]") != std::string::npos);
     const auto hidden =
         complete("class Thing\n{\n  [[sfs::|]] int a = 0;\n};\n");
     CHECK(has(hidden, "show"));

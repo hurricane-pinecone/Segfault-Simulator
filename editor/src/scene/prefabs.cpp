@@ -56,13 +56,15 @@ std::string safeName(std::string name)
 // Replace an instance with one made from `entry` (same parent; the registry
 // reuses the freed ids, so it keeps its place among its siblings), keeping its
 // id in the prefab around it if it's a nested one. References other entities
-// hold into it are pointed at the new entities. Called within an undoable
-// change, whose snapshot has given each entity a reference names from outside
-// its instance a scene id, so it's found again by that.
+// hold into it, and their relationships onto it, are pointed at the new
+// entities. Called within an undoable change, whose snapshot has given each
+// entity a reference names from outside its instance a scene id, so it's
+// found again by that.
 sfs::Entity rebuild(EditorContext& context, const sfs::Entity& root, json entry)
 {
   const std::vector<references::Inbound> inbound =
       references::inboundTo(*context.scene, root);
+  references::detach(inbound);
   const sfs::Entity parent = sfs::hierarchy::parentOf(root);
 
   if (const sfs::PrefabLinkComponent* prefabLink =

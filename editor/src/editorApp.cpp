@@ -41,7 +41,9 @@
 #include "platform/paths.h"
 #include "platform/shell.h"
 #include "project/project.h"
+#include "scene/deletion.h"
 #include "scene/editorScene.h"
+#include "scene/entityLabel.h"
 #include "scene/gridModule.h"
 #include "scene/parts.h"
 #include "scene/prefabs.h"
@@ -93,6 +95,7 @@ constexpr const char* EXPORT_DIALOG = "Export Game";
 constexpr const char* CLOSE_PREFAB_DIALOG = "Close Prefab";
 constexpr const char* UNSAVED_DIALOG = "Unsaved Changes";
 constexpr const char* RECOVER_DIALOG = "Recover Autosave";
+constexpr const char* DELETE_DIALOG = "Delete";
 
 // How often the scene is autosaved (when it has unsaved changes).
 constexpr std::chrono::seconds AUTOSAVE_INTERVAL{60};
@@ -687,18 +690,7 @@ void EditorApp::deleteSelection()
   if (!m_context.hasSelection())
     return;
 
-  // Cleared inside the change, so undo brings the entity back selected.
-  m_context.history->change(
-      [&]
-      {
-        const std::vector<sfs::Entity> doomed = m_context.selected();
-        m_context.selection = {};
-        m_context.selectionGroup.clear();
-
-        for (const sfs::Entity& entity : doomed)
-          if (entity.isValid())
-            m_context.scene->destroyBranch(entity);
-      });
+  deletion::request(m_context, m_context.selected());
 }
 
 void EditorApp::discardAutosave(const std::filesystem::path& scene)
@@ -921,8 +913,12 @@ void EditorApp::drawProjectDialogs()
   else if (m_requestedDialog == Dialog::Recover)
     ImGui::OpenPopup(RECOVER_DIALOG);
 
+  if (m_context.deleteToConfirm && !ImGui::IsPopupOpen(DELETE_DIALOG))
+    ImGui::OpenPopup(DELETE_DIALOG);
+
   m_requestedDialog = Dialog::None;
   drawClosePrefabDialog();
+  drawDeleteDialog();
   drawUnsavedDialog();
   drawRecoverDialog();
 
@@ -2237,6 +2233,54 @@ void EditorApp::drawClosePrefabDialog()
   if (ImGui::Button("Cancel"))
   {
     m_closing = nullptr;
+    ImGui::CloseCurrentPopup();
+  }
+
+  ImGui::EndPopup();
+}
+
+void EditorApp::drawDeleteDialog()
+{
+  if (!ImGui::BeginPopupModal(
+          DELETE_DIALOG, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    return;
+
+  if (!m_context.deleteToConfirm)
+  {
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return;
+  }
+
+  const deletion::Request& request = *m_context.deleteToConfirm;
+  ImGui::TextUnformatted(
+      deletion::confirmation(request.doomed, request.cascade).c_str());
+  ImGui::Spacing();
+  // The first few that go with them, by name; the rest counted.
+  constexpr std::size_t LISTED = 10;
+  const std::vector<sfs::Entity>& also = request.cascade.also;
+
+  for (std::size_t i = 0; i < also.size() && i < LISTED; ++i)
+    if (also[i].isValid())
+      ImGui::BulletText("%s", entityLabel(also[i]).c_str());
+
+  if (also.size() > LISTED)
+    ImGui::TextDisabled("and %zu more", also.size() - LISTED);
+
+  ImGui::Spacing();
+
+  if (ImGui::Button("Delete"))
+  {
+    deletion::destroy(m_context, request.doomed);
+    m_context.deleteToConfirm.reset();
+    ImGui::CloseCurrentPopup();
+  }
+
+  ImGui::SameLine();
+
+  if (ImGui::Button("Cancel"))
+  {
+    m_context.deleteToConfirm.reset();
     ImGui::CloseCurrentPopup();
   }
 

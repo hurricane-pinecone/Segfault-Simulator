@@ -31,6 +31,7 @@ enum class AttributeId : uint8_t
   Part,
   Component,
   SceneData,
+  Relationship,
   EventNews,
   EventEntityNews,
   EventRequest,
@@ -52,6 +53,7 @@ enum class AttributeArgs : uint8_t
   BoolField, // (field) or (!field): a bool field of the same type
   String,    // ("text"): one non-empty string literal
   Roles,     // (S, progress = P, failure = F): a request's response types
+  Options,   // (flag, key = value): named options, any order, each once
 };
 
 /**

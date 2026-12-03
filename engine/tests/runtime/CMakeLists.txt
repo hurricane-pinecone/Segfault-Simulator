@@ -82,6 +82,10 @@ add_runtime_test(sceneSerializerTests serialization/sceneSerializerTests.cpp)
 sfs_event_traits(sceneSerializerTests FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/serialization/sceneSerializerTests.cpp")
 add_runtime_test(prefabTests serialization/prefabTests.cpp)
+add_runtime_test(relationSerializationTests
+    serialization/relationSerializationTests.cpp)
+sfs_event_traits(relationSerializationTests FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/serialization/relationSerializationTests.cpp")
 
 # scripting/
 add_runtime_test(scriptRegistryTests scripting/scriptRegistryTests.cpp)

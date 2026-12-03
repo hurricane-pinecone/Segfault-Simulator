@@ -1,5 +1,6 @@
 #include "engine/core/rendering/materialNodes.h"
 
+#include "engine/core/Color/colorSpace.h"
 #include "engine/core/rendering/mesh.h"
 
 #include <glm/glm/common.hpp>
@@ -1256,12 +1257,6 @@ std::vector<NodeType> makeNodeTypes()
   return types;
 }
 
-float srgbToLinear(uint8_t value)
-{
-  const float c = value / 255.0f;
-  return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-}
-
 } // namespace
 
 std::optional<uint32_t> NodeType::findInput(std::string_view name) const
@@ -1472,9 +1467,9 @@ glm::vec4 sampleTexture(const TextureData* texture, glm::vec2 uv)
     if (linear)
       return glm::vec4(p[0], p[1], p[2], p[3]) / 255.0f;
 
-    return glm::vec4(srgbToLinear(p[0]),
-                     srgbToLinear(p[1]),
-                     srgbToLinear(p[2]),
+    return glm::vec4(sfs::color::srgbToLinear(p[0] / 255.0f),
+                     sfs::color::srgbToLinear(p[1] / 255.0f),
+                     sfs::color::srgbToLinear(p[2] / 255.0f),
                      p[3] / 255.0f);
   };
 

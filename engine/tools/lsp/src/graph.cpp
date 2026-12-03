@@ -190,33 +190,43 @@ struct FileWalk : lint::LintFile
 };
 
 // The SFS API calls the export reads, which are a site's "via".
-constexpr std::array<std::string_view, 29> API_NAMES = {"addComponent",
+constexpr std::array<std::string_view, 39> API_NAMES = {"addComponent",
+                                                        "addRelation",
                                                         "addSceneData",
                                                         "addTag",
                                                         "broadcast",
                                                         "childrenOf",
+                                                        "clearSources",
                                                         "consumer",
                                                         "descendants",
                                                         "fail",
                                                         "find",
+                                                        "findSource",
+                                                        "findSources",
                                                         "finder",
                                                         "getComponent",
                                                         "getEntities",
                                                         "getSystem",
                                                         "hasComponent",
+                                                        "hasRelation",
                                                         "hasSystem",
+                                                        "isTargeted",
                                                         "matches",
                                                         "observe",
                                                         "progress",
                                                         "query",
                                                         "registerComponent",
                                                         "removeComponent",
+                                                        "removeRelation",
                                                         "removeSceneData",
                                                         "request",
                                                         "requester",
                                                         "respond",
                                                         "sceneData",
                                                         "send",
+                                                        "sourceOf",
+                                                        "sourcesOf",
+                                                        "target",
                                                         "tryGetComponent",
                                                         "tryGetSystem"};
 
@@ -229,6 +239,28 @@ std::string_view apiName(std::string_view name)
       return known;
 
   return {};
+}
+
+// The R of a term spelled as SFS's `name<R>` (`sfs::Target<Ride>`, `const
+// Targeted<Ride>` where SFS's names are visible) written at `at`; empty for
+// any other term.
+std::string_view relationArgument(const FileWalk& walk,
+                                  TSNode at,
+                                  std::string_view spelled,
+                                  std::string_view name)
+{
+  spelled = lint::trimmed(spelled);
+
+  if (spelled.starts_with("const "))
+    spelled = lint::trimmed(spelled.substr(6));
+
+  const std::size_t open = spelled.find('<');
+
+  if (open == std::string_view::npos || !spelled.ends_with(">") ||
+      !walk.isSfsNameAt(at, lint::trimmed(spelled.substr(0, open)), name))
+    return {};
+
+  return lint::trimmed(spelled.substr(open + 1, spelled.size() - open - 2));
 }
 
 // A type as written without what doesn't name it: `const`, `volatile`,
@@ -316,6 +348,11 @@ private:
                unsigned line,
                std::string_view via,
                std::string_view term = {});
+  void addRelationEdges(FileWalk& walk,
+                        TSNode call,
+                        std::string_view relation,
+                        EdgeKind kind,
+                        std::string_view via);
   void addTermEdges(FileWalk& walk,
                     TSNode call,
                     TSNode arguments,
@@ -441,6 +478,26 @@ void GraphBuilder::addEdge(const std::string& from,
   m_edges[{from, to, kind}].push_back({at->second, line, via, term});
 }
 
+void GraphBuilder::addRelationEdges(FileWalk& walk,
+                                    TSNode call,
+                                    std::string_view relation,
+                                    EdgeKind kind,
+                                    std::string_view via)
+{
+  addTypeEdge(walk, call, relation, NodeKind::Component, kind, via);
+
+  // The relation's target gains or loses the engine's Targeted<R> with it.
+  const BareType bare = bareType(relation);
+
+  if (!bare.name.empty())
+    addTypeEdge(walk,
+                call,
+                "sfs::Targeted<" + bare.name + ">",
+                NodeKind::Component,
+                kind,
+                via);
+}
+
 void GraphBuilder::addTermEdges(FileWalk& walk,
                                 TSNode call,
                                 TSNode arguments,
@@ -492,9 +549,17 @@ void GraphBuilder::addTermEdges(FileWalk& walk,
         continue;
     }
 
+    // A relationship's Target<R> term reads R's target; Targeted<R> is a
+    // tag the engine keeps, which rows only filter by.
+    const std::string_view targetOf =
+        relationArgument(walk, call, member.spelling, "Target");
+    const bool targeted =
+        !relationArgument(walk, call, member.spelling, "Targeted").empty();
+    const std::string_view spelling =
+        targetOf.empty() ? member.spelling : targetOf;
     bool isConst = false;
     const std::string to =
-        typeNode(walk, call, member.spelling, NodeKind::Component, &isConst);
+        typeNode(walk, call, spelling, NodeKind::Component, &isConst);
 
     if (to.empty())
       continue;
@@ -514,9 +579,9 @@ void GraphBuilder::addTermEdges(FileWalk& walk,
       kind = EdgeKind::Registers;
     else if (use == TermUse::Observes)
       kind = EdgeKind::Observes;
-    else if (use == TermUse::Rows &&
+    else if (use == TermUse::Rows && !targeted &&
              (member.group == Wrapper::None || member.group == Wrapper::Any))
-      kind = isConst ? EdgeKind::Reads : EdgeKind::Writes;
+      kind = isConst || !targetOf.empty() ? EdgeKind::Reads : EdgeKind::Writes;
 
     addEdge(from,
             to,
@@ -840,23 +905,32 @@ void GraphBuilder::readCall(FileWalk& walk, TSNode call)
   TSNode arguments;
   std::string_view name = walk.calleeName(call, arguments);
 
-  // A qualified call: `sfs::EventVerbs::consumer<E>()`, or a typed
-  // hierarchy walk, `sfs::hierarchy::childrenOf<Terms>(e)`.
+  // A qualified call: `sfs::EventVerbs::consumer<E>()`, a typed hierarchy
+  // walk, `sfs::hierarchy::childrenOf<Terms>(e)`, or a relationship's
+  // `sfs::relations::sourcesOf<R>(t)`.
   if (name.empty())
   {
     TSNode function = walk.field(call, "function");
+    std::string_view scope;
 
     while (walk.kind(function) == Kind::QualifiedIdentifier)
+    {
+      scope = walk.text(walk.field(function, "scope"));
       function = walk.field(function, "name");
+    }
 
     if (walk.kind(function) != Kind::TemplateFunction)
       return;
 
     name = walk.text(walk.field(function, "name"));
     arguments = walk.field(function, "arguments");
+    const bool relations = lastName(scope) == "relations" &&
+                           (name == "sourcesOf" || name == "sourceOf" ||
+                            name == "findSource" || name == "findSources" ||
+                            name == "isTargeted" || name == "clearSources");
 
     if (name != "consumer" && name != "requester" && name != "childrenOf" &&
-        name != "descendants")
+        name != "descendants" && !relations)
       return;
   }
 
@@ -934,6 +1008,16 @@ void GraphBuilder::readCall(FileWalk& walk, TSNode call)
         walk, call, first, NodeKind::Component, EdgeKind::Filters, name);
   else if (name == "addComponent" || name == "addTag")
     addTypeEdge(walk, call, first, NodeKind::Component, EdgeKind::Adds, name);
+  else if (name == "addRelation")
+    addRelationEdges(walk, call, first, EdgeKind::Adds, name);
+  else if (name == "removeRelation" || name == "clearSources")
+    addRelationEdges(walk, call, first, EdgeKind::Removes, name);
+  else if (name == "target" || name == "sourcesOf" || name == "sourceOf" ||
+           name == "findSource" || name == "findSources")
+    addTypeEdge(walk, call, first, NodeKind::Component, EdgeKind::Reads, name);
+  else if (name == "hasRelation" || name == "isTargeted")
+    addTypeEdge(
+        walk, call, first, NodeKind::Component, EdgeKind::Filters, name);
   else if (name == "removeComponent")
     addTypeEdge(
         walk, call, first, NodeKind::Component, EdgeKind::Removes, name);

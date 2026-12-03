@@ -33,10 +33,11 @@ class Cameras
 public:
   /**
    * The scene's active camera entity (its first with an active
-   * CameraComponent and a TransformComponent).
+   * CameraComponent and a TransformComponent), read-only: a System or the
+   * scene takes its handle with getEntity(view) to change it.
    * @return it; invalid with none, or no CameraSystem
    */
-  Entity active() const;
+  EntityView active() const;
 
   /**
    * @return whether the scene has both a CameraSystem (for active()) and a

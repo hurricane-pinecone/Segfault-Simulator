@@ -14,6 +14,8 @@
 //   With<...>                nothing: the entity has them all, but the loop
 //                            doesn't need them
 //   Excluding<...>           nothing
+//   Target<R>                the target of its relationship R, an Entity
+//   Targeted<R>              nothing: it only tells targets apart
 //   Query<...>               its terms, in order
 //
 // So a component the loop only filters by is written in a With group, and
@@ -39,8 +41,10 @@
 // by registry.h; System::getEntities() is defined here too.
 
 #include "engine/core/ecs/entityDeclaration.h"
+#include "engine/core/ecs/links.h"
 #include "engine/core/ecs/query.h"
 #include "engine/core/ecs/registry.h"
+#include "engine/core/ecs/relationTraits.h"
 #include "engine/core/ecs/system.h"
 #include "engine/core/util/typeList.h"
 
@@ -73,6 +77,68 @@ struct Optional
 {
   /** The component as the term writes it (const T binds const T*). */
   using Component = T;
+};
+
+/** A Target<R> of a row: its relationship R's target, bound as an Entity. */
+template <typename R>
+struct TargetOf
+{
+};
+
+/**
+ * Reads the target of relationship R for many ids in a row, as a Finder reads
+ * a component: R's links are looked up once, when it's made.
+ */
+class TargetFinder
+{
+public:
+  /** One that finds nothing, for an empty list's loop. */
+  TargetFinder() = default;
+  /** A finder over `table`, R's links (null: R was never used). */
+  TargetFinder(Registry& registry, const RelationTable* table)
+      : m_registry(&registry), m_table(table)
+  {
+  }
+
+  /**
+   * The target of the living entity `id`'s relationship R.
+   * @param id a living entity's id
+   * @return its target, or an invalid handle when it has none
+   */
+  Entity operator()(Entity::EntityId id) const
+  {
+    const LinkNode* node = m_table ? m_table->links.find(id) : nullptr;
+    return node && node->to != NO_LINK ? m_registry->getEntity(node->to)
+                                       : Entity();
+  }
+
+private:
+  Registry* m_registry = nullptr;
+  const RelationTable* m_table = nullptr;
+};
+
+/** The finder a row reads one binding through, made where a loop begins. */
+template <typename TBinding>
+struct FinderOf
+{
+  using type = Registry::Finder<typename TBinding::Component>;
+
+  static type make(Registry& registry)
+  {
+    return registry.template finder<typename TBinding::Component>();
+  }
+};
+template <typename R>
+struct FinderOf<TargetOf<R>>
+{
+  using type = TargetFinder;
+
+  static type make(Registry& registry)
+  {
+    return TargetFinder(registry,
+                        registry.relationTable(
+                            static_cast<std::size_t>(Component<R>::getId())));
+  }
 };
 
 template <typename... TLists>
@@ -124,6 +190,21 @@ struct BoundOf<Query<Ts...>>
 {
   using type = typename Concat<typename BoundOf<Ts>::type...>::type;
 };
+template <typename R>
+struct BoundOf<Target<R>>
+{
+  using type = TypeList<TargetOf<R>>;
+};
+template <typename R>
+struct BoundOf<Targeted<R>>
+{
+  using type = TypeList<>;
+};
+template <typename R>
+struct BoundOf<const Targeted<R>>
+{
+  using type = TypeList<>;
+};
 
 /** What a row of these terms binds after its entity, flattened, in order. */
 template <typename... TTerms>
@@ -148,6 +229,16 @@ struct Fetch<Optional<T>>
   using Result = T*;
 
   static T* get(const Registry::Finder<T>& finder, Entity::EntityId id)
+  {
+    return finder(id);
+  }
+};
+template <typename R>
+struct Fetch<TargetOf<R>>
+{
+  using Result = Entity;
+
+  static Entity get(const TargetFinder& finder, Entity::EntityId id)
   {
     return finder(id);
   }
@@ -179,7 +270,7 @@ struct FetchersOf<TypeList<TBindings...>>
 
   FetchersOf() = default;
   explicit FetchersOf(Registry& registry)
-      : finders(registry.template finder<typename TBindings::Component>()...)
+      : finders(FinderOf<TBindings>::make(registry)...)
   {
   }
 
@@ -187,7 +278,7 @@ struct FetchersOf<TypeList<TBindings...>>
   static constexpr std::size_t count = sizeof...(TBindings);
 
   /** The finders, in binding order. */
-  std::tuple<Registry::Finder<typename TBindings::Component>...> finders;
+  std::tuple<typename FinderOf<TBindings>::type...> finders;
 };
 
 /** The finders a row of these terms reads its components through. */

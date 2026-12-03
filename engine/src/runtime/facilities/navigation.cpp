@@ -41,7 +41,7 @@ std::optional<nav::AgentPlan> Navigation::ahead(const Entity& agent) const
   return navigation ? navigation->ahead(agent) : std::nullopt;
 }
 
-float Navigation::along(const Entity& agent) const
+float Navigation::along(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().along(idOf(agent)) : 0.0f;
@@ -80,20 +80,20 @@ void Navigation::cooperate(const Entity& a, const Entity& b, bool on) const
     navigation->cooperate(a, b, on);
 }
 
-nav::Fleet::Counters Navigation::counters(const Entity& agent) const
+nav::Fleet::Counters Navigation::counters(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().counters(idOf(agent))
                     : nav::Fleet::Counters{};
 }
 
-float Navigation::curvature(const Entity& agent) const
+float Navigation::curvature(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().curvature(idOf(agent)) : 0.0f;
 }
 
-std::vector<nav::Footprint> Navigation::footprint(const Entity& agent) const
+std::vector<nav::Footprint> Navigation::footprint(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().footprint(idOf(agent))
@@ -106,19 +106,20 @@ void Navigation::handBack(const Entity& agent) const
     navigation->handBack(agent);
 }
 
-bool Navigation::handDriven(const Entity& agent) const
+bool Navigation::handDriven(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
-  return navigation && navigation->handDriven(agent);
+  return navigation &&
+         navigation->handDriven(detail::EntityAccess::entity(agent));
 }
 
-float Navigation::hitchAngle(const Entity& agent) const
+float Navigation::hitchAngle(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().hitch(idOf(agent)) : 0.0f;
 }
 
-nav::Fleet::AgentId Navigation::idOf(const Entity& agent)
+nav::Fleet::AgentId Navigation::idOf(const EntityView& agent)
 {
   return static_cast<nav::Fleet::AgentId>(agent.getId());
 }
@@ -129,7 +130,7 @@ Navigation Navigation::in(Registry* registry)
                              : nullptr);
 }
 
-bool Navigation::isAgent(const Entity& agent) const
+bool Navigation::isAgent(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation && navigation->fleet().has(idOf(agent));
@@ -142,7 +143,7 @@ Navigation::laneGraph(const std::string& name) const
   return navigation ? navigation->laneGraph(name) : nullptr;
 }
 
-const nav::AgentPath* Navigation::path(const Entity& agent) const
+const nav::AgentPath* Navigation::path(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().path(idOf(agent)) : nullptr;
@@ -161,13 +162,13 @@ nav::AgentPlan Navigation::planNow(const Entity& agent, nav::PlanAsk ask) const
                     : nav::AgentPlan{};
 }
 
-nav::Pose2 Navigation::pose(const Entity& agent) const
+nav::Pose2 Navigation::pose(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().pose(idOf(agent)) : nav::Pose2{};
 }
 
-bool Navigation::ranksAbove(const Entity& a, const Entity& b) const
+bool Navigation::ranksAbove(const EntityView& a, const EntityView& b) const
 {
   const NavigationSystem* navigation = backend();
   return navigation &&
@@ -198,7 +199,7 @@ Navigation::requestGoals(const Entity& agent,
                     : 0;
 }
 
-nav::Traffic::Schedule Navigation::schedule(const Entity& agent) const
+nav::Traffic::Schedule Navigation::schedule(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().traffic().scheduleOf(idOf(agent))
@@ -284,28 +285,29 @@ const nav::Fleet::Settings& Navigation::settings() const
   return navigation ? navigation->fleet().settings() : defaults;
 }
 
-bool Navigation::solid(const Entity& agent) const
+bool Navigation::solid(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
-  return navigation && navigation->fleet().solid(idOf(agent));
+  return navigation && navigation->solid(detail::EntityAccess::entity(agent));
 }
 
-const nav::AgentSpec* Navigation::spec(const Entity& agent) const
+const nav::AgentSpec* Navigation::spec(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().spec(idOf(agent)) : nullptr;
 }
 
-float Navigation::speed(const Entity& agent) const
+float Navigation::speed(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().speed(idOf(agent)) : 0.0f;
 }
 
-nav::Fleet::State Navigation::state(const Entity& agent) const
+nav::Fleet::State Navigation::state(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
-  return navigation ? navigation->state(agent) : nav::Fleet::State::Idle;
+  return navigation ? navigation->state(detail::EntityAccess::entity(agent))
+                    : nav::Fleet::State::Idle;
 }
 
 bool Navigation::takeWheel(const Entity& agent) const

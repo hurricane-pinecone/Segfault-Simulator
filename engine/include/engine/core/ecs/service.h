@@ -24,9 +24,10 @@ class Registry;
  * writer, its own scene data included), and it may create and destroy
  * entities. Its handlers may use the engine's facilities (physics(),
  * navigation(), prefabs(), ...: docs/runtime/facilities): a raycast, a path
- * order, a spawn. An entity a facility query gives (a raycast's hit), and
- * what it leads to, it may read, but it changes only the entities its events
- * hand it and those it makes. It makes its handles in create(), each consumer
+ * order, a spawn. What it reaches it reads, and it changes only the entities
+ * its events hand it and those it makes: a relationship's other side and a
+ * facility's answers about entities (a raycast's hit) are EntityViews, which
+ * can't be written through. It makes its handles in create(), each consumer
  * with a handler, and keeps them as members. Its host runs it at the start of
  * each step, before the systems, when one of its handles has something new.
  */

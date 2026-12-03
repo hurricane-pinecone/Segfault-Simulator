@@ -106,27 +106,32 @@ generation carries a dead bit that no handle has. A handle must not outlive
 its registry, as `isValid()` reads it. Adding a component to a handle that
 isn't valid logs an error naming the action, the type and why
 ("addComponent<Health>: entity 5 was destroyed; nothing added") and adds
-nothing. A handle's constness is the handle's, not the entity's: a
-`const sfs::Entity&` (a row, a handler's argument) adds, reads and removes
-components as any handle does.
+nothing. An `sfs::EntityView` is the same handle, read-only: it reads
+components (as `const`) and relationships and can't change them, and only the
+registry or the scene converts it back. What code reaches rather than is
+handed comes as one: a [relationship](../relationships/index.md)'s other side,
+a raycast's hit. A system that means to change an entity it reached takes its
+handle from the registry, `registry->getEntity(view)`. A handle's constness is
+the handle's, not the entity's: a `const sfs::Entity&` (a row, a handler's
+argument) adds, reads and removes components as any handle does.
 
 A handle doesn't lead to its registry, as a Unity DOTS or Bevy `Entity`
-doesn't lead to its world: it offers its id, generation, validity and its
-component API, nothing more. Code that searches (a helper finding who carries
-a pickup, say) takes the list it searches, a query view,
-from its caller: a system passes `registry->query<...>()`, a game object or
-UI `scene().query<...>()`, and a caller that calls it in a loop takes the
-view once, before the loop:
+doesn't lead to its world: it offers its id, generation, validity, its
+component API and its relationships, nothing more. Code that searches takes
+the list it searches, a query view, from its caller: a system passes
+`registry->query<...>()`, a game object or UI `scene().query<...>()`, and a
+caller that calls it in a loop takes the view once, before the loop. Who
+points at an entity is no search: make the link a
+[relationship](../relationships/index.md) and walk its target's sources:
 
 ```cpp
-// In a header: the list the helper searches, named once.
-using Carriers = sfs::Query<Carrying>;
+// The carrier: a relationship from the carrier to what it carries.
+struct [[sfs::relationship(one_to_one)]] Carrying
+{
+};
 
-/** The entity carrying `pickup`, or an invalid one. */
-sfs::Entity carrierOf(sfs::QueryView<Carriers> carriers, const sfs::Entity& pickup);
-
-// A system:  carrierOf(registry->query<Carriers>(), pickup)
-// An object: carrierOf(scene().query<Carriers>(), pickup)
+// Who carries `pickup`: one node read, no list searched.
+const sfs::EntityView carrier = sfs::relations::sourceOf<Carrying>(pickup);
 ```
 
 Where the code needs a component the scene's data should always give it (a

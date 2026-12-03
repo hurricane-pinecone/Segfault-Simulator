@@ -24,9 +24,11 @@ bool clamped(bool changed, float* values, int count)
 
   return changed;
 }
-} // namespace
 
-void propertyLabel(const char* label, float width)
+// A property row's label (propertyLabel()), with a fold arrow before it when
+// `fold` (a click on either opens or closes it: whether it's open is the
+// result). Then the widget's place.
+bool labelColumn(const char* label, float width, bool fold)
 {
   const ImGuiStyle& style = ImGui::GetStyle();
   const float rowX = ImGui::GetCursorPosX();
@@ -45,7 +47,18 @@ void propertyLabel(const char* label, float width)
   const float textWidth = ImGui::CalcTextSize(label, end).x;
   ImGui::PushClipRect(
       start, ImVec2(start.x + room, start.y + ImGui::GetFrameHeight()), true);
-  ImGui::TextUnformatted(label, end);
+
+  bool open = false;
+
+  if (fold)
+    open = ImGui::TreeNodeEx(label,
+                             ImGuiTreeNodeFlags_NoTreePushOnOpen,
+                             "%.*s",
+                             static_cast<int>(end - label),
+                             label);
+  else
+    ImGui::TextUnformatted(label, end);
+
   ImGui::PopClipRect();
 
   if (textWidth > room && ImGui::IsItemHovered())
@@ -64,6 +77,19 @@ void propertyLabel(const char* label, float width)
     ImGui::SetCursorPosX(rowX + column);
     ImGui::SetNextItemWidth(-FLT_MIN);
   }
+
+  return open;
+}
+} // namespace
+
+void propertyLabel(const char* label, float width)
+{
+  labelColumn(label, width, false);
+}
+
+bool propertyFoldLabel(const char* label, float width)
+{
+  return labelColumn(label, width, true);
 }
 
 bool propertyCheckbox(const char* label, bool* value)
@@ -139,13 +165,13 @@ bool inputTextOnCommit(const char* label, std::string& value, int flags)
 namespace
 {
 // A square icon button a frame high, drawn like the hierarchy's: the icon in
-// faint ink, accent on hover over a soft circle.
+// faint ink, accent on hover over a soft circle; `lit`, accent always.
 template <typename Draw>
-bool iconButton(const char* id, Draw&& drawIcon)
+bool iconButton(const char* id, Draw&& drawIcon, bool lit = false)
 {
   const float side = ImGui::GetFrameHeight();
   const bool clicked = ImGui::InvisibleButton(id, ImVec2(side, side));
-  const bool hovered = ImGui::IsItemHovered();
+  const bool hovered = ImGui::IsItemHovered() || lit;
   const ImVec2 min = ImGui::GetItemRectMin();
   const ImVec2 centre(min.x + side * 0.5f, min.y + side * 0.5f);
   ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -194,7 +220,27 @@ void drawPencil(ImDrawList* draw, ImVec2 centre, float size, ImU32 color)
       along(0.32f, half), along(0.32f, -half), along(0.0f, 0.0f), color);
 }
 
+void drawEyedropper(ImDrawList* draw, ImVec2 centre, float size, ImU32 color)
+{
+  // A dropper lying from its tip at bottom-left to its bulb at top-right.
+  const float reach = size * 0.34f;
+  const ImVec2 tip(centre.x - reach, centre.y + reach);
+  const ImVec2 neck(centre.x + reach * 0.25f, centre.y - reach * 0.25f);
+  const ImVec2 bulb(centre.x + reach * 0.62f, centre.y - reach * 0.62f);
+  draw->AddLine(tip, neck, color, 2.0f);
+  draw->AddLine(ImVec2(neck.x - size * 0.13f, neck.y - size * 0.13f),
+                ImVec2(neck.x + size * 0.13f, neck.y + size * 0.13f),
+                color,
+                1.5f);
+  draw->AddCircleFilled(bulb, size * 0.14f, color);
+}
+
 bool editButton(const char* id) { return iconButton(id, drawPencil); }
+
+bool eyedropperButton(const char* id, bool armed)
+{
+  return iconButton(id, drawEyedropper, armed);
+}
 
 bool targetButton(const char* id) { return iconButton(id, drawTarget); }
 

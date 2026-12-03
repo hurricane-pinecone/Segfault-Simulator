@@ -35,18 +35,22 @@ std::optional<Aabb> entityBounds(const Entity& entity,
                                  const MeshLibrary& meshes,
                                  const RenderSystem* drawnBy = nullptr);
 
-/** What a pick found. */
+/**
+ * What a pick found. Its entities are read-only (EntityView): they were
+ * reached, not handed over; code holding the scene takes a handle with
+ * `scene.getEntity(view)` to change one.
+ */
 struct PickHit
 {
   /** The entity picked. */
-  Entity entity;
+  EntityView entity;
   /** How far along the ray it was hit. */
   float distance = 0.0f;
   /**
    * The entity whose mesh or bounds the ray hit: `entity` itself, or with
    * pickPickable() a mesh at or below it.
    */
-  Entity part;
+  EntityView part;
   /** Where the ray hit, in world space. */
   glm::vec3 point{0.0f};
 };

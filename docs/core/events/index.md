@@ -555,6 +555,7 @@ holding either outlive its scene.
 | What | Use |
 | --- | --- |
 | What's so about an entity: its health, its target, its path | A component, written by the system that owns it. |
+| A lasting link between two entities, read from either side or ended when its target goes: a rider's mount, a guard's team | A [relationship](../relationships/index.md): the engine keeps both sides. |
 | Something happened that others care about | News. |
 | Something happened to one entity, where only the newest matters | Entity news, read with `readLatest()`. |
 | Something to ask for and hear back about | A request with its responses. |

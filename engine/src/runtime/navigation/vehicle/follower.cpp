@@ -16,6 +16,12 @@
 
 namespace sfs::nav::vehicle
 {
+namespace
+{
+// m: how near a stop counts as at it. Creeping goes on until here and no
+// further, so a stop just ahead is always reached.
+constexpr float AT_STOP = 1.0e-3f;
+} // namespace
 
 PathPoint Follower::at(float s) const
 {
@@ -115,7 +121,7 @@ Follower::State Follower::step(float dt, float speedCap, float stopAt)
   const float stopSpeed = Follower::stopSpeed(left, brake, dt);
   target = std::min(target, stopSpeed);
 
-  if (left > 0.01f && speedCap > 0.0f)
+  if (left > AT_STOP && speedCap > 0.0f)
     target = std::max(target, std::min(kCreep, speedCap));
 
   // (A stop already nearer than its brakes reach from the speed it's going:
@@ -127,7 +133,7 @@ Follower::State Follower::step(float dt, float speedCap, float stopAt)
                              : std::min(target, m_speed + accel * dt);
   m_s = std::min(m_s + m_speed * dt, standAt);
 
-  if (standAt - m_s < 1.0e-3f)
+  if (standAt - m_s < AT_STOP)
   {
     // (A stop named nearer than its brakes reach: stood all the same, never
     // past it, and told (State::hardStopFrom).)

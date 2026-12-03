@@ -535,6 +535,28 @@ private:
       if (const auto it = components.find(type->name);
           it != components.end() && it->is_object())
         rebaseFields(*it, *type, base);
+
+    for (auto& [name, fields] : components.items())
+      rebaseTarget(name, fields, base);
+  }
+
+  // A relationship's "$target" (a registered relationship type's: others
+  // are kept as read), followed from `base`.
+  void rebaseTarget(const std::string& name,
+                    json& fields,
+                    const std::string& base) const
+  {
+    if (!fields.is_object())
+      return;
+
+    const auto target = fields.find(entityRefs::TARGET_KEY);
+
+    if (target == fields.end() || !target->is_string())
+      return;
+
+    if (const reflect::TypeInfo* type = m_types.find(name);
+        type && type->relation)
+      rebaseValue(*target, base);
   }
 
   static void rebaseFields(json& fields,
@@ -590,16 +612,28 @@ private:
     for (const auto& [name, value] : patch.items())
     {
       if (value.is_null())
-        components.erase(name);
-      else if (const reflect::TypeInfo* type =
-                   value.is_object() ? referencing(name) : nullptr)
       {
-        json rebased = value;
-        rebaseFields(rebased, *type, base);
-        mergePatch(components[name], rebased);
+        components.erase(name);
+        continue;
       }
-      else
+
+      const reflect::TypeInfo* type =
+          value.is_object() ? referencing(name) : nullptr;
+
+      if (!type &&
+          !(value.is_object() && value.contains(entityRefs::TARGET_KEY)))
+      {
         mergePatch(components[name], value);
+        continue;
+      }
+
+      json rebased = value;
+
+      if (type)
+        rebaseFields(rebased, *type, base);
+
+      rebaseTarget(name, rebased, base);
+      mergePatch(components[name], rebased);
     }
   }
 
@@ -774,6 +808,30 @@ Entity nearestInstance(Entity entity)
 }
 } // namespace
 
+const json& SceneSerializer::defaultsOf(const reflect::TypeInfo& type) const
+{
+  auto [it, fresh] = m_defaults.try_emplace(type.name);
+
+  if (!fresh)
+    return it->second;
+
+  // A relationship can't be made without a target.
+  Registry scratch;
+  Entity entity = scratch.createEntity();
+
+  if (type.relation)
+    type.relationOps.relate(entity, scratch.createEntity());
+  else if (type.component.add)
+    type.component.add(entity);
+
+  if (void* object = type.component.get(entity))
+    it->second = saveObject(type, object);
+  else
+    it->second = json::object();
+
+  return it->second;
+}
+
 std::vector<SceneSerializer::PrefabNode>
 SceneSerializer::expandBase(const json& entry) const
 {
@@ -794,20 +852,10 @@ SceneSerializer::expandBase(const json& entry) const
           !fields.is_object())
         continue;
 
-      auto [it, fresh] = m_defaults.try_emplace(typeName);
-
-      if (fresh)
-      {
-        Registry scratch;
-        Entity entity = scratch.createEntity();
-        type->component.add(entity);
-        it->second = saveObject(*type, type->component.get(entity));
-      }
-
-      json full = it->second;
+      json full = defaultsOf(*type);
 
       for (const auto& [field, value] : fields.items())
-        if (full.contains(field))
+        if (full.contains(field) || field == entityRefs::TARGET_KEY)
           full[field] = value;
 
       fields = std::move(full);
@@ -1094,7 +1142,7 @@ json SceneSerializer::instanceEntry(const Entity& root) const
 
   if (const SceneIdComponent* sceneId =
           root.getComponent<const SceneIdComponent>())
-    entry[entityRefs::kSceneIdKey] = sceneId->id;
+    entry[entityRefs::SCENE_ID_KEY] = sceneId->id;
 
   return entry;
 }

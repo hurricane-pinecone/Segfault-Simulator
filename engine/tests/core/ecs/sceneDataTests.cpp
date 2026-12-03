@@ -48,9 +48,9 @@ struct Health
   int value = 0;
 };
 
-static_assert(detail::kSceneData<Scoreboard>);
-static_assert(detail::kSceneData<const Scoreboard>);
-static_assert(!detail::kSceneData<Health>);
+static_assert(detail::IS_SCENE_DATA<Scoreboard>);
+static_assert(detail::IS_SCENE_DATA<const Scoreboard>);
+static_assert(!detail::IS_SCENE_DATA<Health>);
 
 // The errors logged while it lives.
 struct Errors
@@ -95,15 +95,15 @@ int main()
   TEST("sceneData should be null until it's added, then the one added")
   {
     Registry reg;
-    CHECK(reg.sceneData<Scoreboard>() == nullptr);
+    CHECK(reg.sceneData<const Scoreboard>() == nullptr);
     Scoreboard& added = reg.addSceneData<Scoreboard>(Scoreboard{2, 1});
-    CHECK(reg.sceneData<Scoreboard>() == &added);
+    CHECK(reg.sceneData<const Scoreboard>() == &added);
     CHECK(added.home == 2 && added.away == 1);
     // Another type has its own slot.
-    CHECK(reg.sceneData<MatchRules>() == nullptr);
+    CHECK(reg.sceneData<const MatchRules>() == nullptr);
     MatchRules& rules = reg.addSceneData<MatchRules>(45.0f, "Docks");
     CHECK(rules.minutes == 45.0f && rules.arena == "Docks");
-    CHECK(reg.sceneData<Scoreboard>() == &added);
+    CHECK(reg.sceneData<const Scoreboard>() == &added);
 
     // Read through const, from the same slot.
     const Scoreboard* read = reg.sceneData<const Scoreboard>();
@@ -122,7 +122,7 @@ int main()
 
     reg.flushEntities();
     reg.addSceneData<MatchRules>();
-    CHECK(reg.sceneData<Scoreboard>() == &board);
+    CHECK(reg.sceneData<const Scoreboard>() == &board);
     CHECK(reg.entities().size() == 100);
   }
 
@@ -147,9 +147,9 @@ int main()
     CHECK(alive.use_count() == 2);
     reg.removeSceneData<Tracked>();
     CHECK(alive.use_count() == 1);
-    CHECK(reg.sceneData<Tracked>() == nullptr);
+    CHECK(reg.sceneData<const Tracked>() == nullptr);
     reg.addSceneData<Tracked>();
-    CHECK(reg.sceneData<Tracked>() != nullptr);
+    CHECK(reg.sceneData<const Tracked>() != nullptr);
     CHECK(errors.count("addSceneData") == 0);
   }
 

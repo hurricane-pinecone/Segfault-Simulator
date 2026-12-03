@@ -219,19 +219,19 @@ namespace
 class NestingLimit
 {
 public:
-  static constexpr int kMaxDepth = 256;
+  static constexpr int MAX_DEPTH = 256;
 
   // Goes a level down: false at the limit (logged once per file).
   bool enter(const std::filesystem::path& path)
   {
-    if (m_depth >= kMaxDepth)
+    if (m_depth >= MAX_DEPTH)
     {
       if (!m_logged)
         std::fprintf(stderr,
                      "sfs-codegen: %s: code nested over %d levels deep is "
                      "skipped\n",
                      path.string().c_str(),
-                     kMaxDepth);
+                     MAX_DEPTH);
 
       m_logged = true;
       return false;
@@ -258,6 +258,8 @@ struct AttributeValue
   std::string success;
   std::string progress;
   std::string failure;
+  // Options: each option's name and value (empty for a flag), as written.
+  std::vector<std::pair<std::string, std::string>> options;
 };
 
 // A field's [[sfs::...]] attribute, read but waiting for the field's kind.
@@ -375,7 +377,8 @@ private:
     {
       const TSNode name = field(node, "name");
       const TypeMarks marks = typeMarks(node);
-      const bool marked = marks.component || marks.sceneData;
+      const bool marked =
+          marks.component || marks.sceneData || marks.relation.marked;
 
       if (marks.events != 0)
       {
@@ -400,31 +403,35 @@ private:
                      "tells another. Remove [[sfs::scene_data]] or the event "
                      "attribute.");
 
+        if (marks.relation.marked)
+          report(RuleId::RelationshipDeclaration,
+                 node,
+                 "The event " + text(name) +
+                     " can't be a [[sfs::relationship]] too, since a "
+                     "relationship is a link one entity keeps to another and "
+                     "an event is what one system tells another. Remove "
+                     "[[sfs::relationship]] or the event attribute.");
+
         parseEvent(node, marks);
       }
       else if (m_classDepth == 0 && !ts_node_is_null(name) &&
                lowercase(text(name)) == m_target)
       {
+        const bool traits = marks.sceneData || marks.relation.marked;
+
         if (m_result.type)
           report(RuleId::DuplicateType,
                  node,
                  "More than one type is named " + text(name) +
                      ". Give each type a name of its own.");
-        else
+        else if (!traits || !misplacedTraitsType(node, name, marks))
           parseType(node, kind == "struct_specifier", marks);
       }
-      else if (marks.sceneData && ts_node_is_null(name))
-        report(RuleId::SceneDataDeclaration,
-               node,
-               "An unnamed type can't be [[sfs::scene_data]], since "
-               "sceneData<T>() names it. Give it a name, or remove "
-               "[[sfs::scene_data]].");
-      else if (marks.sceneData && (m_classDepth > 0 || m_localDepth > 0))
-        report(RuleId::SceneDataDeclaration,
-               node,
-               "The scene data type " + text(name) +
-                   " is nested or a template, so it isn't registered. "
-                   "Declare it as a plain type at namespace scope.");
+      else if (marks.sceneData || marks.relation.marked)
+      {
+        if (!misplacedTraitsType(node, name, marks))
+          parseType(node, kind == "struct_specifier", marks);
+      }
       else if (marked && ts_node_is_null(name))
         report(RuleId::ComponentNotRegistered,
                node,
@@ -491,6 +498,7 @@ private:
   {
     bool component = false; // [[sfs::component]]
     bool sceneData = false; // [[sfs::scene_data]]
+    RelationModel relation; // [[sfs::relationship(...)]] and its options
     int events = 0;         // event attributes ([[sfs::event_news]], ...)
     EventKind event = EventKind::News; // the first one's kind
     // [[sfs::event_request(S, progress = P, failure = F)]]'s roles.
@@ -499,9 +507,9 @@ private:
     std::string failure;
   };
 
-  // Which of [[sfs::component]], [[sfs::scene_data]] and the event attributes
-  // a class specifier carries; warns about any other [[sfs::...]] attribute
-  // on it.
+  // Which of [[sfs::component]], [[sfs::scene_data]],
+  // [[sfs::relationship]] and the event attributes a class specifier carries;
+  // warns about any other [[sfs::...]] attribute on it.
   TypeMarks typeMarks(TSNode node)
   {
     TypeMarks marks;
@@ -544,6 +552,19 @@ private:
         if (info->id == AttributeId::SceneData)
         {
           marks.sceneData = true;
+          continue;
+        }
+
+        if (info->id == AttributeId::Relationship)
+        {
+          if (marks.relation.marked)
+            report(RuleId::RelationshipDeclaration,
+                   attribute,
+                   "A type takes one [[sfs::relationship]], so this one is a "
+                   "second. Write its options in one.");
+          else
+            readRelation(attribute, value, marks.relation);
+
           continue;
         }
 
@@ -705,9 +726,12 @@ private:
                     "A request names its success response first, before " +
                         text(argument) + ".");
 
-      std::string* slot = role == "progress"  ? &value.progress
-                          : role == "failure" ? &value.failure
-                                              : nullptr;
+      std::string* slot = nullptr;
+
+      if (role == "progress")
+        slot = &value.progress;
+      else if (role == "failure")
+        slot = &value.failure;
 
       if (!slot)
       {
@@ -733,6 +757,161 @@ private:
     }
 
     return true;
+  }
+
+  // `(name, name = value, ...)`, any order, into `value`'s options; false,
+  // with a relationship-declaration error, when the list is malformed. Read
+  // from the text, as an option's value may be a keyword (`delete`).
+  bool readOptions(const AttributeInfo& info,
+                   TSNode attribute,
+                   AttributeValue& value)
+  {
+    // The attribute's own text, as a keyword value can break the grammar's
+    // argument list.
+    const std::string whole = text(attribute);
+    const std::size_t open = whole.find('(');
+    const std::size_t close = whole.rfind(')');
+
+    if (open == std::string::npos || close == std::string::npos ||
+        close <= open)
+      return true;
+
+    std::string_view list =
+        std::string_view(whole).substr(open + 1, close - open - 1);
+
+    // Empty parentheses: no options.
+    if (list.find_first_not_of(" \t\r\n") == std::string_view::npos)
+      return true;
+
+    const auto trim = [](std::string_view part)
+    {
+      while (!part.empty() &&
+             std::isspace(static_cast<unsigned char>(part.front())))
+        part.remove_prefix(1);
+
+      while (!part.empty() &&
+             std::isspace(static_cast<unsigned char>(part.back())))
+        part.remove_suffix(1);
+
+      return part;
+    };
+    const auto isName = [](std::string_view part)
+    {
+      return !part.empty() &&
+             std::all_of(part.begin(),
+                         part.end(),
+                         [](char c) {
+                           return std::isalnum(static_cast<unsigned char>(c)) ||
+                                  c == '_';
+                         });
+    };
+
+    while (true)
+    {
+      const std::size_t comma = list.find(',');
+      const std::string_view option = trim(list.substr(0, comma));
+      const std::size_t equals = option.find('=');
+      const std::string_view name = trim(option.substr(0, equals));
+      const std::string_view setting = equals == std::string_view::npos
+                                           ? std::string_view()
+                                           : trim(option.substr(equals + 1));
+
+      if (!isName(name) ||
+          (equals != std::string_view::npos && !isName(setting)))
+      {
+        report(RuleId::RelationshipDeclaration,
+               attribute,
+               "The options of [[sfs::" + std::string(info.name) +
+                   "]] are names and name = value pairs, but " +
+                   std::string(option.empty() ? "an empty one" : option) +
+                   " isn't. Write [[sfs::" + std::string(info.name) +
+                   std::string(info.arguments) +
+                   "]], with the options you "
+                   "need.");
+        return false;
+      }
+
+      value.options.emplace_back(name, setting);
+
+      if (comma == std::string_view::npos)
+        return true;
+
+      list.remove_prefix(comma + 1);
+    }
+  }
+
+  // A relationship's options, from its attribute's, into `relation`: unknown
+  // ones, bad values and repeats are relationship-declaration errors.
+  void readRelation(TSNode attribute,
+                    const AttributeValue& value,
+                    RelationModel& relation)
+  {
+    relation.marked = true;
+    std::vector<std::string_view> seen;
+    static constexpr std::string_view NAMES[] = {
+        "on_delete_target", "one_to_one", "hidden"};
+
+    for (const auto& [name, setting] : value.options)
+    {
+      if (std::find(seen.begin(), seen.end(), name) != seen.end())
+      {
+        report(RuleId::RelationshipDeclaration,
+               attribute,
+               "The relationship names its option " + name +
+                   " twice. Name each option once.");
+        continue;
+      }
+
+      seen.push_back(name);
+
+      if (name == "on_delete_target")
+      {
+        if (setting == "remove" || setting == "delete")
+          relation.deleteSources = setting == "delete";
+        else
+          report(RuleId::RelationshipDeclaration,
+                 attribute,
+                 "on_delete_target is remove (each source loses the "
+                 "relationship) or delete (each source is destroyed), not " +
+                     (setting.empty() ? std::string("missing") : setting) +
+                     ". Write on_delete_target = remove or on_delete_target "
+                     "= delete.");
+
+        continue;
+      }
+
+      if ((name == "one_to_one" || name == "hidden") && !setting.empty())
+      {
+        report(RuleId::RelationshipDeclaration,
+               attribute,
+               "The option " + name + " takes no value. Write " + name +
+                   " alone.");
+        continue;
+      }
+
+      if (name == "one_to_one")
+      {
+        relation.oneToOne = true;
+        continue;
+      }
+
+      if (name == "hidden")
+      {
+        relation.hidden = true;
+        continue;
+      }
+
+      std::string message = "A relationship has no option " + name +
+                            "; its options are on_delete_target, one_to_one "
+                            "and hidden.";
+
+      for (const std::string_view known : NAMES)
+        if (editDistance(name, known) <= 2)
+          message +=
+              " Use " + std::string(known) + " if that's what you meant.";
+
+      report(RuleId::RelationshipDeclaration, attribute, message);
+    }
   }
 
   static TSNode argumentList(TSNode attribute)
@@ -804,6 +983,8 @@ private:
     }
     case AttributeArgs::Roles:
       return readRoles(info, attribute, arguments, value);
+    case AttributeArgs::Options:
+      return readOptions(info, attribute, value);
     case AttributeArgs::String:
     {
       const std::string literal =
@@ -857,10 +1038,12 @@ private:
   }
 
   // Registers a class specifier: the file's type, or (marked) one of the
-  // header's [[sfs::component]] or [[sfs::scene_data]] types.
+  // header's [[sfs::component]], [[sfs::scene_data]] or
+  // [[sfs::relationship]] types.
   void parseType(TSNode node, bool isStruct, const TypeMarks& marks)
   {
-    const bool marked = marks.component || marks.sceneData;
+    const bool marked =
+        marks.component || marks.sceneData || marks.relation.marked;
     TypeModel model;
     model.name = text(field(node, "name"));
     model.nameRange = rangeOf(field(node, "name"));
@@ -878,32 +1061,14 @@ private:
 
     const bool fileType = lowercase(model.name) == m_target;
 
+    if (!traitsTypeFits(node, model, marks))
+      return;
+
+    if (marks.relation.marked)
+      model.relation = marks.relation;
+
     if (marks.sceneData)
-    {
-      if (marks.component)
-      {
-        report(RuleId::SceneDataDeclaration,
-               node,
-               model.name + " can't be both [[sfs::scene_data]] and "
-                            "[[sfs::component]]: scene data is held by the "
-                            "scene, a component by an entity. Remove one.");
-        return;
-      }
-
-      if (model.kind != TypeKind::Component)
-      {
-        report(RuleId::SceneDataDeclaration,
-               node,
-               model.name + " derives from " + baseOf(node) +
-                   ", but scene data is a plain type with no base. Give " +
-                   model.name +
-                   " the fields itself, or remove "
-                   "[[sfs::scene_data]].");
-        return;
-      }
-
       model.kind = TypeKind::SceneData;
-    }
     else if (marked && model.kind != TypeKind::Component)
     {
       report(RuleId::ComponentBase,
@@ -957,6 +1122,86 @@ private:
       m_result.type = std::move(model);
     else
       m_result.components.push_back(std::move(model));
+  }
+
+  // A [[sfs::scene_data]] or [[sfs::relationship]] type the codegen can't
+  // write traits for (unnamed, nested, a template, in an inline namespace):
+  // an error under its attribute's rule. False when it's placed well.
+  bool misplacedTraitsType(TSNode node, TSNode name, const TypeMarks& marks)
+  {
+    const bool relation = marks.relation.marked;
+    const RuleId rule = relation ? RuleId::RelationshipDeclaration
+                                 : RuleId::SceneDataDeclaration;
+    const std::string attribute =
+        relation ? "[[sfs::relationship]]" : "[[sfs::scene_data]]";
+    const std::string what = relation ? "relationship" : "scene data type";
+
+    if (ts_node_is_null(name))
+    {
+      report(rule,
+             node,
+             "An unnamed type can't be " + attribute +
+                 ", since its traits name it. Give it a name, or remove " +
+                 attribute + ".");
+      return true;
+    }
+
+    if (m_classDepth > 0 || m_localDepth > 0 || m_inlineDepth > 0)
+    {
+      report(rule,
+             node,
+             "The " + what + " " + text(name) +
+                 " is nested, a template or in an inline namespace, so it "
+                 "isn't registered. Declare it as a plain type at namespace "
+                 "scope.");
+      return true;
+    }
+
+    return false;
+  }
+
+  // Whether a [[sfs::scene_data]] or [[sfs::relationship]] type is a plain
+  // type with no base and marked as one kind only; else an error under its
+  // attribute's rule.
+  bool
+  traitsTypeFits(TSNode node, const TypeModel& model, const TypeMarks& marks)
+  {
+    if (!marks.sceneData && !marks.relation.marked)
+      return true;
+
+    const bool relation = marks.relation.marked;
+    const RuleId rule = relation ? RuleId::RelationshipDeclaration
+                                 : RuleId::SceneDataDeclaration;
+    const std::string attribute =
+        relation ? "[[sfs::relationship]]" : "[[sfs::scene_data]]";
+
+    if (marks.sceneData && (relation || marks.component))
+    {
+      const std::string other =
+          relation ? "[[sfs::relationship]]" : "[[sfs::component]]";
+      report(rule,
+             node,
+             model.name + " can't be both [[sfs::scene_data]] and " + other +
+                 ": scene data is held by the scene, " +
+                 (relation ? "a relationship by the entity that points"
+                           : "a component by an entity") +
+                 ". Remove one.");
+      return false;
+    }
+
+    if (model.kind != TypeKind::Component)
+    {
+      report(rule,
+             node,
+             model.name + " derives from " + baseOf(node) + ", but " +
+                 (relation ? "a relationship is a plain component"
+                           : "scene data is a plain type") +
+                 " with no base. Give " + model.name +
+                 " the fields itself, or remove " + attribute + ".");
+      return false;
+    }
+
+    return true;
   }
 
   // Whether the header already registers a type with this (unqualified) name.
@@ -1371,6 +1616,7 @@ private:
     case AttributeId::Show:
     case AttributeId::Component:
     case AttributeId::SceneData:
+    case AttributeId::Relationship:
     case AttributeId::EventNews:
     case AttributeId::EventEntityNews:
     case AttributeId::EventRequest:

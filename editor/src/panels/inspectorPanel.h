@@ -2,6 +2,7 @@
 
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/ecs/entity.h"
+#include "engine/core/ecs/entityView.h"
 #include "engine/core/rendering/material.h"
 #include "engine/core/rendering/terrain.h"
 #include "engine/core/rendering/visualStyle.h"
@@ -141,8 +142,16 @@ private:
   const ModelNodes* modelNodesOf(EditorContext& context,
                                  const sfs::Entity& entity);
 
-  std::string m_componentFilter;          // the Add Component search box
-  std::string m_tagFilter;                // the Add Tag search box
+  std::string m_componentFilter; // the Add Component search box
+  std::string m_tagFilter;       // the Add Tag search box
+  std::string m_relationFilter;  // the Add Relationship search box
+  // A relationship type being added to the entity: its row waits for a
+  // target. Empty for none.
+  std::string m_newRelation;
+  // The relationship type whose row opens its target picker next.
+  std::string m_openRelationPicker;
+  // Scratch for the Targeted by list: one relationship type's sources.
+  std::vector<sfs::EntityView> m_sources;
   EntityPickerSearch m_pickSearch;        // an entity reference picker's search
   std::string m_renamedFrom;              // Reattach to...: the node's old name
   std::optional<ModelNodes> m_modelNodes; // the last model's, as read

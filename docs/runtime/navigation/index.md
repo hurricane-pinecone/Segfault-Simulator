@@ -199,7 +199,8 @@ Live state, not authored data, is written on the agent's `NavAgentComponent`
 
 The system reads them at its update, and the speed cap again before every
 order that plans (`setPath`, `requestGoal`, `planAhead`, `planNow`), so a cap
-written just before one counts:
+written just before one counts; `solid()` judges by the cap on the component
+now, changing nothing (main thread only):
 
 ```cpp
 auto* agent = truck.getComponent<sfs::NavAgentComponent>();

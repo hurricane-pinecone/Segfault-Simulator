@@ -15,8 +15,11 @@ struct UnresolvedComponents
 {
   /**
    * Components whose type isn't registered right now (typically a game
-   * component whose module hasn't been built or loaded yet):
-   * { "TypeName": { fields... }, ... }.
+   * component whose module hasn't been built or loaded yet), and
+   * relationships that couldn't be added (their target missing or null, or
+   * refused by one_to_one), each with its "$target" as saved:
+   * { "TypeName": { fields... }, ... }. A relationship's is dropped once the
+   * entity has that relationship again and is saved.
    */
   nlohmann::json components = nlohmann::json::object();
   /**

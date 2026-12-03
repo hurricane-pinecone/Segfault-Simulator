@@ -3,6 +3,7 @@
 #include "camera/viewportCamera.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/ecs/entity.h"
+#include "engine/core/ecs/entityView.h"
 #include "engine/core/rendering/aabb.h"
 #include "engine/core/rendering/mesh.h"
 #include "engine/runtime/rendering/backend/iRenderBackend.h"
@@ -29,9 +30,12 @@
 //   - a move / rotate / scale gizmo on the selection (W / E / R, world or
 //     local, hold Ctrl to snap),
 //   - the selection's bounds outline and colliders, icons for lights and
-//     outlines of what each camera entity sees
-//     (these overlays and the gizmo toggle with "Gizmos", off during Play by
-//     default),
+//     outlines of what each camera entity sees, and (chosen in the Gizmos
+//     menu) lines to the selection's relationship targets and from its
+//     sources (these overlays and the gizmo toggle with "Gizmos", off during
+//     Play by default),
+//   - an entity slot's eyedropper (the Inspector's): while it's armed, a
+//     click on an entity gives it to the slot instead of selecting it,
 //   - camera navigation (right-drag orbit, middle-drag pan, wheel zoom, F to
 //     frame the selection),
 //   - a grass brush (B, with grass selected): drag over its mesh to paint
@@ -126,6 +130,10 @@ private:
   // A 2D game's: moves (turns, scales) the selection on its plane, through
   // its Space2D.
   bool drawPlanarGizmo(EditorContext& context, const View& view, bool snapping);
+  // Lines from the selection to its relationships' targets (solid) and from
+  // their sources to it (dimmer), each type in its own colour, its name shown
+  // at the middle of a hovered line.
+  void drawRelationLines(const EditorContext& context, const View& view);
   void drawSelectionOutline(const EditorContext& context,
                             const View& view) const;
   void drawToolbar(const EditorContext& context);
@@ -134,8 +142,16 @@ private:
   void dropAsset(EditorContext& context, const View& view);
   void endGrassStroke(EditorContext& context);
   void endTerrainStroke(EditorContext& context);
+  // While an eyedropper is armed and the image hovered: the entity under the
+  // cursor, as a click would select it, goes to its slot on a click
+  // (EditorContext::Eyedropper::pick), unless the slot refuses it; a hint
+  // over the image says which.
+  void eyedrop(EditorContext& context, const View& view) const;
   bool gizmosVisible(const EditorContext& context) const;
   void handleShortcuts(EditorContext& context);
+  // What a click at the cursor hits (clickTarget()): nothing if none.
+  std::optional<sfs::Entity> hitAtCursor(const EditorContext& context,
+                                         const View& view) const;
   // The selected entities the gizmo moves: those with a place, not inside
   // another selected one.
   static std::vector<sfs::Entity>
@@ -168,6 +184,8 @@ private:
   bool m_snap = false;
   bool m_gizmosInEdit = true;
   bool m_gizmosInPlay = false;
+  bool m_relationLines = false; // the Gizmos menu's Relationships
+  std::vector<sfs::EntityView> m_relationSources; // scratch: a target's sources
   bool m_animate = true;    // while editing (see RenderSystem::setAnimating)
   bool m_wasPlanar = false; // the scene was 2D last frame (its view top-down)
 
