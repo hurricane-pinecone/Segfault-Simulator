@@ -2,6 +2,7 @@
 
 #include "sfs/codegen/model.h"
 #include "sfs/codegen/rules.h"
+#include "sfs/codegen/valueTypes.h"
 
 #include <algorithm>
 #include <array>
@@ -24,55 +25,6 @@ namespace sfs::codegen
 namespace
 {
 
-// The C++ type each field kind stands for, spelled so it resolves from the
-// generated file (outside any namespace).
-const std::map<std::string, std::string, std::less<>>& canonicalTypes()
-{
-  static const std::map<std::string, std::string, std::less<>> types = {
-      {"Bool", "bool"},
-      {"Int", "std::int32_t"},
-      {"UInt", "std::uint32_t"},
-      {"Float", "float"},
-      {"String", "std::string"},
-      {"Vec2", "glm::vec2"},
-      {"Vec3", "glm::vec3"},
-      {"Vec4", "glm::vec4"},
-      {"Quat", "glm::quat"},
-      {"Mesh", "sfs::MeshHandle"},
-      {"Json", "nlohmann::json"},
-      {"StringList", "std::vector<std::string>"},
-      {"Entity", "sfs::Entity"},
-      {"EntityList", "std::vector<sfs::Entity>"},
-      {"ShaderParameters", "std::vector<sfs::ShaderParameter>"},
-  };
-  return types;
-}
-
-// A field's C++ type, as its static_assert and member pointer spell it.
-std::string cppTypeOf(const FieldModel& field)
-{
-  if (field.kind == "AssetRef" || field.kind == "AssetRefList")
-    return "sfs::" + field.kind + "<" + field.assetType + ">";
-
-  return std::string(cppTypeOfKind(field.kind));
-}
-
-// A C++ string literal for `text`.
-std::string literal(std::string_view text)
-{
-  std::string out = "\"";
-
-  for (const char c : text)
-  {
-    if (c == '"' || c == '\\')
-      out += '\\';
-
-    out += c;
-  }
-
-  return out + '"';
-}
-
 // "game::Player" -> "game_Player", for generated identifiers.
 std::string identifier(std::string_view qualified)
 {
@@ -92,6 +44,102 @@ std::string identifier(std::string_view qualified)
   }
 
   return out;
+}
+
+// The C++ type each field kind stands for, spelled so it resolves from the
+// generated file (outside any namespace).
+const std::map<std::string, std::string, std::less<>>& canonicalTypes()
+{
+  static const std::map<std::string, std::string, std::less<>> types = {
+      {"Bool", "bool"},
+      {"Int", "std::int32_t"},
+      {"UInt", "std::uint32_t"},
+      {"Float", "float"},
+      {"String", "std::string"},
+      {"Vec2", "glm::vec2"},
+      {"Vec3", "glm::vec3"},
+      {"Vec4", "glm::vec4"},
+      {"Quat", "glm::quat"},
+      {"Mesh", "sfs::MeshHandle"},
+      {"Json", "nlohmann::json"},
+      {"Entity", "sfs::Entity"},
+      {"EntityList", "std::vector<sfs::Entity>"},
+      {"Prefab", "sfs::PrefabRef"},
+  };
+  return types;
+}
+
+// The C++ type of one value of `kind` a field holds (the field itself, or a
+// list's item): an enum or struct is the field's value type.
+std::string valueCppTypeOf(std::string_view kind, const FieldModel& field)
+{
+  if (kind == "Enum" || kind == "Struct")
+    return field.valueCppType;
+
+  if (kind == "EnumSet")
+    return "sfs::EnumSet<" + field.valueCppType + ">";
+
+  return cppTypeOfKind(kind);
+}
+
+// A field's C++ type, as its static_assert and member pointer spell it. A
+// std::array whose length is a constant's name takes the length from the
+// field itself, as the name may not resolve from the generated file (codegen
+// refuses that on a private field, which can't be named so).
+std::string cppTypeOf(const TypeModel& type, const FieldModel& field)
+{
+  if (field.kind == "AssetRef" || field.kind == "AssetRefList")
+    return "sfs::" + field.kind + "<" + field.assetType + ">";
+
+  if (field.kind == "List" && field.arraySize.empty())
+    return "std::vector<" + valueCppTypeOf(field.element, field) + ">";
+
+  if (field.kind == "List")
+  {
+    const std::string length =
+        isArrayLength(field.arraySize)
+            ? field.arraySize
+            : "std::tuple_size_v<std::remove_cvref_t<decltype(std::declval<" +
+                  type.qualifiedName + "&>()." + field.name + ")>>";
+    return "std::array<" + valueCppTypeOf(field.element, field) + ", " +
+           length + ">";
+  }
+
+  return valueCppTypeOf(field.kind, field);
+}
+
+// The generated function giving an enum's EnumInfo.
+std::string enumFunction(std::string_view qualifiedName)
+{
+  return "enum_" + identifier(qualifiedName);
+}
+
+// The generated function giving a value struct's TypeInfo.
+std::string structFunction(std::string_view qualifiedName)
+{
+  return "struct_" + identifier(qualifiedName);
+}
+
+// Whether a field (or its list's items) holds a value of `kind`.
+bool holds(const FieldModel& field, std::string_view kind)
+{
+  return field.kind == kind || (field.kind == "List" && field.element == kind);
+}
+
+// A C++ string literal for `text`.
+std::string literal(std::string_view text)
+{
+  std::string out = "\"";
+
+  for (const char c : text)
+  {
+    if (c == '"' || c == '\\')
+      out += '\\';
+
+    out += c;
+  }
+
+  return out + '"';
 }
 
 std::string includePath(const std::filesystem::path& header,
@@ -134,8 +182,9 @@ void emitAccessTags(std::ostringstream& out,
       any = true;
 
       const std::string tag = accessTag(type, field);
-      out << "struct " << tag << "\n{\n  using type = " << cppTypeOf(field)
-          << " " << type.qualifiedName << "::*;\n  friend type memberOf(" << tag
+      out << "struct " << tag
+          << "\n{\n  using type = " << cppTypeOf(type, field) << " "
+          << type.qualifiedName << "::*;\n  friend type memberOf(" << tag
           << ");\n};\n"
           << "template struct MemberAccess<" << tag << ", &"
           << type.qualifiedName << "::" << field.name << ">;\n\n";
@@ -146,11 +195,27 @@ void emitAccessTags(std::ostringstream& out,
     out << "} // namespace sfs::reflect\n\n";
 }
 
+// The lines setting what an Enum, EnumSet or Struct value of `kind` points
+// at, on the FieldInfo `target`.
+void emitValueType(std::ostringstream& out,
+                   std::string_view indent,
+                   std::string_view target,
+                   std::string_view kind,
+                   const FieldModel& field)
+{
+  if (kind == "Enum" || kind == "EnumSet")
+    out << indent << target << ".enumType = &"
+        << enumFunction(field.valueCppType) << "();\n";
+  else if (kind == "Struct")
+    out << indent << target << ".structType = &"
+        << structFunction(field.valueCppType) << "();\n";
+}
+
 void emitField(std::ostringstream& out,
                const TypeModel& type,
                const FieldModel& field)
 {
-  const std::string cppType = cppTypeOf(field);
+  const std::string cppType = cppTypeOf(type, field);
 
   out << "    {\n";
 
@@ -159,7 +224,8 @@ void emitField(std::ostringstream& out,
            "std::declval<"
         << type.qualifiedName << "&>()." << field.name << ")>, " << cppType
         << ">,\n                    "
-        << literal(type.name + "::" + field.name + " must be " + cppType)
+        << literal(registeredName(type) + "::" + field.name + " must be " +
+                   cppType)
         << ");\n";
 
   out << "      FieldInfo field;\n"
@@ -167,6 +233,7 @@ void emitField(std::ostringstream& out,
       << "      field.displayName = " << literal(displayName(field.name, false))
       << ";\n"
       << "      field.kind = FieldKind::" << field.kind << ";\n";
+  emitValueType(out, "      ", "field", field.kind, field);
 
   if (field.color)
     out << "      field.attributes.color = true;\n";
@@ -204,6 +271,17 @@ void emitField(std::ostringstream& out,
   if (!field.part.empty())
     out << "      field.attributes.part = " << literal(field.part) << ";\n";
 
+  // By the registered (unqualified) name, as the editor finds it.
+  if (!field.partType.empty())
+  {
+    const std::size_t colons = field.partType.rfind("::");
+    out << "      field.attributes.partType = "
+        << literal(colons == std::string::npos
+                       ? field.partType
+                       : field.partType.substr(colons + 2))
+        << ";\n";
+  }
+
   if (field.range)
     out << "      field.attributes.hasRange = true;\n"
         << "      field.attributes.min = static_cast<float>("
@@ -220,9 +298,118 @@ void emitField(std::ostringstream& out,
     out << "        return &(objectAs<" << type.qualifiedName
         << ">(object)->*memberOf(" << accessTag(type, field) << "{}));\n";
 
-  out << "      };\n"
-      << "      type.fields.push_back(std::move(field));\n"
+  out << "      };\n";
+
+  // A list's items, each a field at its own address, with the list's
+  // attributes.
+  if (field.kind == "List")
+  {
+    out << "      static const FieldInfo element = [&field]\n"
+        << "      {\n"
+        << "        FieldInfo item;\n"
+        << "        item.name = field.name;\n"
+        << "        item.displayName = field.displayName;\n"
+        << "        item.kind = FieldKind::" << field.element << ";\n"
+        << "        item.attributes = field.attributes;\n";
+    emitValueType(out, "        ", "item", field.element, field);
+    out << "        item.address = [](void* object) -> void* { return object; "
+           "};\n"
+        << "        return item;\n"
+        << "      }();\n"
+        << "      field.list = &listOps<" << cppType << ">();\n"
+        << "      field.element = &element;\n";
+  }
+
+  out << "      type.fields.push_back(std::move(field));\n"
       << "    }\n";
+}
+
+// The EnumInfo function of each enum the fields of `types` hold, each once;
+// one a set holds checks that its values fit in one.
+void emitEnums(std::ostringstream& out,
+               const std::vector<TypeModel>& types,
+               const std::vector<TypeDeclaration>& enums)
+{
+  for (const TypeDeclaration& declaration : enums)
+  {
+    bool used = false;
+    bool inSet = false;
+
+    for (const TypeModel& type : types)
+      for (const FieldModel& field : type.fields)
+        if (field.valueCppType == declaration.qualifiedName &&
+            (holds(field, "Enum") || holds(field, "EnumSet")))
+        {
+          used = true;
+          inSet |= holds(field, "EnumSet");
+        }
+
+    if (!used)
+      continue;
+
+    const std::string& cpp = declaration.qualifiedName;
+    out << "const EnumInfo& " << enumFunction(cpp) << "()\n{\n";
+
+    if (inSet)
+      for (const std::string& enumerator : declaration.enumerators)
+      {
+        const std::string value =
+            "static_cast<long long>(" + cpp + "::" + enumerator + ")";
+        out << "  static_assert(" << value << " >= 0 && " << value
+            << " <= 63,\n                "
+            << literal(declaration.name + "::" + enumerator +
+                       " must be 0..63 for an sfs::EnumSet<" +
+                       declaration.name + "> to hold it")
+            << ");\n";
+      }
+
+    out << "  static const EnumInfo info = enumInfo<" << cpp << ">(\n      "
+        << literal(declaration.name) << ",\n      {";
+
+    for (std::size_t i = 0; i < declaration.enumerators.size(); ++i)
+    {
+      const std::string& enumerator = declaration.enumerators[i];
+      out << (i == 0 ? "" : ",\n       ") << "{" << literal(enumerator) << ", "
+          << literal(displayName(enumerator, false)) << ", " << cpp
+          << "::" << enumerator << "}";
+    }
+
+    out << "});\n  return info;\n}\n\n";
+  }
+}
+
+// The TypeInfo function of each value struct in `types`, after a declaration
+// of each, as they hold one another.
+void emitStructs(std::ostringstream& out,
+                 const std::vector<TypeModel>& types,
+                 const GeneratorOptions& options)
+{
+  for (const TypeModel& type : types)
+    if (type.kind == TypeKind::Struct)
+      out << "const TypeInfo& " << structFunction(type.qualifiedName)
+          << "();\n";
+
+  out << "\n";
+
+  for (const TypeModel& type : types)
+  {
+    if (type.kind != TypeKind::Struct)
+      continue;
+
+    out << "// " << type.qualifiedName << " ("
+        << type.header.filename().string() << ")\n"
+        << "const TypeInfo& " << structFunction(type.qualifiedName)
+        << "()\n{\n  static const TypeInfo info = []\n  {\n"
+        << "    TypeInfo type = structType<" << type.qualifiedName << ">("
+        << literal(registeredName(type)) << ", "
+        << literal(displayName(type.name, false)) << ", "
+        << literal(options.module) << ");\n";
+
+    for (const FieldModel& field : type.fields)
+      emitField(out, type, field);
+
+    out << "    return type;\n  }();\n  return info;\n}\n\n";
+  }
 }
 
 void emitType(std::ostringstream& out,
@@ -231,6 +418,13 @@ void emitType(std::ostringstream& out,
 {
   const std::string name = literal(type.name);
   const std::string module = literal(options.module);
+
+  // A value struct's TypeInfo is made by its own function.
+  if (type.kind == TypeKind::Struct)
+  {
+    out << "  registry.add(" << structFunction(type.qualifiedName) << "());\n";
+    return;
+  }
 
   out << "  { // " << type.qualifiedName << " ("
       << type.header.filename().string() << ")\n";
@@ -343,6 +537,8 @@ void emitType(std::ostringstream& out,
         << "    type.kind = TypeKind::" << kindName << ";\n";
     break;
   }
+  case TypeKind::Struct:
+    break;
   }
 
   for (const FieldModel& field : type.fields)
@@ -353,11 +549,19 @@ void emitType(std::ostringstream& out,
 
 } // namespace
 
-std::string_view cppTypeOfKind(std::string_view kind)
+std::string cppTypeOfKind(std::string_view kind)
 {
+  constexpr std::string_view LIST = "List<";
+
+  if (kind.starts_with(LIST) && kind.ends_with('>'))
+  {
+    const std::string item =
+        cppTypeOfKind(kind.substr(LIST.size(), kind.size() - LIST.size() - 1));
+    return item.empty() ? std::string() : "std::vector<" + item + ">";
+  }
+
   const auto it = canonicalTypes().find(kind);
-  return it != canonicalTypes().end() ? std::string_view(it->second)
-                                      : std::string_view();
+  return it != canonicalTypes().end() ? it->second : std::string();
 }
 
 std::string displayName(std::string_view identifier, bool stripComponentSuffix)
@@ -402,6 +606,13 @@ std::string displayName(std::string_view identifier, bool stripComponentSuffix)
 std::string generateRegistration(const std::vector<TypeModel>& types,
                                  const GeneratorOptions& options)
 {
+  return generateRegistration(types, {}, options);
+}
+
+std::string generateRegistration(const std::vector<TypeModel>& types,
+                                 const std::vector<TypeDeclaration>& enums,
+                                 const GeneratorOptions& options)
+{
   std::ostringstream out;
   out << "// Generated by sfs-codegen -- do not edit.\n"
       << "#include \"" << options.functionHeader << "\"\n"
@@ -424,28 +635,86 @@ std::string generateRegistration(const std::vector<TypeModel>& types,
         << "#include \"engine/runtime/sceneManager/scene.h\"\n"
         << "#include \"engine/runtime/scripting/scriptRegistry.h\"\n";
 
-  out << "\n";
-  // A header declaring several types is included once.
-  std::vector<const std::filesystem::path*> headers;
+  const bool hasSets =
+      std::any_of(types.begin(),
+                  types.end(),
+                  [](const TypeModel& type)
+                  {
+                    return std::any_of(type.fields.begin(),
+                                       type.fields.end(),
+                                       [](const FieldModel& field)
+                                       { return holds(field, "EnumSet"); });
+                  });
 
-  for (const TypeModel& type : types)
+  if (hasSets)
+    out << "#include \"engine/core/reflection/enumSet.h\"\n";
+
+  out << "\n";
+  // A header declaring several types is included once; an enum's header
+  // too, where a field holds it.
+  std::vector<const std::filesystem::path*> headers;
+  const auto include = [&](const std::filesystem::path& header)
   {
     if (std::any_of(headers.begin(),
                     headers.end(),
-                    [&](const std::filesystem::path* header)
-                    { return *header == type.header; }))
-      continue;
+                    [&](const std::filesystem::path* known)
+                    { return *known == header; }))
+      return;
 
-    headers.push_back(&type.header);
-    out << "#include \"" << includePath(type.header, options.includeRoot)
-        << "\"\n";
-  }
+    headers.push_back(&header);
+    out << "#include \"" << includePath(header, options.includeRoot) << "\"\n";
+  };
 
-  out << "\n#include <cstdint>\n#include <memory>\n#include <string>\n#include "
+  for (const TypeModel& type : types)
+    include(type.header);
+
+  for (const TypeDeclaration& declaration : enums)
+    for (const TypeModel& type : types)
+      if (std::any_of(type.fields.begin(),
+                      type.fields.end(),
+                      [&](const FieldModel& field) {
+                        return field.valueCppType == declaration.qualifiedName;
+                      }))
+      {
+        include(declaration.header);
+        break;
+      }
+
+  const bool hasArrays =
+      std::any_of(types.begin(),
+                  types.end(),
+                  [](const TypeModel& type)
+                  {
+                    return std::any_of(type.fields.begin(),
+                                       type.fields.end(),
+                                       [](const FieldModel& field)
+                                       { return !field.arraySize.empty(); });
+                  });
+  out << "\n";
+
+  if (hasArrays)
+    out << "#include <array>\n";
+
+  out << "#include <cstdint>\n#include <memory>\n#include <string>\n#include "
          "<type_traits>\n"
       << "#include <utility>\n#include <vector>\n\n";
 
   emitAccessTags(out, types);
+
+  // The enums' and value structs' descriptions, which fields point at.
+  const bool hasStructs = std::any_of(
+      types.begin(),
+      types.end(),
+      [](const TypeModel& type) { return type.kind == TypeKind::Struct; });
+  std::ostringstream values;
+  emitEnums(values, types, enums);
+
+  if (hasStructs)
+    emitStructs(values, types, options);
+
+  if (!values.str().empty())
+    out << "namespace\n{\n\nusing namespace sfs::reflect;\n\n"
+        << values.str() << "} // namespace\n\n";
 
   out << "void " << options.function
       << "(sfs::reflect::TypeRegistry& registry)\n{\n"

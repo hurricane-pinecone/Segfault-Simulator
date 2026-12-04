@@ -24,8 +24,36 @@ prefabs().despawn(tree); // it and everything below it, at the next flush
 
 | Call | What it does |
 | --- | --- |
-| `spawn(prefab, transform, parent = {})` | Makes a copy of the prefab (`"asset:<id>"`: a `.prefab`, or a model's node tree) under `parent` (none: a root). `transform` replaces the prefab root's own, relative to the parent like every `TransformComponent`. Returns the copy's root |
+| `spawn(prefab, transform, parent = {})` | Makes a copy of the prefab (an `sfs::PrefabRef`, or `"asset:<id>"`: a `.prefab`, or a model's node tree) under `parent` (none: a root). `transform` replaces the prefab root's own, relative to the parent like every `TransformComponent`. Returns the copy's root |
 | `despawn(root)` | Destroys the copy: its root, everything below it and their game objects. An invalid or already destroyed root is ignored |
+
+## Naming the prefab in data
+
+Which prefab to spawn is usually data, not code: a field of type
+`sfs::PrefabRef` (`engine/core/assets/prefabRef.h`) names one, as Unity's
+prefab `GameObject` fields and Godot's `PackedScene` exports do. The editor
+picks it from the project's prefabs and models, or takes one dragged from the
+Assets panel, and saves it as `"asset:<id>"`, so it survives the prefab being
+renamed or moved. It works on components, scriptable objects, scene data,
+game object scripts, inside `[[sfs::reflect]]` structs, and as a list's items
+(`std::vector<sfs::PrefabRef>`):
+
+```cpp
+// EnemyDef.h: shared data for one kind of enemy.
+struct EnemyDef : sfs::ScriptableObject
+{
+  sfs::PrefabRef body;                 // what one is spawned from
+  std::vector<sfs::PrefabRef> drops;   // what it may leave behind
+};
+
+// In a system:
+if (const EnemyDef* enemy = spawner.enemy.get())
+  prefabs().spawn(enemy->body, where);
+```
+
+A `PrefabRef` is the prefab's 16-byte id and nothing else: `asset()`,
+`setAsset()`, `empty()` (or `if (ref)`) and `==`. Spawning an unset one logs an
+error and makes nothing, as an unreadable prefab does.
 
 ## What a copy gets
 

@@ -4,7 +4,6 @@
 #include "engine/core/components/sceneIdComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/entityView.h"
-#include "engine/core/ecs/relations.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/reflection/registration.h"
@@ -243,7 +242,7 @@ int main()
           target.find("Captain"));
     CHECK(target.find("Rider").target<MountedOn>() ==
           EntityView(target.find("Horse")));
-    CHECK(relations::isTargeted<MountedOn>(target.find("Horse")));
+    CHECK(target.find("Horse").hasRelation<MountedOn>());
   }
 
   TEST("a hidden relationship should never be saved")
@@ -268,7 +267,7 @@ int main()
                       {{"NameComponent", {{"name", "Watcher"}}},
                        {"Watching", {{"$target", "/4"}}}}})}};
     CHECK(loaded.serializer().load(file, loaded.scene));
-    CHECK(!loaded.find("Watcher").hasComponent<Watching>());
+    CHECK(!loaded.find("Watcher").getComponent<const Watching>());
     CHECK(!loaded.find("Watcher").hasComponent<UnresolvedComponents>());
     CHECK(log.count("runtime-only relationship") == 1u);
   }
@@ -284,7 +283,7 @@ int main()
     CHECK(w.serializer().load(file, w.scene));
 
     const Entity guard = w.find("Guard");
-    CHECK(!guard.hasComponent<MemberOf>());
+    CHECK(!guard.getComponent<const MemberOf>());
     const auto* unresolved = guard.getComponent<const UnresolvedComponents>();
     CHECK(unresolved != nullptr && unresolved->components.contains("MemberOf"));
     CHECK(log.count("no entity at '/99'") == 1u); // once, for both
@@ -318,7 +317,7 @@ int main()
     CHECK(w.serializer().load(file, w.scene));
 
     CHECK(w.find("First").target<MountedOn>() == EntityView(w.find("Horse")));
-    CHECK(!w.find("Second").hasComponent<MountedOn>());
+    CHECK(!w.find("Second").getComponent<const MountedOn>());
     CHECK(log.count("was refused") == 1u);
 
     const json saved = w.serializer().save(w.scene);
@@ -393,7 +392,7 @@ int main()
     CHECK(rider.target<MountedOn>() ==
           EntityView(SceneSerializer::entityAtPath(roots[0], "2")));
     CHECK(!SceneSerializer::entityAtPath(roots[1], "1")
-               .hasComponent<MountedOn>());
+               .getComponent<const MountedOn>());
     CHECK(SceneSerializer::entityAtPath(roots[1], "2").target<MemberOf>() ==
           EntityView(w.find("Stable")));
   }
@@ -423,7 +422,7 @@ int main()
         root, std::to_string(children[0]["$id"].get<int>()));
     const Entity copyHorse = SceneSerializer::entityAtPath(root, horseId);
     CHECK(copyRider.target<MountedOn>() == EntityView(copyHorse));
-    CHECK(!copyHorse.hasComponent<MemberOf>());
+    CHECK(!copyHorse.getComponent<const MemberOf>());
     CHECK(log.count("has no target") == 1u);
     CHECK(!w.serializer().instanceEntry(root).contains("$overrides"));
   }
@@ -462,7 +461,7 @@ int main()
     // dropped rather than kept.
     const Entity alone =
         w.serializer().loadEntity(w.serializer().saveEntity(rider), w.scene);
-    CHECK(!alone.hasComponent<MountedOn>());
+    CHECK(!alone.getComponent<const MountedOn>());
     CHECK(alone.target<MemberOf>() == EntityView(team));
     CHECK(!alone.hasComponent<UnresolvedComponents>());
     CHECK(log.count("the copy has none") == 1u);
@@ -477,7 +476,7 @@ int main()
 
     const Entity copy =
         w.serializer().loadEntity(w.serializer().saveEntity(rider), w.scene);
-    CHECK(!copy.hasComponent<MountedOn>());
+    CHECK(!copy.getComponent<const MountedOn>());
 
     // Saved and loaded again, only the original rides the horse.
     const json saved = w.reload();
@@ -489,8 +488,7 @@ int main()
     CHECK(mounted == 1u);
     const Entity original = w.find("Rider"); // the first, as saved
     CHECK(original.target<MountedOn>() == EntityView(w.find("Horse")));
-    CHECK(relations::sourceOf<MountedOn>(w.find("Horse")) ==
-          EntityView(original));
+    CHECK(w.find("Horse").relation<MountedOn>() == EntityView(original));
   }
 
   TEST("a nested prefab's relationships should be rebased to its instance")

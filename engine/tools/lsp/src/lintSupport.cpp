@@ -63,7 +63,23 @@ bool spelledAs(std::string_view text,
 
 bool sameSpelling(std::string_view a, std::string_view b)
 {
-  return spelledAs(a, {b});
+  std::size_t i = 0;
+  std::size_t j = 0;
+
+  while (true)
+  {
+    while (i < a.size() && isSpace(a[i]))
+      ++i;
+
+    while (j < b.size() && isSpace(b[j]))
+      ++j;
+
+    if (i == a.size() || j == b.size())
+      return i == a.size() && j == b.size();
+
+    if (a[i++] != b[j++])
+      return false;
+  }
 }
 
 std::string tidy(std::string_view text)

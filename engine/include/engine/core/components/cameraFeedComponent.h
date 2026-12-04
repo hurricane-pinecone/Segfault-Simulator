@@ -36,7 +36,7 @@ class RenderTexture;
  *        costs more); off, only the green of the ground under them
  * @param float grassReach - how far from it blades grow (with grassBlades)
  */
-struct CameraFeedComponent
+struct [[sfs::component]] CameraFeedComponent
 {
   bool enabled = true;
   std::string label = "CAM";

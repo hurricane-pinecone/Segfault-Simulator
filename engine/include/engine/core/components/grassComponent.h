@@ -41,7 +41,7 @@ namespace sfs
  * @param nlohmann::json paint - the painted maps (GrassMaps::toJson());
  *        edited by the brush, not shown
  */
-struct GrassComponent
+struct [[sfs::component]] GrassComponent
 {
   [[sfs::material]] std::string material;
   [[sfs::range(0, 2000)]] float density = 250.0f;

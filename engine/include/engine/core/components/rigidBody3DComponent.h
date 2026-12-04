@@ -27,7 +27,7 @@ namespace sfs
  *                          kinematic bodies are reported too (a machine
  *                          driven by script that must know what it touches)
  */
-struct RigidBody3DComponent
+struct [[sfs::component]] RigidBody3DComponent
 {
   [[sfs::range(0.01, 1000)]] float mass = 1.0f;
   bool kinematic = false;

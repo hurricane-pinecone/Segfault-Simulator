@@ -32,9 +32,11 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      false,
      false,
      false,
-     "A header codegen reads should declare a class or struct named "
-     "after the file. Name the script type after the file, or mark a "
-     "helper header with `sfs-ignore-file(no-script-type)`."},
+     "A header codegen reads should declare something it registers: a "
+     "system, service, game object, mesh source or scriptable object named "
+     "after the file, or a type marked `[[sfs::component]]`, `[[sfs::tag]]`, "
+     "`[[sfs::scene_data]]`, `[[sfs::reflect]]` or as an event. Mark the "
+     "type, or mark a helper header with `sfs-ignore-file(no-script-type)`."},
     {DuplicateType,
      "duplicate-type",
      E,
@@ -153,7 +155,8 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      false,
      false,
      "A type should not be marked both as an event (`[[sfs::event_news]]` "
-     "and the like) and `[[sfs::component]]`, since an event is what one "
+     "and the like) and `[[sfs::component]]` or `[[sfs::tag]]`, since an "
+     "event is what one "
      "system tells another and a component is state; it's taken as an "
      "event. Remove one of the two marks."},
     {EventDeclaration,
@@ -170,8 +173,8 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      "type in one role; "
      "news deriving only from news of its own kind, each base once, and "
      "requests and responses deriving from nothing; and no name declared "
-     "twice differently. An attribute on an enum can't be read, so it isn't "
-     "checked."},
+     "twice differently. An event attribute on an enum or a union is an "
+     "error too."},
     {SceneDataDeclaration,
      "scene-data-declaration",
      E,
@@ -194,6 +197,117 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      "on a named plain struct at namespace scope with no base, never on scene "
      "data or an event, and takes only its options, each once: "
      "`on_delete_target = remove` or `delete`, `one_to_one` and `hidden`."},
+    {UnmarkedValueType,
+     "unmarked-value-type",
+     E,
+     C,
+     false,
+     false,
+     false,
+     "A reflected field's struct or enum must be marked `[[sfs::reflect]]` "
+     "(`struct [[sfs::reflect]] Wave`, `enum class [[sfs::reflect]] Swing`), "
+     "so nothing reaches the editor and its files unasked. Mark the type, or "
+     "hide the field with `[[sfs::hide]]`."},
+    {AmbiguousType,
+     "ambiguous-type",
+     E,
+     C,
+     false,
+     false,
+     false,
+     "A reflected field's type must name one type: two declared alike where "
+     "it's looked up (in two headers, say) are an error. Qualify the type, "
+     "or rename one of them."},
+    {ValueTypeDeclaration,
+     "value-type-declaration",
+     E,
+     C,
+     false,
+     false,
+     false,
+     "`[[sfs::reflect]]` marks a named plain struct or an enum outside "
+     "functions and templates: never a type with a base, a template, or one "
+     "that's also a component, scene data, a relationship or an event."},
+    {ValueStructCycle,
+     "value-struct-cycle",
+     E,
+     C,
+     false,
+     false,
+     false,
+     "A reflected struct can't hold itself, directly or through other "
+     "structs and lists, as it would never end. Hold an entity or asset "
+     "reference instead, or break the cycle."},
+    {ValueStructDepth,
+     "value-struct-depth",
+     E,
+     C,
+     false,
+     false,
+     false,
+     "Reflected structs nest at most 8 deep, counting the structs a field "
+     "holds through others and lists. Flatten the data."},
+    {ComponentAsValue,
+     "component-as-value",
+     E,
+     C,
+     false,
+     false,
+     false,
+     "A component, scene data, event, system, service, game object or "
+     "scriptable object isn't held by value in a reflected field. Hold an "
+     "entity reference (or an asset reference for a scriptable object), or "
+     "move the data into a `[[sfs::reflect]]` struct."},
+    {EntityInStruct,
+     "entity-in-struct",
+     W,
+     C,
+     false,
+     false,
+     false,
+     "A reflected struct can't hold entity references yet, so the field is "
+     "skipped. Keep the reference on the component, or put a component on "
+     "each entity it would name."},
+    {ListOfList,
+     "list-of-list",
+     E,
+     C,
+     false,
+     false,
+     false,
+     "A reflected list can't hold lists. Put the inner list in a "
+     "`[[sfs::reflect]]` struct and list those."},
+    {UnmarkedComponent,
+     "unmarked-component",
+     W,
+     C,
+     false,
+     false,
+     false,
+     "A header in a `components` folder should register a component: a type "
+     "with no base and no marker there is plain data, never registered. Mark "
+     "it `[[sfs::component]]` (`[[sfs::tag]]` when it has no data), or mark a "
+     "plain-data header with `sfs-ignore-file(unmarked-component)`."},
+    {TagDeclaration,
+     "tag-declaration",
+     E,
+     C,
+     false,
+     false,
+     false,
+     "`[[sfs::tag]]` marks a component with no data, so it goes on a named "
+     "struct at namespace scope with no base and no data members (hidden ones "
+     "included), and never with another marker: `[[sfs::component]]`, "
+     "`[[sfs::relationship]]`, `[[sfs::scene_data]]` or `[[sfs::reflect]]`."},
+    {EmptyComponent,
+     "empty-component",
+     W,
+     C,
+     false,
+     false,
+     false,
+     "A `[[sfs::component]]` with no data members is a tag. Mark it "
+     "`[[sfs::tag]]` instead."},
     {SingleAny,
      "single-any",
      W,
@@ -518,7 +632,18 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      false,
      false,
      "This loop finds who points at an entity. Make the link a relationship "
-     "(`[[sfs::relationship]]`) and walk `relations::sourcesOf<R>(target)`."},
+     "(`[[sfs::relationship]]`) and walk `target.relations<R>()`."},
+    {UnmarkedComponentUse,
+     "unmarked-component-use",
+     W,
+     L,
+     false,
+     false,
+     false,
+     "A component call (`addComponent<T>()`, `getComponent<T>()`, a query "
+     "term...) should name a component, but this names a plain struct of "
+     "the project's, which isn't registered. Mark the struct "
+     "`[[sfs::component]]`, or `[[sfs::tag]]` when it has no data."},
     {BadIgnore,
      "bad-ignore",
      W,

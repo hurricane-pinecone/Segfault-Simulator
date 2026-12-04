@@ -4,7 +4,6 @@
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/reflection/reflection.h"
-#include "engine/core/util/string.h"
 #include "scene/entityLabel.h"
 #include "scene/references.h"
 
@@ -24,27 +23,33 @@ using sfs::reflect::TypeInfo;
 
 namespace
 {
-bool isPart(const FieldInfo& field)
+// The component a part field's parts carry: null when it names none, or names
+// a type that isn't a registered component.
+const TypeInfo* partComponent(const FieldInfo& field)
 {
-  return sfs::reflect::isEntityField(field) && !field.attributes.part.empty();
+  if (field.attributes.partType.empty())
+    return nullptr;
+
+  const TypeInfo* type = sfs::reflect::types().find(field.attributes.partType);
+  return type && type->kind == sfs::reflect::TypeKind::Component ? type
+                                                                 : nullptr;
 }
 
-bool named(const sfs::Entity& entity, const std::string& pattern)
+// What a part field's part is, for messages: `named "arm"`, `with
+// WheelComponent`, or both.
+std::string partOf(const FieldInfo& field)
 {
-  return entity.isValid() && sfs::matchesPart(entityLabel(entity), pattern);
-}
+  const std::string& pattern = field.attributes.part;
+  const std::string& component = field.attributes.partType;
+  std::string what;
 
-// The entities below `entity` named as `pattern` says, in preorder.
-std::vector<sfs::Entity> matches(const sfs::Entity& entity,
-                                 const std::string& pattern)
-{
-  std::vector<sfs::Entity> found;
+  if (!pattern.empty())
+    what = "named \"" + pattern + "\"";
 
-  for (const sfs::Entity& below : sfs::hierarchy::descendants(entity))
-    if (named(below, pattern))
-      found.push_back(below);
+  if (!component.empty())
+    what += (what.empty() ? "with " : " with ") + component;
 
-  return found;
+  return what;
 }
 
 std::string describe(const sfs::Entity& entity,
@@ -54,30 +59,83 @@ std::string describe(const sfs::Entity& entity,
   return entityLabel(entity) + " " + type.name + "." + field.name;
 }
 
-// What a field is filled with: the matches (one for an Entity field). False
+// The parts of a field on `entity`, in preorder: those below it, else those
+// elsewhere in its prefab (from its context root, the root included).
+std::vector<sfs::Entity> matches(const sfs::Entity& entity,
+                                 const FieldInfo& field,
+                                 bool prefabContent,
+                                 sfs::Entity& widenedTo)
+{
+  std::vector<sfs::Entity> found;
+  widenedTo = {};
+
+  for (const sfs::Entity& below : sfs::hierarchy::descendants(entity))
+    if (fits(below, field))
+      found.push_back(below);
+
+  if (!found.empty())
+    return found;
+
+  const sfs::Entity top = references::contextRoot(entity, prefabContent);
+
+  if (!top.isValid() || top == entity)
+    return found;
+
+  widenedTo = top;
+
+  if (fits(top, field))
+    found.push_back(top);
+
+  const sfs::hierarchy::DescendantRange all = sfs::hierarchy::descendants(top);
+
+  // The entity's own branch was searched already, and a component never
+  // names its own entity.
+  for (auto it = all.begin(); it != all.end(); ++it)
+    if (*it == entity)
+      it.skipChildren();
+    else if (fits(*it, field))
+      found.push_back(*it);
+
+  return found;
+}
+
+// What a field is filled with: its parts (one for an Entity field). False
 // (logged) if there are none.
 bool lookUp(const sfs::Entity& entity,
             const TypeInfo& type,
             const FieldInfo& field,
+            bool prefabContent,
             std::vector<sfs::Entity>& found)
 {
-  const std::string& pattern = field.attributes.part;
-  found = matches(entity, pattern);
+  if (!field.attributes.partType.empty() && !partComponent(field))
+  {
+    LOG_ERROR(describe(entity, type, field) + ": its part's component " +
+              field.attributes.partType +
+              " isn't a registered component; left as it was");
+    found.clear();
+    return false;
+  }
+
+  sfs::Entity widenedTo;
+  found = matches(entity, field, prefabContent, widenedTo);
 
   if (found.empty())
   {
-    LOG_WARN(describe(entity, type, field) + ": nothing below " +
-             entityLabel(entity) + " is named as its part \"" + pattern +
-             "\"; left as it was");
+    const std::string where =
+        widenedTo.isValid() ? "below " + entityLabel(entity) +
+                                  " or elsewhere in " + entityLabel(widenedTo)
+                            : "below " + entityLabel(entity);
+    LOG_WARN(describe(entity, type, field) + ": nothing " + where +
+             " is its part (" + partOf(field) + "); left as it was");
     return false;
   }
 
   if (field.kind == FieldKind::Entity && found.size() > 1)
     LOG_WARN(describe(entity, type, field) + ": " +
-             std::to_string(found.size()) + " entities below " +
-             entityLabel(entity) + " are named as its part \"" + pattern +
-             "\"; it takes the first, " +
-             references::namePath(found.front(), entity));
+             std::to_string(found.size()) + " entities are its part (" +
+             partOf(field) + "); it takes the first, " +
+             references::namePath(
+                 found.front(), widenedTo.isValid() ? widenedTo : entity));
 
   if (field.kind == FieldKind::Entity)
     found.resize(1);
@@ -90,6 +148,7 @@ bool set(const sfs::Entity& entity,
          const TypeInfo& type,
          const FieldInfo& field,
          void* object,
+         bool prefabContent,
          const std::vector<sfs::Entity>& found)
 {
   bool changed = false;
@@ -110,10 +169,13 @@ bool set(const sfs::Entity& entity,
   if (!changed)
     return false;
 
+  // Named from the prefab's root, so a part found elsewhere in it reads as
+  // where it is.
+  const sfs::Entity from = references::contextRoot(entity, prefabContent);
   std::string names;
 
   for (const sfs::Entity& target : found)
-    names += (names.empty() ? "" : ", ") + references::namePath(target, entity);
+    names += (names.empty() ? "" : ", ") + references::namePath(target, from);
 
   LOG_INFO(describe(entity, type, field) + " -> " + names);
   return true;
@@ -131,19 +193,18 @@ bool empty(const FieldInfo& field, void* object)
                       { return item != sfs::Entity{}; });
 }
 
-// Whether a part field no longer names its part: a target named otherwise, or
-// a saved target that didn't resolve.
+// Whether a part field holds what isn't its part: a target that doesn't fit,
+// or a saved target that didn't resolve.
 bool stale(const sfs::Entity& entity,
            const TypeInfo& type,
            const FieldInfo& field,
            void* object)
 {
-  const std::string& pattern = field.attributes.part;
   const auto wrong = [&](const sfs::Entity& target, uint32_t item)
   {
-    // A target that's set but no longer lives is wrong too: healed by name.
+    // A target that's set but no longer lives is wrong too: healed again.
     return target != sfs::Entity{}
-               ? !named(target, pattern)
+               ? !fits(target, field)
                : references::keptValue(entity, type, field, item) != nullptr;
   };
 
@@ -164,7 +225,7 @@ bool stale(const sfs::Entity& entity,
 template <typename Visit>
 void eachWithParts(const sfs::Entity& root,
                    Visit&& visit,
-                   const std::function<bool(const sfs::Entity&)>& skip = {})
+                   const std::function<bool(const sfs::Entity&)>& skip)
 {
   std::vector<const TypeInfo*> types;
 
@@ -193,46 +254,77 @@ void eachWithParts(const sfs::Entity& root,
 }
 } // namespace
 
+bool fits(const sfs::Entity& entity, const FieldInfo& field)
+{
+  return entity.isValid() &&
+         sfs::reflect::partFit(entity, field, sfs::reflect::types()).fits();
+}
+
 bool hasParts(const TypeInfo& type)
 {
   return std::any_of(type.fields.begin(), type.fields.end(), isPart);
 }
 
-std::size_t
-fill(const sfs::Entity& entity, const TypeInfo& type, bool onlyEmpty)
+bool isPart(const FieldInfo& field)
 {
+  return sfs::reflect::isEntityField(field) &&
+         (!field.attributes.part.empty() || !field.attributes.partType.empty());
+}
+
+Filled fill(const sfs::Entity& entity,
+            const TypeInfo& type,
+            bool prefabContent,
+            bool onlyEmpty)
+{
+  Filled filled;
   void* object = type.component.get(entity);
 
   if (!object)
-    return 0;
+    return filled;
 
-  std::size_t changed = 0;
   std::vector<sfs::Entity> found;
 
   for (const FieldInfo& field : type.fields)
-    if (isPart(field) && (!onlyEmpty || empty(field, object)) &&
-        lookUp(entity, type, field, found) &&
-        set(entity, type, field, object, found))
-      ++changed;
+  {
+    if (!isPart(field) || (onlyEmpty && !empty(field, object)))
+      continue;
 
-  return changed;
+    if (!lookUp(entity, type, field, prefabContent, found))
+    {
+      if (stale(entity, type, field, object))
+        ++filled.lost;
+
+      continue;
+    }
+
+    if (set(entity, type, field, object, prefabContent, found))
+      ++filled.changed;
+  }
+
+  return filled;
 }
 
-std::size_t fillAll(const sfs::Entity& root,
-                    const std::function<bool(const sfs::Entity&)>& skip)
+Filled fillAll(const sfs::Entity& root,
+               const std::function<bool(const sfs::Entity&)>& skip)
 {
-  std::size_t changed = 0;
+  Filled filled;
   eachWithParts(
       root,
       [&](const sfs::Entity& entity, const TypeInfo& type)
-      { changed += fill(entity, type); },
+      {
+        const Filled one = fill(entity, type, true);
+        filled.changed += one.changed;
+        filled.lost += one.lost;
+      },
       skip);
-  return changed;
+  return filled;
 }
 
-std::size_t heal(const sfs::Entity& root, const std::string& source)
+Filled heal(const sfs::Entity& root,
+            const std::string& source,
+            const std::function<bool(const sfs::Entity&)>& skip)
 {
-  std::size_t changed = 0;
+  Filled filled;
   std::vector<sfs::Entity> found;
   eachWithParts(
       root,
@@ -241,18 +333,22 @@ std::size_t heal(const sfs::Entity& root, const std::string& source)
         void* object = type.component.get(entity);
 
         for (const FieldInfo& field : type.fields)
-          if (isPart(field) && stale(entity, type, field, object))
-          {
-            LOG_INFO(source + ": " + describe(entity, type, field) +
-                     " no longer names its part \"" + field.attributes.part +
-                     "\" (a node renamed in the model?); filling it again");
+        {
+          if (!isPart(field) || !stale(entity, type, field, object))
+            continue;
 
-            if (lookUp(entity, type, field, found) &&
-                set(entity, type, field, object, found))
-              ++changed;
-          }
-      });
-  return changed;
+          LOG_INFO(source + ": " + describe(entity, type, field) +
+                   " no longer holds its part (" + partOf(field) +
+                   "): a node renamed in the model? Filling it again");
+
+          if (!lookUp(entity, type, field, true, found))
+            ++filled.lost;
+          else if (set(entity, type, field, object, true, found))
+            ++filled.changed;
+        }
+      },
+      skip);
+  return filled;
 }
 
 } // namespace parts

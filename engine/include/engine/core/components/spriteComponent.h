@@ -31,7 +31,7 @@ namespace sfs
  * @param bool castsShadow - whether it shadows what's behind it (from the sun
  *                           and point lights that cast shadows), default false
  */
-struct SpriteComponent
+struct [[sfs::component]] SpriteComponent
 {
   [[sfs::texture]] std::string image;
   int frame = 0;

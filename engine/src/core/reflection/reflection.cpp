@@ -1,14 +1,38 @@
 #include "engine/core/reflection/reflection.h"
 
+#include "engine/core/components/nameComponent.h"
+#include "engine/core/ecs/entity.h"
+#include "engine/core/util/string.h"
+
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 namespace sfs::reflect
 {
+
+const EnumValue* EnumInfo::byName(std::string_view name) const
+{
+  const auto it =
+      std::find_if(values.begin(),
+                   values.end(),
+                   [&](const EnumValue& value) { return value.name == name; });
+  return it != values.end() ? &*it : nullptr;
+}
+
+const EnumValue* EnumInfo::byValue(int64_t value) const
+{
+  const auto it = std::find_if(values.begin(),
+                               values.end(),
+                               [&](const EnumValue& known)
+                               { return known.value == value; });
+  return it != values.end() ? &*it : nullptr;
+}
 
 void TypeRegistry::add(TypeInfo type)
 {
@@ -123,6 +147,30 @@ void TypeRegistry::resolve()
     if (type.kind == TypeKind::Component &&
         std::any_of(type.fields.begin(), type.fields.end(), isEntityField))
       m_referencing.push_back(&type);
+}
+
+PartFit partFit(const Entity& target,
+                const FieldInfo& field,
+                const TypeRegistry& registry)
+{
+  PartFit fit;
+  const std::string& pattern = field.attributes.part;
+  const std::string& component = field.attributes.partType;
+
+  if (!pattern.empty())
+  {
+    const NameComponent* named = target.getComponent<const NameComponent>();
+    fit.name = matchesPart(named ? named->name : std::string_view(), pattern);
+  }
+
+  if (!component.empty())
+  {
+    const TypeInfo* type = registry.find(component);
+    fit.component = type && type->kind == TypeKind::Component &&
+                    type->component.has(target);
+  }
+
+  return fit;
 }
 
 TypeRegistry& types()

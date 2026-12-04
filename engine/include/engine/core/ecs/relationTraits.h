@@ -25,11 +25,12 @@ enum class OnDeleteTarget : uint8_t
   Delete,
 };
 
+namespace detail
+{
+
 /**
  * The tag the engine keeps on every entity that is the target of at least one
- * relationship R: a component, so `Excluding<Targeted<R>>`, `Any<...>` and
- * observe() see it, but game code never adds or removes it. A query's rows
- * bind nothing for it.
+ * relationship R. Engine-internal: the flush finds targets by it.
  */
 template <typename R>
 struct Targeted
@@ -37,15 +38,22 @@ struct Targeted
 };
 
 /**
- * A query term: the entities that have relationship R (as R does), whose
- * rows bind each one's target where the term is written, as an Entity:
- * `for (auto [rider, horse] : registry->query<sfs::Target<MountedOn>>())`.
+ * The tag the engine keeps on every entity at either end of relationship R:
+ * a source of R, a target of R, or both. It's the bit the query term R
+ * tests. Engine-internal.
  */
 template <typename R>
-struct Target;
-
-namespace detail
+struct InRelation
 {
+};
+
+/**
+ * An engine-internal query term: R's sources alone, the entities holding R's
+ * data (reflection's holders of R, which the serializer saves). It binds
+ * nothing.
+ */
+template <typename R>
+struct SourceEnd;
 
 /**
  * What the compiler knows of a type as a relationship. This is a type that
@@ -68,13 +76,17 @@ struct RelationTraits
 template <typename T>
 inline constexpr bool IS_RELATION = RelationTraits<std::remove_cv_t<T>>::MARKED;
 
-/** Whether a type is a Targeted<R>, const or not. */
+/** Whether a type is one of the tags the engine keeps for relationships. */
 template <typename T>
-inline constexpr bool IS_TARGETED = false;
+inline constexpr bool IS_RELATION_TAG = false;
 template <typename R>
-inline constexpr bool IS_TARGETED<Targeted<R>> = true;
+inline constexpr bool IS_RELATION_TAG<Targeted<R>> = true;
 template <typename R>
-inline constexpr bool IS_TARGETED<const Targeted<R>> = true;
+inline constexpr bool IS_RELATION_TAG<const Targeted<R>> = true;
+template <typename R>
+inline constexpr bool IS_RELATION_TAG<InRelation<R>> = true;
+template <typename R>
+inline constexpr bool IS_RELATION_TAG<const InRelation<R>> = true;
 
 /**
  * Fails to compile, naming a type used as a relationship that isn't marked
@@ -85,10 +97,12 @@ template <typename T>
 struct RequireRelation
 {
   static_assert(!TRAITS_MADE || IS_RELATION<T>,
-                "addRelation<R>(), removeRelation<R>(), target<R>() and the "
-                "relations:: walks take a type marked [[sfs::relationship]] "
-                "(struct [[sfs::relationship]] MemberOf {...}): a link the "
-                "engine keeps both ways. Mark the type, or use a component");
+                "addRelation<R>(), removeRelation<R>(), relation<R>(), "
+                "relations<R>(), target<R>(), source<R>(), hasRelation<R>() "
+                "and clearRelations<R>() take a type marked "
+                "[[sfs::relationship]] (struct [[sfs::relationship]] MemberOf "
+                "{...}): a link the engine keeps both ways. Mark the type, or "
+                "use a component");
 };
 
 /**
@@ -106,15 +120,30 @@ struct NotARelation
 };
 
 /**
- * Fails to compile, naming a Targeted<R> added or removed by hand
- * (NotTargeted<Type>), or passes for any other type.
+ * Fails to compile, naming a relationship type asked for with
+ * hasComponent<R>() (NotARelationHas<Type>), or passes for a type that isn't
+ * one.
  */
 template <typename T>
-struct NotTargeted
+struct NotARelationHas
 {
-  static_assert(!IS_TARGETED<T>,
-                "Targeted<R> (NotTargeted<Type>) is kept by the engine on "
-                "every target of R: add or remove the relationship on its "
+  static_assert(!IS_RELATION<T>,
+                "This type (NotARelationHas<Type>) is a relationship, marked "
+                "[[sfs::relationship]]: ask hasRelation<R>() (at either end) "
+                "or hasRelation<R>(other), and read its data with "
+                "getComponent<R>()");
+};
+
+/**
+ * Fails to compile, naming a relationship tag of the engine's added or
+ * removed by hand (NotARelationTag<Type>), or passes for any other type.
+ */
+template <typename T>
+struct NotARelationTag
+{
+  static_assert(!IS_RELATION_TAG<T>,
+                "The engine keeps this tag (NotARelationTag<Type>) on a "
+                "relationship's ends: add or remove the relationship on its "
                 "source instead (addRelation<R>, removeRelation<R>)");
 };
 

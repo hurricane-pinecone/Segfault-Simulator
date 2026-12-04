@@ -23,11 +23,11 @@ What it's for and how a game uses it:
   and glow and works its light out itself from the CelestialBodies, as before
   (its moon substitution in `buildContext()` is unchanged; under a flat sky
   there's no moon in the frame's lighting, so it never substitutes).
-- `ShaderParameter` lists are their own reflected field kind
-  (`FieldKind::ShaderParameters`, `std::vector<sfs::ShaderParameter>`):
-  codegen's parser and generator know the spelling, the serializer saves
-  `[{"name", "value"}]`, and the Inspector edits it with list rows
-  (`shaderParameterList()`, `inspectorPanel.cpp`).
+- `ShaderParameter` is a `[[sfs::reflect]]` struct, so `ShaderGlobals::parameters`
+  is a reflected list of it (`FieldKind::List` of `Struct`; see
+  [reflection internals](../../core/reflection/index.md)): the serializer saves
+  `[{"name", "value"}]` as it always did, and the Inspector edits it with list
+  rows (`shaderParameterList()`, `inspectorPanel.cpp`).
 - `LightningComponent` (`engine/core/components/`): a strike's settings and,
   hidden, the render system's state for it (age, duration, top, width, its
   channel's two `MeshHandle`s, `shaped`, `finished`). `LightningStrike`

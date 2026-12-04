@@ -9,14 +9,18 @@
 #include "engine/runtime/game/gameObject.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
+#include "engine/runtime/systems/overlapFilter3D.h"
 #include "engine/runtime/systems/raycastHit3D.h"
 
+#include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 
 namespace sfs
 {
@@ -28,11 +32,11 @@ namespace facility
 
 /**
  * The scene's 3D physics, as game code uses it (`physics()` on a System,
- * Service, GameObject or Scene): raycasts and frozen snapshots of the solids,
- * a body's motion, and pushes. A value handle over the scene's
- * PhysicsSystem3D, valid for the step that got it: get it where it's used,
- * keep it in no member, and hand workers its snapshot() instead. In a scene
- * without physics its commands do nothing and its queries give empty
+ * Service, GameObject or Scene): raycasts, overlap queries and frozen
+ * snapshots of the solids, a body's motion, and pushes. A value handle over the
+ * scene's PhysicsSystem3D, valid for the step that got it: get it where it's
+ * used, keep it in no member, and hand workers its snapshot() instead. In a
+ * scene without physics its commands do nothing and its queries give empty
  * answers, with one warning a run (available() tells).
  */
 class Physics3D
@@ -79,6 +83,41 @@ public:
    * @return its facade, absent when it has no PhysicsSystem3D
    */
   static Physics3D in(Registry* registry);
+
+  /**
+   * The entities whose bodies overlap a shape at a pose, each once: what's
+   * in the way of placing something there. Asks the live bodies (dynamic
+   * ones too) as of the last physics update, on the main thread; touching
+   * counts. Allocates nothing: the caller owns the buffer, and it stops
+   * when it's full.
+   * @param shape the shape: a box (full `size`), a sphere (`size.x` its
+   *        radius) or an upright capsule (`size.x` radius, `size.y` total
+   *        height), at its `offset` and `rotation` within the pose
+   * @param position where the shape's origin is, in world space
+   * @param rotation how the shape is turned (yawRotation() for a heading)
+   * @param out where the entities go, read-only (as a raycast's hit)
+   * @param filter which bodies count (default: every solid one)
+   * @return how many it wrote to `out`; 0 without physics
+   */
+  std::size_t overlap(const CollisionShape3D& shape,
+                      const glm::vec3& position,
+                      const glm::quat& rotation,
+                      std::span<EntityView> out,
+                      const OverlapFilter3D& filter = {}) const;
+
+  /**
+   * Whether any body overlaps a shape at a pose: overlap() for a yes or no,
+   * stopping at the first.
+   * @param shape the shape, as overlap() takes it
+   * @param position where the shape's origin is, in world space
+   * @param rotation how the shape is turned
+   * @param filter which bodies count (default: every solid one)
+   * @return true if one does; false without physics
+   */
+  bool overlaps(const CollisionShape3D& shape,
+                const glm::vec3& position,
+                const glm::quat& rotation,
+                const OverlapFilter3D& filter = {}) const;
 
   /**
    * The nearest body a ray hits, triggers ignored, as of the last physics

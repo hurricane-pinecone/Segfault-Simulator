@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/assetChanges.h"
 #include "assets/thumbnails.h"
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/runtime/rendering/backend/iRenderBackend.h"
@@ -161,6 +162,10 @@ private:
                       bool doubleClicked);
   // A folder's name as shown: the project's own folders title-cased.
   std::string folderLabel(const std::filesystem::path& folder) const;
+  // Heal the part fields of the prefabs placing models whose files changed
+  // (healModelPrefabs()), and have the scenes read the models again.
+  void healChangedModels(EditorContext& context,
+                         const std::vector<sfs::AssetId>& models);
   // Whether a path is in a catalogued folder (assets/, prefabs/), and its path
   // in the catalogue (relative to the project, e.g. "assets/models").
   bool inCatalogue(const std::filesystem::path& path) const;
@@ -204,6 +209,9 @@ private:
   selectedPath(const EditorContext& context) const;
   // A newly opened project: start the view afresh.
   void showProject(EditorContext& context);
+  // Take in the asset files changed outside the editor that rescans found,
+  // when they can be (m_changes).
+  void takeInChanges(EditorContext& context);
   // The project folder a path is in (e.g. <project>/scripts), and whether it's
   // one.
   std::filesystem::path topFolderOf(const std::filesystem::path& path) const;
@@ -220,6 +228,8 @@ private:
   bool m_refreshRequested = false;
   std::future<sfs::AssetDatabase::Scan> m_scan; // a refresh under way
   std::filesystem::path m_scanRoot;             // the catalogue it's for
+  // Files changed outside the editor, waiting to be taken in.
+  AssetChanges m_changes;
   sfs::AssetId m_scrollTo; // an asset to scroll into view (revealed)
   std::filesystem::path
       m_scrollToFile; // the same for a file outside the catalogue

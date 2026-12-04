@@ -972,7 +972,7 @@ void ViewportPanel::drawRelationLines(const EditorContext& context,
           target.isValid())
         line(entity, context.scene->getEntity(target), type, true);
 
-      if (!type.relationOps.targeted(entity))
+      if (!type.relationOps.hasSources(entity))
         continue;
 
       type.relationOps.sources(entity, m_relationSources);

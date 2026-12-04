@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sfs/codegen/attributes.h"
 #include "sfs/codegen/rules.h"
 
 #include <cstdint>
@@ -27,6 +28,9 @@ enum class TypeKind
   // e.g. `struct TruckSpec : sfs::VehicleSpec`): its kind is its base's,
   // decided when the generated code compiles; for now a scriptable object.
   Derived,
+  // A plain struct marked [[sfs::reflect]]: held by value in other types'
+  // fields and lists (ParseResult::valueStructs).
+  Struct,
 };
 
 /**
@@ -55,11 +59,56 @@ struct TextEdit
   std::filesystem::path file;
 };
 
+/**
+ * A field attribute read but not yet applied, as its field's kind isn't known
+ * until its type is looked up (FieldModel::pendingAttributes).
+ */
+struct PendingAttribute
+{
+  /** Which attribute it is. */
+  AttributeId id = AttributeId::Range;
+  /** Where it's written. */
+  SourceRange range;
+  /**
+   * Its first argument: range's min, showIf's field, part's node name.
+   */
+  std::string first;
+  /** Its second argument: range's max, part's component type. */
+  std::string second;
+};
+
 struct FieldModel
 {
   std::string name;
-  std::string type;       // as written, whitespace-normalised, e.g. "glm::vec3"
-  std::string kind;       // reflect::FieldKind enumerator, e.g. "Vec3"
+  std::string type; // as written, whitespace-normalised, e.g. "glm::vec3"
+  std::string kind; // reflect::FieldKind enumerator, e.g. "Vec3"
+  /**
+   * A List's items' kind (a reflect::FieldKind enumerator, e.g. "Float" or
+   * "Struct"); empty for any other kind.
+   */
+  std::string element;
+  /**
+   * A List that's a std::array: its length as written, a number ("3") or a
+   * constant's name; empty for a std::vector and any other kind.
+   */
+  std::string arraySize;
+  /**
+   * The enum or struct an Enum, EnumSet or Struct field (or a List's items)
+   * holds, by its registered name, e.g. "Door::Swing"; else empty.
+   */
+  std::string valueType;
+  /**
+   * That enum or struct's C++ name from the global namespace, e.g.
+   * "game::Door::Swing", as the generated code spells it.
+   */
+  std::string valueCppType;
+  /**
+   * Whether its type is still to be looked up among the run's declarations
+   * (resolveFields()): its kind is empty until then.
+   */
+  bool pending = false;
+  /** A pending field's attributes, applied once its kind is known. */
+  std::vector<PendingAttribute> pendingAttributes;
   bool isPublic = true;   // false: private/protected, exposed by [[sfs::show]]
   bool color = false;     // [[sfs::color]]
   bool script = false;    // [[sfs::script]]
@@ -71,6 +120,9 @@ struct FieldModel
                               // ("!name": while it's off)
   std::string assetType; // AssetRef: the scriptable object type, e.g. "ItemDef"
   std::string part; // [[sfs::part("name")]]: an Entity field's node name/glob
+  /** [[sfs::part(Component)]]: the component type the parts have, as written.
+   */
+  std::string partType;
   std::optional<std::pair<std::string, std::string>> range; // [[sfs::range]]
   /** Where its name is written in the header. */
   SourceRange nameRange;
@@ -92,25 +144,84 @@ struct RelationModel
 struct TypeModel
 {
   std::string name;          // unqualified, e.g. "Player"
-  std::string qualifiedName; // with namespaces, e.g. "game::Player"
+  std::string qualifiedName; // with namespaces (and classes), "game::Player"
   /** Its enclosing namespaces, outermost first; "" for an unnamed one. */
   std::vector<std::string> scopes;
+  /**
+   * The classes it's nested in, outermost first (only a value struct may
+   * be); its fields' types are looked up from them too.
+   */
+  std::vector<std::string> classes;
   /** "struct" or "class", as declared. */
   std::string classKey = "struct";
   TypeKind kind = TypeKind::Component;
   bool uiLayer = false; // a GameObject that's an sfs::ui::Layer
   std::string base;     // Derived: the base's name, unqualified ("VehicleSpec")
-  /**
-   * Whether it's marked [[sfs::component]], [[sfs::scene_data]] or
-   * [[sfs::relationship]].
-   */
-  bool marked = false;
   /** A component marked [[sfs::relationship]]: its options. */
   RelationModel relation;
   std::vector<FieldModel> fields;
   std::filesystem::path header;
   unsigned line = 0; // 1-based, where it's declared
   /** Where its name is written in the header. */
+  SourceRange nameRange;
+};
+
+/**
+ * The name reflection registers a type under: its own, after the classes it's
+ * nested in ("Door::Hinge"); namespaces are left out.
+ */
+std::string registeredName(const TypeModel& type);
+
+/**
+ * A type a header declares (a class, struct or enum with a body, outside
+ * functions and templates) or a type alias, by its qualified name: what a
+ * field's type is looked up among (TypeTable, resolveFields()).
+ */
+struct TypeDeclaration
+{
+  /** What a declaration is. */
+  enum class Kind : uint8_t
+  {
+    Enum,
+    Struct, // a class or struct
+    Alias,  // `using A = B;` or `typedef B A;`
+  };
+
+  /** What it is. */
+  Kind kind = Kind::Struct;
+  /**
+   * Its name with its namespaces and the classes it's nested in, e.g.
+   * "game::Door::Swing".
+   */
+  std::string qualifiedName;
+  /**
+   * The name reflection registers it under: its own after its classes, e.g.
+   * "Door::Swing".
+   */
+  std::string name;
+  /**
+   * The namespaces and classes it's declared in, outermost first: where an
+   * alias's target is looked up from.
+   */
+  std::vector<std::string> scopes;
+  /** Whether it's marked [[sfs::reflect]] (and fit to be). */
+  bool marked = false;
+  /** A struct: whether it has a base. */
+  bool based = false;
+  /** A struct: whether it has no non-static data members (a tag's shape). */
+  bool empty = false;
+  /**
+   * A struct that's more than plain data: what it is, for messages ("a
+   * component", "an event"); empty for a plain struct.
+   */
+  std::string role;
+  /** An alias: the type it names, as written. */
+  std::string target;
+  /** An enum: its enumerators' names, in declaration order. */
+  std::vector<std::string> enumerators;
+  /** The file it's declared in. */
+  std::filesystem::path header;
+  /** Where its name is written. */
   SourceRange nameRange;
 };
 
@@ -249,10 +360,15 @@ struct Suppressions
 
 struct ParseResult
 {
-  std::optional<TypeModel> type; // the header's script type, if found
   /**
-   * [[sfs::component]] and [[sfs::scene_data]] types besides the file's, in
-   * declaration order.
+   * The header's type named after the file, if it's registered: a script
+   * type with an engine base, or one marked [[sfs::component]],
+   * [[sfs::scene_data]] or [[sfs::relationship]].
+   */
+  std::optional<TypeModel> type;
+  /**
+   * The [[sfs::component]], [[sfs::relationship]] and [[sfs::scene_data]]
+   * types besides `type`, in declaration order.
    */
   std::vector<TypeModel> components;
   /** The event types it declares, in declaration order. */
@@ -262,6 +378,17 @@ struct ParseResult
    * aren't events, so a request listing one can be told so.
    */
   std::vector<std::string> plainTypes;
+  /**
+   * The structs marked [[sfs::reflect]] (TypeKind::Struct), with their
+   * fields, in declaration order.
+   */
+  std::vector<TypeModel> valueStructs;
+  /**
+   * Every class, struct and enum it declares with a body, and its type
+   * aliases, outside functions and templates: what fields' types are looked
+   * up among.
+   */
+  std::vector<TypeDeclaration> declarations;
   std::vector<Diagnostic> diagnostics;
   /** The header's sfs-ignore comments, already applied to `diagnostics`. */
   Suppressions suppressions;

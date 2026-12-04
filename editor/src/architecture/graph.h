@@ -150,7 +150,7 @@ struct Progress
 };
 
 /** The version of the export's schema this reads. */
-inline constexpr int GRAPH_VERSION = 1;
+inline constexpr int GRAPH_VERSION = 2;
 
 /**
  * An edge kind's name, as the export writes it (`reads-system`).

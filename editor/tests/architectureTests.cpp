@@ -38,15 +38,15 @@ namespace
 // event they share, and a utils file. The node and edge of unknown kinds (a
 // newer sfs-lsp's) and the edge to a missing node are left out when read.
 constexpr std::string_view FIXTURE = R"({
-  "version": 1,
+  "version": 2,
   "root": "/games/Arena",
   "nodes": [
     {"id": "component:Armor", "kind": "component", "name": "Armor",
      "qualifiedName": "Armor", "file": "scripts/components/Armor.h",
-     "line": 3, "declared": true, "engine": false, "marked": false},
+     "line": 3, "declared": true, "engine": false},
     {"id": "component:Health", "kind": "component", "name": "Health",
      "qualifiedName": "Health", "file": "scripts/components/Health.h",
-     "line": 3, "declared": true, "engine": false, "marked": false},
+     "line": 3, "declared": true, "engine": false},
     {"id": "component:sfs::TransformComponent", "kind": "component",
      "name": "TransformComponent", "qualifiedName": "sfs::TransformComponent",
      "declared": false, "engine": true},
@@ -283,13 +283,13 @@ int main()
 
     error.clear();
     CHECK(
-        !arch::parseGraph(R"({"version": 2, "nodes": [], "edges": []})", error)
+        !arch::parseGraph(R"({"version": 3, "nodes": [], "edges": []})", error)
              .has_value());
-    CHECK(error.find("version 2") != std::string::npos);
+    CHECK(error.find("version 3") != std::string::npos);
 
     error.clear();
     CHECK(
-        !arch::parseGraph(R"({"version": 1, "nodes": []})", error).has_value());
+        !arch::parseGraph(R"({"version": 2, "nodes": []})", error).has_value());
     CHECK(!error.empty());
 
     error.clear();
@@ -299,7 +299,7 @@ int main()
     // Fields of the wrong type are taken as missing, not as an error.
     error.clear();
     const std::optional<arch::Graph> odd = arch::parseGraph(
-        R"({"version": 1, "nodes": [{"id": "system:A", "kind": "system",
+        R"({"version": 2, "nodes": [{"id": "system:A", "kind": "system",
              "name": 5, "line": "x", "declared": "yes"}, 7], "edges": [3]})",
         error);
     CHECK(odd.has_value());
@@ -567,7 +567,7 @@ int main()
   TEST("a file should lead to the node it's of, in any path form")
   {
     constexpr std::string_view FILES = R"({
-      "version": 1,
+      "version": 2,
       "root": "/home/me/Arena",
       "nodes": [
         {"id": "component:Health", "kind": "component", "name": "Health",

@@ -1,5 +1,6 @@
 #include "../testHarness.h"
 #include "document.h"
+#include "lintSupport.h"
 #include "lspFeatures.h"
 #include "lspTestSupport.h"
 #include "projectIndex.h"
@@ -47,7 +48,15 @@ struct Project
                        "sfs::System { public: void update(double) override; "
                        "};\n");
     lspTest::writeFile(root / "scripts/components/Health.h",
-                       "#pragma once\nstruct Health { float points = 0; };\n");
+                       "#pragma once\nstruct [[sfs::component]] Health { "
+                       "float points = 0; };\n");
+    // A plain struct, for unmarked-component-use.
+    lspTest::writeFile(root / "scripts/utils/Scratch.h",
+                       "#pragma once\n// sfs-ignore-file(no-script-type)\n"
+                       "struct Scratch { int a = 0; };\n");
+    lspTest::writeFile(root / "scripts/components/Mount.h",
+                       "#pragma once\nstruct [[sfs::relationship]] Mount "
+                       "{};\n");
     // A system that consumes a request and responds to it, for
     // response-sent-twice.
     lspTest::writeFile(root / "scripts/systems/CombatSystem.h",
@@ -167,11 +176,13 @@ std::vector<std::pair<std::string, std::string>> everyRuleFixtures()
 {
   return {
       {"t/S.h",
-       "struct S { [[sfs::hide]] int a; };\nnamespace b { struct S {}; }\n"},
+       "struct [[sfs::component]] S { [[sfs::hide]] int a; };\n"
+       "namespace b { struct [[sfs::tag]] S {}; }\n"},
       {"t/Spec.h", "struct [[sfs::component]] Spec : Other {};\n"},
       {"t/Boss.h", "struct Boss : A, B { [[sfs::hide]] int y; };\n"},
       {"t/Health.h",
-       "struct Health\n{\n  [[sfs::hdie]] int a;\n  [[sfs::component]] int b;\n"
+       "struct [[sfs::component]] Health\n{\n  [[sfs::hdie]] int a;\n  "
+       "[[sfs::component]] int b;\n"
        "  [[sfs::range(1)]] float c;\n  [[sfs::color]] float d;\n"
        "  [[sfs::showIf(nope)]] int e;\n  int* f;\n  sfs::Entity g;\n};\n"
        "struct [[sfs::component]] Outer { struct [[sfs::component]] Inner "
@@ -224,6 +235,11 @@ std::vector<std::pair<std::string, std::string>> everyRuleFixtures()
       {"t/reads.cpp",
        "float h(sfs::Entity e) { return e.getComponent<A>()->x; }\n"},
       {"t/Side.h", "struct [[sfs::relationship(sideways)]] Side {};\n"},
+      {"t/components/Loose.h", "struct Loose { int a = 0; };\n"},
+      {"t/Flag.h",
+       "struct [[sfs::tag]] Flag { int a = 0; };\n"
+       "struct [[sfs::component]] Empty {};\n"},
+      {"t/use.cpp", "void use(sfs::Entity e) { e.addComponent<Scratch>(); }\n"},
       {"t/scan.cpp",
        "sfs::Entity riderOf(const sfs::Entity& mount)\n{\n"
        "  for (auto [rider, ride] : registry->query<const Ride>())\n"
@@ -241,6 +257,27 @@ std::vector<std::pair<std::string, std::string>> everyRuleFixtures()
       {"t/Keeper.h",
        "class Keeper : public sfs::System\n{\n"
        "  sfs::facility::Physics3D m_physics;\n};\n"},
+      {"t/Values.h",
+       "enum class Plain { A };\n"
+       "struct [[sfs::reflect]] Based : Other { int a; };\n"
+       "struct [[sfs::reflect]] Node { std::vector<Branch> branches; };\n"
+       "struct [[sfs::reflect]] Branch { Node node; };\n"
+       "struct [[sfs::reflect]] Point { sfs::Entity at; };\n"
+       "struct [[sfs::component]] Hp { int a; };\n"
+       "namespace n { enum class [[sfs::reflect]] Kind { A }; }\n"
+       "namespace n { enum class [[sfs::reflect]] Kind { B }; }\n"
+       "struct [[sfs::reflect]] D0 { int a; };\n"
+       "struct [[sfs::reflect]] D1 { D0 a; };\n"
+       "struct [[sfs::reflect]] D2 { D1 a; };\n"
+       "struct [[sfs::reflect]] D3 { D2 a; };\n"
+       "struct [[sfs::reflect]] D4 { D3 a; };\n"
+       "struct [[sfs::reflect]] D5 { D4 a; };\n"
+       "struct [[sfs::reflect]] D6 { D5 a; };\n"
+       "struct [[sfs::reflect]] D7 { D6 a; };\n"
+       "struct [[sfs::reflect]] D8 { D7 a; };\n"
+       "struct [[sfs::component]] Values\n{\n  Plain plain;\n"
+       "  std::vector<std::vector<int>> grid;\n  Hp hp;\n  n::Kind kind;\n"
+       "  Node node;\n  D8 deep;\n};\n"},
       {"t/Squad.h",
        "class Squad : public sfs::Service\n{\n"
        "  void create() override {}\n  void update(double);\n"
@@ -253,6 +290,18 @@ std::vector<std::pair<std::string, std::string>> everyRuleFixtures()
 
 int main()
 {
+  TEST("sameSpelling should skip whitespace on both sides")
+  {
+    CHECK(lint::sameSpelling("const Door", "const Door"));
+    CHECK(lint::sameSpelling("a b", "a  b"));
+    CHECK(lint::sameSpelling("  a\tb ", "a b"));
+    CHECK(lint::sameSpelling("std::vector<int>", "std::vector< int >"));
+    CHECK(lint::sameSpelling("", "   "));
+    CHECK(!lint::sameSpelling("const Door", "const Doors"));
+    CHECK(!lint::sameSpelling("a b c", "a b"));
+    CHECK(!lint::sameSpelling("Door", ""));
+  }
+
   TEST("single-any should flag one-component groups, with a fix")
   {
     const auto doc = lspTest::analysed(
@@ -513,8 +562,8 @@ int main()
         "facility::DebugDraw m_draw; };\n"
         "namespace other { struct facility { struct X {}; }; "
         "class Bin : public sfs::System { other::facility::X m_x; }; }\n"
-        "namespace facility { struct Barn {}; }\n"
-        "class Farm : public System { facility::Barn m_barn; };\n");
+        "namespace facility { struct Armory {}; }\n"
+        "class Fort : public System { facility::Armory m_armory; };\n");
     CHECK(lspTest::count(*visible, RuleId::KeepsFacility) == 1u);
     // A UI layer is a game object.
     const auto layer = lspTest::analysed(
@@ -1365,16 +1414,20 @@ int main()
         "  std::function<void(sfs::Responder<PathRequest>)> e;\n"
         "  std::function<void(MovedConsumer&)> f;\n  Asks g;\n};\n");
     CHECK(lspTest::count(*wrapped, RuleId::ReaderOnComponent) == 5u);
-    // The component a project header registers, unmarked.
+    // A component is one by its marker, in a project or not; an unmarked
+    // struct is plain data.
     Project project;
-    const auto header =
-        lspTest::analysed("#pragma once\nstruct Health { float points = 0; "
-                          "sfs::EventBroadcast<Grown> grown; };\n",
-                          project.root / "scripts/components/Health.h",
-                          &project.index);
+    const auto header = lspTest::analysed(
+        "#pragma once\nstruct [[sfs::component]] Health { float points = 0; "
+        "sfs::EventBroadcast<Grown> grown; };\n",
+        project.root / "scripts/components/Health.h",
+        &project.index);
     CHECK(lspTest::count(*header, RuleId::ReaderOnComponent) == 1u);
-    CHECK(lspTest::count(*lspTest::analysed(header->text, "/t/Health.h"),
-                         RuleId::ReaderOnComponent) == 0u);
+    CHECK(lspTest::count(
+              *lspTest::analysed("#pragma once\nstruct Health { float points "
+                                 "= 0; sfs::EventBroadcast<Grown> grown; };\n",
+                                 "/t/Health.h"),
+              RuleId::ReaderOnComponent) == 0u);
   }
 
   TEST("own-entity should flag a component given its own entity")
@@ -1556,7 +1609,8 @@ int main()
     CHECK(actions.size() == 3u &&
           actions[1]["title"] == "Ignore single-any on this line");
     const auto error = lspTest::analysed(
-        "struct S { [[sfs::hide]] int a; };\nnamespace b { struct S {}; }\n",
+        "struct [[sfs::component]] S { [[sfs::hide]] int a; };\n"
+        "namespace b { struct [[sfs::tag]] S {}; }\n",
         "/t/S.h");
     CHECK(error->diagnostics.size() == 1u &&
           lspTest::count(*error, RuleId::DuplicateType) == 1u);
@@ -1767,10 +1821,12 @@ int main()
         "from components and scene data, and send what one part tells "
         "another as an event. [system-lookup]\n" +
         printedPath("scripts/utils/Helpers.h") +
-        ":1:1: warning: No class or struct in this header is "
-        "named after the file, Helpers. Name the script type Helpers, or mark "
-        "a helper header with sfs-ignore-file(no-script-type). "
-        "[no-script-type]\n";
+        ":1:1: warning: Nothing in this header is registered: no system, "
+        "service, game object, mesh source or scriptable object named after "
+        "the file (Helpers), and nothing marked [[sfs::component]], "
+        "[[sfs::tag]], [[sfs::scene_data]], [[sfs::reflect]] or as an event. "
+        "Mark what codegen should read, or mark a helper header with "
+        "sfs-ignore-file(no-script-type). [no-script-type]\n";
     CHECK(printed.str() == golden);
   }
 
@@ -2727,14 +2783,17 @@ int main()
           "registry->query<const Health, Motion>())\n"
           "    motion.speed += health.points;\n}\n");
 
-    // A relationship's terms aren't components: Target<R> binds the target
-    // entity, and Targeted<R> binds nothing, so the names after it are still
-    // the components'.
-    const auto related = loop(
-        "  for (auto [rider, mount] : registry->query<sfs::Target<Ride>>())\n"
-        "    show(mount);\n"
-        "  for (auto [e, health] : registry->query<sfs::Targeted<Ride>, "
-        "Health>())\n    total += health.points;\n");
+    // A relationship's term binds nothing, in an Any group too, so the
+    // names after it are still the components'.
+    const Project relationProject;
+    const auto related = lspTest::analysed(
+        "void f()\n{\n"
+        "  for (auto [e, health] : registry->query<Mount, Health>())\n"
+        "    total += health.points;\n"
+        "  for (auto [e, health] : registry->query<sfs::Any<Mount, "
+        "Health>>())\n    if (health)\n      health->points = 0;\n}\n",
+        relationProject.root / "scripts/systems/StableSystem.cpp",
+        &relationProject.index);
     CHECK(lspTest::count(*related, RuleId::MutableRead) == 1u);
     const auto* relatedFound = lspTest::first(*related, RuleId::MutableRead);
     CHECK(relatedFound &&
@@ -3381,15 +3440,15 @@ int main()
     // entities(): the one-if form, components as && operands (negated ones
     // aren't a filter it suggests).
     const auto every = lspTest::analysed(
-        "void f(sfs::Entity flatbed)\n{\n"
+        "void f(sfs::Entity player)\n{\n"
         "  for (const sfs::Entity& part : registry->entities())\n"
-        "    if (part != flatbed && part.hasComponent<sfs::NameComponent>() "
+        "    if (part != player && part.hasComponent<sfs::NameComponent>() "
         "&&\n        part.hasComponent<sfs::TransformComponent>() &&\n"
-        "        !part.hasComponent<Implement>())\n"
+        "        !part.hasComponent<Pickup>())\n"
         "      parts.push_back(part);\n"
         "  for (const sfs::Entity& mesh : scene().entities())\n"
         "    if (mesh.hasComponent<sfs::MeshRendererComponent>() && mesh == "
-        "flatbed)\n      glass.push_back(mesh);\n}\n");
+        "player)\n      glass.push_back(mesh);\n}\n");
     CHECK(lspTest::count(*every, RuleId::FilterInLoop) == 2u);
     const auto* found = lspTest::first(*every, RuleId::FilterInLoop);
     CHECK(found && found->fix.empty() &&
@@ -3682,7 +3741,7 @@ int main()
     CHECK(found && found->message ==
                        "This loop finds who points at an entity. Make the "
                        "link a relationship ([[sfs::relationship]]) and walk "
-                       "relations::sourcesOf<R>(target).");
+                       "target.relations<R>().");
     // Reported on the comparison.
     CHECK(found && found->range.startRow == 8 && found->range.startColumn == 8);
 
@@ -3750,8 +3809,8 @@ int main()
     // Going through every row of a relationship to find its sources.
     const auto related = lspTest::analysed(
         "sfs::Entity f(sfs::Entity mount)\n{\n"
-        "  for (auto [rider, target] : registry->query<sfs::Target<Ride>>())\n"
-        "    if (target == mount)\n      return rider;\n"
+        "  for (const sfs::Entity& rider : registry->query<Ride>())\n"
+        "    if (rider.relation<Ride>() == mount)\n      return rider;\n"
         "  for (const sfs::Entity& rider : registry->entities())\n"
         "    if (rider.target<Ride>() == mount)\n      return rider;\n"
         "  return {};\n}\n");
@@ -3759,9 +3818,8 @@ int main()
     const auto* slow = lspTest::first(*related, RuleId::ReverseScan);
     CHECK(slow && slow->message ==
                       "This loop finds a relationship's sources by going "
-                      "through every row. Walk relations::sourcesOf<R>(target) "
-                      "instead, or take relations::sourceOf<R>(target) for "
-                      "one.");
+                      "through every row. Walk target.relations<R>() instead, "
+                      "or read target.relation<R>() for a one_to_one.");
 
     // A helper that looks a component up but returns something else isn't
     // a link read.
@@ -3787,13 +3845,12 @@ int main()
         "    observe<Ride>([this](sfs::Entity e)\n    {\n"
         "      e.addRelation<Ride>(m_mount);\n"
         "      e.removeRelation<Ride>();\n"
-        "      registry->clearSources<Ride>(e);\n"
-        "      sfs::relations::clearSources<Ride>(e);\n    });\n  }\n"
+        "      registry->clearRelations<Ride>(e);\n    });\n  }\n"
         "  sfs::Entity m_mount;\n};\n");
-    CHECK(lspTest::count(*hooks, RuleId::HookMutates) == 4u);
+    CHECK(lspTest::count(*hooks, RuleId::HookMutates) == 3u);
 
     // A loop that unrelates R, or clears R's sources, mustn't go through a
-    // list of R or Targeted<R>.
+    // list of R.
     const auto loops = lspTest::analysed(
         "void f()\n{\n"
         "  for (const sfs::Entity& e : registry->query<A>())\n"
@@ -3801,10 +3858,10 @@ int main()
         "    {\n      ride->speed = 0;\n      e.removeRelation<Ride>();\n"
         "    }\n"
         "  for (const sfs::Entity& e : registry->query<A>())\n"
-        "    if (e.hasComponent<sfs::Targeted<Ride>>())\n"
-        "      sfs::relations::clearSources<Ride>(e);\n"
+        "    if (e.getComponent<Ride>())\n"
+        "      registry->clearRelations<Ride>(e);\n"
         "  for (const sfs::Entity& e : registry->query<A>())\n"
-        "    if (e.hasComponent<sfs::Targeted<Ride>>())\n"
+        "    if (e.hasComponent<Shield>())\n"
         "      e.getComponent<A>()->n = 1;\n}\n");
     CHECK(lspTest::count(*loops, RuleId::FilterInLoop) == 1u);
   }
@@ -4302,6 +4359,89 @@ int main()
     CHECK(testing::runCommand(command) == 0);
     CHECK(read(source) == before);
     CHECK(read(output).empty());
+  }
+
+  TEST("a codegen header's field types should be looked up among the "
+       "project's headers and its own")
+  {
+    Project project;
+    lspTest::writeFile(project.root / "scripts/values/Kinds.h",
+                       "#pragma once\n// sfs-ignore-file(no-script-type)\n"
+                       "enum class [[sfs::reflect]] Swing { In, Out };\n"
+                       "struct Plain { int a; };\n");
+    project.index.rescan();
+    project.index.indexAll(lspTest::parser());
+
+    const auto door = lspTest::analysed(
+        "#pragma once\nstruct [[sfs::reflect]] Hinge { float angle; };\n"
+        "struct [[sfs::component]] Door { Swing swing; Hinge hinge; Plain "
+        "plain; Thing thing; };\n",
+        project.root / "scripts/Door.h",
+        &project.index);
+    CHECK(lspTest::count(*door, RuleId::UnmarkedValueType) == 1u);
+    CHECK(lspTest::count(*door, RuleId::FieldType) == 1u);
+    CHECK(door->diagnostics.size() == 2u);
+    const auto* unmarked = lspTest::first(*door, RuleId::UnmarkedValueType);
+    CHECK(unmarked && unmarked->fix.size() == 1u &&
+          unmarked->fix[0].file.filename() == "Kinds.h");
+  }
+
+  TEST("unmarked-component-use should flag a plain struct used as a "
+       "component, with a fix marking it in its header")
+  {
+    Project project;
+    lspTest::writeFile(project.root / "scripts/utils/Flags.h",
+                       "#pragma once\n// sfs-ignore-file(no-script-type)\n"
+                       "struct Lit {};\n");
+    project.index.rescan();
+    project.index.indexAll(lspTest::parser());
+
+    const auto doc = lspTest::analysed(
+        "class Mover : public sfs::System\n{\n"
+        "  void create() override { registerComponent<Health, Scratch>(); }\n"
+        "  void update(double) override\n  {\n"
+        "    for (const sfs::Entity& e : registry->query<const Scratch, "
+        "sfs::With<Health>>())\n"
+        "      e.addTag<Lit>();\n"
+        "    sfs::Entity(e).addComponent<Health>();\n"
+        "    if (Scratch* s = e.getComponent<Scratch>()) {}\n  }\n};\n",
+        project.root / "scripts/systems/Mover.cpp",
+        &project.index);
+    // Scratch three times, Lit once; Health is a component.
+    CHECK(lspTest::count(*doc, RuleId::UnmarkedComponentUse) == 4u);
+    const auto* found = lspTest::first(*doc, RuleId::UnmarkedComponentUse);
+    CHECK(found && found->message ==
+                       "Scratch is used as a component here, but it's a "
+                       "plain struct: it isn't marked [[sfs::component]], so "
+                       "it isn't registered. Mark it [[sfs::component]] in "
+                       "Scratch.h.");
+    CHECK(found && found->fix.size() == 1u &&
+          found->fix[0].file.filename() == "Scratch.h" &&
+          found->fix[0].text == "[[sfs::component]] " &&
+          found->fix[0].range.startRow == 2u &&
+          found->fix[0].range.startColumn == 7u);
+
+    // An empty struct, or one added as a tag, is marked a tag.
+    bool tag = false;
+
+    for (const auto& d : doc->diagnostics)
+      tag = tag || (d.rule == RuleId::UnmarkedComponentUse &&
+                    d.fix.size() == 1u && d.fix[0].text == "[[sfs::tag]] " &&
+                    d.fix[0].file.filename() == "Flags.h");
+
+    CHECK(tag);
+    // An engine component of the same name, and the scene's query.
+    const auto engine =
+        lspTest::analysed("void f(sfs::Entity e)\n{\n"
+                          "  e.getComponent<sfs::Scratch>();\n"
+                          "  e.hasComponent<::sfs::Scratch>();\n"
+                          "  scene().query<Scratch>();\n}\n",
+                          project.root / "scripts/systems/Mover.cpp",
+                          &project.index);
+    CHECK(lspTest::count(*engine, RuleId::UnmarkedComponentUse) == 1u);
+    // Outside a project there's no index to tell, and nothing is said.
+    CHECK(lspTest::count(*lspTest::analysed(doc->text, "/t/Mover.cpp"),
+                         RuleId::UnmarkedComponentUse) == 0u);
   }
 
   TEST("--check should report every rule over a project, from any folder")

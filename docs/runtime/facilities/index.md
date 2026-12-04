@@ -52,15 +52,15 @@ Each accessor returns a small handle in `sfs::facility::`, declared in
 
 | Accessor | Behind it | Queries | Commands |
 | --- | --- | --- | --- |
-| `physics()` | `PhysicsSystem3D` | `raycast(ray, max)`, `snapshot(include)`, `revision()`, `hasBody(e)`, `velocity(e)`, `angularVelocity(e)`, `gravity()` | `addForce`, `addImpulse`, `setVelocity`, `setAngularVelocity`, `setGravity` |
+| `physics()` | `PhysicsSystem3D` | `raycast(ray, max)`, `overlap(shape, position, rotation, out, filter)`, `overlaps(shape, position, rotation, filter)`, `snapshot(include)`, `revision()`, `hasBody(e)`, `velocity(e)`, `angularVelocity(e)`, `gravity()` | `addForce`, `addImpulse`, `setVelocity`, `setAngularVelocity`, `setGravity` |
 | `navigation()` | `NavigationSystem` | per agent: `isAgent`, `state`, `solid`, `handDriven`, `pose`, `speed`, `along`, `curvature`, `hitchAngle`, `path`, `spec`, `counters`, `footprint`, `schedule`, `ranksAbove(a, b)`, `ahead`; the world: `settings()`, `coarseGraph()`, `coarseEdges()`, `laneGraph(name)`, `scheduler()` | per agent: `requestGoal(s)`, `setPath`, `cancel`, `setControls`, `takeWheel`, `handBack`, `setPlanning`, `cooperate`, `refresh`, `planAhead`, `planNow`; the world: `setLaneGraph`, `setCoarseEdges`, `setCostLayer`, `setGround`, `setPriorityProvider`, `setRigProvider`, `setSpace` |
 | `graphics()` | `RenderSystem` | `module<T>()` (the engine's render modules: grass, deformation, puddles, particles, UI...; or a game's own), `stats()` | `addModule<T>(args...)` (a game's own module), `updateTexture(texture, from, to)` |
 | `meshes()` | the scene's `MeshLibrary` | `find(name)`, `nameOf(mesh)`, `bounds(mesh)`, `positions(mesh)`, `raycast(mesh, world, ray)`, `pickEntity(ray)`, `pickSurface(ray)` (what a ray meets, by the meshes as drawn) | `add(mesh, name)`, `remove(mesh)`, `resolve(name)`, `setMaterial(name, material)` |
-| `cameras()` | `CameraSystem` (`active()`), `RenderSystem` (the rest) | `active()` (the active camera entity), `rendered()` (the camera as last drawn), `screenRay(pixel)` | |
+| `cameras()` | `CameraSystem` (`active()`), `RenderSystem` (the rest) | `active()` (the active camera entity), `rendered()` (the camera as last drawn), `screenRay(pixel)`, `worldToScreen(point)` (the pixel a point shows at) | |
 | `debugDraw()` | the frame's `DebugLines` | `enabled()` | `line`, `box`, `circle`, `sphere`, `capsule`, `forceColliders(on)`; `DebugDraw::pack(colour)` |
-| `prefabs()` | `PrefabSystem` | | `spawn(prefab, transform, parent)`, `despawn(root)` |
+| `prefabs()` | `PrefabSystem` | | `spawn(prefab, transform, parent)` (`prefab`: an `sfs::PrefabRef` or `"asset:<id>"`), `despawn(root)` |
 | `animation()` | `AnimationSystem` | `clips(animator)`, `clipNames(animator)`, `length(animator, clip)` | `play(animator, clip, fade)`, `restart(animator)` |
-| `assets()` | the scene's `AssetStore` | | `requestModel(id, &model)` (loaded, loading or failed) |
+| `assets()` | the scriptable object catalogue (process-wide); the scene's `AssetStore` | `all<T>()` (every asset of a [scriptable object](../../editor/scripting/index.md#every-asset-of-a-type) type, a cached view), `find<T>(name)` | `requestModel(id, &model)` (loaded, loading or failed) |
 
 What the engine keeps on a component is written there, not called:
 

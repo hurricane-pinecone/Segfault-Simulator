@@ -116,7 +116,8 @@ int exportWebHeadless(const fs::path& projectFolder,
 
 int fillPartsHeadless(const fs::path& projectFolder,
                       std::string_view which,
-                      bool dryRun)
+                      bool dryRun,
+                      bool heal)
 {
   const std::optional<Project> opened = Project::open(projectFolder);
 
@@ -136,7 +137,7 @@ int fillPartsHeadless(const fs::path& projectFolder,
     return 1;
 
   const FillPartsReport report =
-      fillProjectParts(projectFolder, which, !dryRun);
+      fillProjectParts(projectFolder, which, !dryRun, heal);
 
   for (const FillPartsReport::ChangedPrefab& prefab : report.changed)
     LOG_INFO(prefab.path + ": " + std::to_string(prefab.fields) +
@@ -148,5 +149,11 @@ int fillPartsHeadless(const fs::path& projectFolder,
                      "module was built, into the project's "
                      ".sfs/build)"
                    : "filled"));
-  return report.ok ? 0 : 1;
+
+  if (report.lost > 0)
+    LOG_WARN(std::to_string(report.lost) +
+             " part fields hold a reference that isn't their part, with "
+             "nothing in their prefab to fill them from");
+
+  return fillPartsExitCode(report, dryRun);
 }

@@ -7,17 +7,34 @@ calls and no scripting language.
 
 ## Creating a script
 
-Choose **Scripts → New GameObject Script / New System / New Service / New
-Component / New Scriptable Object Template**, and name it. The editor writes `scripts/<Name>.h`
-from a template and opens it in the [Code panel](../index.md#code-panel). To
-put it in a folder inside `scripts/` (say `scripts/components/`), right-click
-that folder in the Assets panel and choose it there. Class names must be unique
-across all of `scripts/`:
+Choose **Scripts → New ...**, pick what to make, and name it. The editor
+writes `scripts/<Name>.h` from a template and opens it in the
+[Code panel](../index.md#code-panel). To put it in a folder inside `scripts/`
+(say `scripts/components/`), right-click that folder in the Assets panel and
+choose it there. Type names must be unique across all of `scripts/`.
+
+| New ... | Writes |
+| --- | --- |
+| GameObject Script | `class Name : public sfs::GameObject` with `onCreate` and `onUpdate` |
+| System | `class Name : public sfs::System` registering a `using Entities = sfs::Query<...>` in `create()` and going through `getEntities<Entities>()` in `update()` |
+| Service | `class Name : public sfs::Service` with the `create()` that makes its consumers |
+| Component | `struct [[sfs::component]] Name { float value = 0.0f; };`, a first field to rename |
+| Tag | `struct [[sfs::tag]] Name {};`: a [tag](../../core/reflection/index.md#tags), with no data |
+| Relationship | `struct [[sfs::relationship]] Name {};` (see [Relationships](../../core/relationships/index.md)) |
+| Scriptable Object Template | `struct Name : sfs::ScriptableObject {};` (see below) |
+| Value Struct | `struct [[sfs::reflect]] Name {};`, for fields and lists to hold (see [Value types](../../core/reflection/index.md#value-types-enums-sets-structs-and-lists)) |
+| Enum | `enum class [[sfs::reflect]] Name : uint8_t { First, Second };` |
+| News Event | `struct [[sfs::event_news]] Name {};` (see [Events](../../core/events/index.md)) |
+| Entity News Event | `struct [[sfs::event_entity_news]] Name {};` |
+| Request and Response | `struct [[sfs::event_request(NameResponse)]] NameRequest {};` and its `struct [[sfs::event_response]] NameResponse {};` (a name ending in `Request` gives its response that name ending in `Response`; the dialog shows it) |
+
+A GameObject script's template:
 
 ```cpp
 #pragma once
 #include <sfs/sfs.h>
 
+// Behaviour on the entity it's attached to (Add Component > Script).
 class Player : public sfs::GameObject
 {
 protected:
@@ -31,8 +48,10 @@ protected:
 };
 ```
 
-The class must be named after its file. The engine finds scripts by that name
-and by the class's base, as described in
+A script with a base (a game object, system, service, mesh source or
+scriptable object) must be named after its file: the engine finds it by that
+name and by the class's base. A component or tag is found by its marker,
+wherever it is. See
 [Reflection & codegen](../../core/reflection/index.md). You can also add `.cpp`
 files to `scripts/`; they're compiled into the module.
 
@@ -41,13 +60,12 @@ files to `scripts/`; they're compiled into the module.
 | GameObject script | `sfs::GameObject` | On the entity it's attached to: `onCreate`, then `onUpdate` every frame; `onProcessInput` gets the keyboard and mouse |
 | System | `sfs::System` | Every frame, over each entity that has its registered components |
 | Service | `sfs::Service` | Only when its events bring it something, at the start of a step, on the entities they hand it (see [Services](../../core/services/index.md)) |
-| Component | none | Nothing; plain data on an entity, edited in the inspector |
+| Component | none, marked `[[sfs::component]]` or `[[sfs::tag]]` | Nothing; plain data on an entity, edited in the inspector |
 | Mesh source | `sfs::MeshSource` | When a scene is created: adds meshes built in code, by name (see below) |
 | Scriptable object | `sfs::ScriptableObject` | Nothing; shared data in `.asset` files (see below) |
 
-A `class` with no base and no public fields (say a grid or a path planner your
-scripts use) is just a helper: it's compiled in but isn't a component. A
-component is a `struct`, or a class with public fields.
+A type with no base and no marker (say a grid or a path planner your scripts
+use) is just a helper: it's compiled in but isn't a component.
 
 ## Using scripts in a scene
 
@@ -139,11 +157,14 @@ its type's declaration in the Code panel. Rename and copy them like any file.
 Refer to one from a component, script or another scriptable object with an
 `sfs::AssetRef<T>` field. In the Inspector, pick it from the field's list of
 the project's assets of that type, or drag one from the Assets panel onto the
-field. In code, `get()` (or `->`) gives the asset. It's loaded the first
-time anything asks for it, and every reference shares that one object:
+field. It's saved as `"asset:<id>"`. In code, `get()` (or `->`) gives the
+asset. It's loaded the first time anything asks for it, and every reference
+shares that one object. The reference remembers it, so asking again costs
+about as much as reading a pointer: call `get()` where you need the asset
+rather than keeping the pointer.
 
 ```cpp
-struct Chest
+struct [[sfs::component]] Chest
 {
   sfs::AssetRef<ItemDef> loot;
 };
@@ -152,22 +173,88 @@ if (const ItemDef* item = chest.loot.get())
   LOG_INFO("A " + item->displayName);
 ```
 
-An `sfs::AssetRefList<T>` field holds several, in an order that means
-something (a crafting recipe's ingredients, a vehicle's tyre setups). The
-Inspector shows a row per entry, each a picker like `AssetRef<T>`'s, with a
-button to add another row and one to remove a row. In code, `get(i)` gives
-one entry and `all()` every entry that's there (unset, missing or wrong-type
-entries left out):
+Where a usable value is always wanted (a machine's tuning, say), `getOrDefault()`
+gives the asset, or, when the field is unset or its asset is missing, one
+default-constructed `T` shared by every caller. The first time that happens
+for a type, it logs a warning naming the type:
 
 ```cpp
-struct Recipe
+const int worth = chest.loot.getOrDefault().value;
+```
+
+The field holds the asset's `sfs::AssetId`: `asset()` reads it, `empty()` says
+whether one is set, and `setAsset(id)` points the reference at another asset
+(an `sfs::AssetId{}` for none).
+
+An `sfs::AssetRefList<T>` field holds several, in an order that means
+something (a crafting recipe's ingredients, a wave's enemy types). The
+Inspector shows a row per entry, each a picker like `AssetRef<T>`'s, edited
+as every list is: **+** adds a row, a row's **x** removes it, and its handle
+is dragged to move it or clicked for Duplicate, Insert Above, Move Up, Move
+Down and Remove (see [Enums, structs and lists](../index.md#enums-structs-and-lists)). In code, `get(i)` gives
+one entry, `all()` every entry that's there (unset, missing or wrong-type
+entries left out), and `contains(asset)` whether the list has one. Each entry
+remembers its asset as an `AssetRef` does. `all()` is a range read straight
+from the list, so it allocates nothing; copy it into a vector only if you keep
+it (`std::vector<const ItemDef*>(range.begin(), range.end())`):
+
+```cpp
+struct [[sfs::component]] Recipe
 {
   sfs::AssetRefList<ItemDef> ingredients;
 };
 ...
 for (const ItemDef* ingredient : recipe.ingredients.all())
   consume(*ingredient);
+
+if (recipe.ingredients.contains(sword))
+  LOG_INFO("It needs a sword");
 ```
+
+A scriptable object holds tables of authored data with a list of
+[`[[sfs::reflect]]` structs](../../core/reflection/index.md#value-types-enums-sets-structs-and-lists):
+each row is a struct, edited as a list in the Inspector and saved as an array
+in the `.asset` file.
+
+```cpp
+enum class [[sfs::reflect]] Rarity : uint8_t
+{
+  Common,
+  Rare,
+};
+
+struct [[sfs::reflect]] LootRow
+{
+  sfs::AssetRef<ItemDef> item;
+  [[sfs::range(0, 1)]] float chance = 0.5f;
+  Rarity rarity = Rarity::Common;
+};
+
+struct LootTable : sfs::ScriptableObject
+{
+  std::vector<LootRow> rows;
+};
+```
+
+#### Its name
+
+Every scriptable object the engine loads knows its asset's name, the file's
+name without the extension, as Unity's `ScriptableObject.name`:
+`assetName()` gives "Goblin" for `Goblin.asset`. The engine sets it as it loads
+the asset and keeps it current when the file is renamed or moved (at the start
+of the next frame, as every catalogue change; after Play stops, in the editor).
+It isn't a field: the Inspector doesn't show it and the file doesn't save it,
+so a type needs no `name` field of its own to log or show which asset it is:
+
+```cpp
+if (const ItemDef* item = chest.loot.get())
+  LOG_INFO("Found a " + item->assetName());
+```
+
+It's empty on an object the engine didn't load (one made in code). A copy
+keeps the name of the asset it was copied from, and assigning another
+object's values to one leaves its own name, as the engine's reload in place
+does.
 
 #### Deriving from another scriptable object type
 
@@ -185,18 +272,59 @@ struct TruckSpec : sfs::VehicleSpec
 
 A `Truck Spec.asset` holds every level's fields; the Inspector shows the
 base's first, each level under its type's name. An `sfs::AssetRef<sfs::VehicleSpec>`
-field lists and takes `TruckSpec` assets too, and `get()` gives one as a
-`VehicleSpec` (`dynamic_cast` it to reach the extra fields). The base must be
+field lists and takes `TruckSpec` assets too. `get()` gives one as a
+`VehicleSpec`, and `get<TruckSpec>()` as a `TruckSpec` (null if it's another
+kind of vehicle). `getOrDefault<TruckSpec>()` gives the asset as a `TruckSpec`
+or, if it isn't one, `TruckSpec`'s shared defaults, warning once that it did:
+
+```cpp
+const TruckSpec& truck = vehicle.spec.getOrDefault<TruckSpec>();
+```
+
+The base must be
 a reflected type with one plain name (no templates, one base only). If its
 module isn't loaded the derived type keeps its own fields, and gets the
 base's again when it comes back. Only scriptable objects may derive from a
 reflected type for now; a component or script deriving from one fails to
 compile with a message saying so.
 
-Every asset of a type is listed by `sfs::scriptableObjects().all<ItemDef>()`, which is
-handy for "every item in the game". Edits made while playing are picked up the
-next time the asset is asked for. Renaming a scriptable object type or its fields
-updates its `.asset` files, as for components.
+#### Every asset of a type
+
+The [`assets()` facility](../../runtime/facilities/index.md) lists every asset
+of a type, for "every item in the game", and finds one by its file's name:
+
+```cpp
+void ShopSystem::update(double)
+{
+  // Every ItemDef asset, and those of types derived from it, by name.
+  for (const auto item : assets().all<ItemDef>()) // asset, name, data
+    stock(item.asset, item.name, *item.data);
+
+  if (const ItemDef* sword = assets().find<ItemDef>("Sword"))
+    feature(*sword);
+}
+```
+
+`all<T>()` gives a view of the engine's own list (`sfs::AssetList<T>`):
+`size()`, `empty()`, `[i]`, iteration and `find(name)`, each item a
+`sfs::FoundAsset<T>` with the asset's id (`asset`), its file's name (`name`)
+and the object (`data`). The list is made the first time it's asked for,
+loading the type's assets, and kept: asking again costs two atomic loads and
+a compare, and allocates nothing. It's sorted by name, then path. Two assets
+of a type with one name log a warning, and `find()` gives the first by path.
+Get the view where it's used, as with any facility, and hand it to a util that
+needs it rather than keeping it.
+
+The catalogue keeps itself current. An asset edited in the Inspector (or its
+file changed on disk) is reloaded in place at the start of the next frame:
+every pointer to it, a list's included, stays good and shows the new values.
+One added, removed or renamed is in the next list asked for, and references to
+a removed one give null. During Play in the editor, changes are taken in only
+after Stop, so references and lists are always safe to read from jobs on
+other threads.
+
+Renaming a scriptable object type or its fields updates its `.asset` files, as
+for components.
 
 ## Talking to the game
 

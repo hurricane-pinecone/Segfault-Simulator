@@ -111,7 +111,7 @@ struct Specs
 {
   fs::path root = fs::temp_directory_path() / "sfs_nav_specs";
   std::unique_ptr<AssetDatabase> catalogue;
-  std::string car, truck;
+  AssetId car, truck;
 
   Specs()
   {
@@ -136,13 +136,13 @@ struct Specs
            {"hitchHeight", 0.8f}});
     catalogue = std::make_unique<AssetDatabase>(
         root, AssetDatabase::Mode::ReadWrite, std::vector<fs::path>{"assets"});
-    scriptableObjects().setCatalogue(catalogue.get());
+    detail::scriptableObjects().setCatalogue(catalogue.get());
     car = refOf("Car");
     truck = refOf("Truck");
   }
   ~Specs()
   {
-    scriptableObjects().setCatalogue(nullptr);
+    detail::scriptableObjects().setCatalogue(nullptr);
     catalogue.reset();
     fs::remove_all(root);
   }
@@ -153,10 +153,9 @@ struct Specs
     std::ofstream(root / "assets" / (name + ".asset"))
         << ScriptableObjects::fileContents(type, fields).dump(2);
   }
-  std::string refOf(const std::string& name) const
+  AssetId refOf(const std::string& name) const
   {
-    return "asset:" +
-           catalogue->findByPath("assets/" + name + ".asset")->id.toString();
+    return catalogue->findByPath("assets/" + name + ".asset")->id;
   }
 };
 
@@ -179,8 +178,8 @@ struct World
   }
 
   // A car-sized agent, its rear axle at its origin, of the spec `spec`
-  // ("asset:<id>"; empty: no VehicleComponent).
-  Entity car(const glm::vec2& at, float yaw, const std::string& spec)
+  // (invalid: no VehicleComponent).
+  Entity car(const glm::vec2& at, float yaw, const AssetId& spec)
   {
     Entity e = scene.createEntity();
     TransformComponent t{glm::vec3(at, 0.0f)};
@@ -193,10 +192,10 @@ struct World
     e.addComponent<RigidBody3DComponent>(body);
     e.addComponent<NavAgentComponent>(NavAgentComponent{});
 
-    if (!spec.empty())
+    if (spec.valid())
     {
       VehicleComponent vehicle;
-      vehicle.spec.asset = spec;
+      vehicle.spec.setAsset(spec);
       e.addComponent<VehicleComponent>(vehicle);
     }
 
@@ -515,10 +514,9 @@ int main()
     Entity truck = world.car({0.0f, 0.0f}, 0.0f, specs.truck);
     Entity bare = world.car({0.0f, 10.0f}, 0.0f, {});
     world.scene.update(FRAME);
-    AssetRef<VehicleSpec> ref;
-    ref.asset = specs.truck;
-    CHECK(dynamic_cast<const TestTruckSpec*>(ref.get()) != nullptr);
-    CHECK(scriptableObjects().list("VehicleSpec").size() == 2u);
+    AssetRef<VehicleSpec> ref(specs.truck);
+    CHECK(ref.get<TestTruckSpec>() != nullptr);
+    CHECK(detail::scriptableObjects().list("VehicleSpec").size() == 2u);
     world.navigation.requestGoal(truck, {{{15.0f, 0.0f}, 0.0f}});
     world.navigation.requestGoal(bare, {{{15.0f, 10.0f}, 0.0f}});
     world.run(truck, 60.0);
@@ -568,8 +566,7 @@ int main()
     const nav::AgentSpec* driven =
         world.navigation.fleet().spec(static_cast<uint64_t>(truck.getId()));
     CHECK(driven != nullptr);
-    AssetRef<VehicleSpec> ref;
-    ref.asset = specs.truck;
+    const AssetRef<VehicleSpec> ref(specs.truck);
     nav::vehicle::Rig rig = given;
     rig.effort = NavAgentComponent{}.effort;
     nav::AgentSpec planned;

@@ -21,7 +21,7 @@ namespace sfs
  * @param glm::vec2 offset - centre offset from the entity, default (0, 0)
  * @param bool trigger - overlaps are reported, nothing is blocked
  */
-struct BoxCollider2D
+struct [[sfs::component]] BoxCollider2D
 {
   BoxCollider2D() = default;
   explicit BoxCollider2D(glm::vec2 half,

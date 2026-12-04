@@ -1,9 +1,11 @@
 #include "panels/assetBrowserPanel.h"
 
+#include "assets/assetChanges.h"
 #include "assets/assetDrop.h"
 #include "assets/gltfFiles.h"
 #include "assets/materialFiles.h"
 #include "assets/scriptableObjectFiles.h"
+#include "build/fillParts.h"
 #include "editorContext.h"
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/logger/logger.h"
@@ -11,8 +13,10 @@
 #include "engine/core/rendering/material.h"
 #include "engine/core/rendering/materialGraph.h"
 #include "engine/core/util/atomicFile.h"
+#include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/rendering/backend/iRenderBackend.h"
 #include "engine/runtime/rendering/renderSystem.h"
+#include "engine/runtime/scriptableObjects/scriptableObjects.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
 #include "panels/panel.h"
 #include "platform/paths.h"
@@ -458,6 +462,45 @@ void AssetBrowserPanel::duplicateSelected(EditorContext& context)
   if (const std::optional<fs::path> selected = selectedPath(context);
       selected && !isTopFolder(*selected))
     duplicate(context, *selected);
+}
+
+void AssetBrowserPanel::healChangedModels(
+    EditorContext& context,
+    const std::vector<sfs::AssetId>& models)
+{
+  // The scenes read a changed model's file again when they next ask for it,
+  // so a prefab opened later agrees with what's healed here.
+  if (context.scene)
+    for (const sfs::AssetId& model : models)
+    {
+      context.scene->assetStore().forgetModel(model);
+      context.scene->assetStore().forgetPrefab(model);
+    }
+
+  const PrefabWriter write =
+      [&](const sfs::AssetRecord& prefab, const std::string& text)
+  {
+    const auto rewrite = [&]
+    {
+      if (!sfs::writeFileAtomically(context.assets->absolutePath(prefab), text))
+        return false;
+
+      if (context.scene)
+        context.scene->assetStore().forgetPrefab(prefab.id);
+
+      return true;
+    };
+
+    return context.rewritePrefab ? context.rewritePrefab(prefab.id, rewrite)
+                                 : rewrite();
+  };
+  const FillPartsReport report =
+      healModelPrefabs(*context.assets, models, write);
+
+  for (const FillPartsReport::ChangedPrefab& prefab : report.changed)
+    LOG_INFO(prefab.path + ": its model changed, so " +
+             std::to_string(prefab.fields) + " part field" +
+             (prefab.fields == 1 ? " was" : "s were") + " filled again");
 }
 
 fs::path AssetBrowserPanel::importFolder() const
@@ -949,11 +992,55 @@ void AssetBrowserPanel::showProject(EditorContext& context)
   m_undo.clear();
   m_redo.clear();
   m_clipboard.clear();
+  m_changes.clear();
 
   if (m_open.empty() || !isWithin(m_open, m_root) || !fs::is_directory(m_open))
     m_open = m_assets;
 
   readFolders();
+}
+
+void AssetBrowserPanel::takeInChanges(EditorContext& context)
+{
+  if (!context.assets)
+    return;
+
+  const auto changed = [&](const sfs::AssetId& asset)
+  {
+    if (const sfs::AssetRecord* record = context.assets->find(asset))
+      LOG_INFO(record->path.generic_string() +
+               " changed on disk, so it was read again");
+  };
+
+  AssetChangeHandlers handlers;
+  handlers.models = [&](const std::vector<sfs::AssetId>& models)
+  { healChangedModels(context, models); };
+  handlers.scriptableObject = [&](const sfs::AssetId& asset)
+  {
+    if (context.scriptableObjects)
+      context.scriptableObjects->forget(asset);
+
+    changed(asset);
+  };
+  handlers.prefab = [&](const sfs::AssetId& prefab)
+  {
+    const auto forget = [&]
+    {
+      if (context.scene)
+        context.scene->assetStore().forgetPrefab(prefab);
+
+      return true;
+    };
+
+    if (context.rewritePrefab)
+      context.rewritePrefab(prefab, forget);
+    else
+      forget();
+
+    changed(prefab);
+  };
+  m_changes.takeIn(
+      *context.assets, context.playing, context.awaitingModule, handlers);
 }
 
 fs::path AssetBrowserPanel::topFolderOf(const fs::path& path) const
@@ -1073,7 +1160,9 @@ void AssetBrowserPanel::update(EditorContext& context)
   if (m_root != context.project->root())
     showProject(context);
 
-  if (m_refreshRequested)
+  // During Play the catalogue isn't rescanned (a running game's jobs may be
+  // reading it): a scan that finishes then is made again after Stop.
+  if (m_refreshRequested && !context.playing)
     refresh(context);
 
   if (m_scan.valid() &&
@@ -1081,11 +1170,20 @@ void AssetBrowserPanel::update(EditorContext& context)
   {
     sfs::AssetDatabase::Scan scan = m_scan.get();
 
-    if (context.assets && context.assets->root() == m_scanRoot)
+    if (context.playing)
+      requestRefresh();
+    else if (context.assets && context.assets->root() == m_scanRoot)
       context.assets->apply(std::move(scan));
 
     readFolders();
   }
+
+  // Whichever rescan found them (this panel's, or a refresh() after an edit).
+  if (context.assets)
+    m_changes.add(context.assets->takeModified());
+
+  if (!m_changes.empty() && !context.playing)
+    takeInChanges(context);
 
   if (std::exchange(context.assetFilesChanged, false))
     m_thumbnails.recheck();
@@ -1340,12 +1438,11 @@ void AssetBrowserPanel::drawFolderMenu(EditorContext& context,
   {
     using scriptTemplates::Kind;
 
-    for (const Kind kind : {Kind::GameObject,
-                            Kind::System,
-                            Kind::Service,
-                            Kind::Component,
-                            Kind::ScriptableObject})
+    for (const Kind kind : scriptTemplates::kinds())
     {
+      if (scriptTemplates::startsGroup(kind))
+        ImGui::Separator();
+
       const std::string itemLabel =
           std::string("New ") + scriptTemplates::label(kind) + "...";
 

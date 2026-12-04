@@ -3,6 +3,7 @@
 #include "formatLines.h"
 #include "lints.h"
 #include "lintSupport.h"
+#include "sfs/codegen/parser.h"
 
 #include <tree_sitter/api.h>
 
@@ -1680,8 +1681,7 @@ std::string orderDefinitions(std::string_view text,
     if (source.empty())
       continue;
 
-    TSTree* parsed = ts_parser_parse_string(
-        parser, nullptr, source.data(), static_cast<uint32_t>(source.size()));
+    TSTree* parsed = codegen::parseCpp(parser, source);
 
     if (!parsed)
       continue;

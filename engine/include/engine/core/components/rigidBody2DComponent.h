@@ -15,7 +15,7 @@ namespace sfs
  * @param glm::vec2 gravity - how fast it speeds up falling, default 0 (a
  *                            top-down game); a platformer's points down
  */
-struct RigidBody2DComponent
+struct [[sfs::component]] RigidBody2DComponent
 {
   RigidBody2DComponent(glm::vec2 velocity = glm::vec2(0.0f),
                        glm::vec2 gravity = glm::vec2(0.0f))

@@ -62,7 +62,11 @@ void apply(EditorContext& context, const sfs::Entity& root);
 /** Drop an instance's changes, except where it's placed. */
 void revert(EditorContext& context, const sfs::Entity& root);
 
-/** Drop one overridden field (or, with field empty, a whole added component).
+/**
+ * Drop one overridden field (or, with field empty, a whole added component).
+ * A field inside a nested struct is named by its path ("top/angle":
+ * fieldEdits::fieldPath()), so it's reverted alone; a struct's own path
+ * reverts every field in it.
  */
 void revertField(EditorContext& context,
                  const sfs::Entity& entity,
@@ -71,8 +75,10 @@ void revertField(EditorContext& context,
 
 /**
  * What an instance overrides on one of its entities: component -> field
- * names (an empty set: the whole component is the instance's own). Empty if
- * the entity isn't part of an instance.
+ * names, with the paths of the fields it overrides inside nested structs
+ * ("top", "top/angle": fieldEdits::overridePaths()). An empty set: the whole
+ * component is the instance's own. Empty if the entity isn't part of an
+ * instance.
  */
 std::map<std::string, std::set<std::string>>
 overridesOf(EditorContext& context, const sfs::Entity& entity);

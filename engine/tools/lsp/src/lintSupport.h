@@ -33,7 +33,12 @@ bool spelledAs(std::string_view text,
                std::initializer_list<std::string_view> parts,
                bool whole = true);
 
-/** Whether two spellings are the same, whitespace aside. */
+/**
+ * Whether two spellings are the same, whitespace skipped on both sides.
+ * @param a one spelling
+ * @param b the other
+ * @return true if their characters other than whitespace match in order
+ */
 bool sameSpelling(std::string_view a, std::string_view b);
 
 /** `text` with each run of whitespace made one space, and none at the ends. */
@@ -340,9 +345,8 @@ struct FileClass
    */
   bool system;
   /**
-   * Whether it's a component: marked [[sfs::component]] (and no event
-   * attribute), or the baseless namespace-scope class the project index has
-   * as a component.
+   * Whether it's a component: marked [[sfs::component]], [[sfs::tag]] or
+   * [[sfs::relationship]], and no event attribute.
    */
   bool component;
   /**

@@ -14,7 +14,7 @@ struct VehicleSpec; // engine/runtime/navigation/vehicle/vehicleSpec.h
  *
  * @param sfs::AssetRef<sfs::VehicleSpec> spec - the vehicle's model
  */
-struct VehicleComponent
+struct [[sfs::component]] VehicleComponent
 {
   AssetRef<sfs::VehicleSpec> spec;
 };

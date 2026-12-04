@@ -2,6 +2,8 @@
 #include "../rendering/mockRenderer.h"
 #include "../serialization/rigComponent.h"
 #include "engine/core/assets/assetDatabase.h"
+#include "engine/core/assets/assetId.h"
+#include "engine/core/assets/prefabRef.h"
 #include "engine/core/components/cameraFollowComponent.h"
 #include "engine/core/components/capsuleCollider3DComponent.h"
 #include "engine/core/components/transformComponent.h"
@@ -10,6 +12,7 @@
 #include "engine/core/rendering/camera.h"
 #include "engine/runtime/animation/animationSystem.h"
 #include "engine/runtime/assetStore/assetStore.h"
+#include "engine/runtime/facilities/prefabs.h"
 #include "engine/runtime/game/gameObject.h"
 #include "engine/runtime/rendering/renderSystem.h"
 #include "engine/runtime/rendering/standardScene.h"
@@ -289,6 +292,23 @@ int main()
     CHECK(world.scene->findObjects<Counter>().empty());
     world.prefabs->despawn(root); // dead: ignored
     world.prefabs->despawn(Entity());
+  }
+
+  TEST("the prefabs facility should spawn the prefab a PrefabRef names, and "
+       "make nothing for an unset one")
+  {
+    World world(project);
+    world.step();
+    const std::size_t before = world.scene->entities().size();
+    const PrefabRef post(*AssetId::parseReference(project.post));
+    const Entity root = world.scene->prefabs().spawn(post, at({3, 4, 0}));
+    CHECK(root.isValid());
+    CHECK(testing::approx(hierarchy::worldPosition(root).y, 4.0f));
+    world.step();
+    CHECK(world.named("Post") == 1u);
+    CHECK(!world.scene->prefabs().spawn(PrefabRef(), at({})).isValid());
+    world.step();
+    CHECK(world.scene->entities().size() == before + 1);
   }
 
   return testing::report("prefabSystemTests");

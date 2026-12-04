@@ -32,7 +32,13 @@ assets.absolutePath(*assets.find(id));                  // wherever it is now
 }
 ```
 
-- `id` is 128 random bits, as 32 hex digits.
+- `id` is 128 random bits, as 32 hex digits. Files that refer to an asset
+  write `"asset:<id>"`: `AssetId::reference()` makes that text, and
+  `AssetId::parseReference()` reads it back (nothing if it isn't one). A
+  reflected field refers to a scriptable object with an `sfs::AssetRef<T>`
+  and to a prefab (a `.prefab`, or a model) with an `sfs::PrefabRef`
+  ([Prefab system](../../runtime/systems/prefab-system/index.md#naming-the-prefab-in-data));
+  `isPrefabKind(kind)` says which kinds a scene copies as a prefab.
 - `settings` holds the asset's import settings (for example how a texture is
   filtered), for the importers to read.
 
@@ -62,6 +68,14 @@ Hidden files and folders (names starting with `.`) are skipped. `records()`
 lists every asset sorted by path, and `folders()` lists the folders.
 `version()` goes up whenever anything changes, so a UI can tell when to redraw.
 
+A file changed in place (saved by another program, or edited by hand) isn't a
+change to the catalogue: its record stays, and `version()` doesn't move. A
+rescan notes it instead, by the file's modified time (`AssetRecord::modified`),
+and `takeModified()` hands over the ids noted since it was last called, each
+once, for a tool to read those assets again. A tool that writes a file itself,
+and has dealt with the change, calls `noteWritten(id)` so the next rescan
+doesn't report it. A shipped game never rescans, so it never has any.
+
 `refresh()` is `apply(scan())`. For a UI that mustn't block (the editor's
 Assets panel on a large project), run `scan()` on another thread and pass its
 result to `apply()` back on the database's own thread: `scan()` only reads the
@@ -74,7 +88,8 @@ nothing of the database itself.
 | `findByPath("assets/models/door.glb")` | The asset at that path (relative to the root), or null |
 | `absolutePath(record)` | Where its file is on disk |
 
-Each `AssetRecord` has its `id`, `path`, `kind` and `settings`. The kind comes
+Each `AssetRecord` has its `id`, `path`, `kind`, `settings` and `modified`
+time. The kind comes
 from the file extension: `Texture` (png, jpg, bmp, tga), `Model` (glb, gltf,
 obj), `Material` (mat), `Prefab` (prefab), `Scriptable Object` (asset), `Font`
 (ttf, otf), `Audio` (wav, ogg, mp3, flac), `Data` (json, txt, csv) or `Other`.
@@ -154,7 +169,9 @@ and transparency. Meshes are only shape; materials are separate.
   place of the mesh's own; an empty entry keeps the mesh's own.
 - A **scriptable object** (`.asset`, JSON: `{ "formatVersion", "type", "fields" }`)
   holds the field values of a scriptable object type declared in scripts
-  (`sfs::ScriptableObject`); `sfs::ScriptableObjects` loads them. See
+  (`sfs::ScriptableObject`). The engine's catalogue loads them; game code
+  lists them with `assets().all<T>()` and refers to one with an
+  `sfs::AssetRef<T>`. See
   [Scripting](../../editor/scripting/index.md#scriptable-objects).
 - A **material asset** (`.mat`, JSON; see `MaterialAsset`) names its textures
   by asset id. A node-graph material (format version 2) holds its graph instead;

@@ -7,7 +7,7 @@
 // id order through their nodes. The hierarchy keeps a node for every id (dense
 // links); a relationship type keeps pages of 64 nodes, made the first time it
 // touches one (paged links). Engine-internal: game code reads links through
-// hierarchy.h and relations.h.
+// hierarchy.h and Entity's relationship reads.
 
 #include "engine/core/ecs/entityDeclaration.h"
 #include "engine/core/ecs/pool.h"
@@ -112,7 +112,7 @@ private:
 };
 
 /**
- * What the Registry keeps for one relationship type R (relations.h): its
+ * What the Registry keeps for one relationship type R (Entity::relation()): its
  * links, by entity id, and what it is. Made the first time R is used.
  */
 struct RelationTable
@@ -123,17 +123,12 @@ struct RelationTable
   uint64_t changes = 0;
   /** R's type key, for logs. */
   std::string_view typeKey;
-  /**
-   * Fills (true) or empties (false) the Targeted<R> slot of an entity id as
-   * its bit is set or cleared, so an Any<...> row finds it.
-   */
-  void (*fillTargeted)(IPool& pool, Entity::EntityId id, bool on) = nullptr;
-  /** The Targeted<R> storage fillTargeted() fills. */
-  IPool* targetedPool = nullptr;
   /** R's component id. */
   uint16_t relation = 0;
   /** Targeted<R>'s component id. */
   uint16_t targeted = 0;
+  /** InRelation<R>'s component id: the bit of an entity at either end. */
+  uint16_t inRelation = 0;
   /** What the sources do when a target is destroyed. */
   OnDeleteTarget onDeleteTarget = OnDeleteTarget::Remove;
   /** Whether a target takes at most one source. */

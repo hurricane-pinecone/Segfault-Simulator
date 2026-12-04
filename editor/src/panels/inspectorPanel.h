@@ -32,6 +32,7 @@ struct TypeInfo;
 } // namespace sfs::reflect
 
 class EditorHistory;
+struct EditorContext;
 
 /**
  * An object's reflected fields, with the inspector's widgets: each with the
@@ -42,11 +43,14 @@ class EditorHistory;
  * @param object the object
  * @param meshes the mesh library a mesh field picks from; may be null
  * @param history where edits are recorded; may be null
+ * @param context the editor's state: the catalogue and scriptable objects
+ *                asset fields pick from
  */
 void reflectedFields(const sfs::reflect::TypeInfo& type,
                      void* object,
                      sfs::MeshLibrary* meshes,
-                     EditorHistory* history);
+                     EditorHistory* history,
+                     const EditorContext& context);
 
 /**
  * An entity reference picker's search, kept between frames: the entities it
@@ -150,7 +154,7 @@ private:
   std::string m_newRelation;
   // The relationship type whose row opens its target picker next.
   std::string m_openRelationPicker;
-  // Scratch for the Targeted by list: one relationship type's sources.
+  // Scratch for the Linked from list: one relationship type's sources.
   std::vector<sfs::EntityView> m_sources;
   EntityPickerSearch m_pickSearch;        // an entity reference picker's search
   std::string m_renamedFrom;              // Reattach to...: the node's old name

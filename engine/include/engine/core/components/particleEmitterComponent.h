@@ -42,7 +42,7 @@ namespace sfs
  *                           at once (0, the default: the effect's own
  *                           maxParticles)
  */
-struct ParticleEmitterComponent
+struct [[sfs::component]] ParticleEmitterComponent
 {
   ParticleEmitterComponent() = default;
 

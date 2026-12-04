@@ -15,7 +15,6 @@
 #include <ios>
 #include <iterator>
 #include <optional>
-#include <random>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -56,69 +55,21 @@ std::string key(const fs::path& relative)
   return relative.lexically_normal().generic_string();
 }
 
+// When a file last changed; the default (unknown) if that can't be read.
+fs::file_time_type modifiedTime(const fs::path& file)
+{
+  std::error_code error;
+  const fs::file_time_type time = fs::last_write_time(file, error);
+  return error ? fs::file_time_type{} : time;
+}
+
+// Whether two records list the same thing: their files' times aside.
 bool sameRecord(const AssetRecord& a, const AssetRecord& b)
 {
   return a.id == b.id && a.path == b.path && a.kind == b.kind &&
          a.settings == b.settings;
 }
 } // namespace
-
-// --- AssetId
-// ------------------------------------------------------------------------
-
-AssetId AssetId::generate()
-{
-  static thread_local std::mt19937_64 random{
-      std::random_device{}() ^
-      (static_cast<uint64_t>(std::random_device{}()) << 32)};
-  AssetId id;
-
-  while (!id.valid())
-    id = AssetId{random(), random()};
-
-  return id;
-}
-
-std::optional<AssetId> AssetId::parse(std::string_view text)
-{
-  if (text.size() != 32)
-    return std::nullopt;
-
-  AssetId id;
-
-  for (std::size_t i = 0; i < 32; ++i)
-  {
-    const char c =
-        static_cast<char>(std::tolower(static_cast<unsigned char>(text[i])));
-    int digit = 0;
-
-    if (c >= '0' && c <= '9')
-      digit = c - '0';
-    else if (c >= 'a' && c <= 'f')
-      digit = c - 'a' + 10;
-    else
-      return std::nullopt;
-
-    uint64_t& half = i < 16 ? id.high : id.low;
-    half = (half << 4) | static_cast<uint64_t>(digit);
-  }
-
-  return id;
-}
-
-std::string AssetId::toString() const
-{
-  static constexpr char DIGITS[] = "0123456789abcdef";
-  std::string text(32, '0');
-
-  for (int i = 0; i < 16; ++i)
-  {
-    text[15 - i] = DIGITS[(high >> (4 * i)) & 0xf];
-    text[31 - i] = DIGITS[(low >> (4 * i)) & 0xf];
-  }
-
-  return text;
-}
 
 // --- kinds
 // ----------------------------------------------------------------------------
@@ -192,6 +143,11 @@ const char* assetKindName(AssetKind kind)
   return "File";
 }
 
+bool isPrefabKind(AssetKind kind)
+{
+  return kind == AssetKind::Prefab || kind == AssetKind::Model;
+}
+
 // --- AssetDatabase
 // ------------------------------------------------------------------------
 
@@ -220,6 +176,19 @@ void AssetDatabase::addFolders(const fs::path& relative)
 
 bool AssetDatabase::apply(Scan scan)
 {
+  for (const AssetRecord& record : scan.records)
+  {
+    const AssetRecord* before = record.id.valid() ? find(record.id) : nullptr;
+
+    // A time not read, before or now, has nothing to compare.
+    if (before && before->modified != fs::file_time_type{} &&
+        record.modified != fs::file_time_type{} &&
+        before->modified != record.modified &&
+        std::find(m_modified.begin(), m_modified.end(), record.id) ==
+            m_modified.end())
+      m_modified.push_back(record.id);
+  }
+
   const bool changed = scan.records.size() != m_records.size() ||
                        !std::equal(scan.records.begin(),
                                    scan.records.end(),
@@ -227,15 +196,21 @@ bool AssetDatabase::apply(Scan scan)
                                    sameRecord) ||
                        scan.folders != m_folders;
 
-  if (changed)
+  if (!changed)
   {
-    m_records = std::move(scan.records);
-    m_folders = std::move(scan.folders);
-    rebuildIndex();
-    ++m_version;
+    // The same records in the same order: only their times are taken, so
+    // records handed out stay where they are.
+    for (std::size_t i = 0; i < m_records.size(); ++i)
+      m_records[i].modified = scan.records[i].modified;
+
+    return false;
   }
 
-  return changed;
+  m_records = std::move(scan.records);
+  m_folders = std::move(scan.folders);
+  rebuildIndex();
+  ++m_version;
+  return true;
 }
 
 void AssetDatabase::catalogueChanged()
@@ -313,6 +288,7 @@ std::optional<AssetId> AssetDatabase::import(const fs::path& file,
   record.id = AssetId::generate();
   record.path = fs::path(key(target.lexically_relative(m_root)));
   record.kind = assetKindOf(record.path);
+  record.modified = modifiedTime(target);
   writeMeta(target, Meta{record.id, record.settings});
   m_records.push_back(record);
   addFolders(record.path.parent_path());
@@ -433,6 +409,18 @@ bool AssetDatabase::moveFolder(const fs::path& from, const fs::path& to)
   return true;
 }
 
+void AssetDatabase::noteWritten(const AssetId& id)
+{
+  const auto it = m_byId.find(id);
+
+  if (it == m_byId.end())
+    return;
+
+  AssetRecord& record = m_records[it->second];
+  record.modified = modifiedTime(absolutePath(record));
+  std::erase(m_modified, id);
+}
+
 AssetDatabase::MetaState AssetDatabase::readMeta(const fs::path& file,
                                                  std::optional<Meta>& meta)
 {
@@ -548,7 +536,12 @@ AssetDatabase::scan(const fs::path& root,
                     const std::vector<fs::path>& catalogued,
                     const std::vector<AssetRecord>& previous)
 {
-  std::vector<fs::path> files;
+  struct File
+  {
+    fs::path relative;
+    fs::file_time_type modified{};
+  };
+  std::vector<File> files;
   std::vector<fs::path> folders;
   std::error_code error;
   std::vector<fs::path> tops; // where to look
@@ -586,14 +579,16 @@ AssetDatabase::scan(const fs::path& root,
       if (it->is_directory(error))
         folders.push_back(relative);
       else if (!isMeta(path))
-        files.push_back(relative);
+      {
+        files.push_back({relative, modifiedTime(path)});
+      }
     }
   }
 
   std::sort(files.begin(),
             files.end(),
-            [](const fs::path& a, const fs::path& b)
-            { return key(a) < key(b); });
+            [](const File& a, const File& b)
+            { return key(a.relative) < key(b.relative); });
   std::sort(folders.begin(),
             folders.end(),
             [](const fs::path& a, const fs::path& b)
@@ -611,8 +606,8 @@ AssetDatabase::scan(const fs::path& root,
 
   for (std::size_t i = 0; i < files.size(); ++i)
   {
-    found[i].relative = files[i];
-    found[i].state = readMeta(root / files[i], found[i].meta);
+    found[i].relative = files[i].relative;
+    found[i].state = readMeta(root / files[i].relative, found[i].meta);
   }
 
   // Who keeps an id claimed twice (a file and its .meta copied, say "a.png"
@@ -668,6 +663,7 @@ AssetDatabase::scan(const fs::path& root,
     AssetRecord record;
     record.path = fs::path(key(file.relative));
     record.kind = assetKindOf(file.relative);
+    record.modified = files[i].modified;
 
     if (file.meta && !(duplicate && mode == Mode::ReadOnly))
     {
@@ -702,6 +698,11 @@ bool AssetDatabase::setSettings(const AssetId& id, json settings)
   record.settings = std::move(settings);
   ++m_version;
   return true;
+}
+
+std::vector<AssetId> AssetDatabase::takeModified()
+{
+  return std::exchange(m_modified, {});
 }
 
 bool AssetDatabase::writable(const char* action) const

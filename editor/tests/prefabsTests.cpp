@@ -2,6 +2,8 @@
 #include "../../engine/tests/testHarness.h"
 #include "editorContext.h"
 #include "engine/core/assets/assetDatabase.h"
+#include "engine/core/reflection/reflection.h"
+#include "engine/core/reflection/registration.h"
 #include "engine/core/sceneData/ambientLighting.h"
 #include "engine/core/sceneData/directionalLighting.h"
 #include "engine/core/sceneData/wind.h"
@@ -13,12 +15,14 @@
 #include "partsTestSupport.h"
 #include "scene/editorScene.h"
 #include "scene/entityLabel.h"
+#include "scene/fieldEdits.h"
 #include "scene/prefabs.h"
 #include "scene/sceneDocument.h"
 #include "scene/unusedOverrides.h"
 
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -85,6 +89,67 @@ struct Editor
   }
 };
 
+// A gate's first wave and its count: a component holding a value struct,
+// registered by hand as sfs-codegen would.
+struct Wave
+{
+  float delay = 5.0f;
+  std::string name;
+};
+
+struct GateComponent
+{
+  Wave first;
+  int count = 0;
+};
+
+constexpr const char* GATE_ID = "c123456789abcdef0123456789abcdef";
+const std::string kGate = std::string("asset:") + GATE_ID;
+
+const sfs::reflect::TypeInfo& waveType()
+{
+  static const sfs::reflect::TypeInfo type = []
+  {
+    sfs::reflect::TypeInfo wave =
+        sfs::reflect::structType<Wave>("Wave", "Wave", "tests");
+    sfs::reflect::FieldInfo delay;
+    delay.name = "delay";
+    delay.kind = sfs::reflect::FieldKind::Float;
+    delay.address = [](void* object) -> void*
+    { return &static_cast<Wave*>(object)->delay; };
+    sfs::reflect::FieldInfo name;
+    name.name = "name";
+    name.kind = sfs::reflect::FieldKind::String;
+    name.address = [](void* object) -> void*
+    { return &static_cast<Wave*>(object)->name; };
+    wave.fields = {delay, name};
+    return wave;
+  }();
+  return type;
+}
+
+void registerGate()
+{
+  if (sfs::reflect::types().find("GateComponent"))
+    return;
+
+  sfs::reflect::TypeInfo type = sfs::reflect::componentType<GateComponent>(
+      "GateComponent", "Gate", "tests");
+  sfs::reflect::FieldInfo first;
+  first.name = "first";
+  first.kind = sfs::reflect::FieldKind::Struct;
+  first.structType = &waveType();
+  first.address = [](void* object) -> void*
+  { return &static_cast<GateComponent*>(object)->first; };
+  sfs::reflect::FieldInfo count;
+  count.name = "count";
+  count.kind = sfs::reflect::FieldKind::Int;
+  count.address = [](void* object) -> void*
+  { return &static_cast<GateComponent*>(object)->count; };
+  type.fields = {first, count};
+  sfs::reflect::types().add(std::move(type));
+}
+
 // A project with a rig prefab (its arm and blades its parts) and a yard
 // holding a rig as its entity 5, with a post (3) whose arm is the rig's.
 fs::path writeProject()
@@ -103,6 +168,15 @@ fs::path writeProject()
   writeFile(project / "prefabs" / "Yard.prefab",
             {{"formatVersion", 2}, {"root", yard}});
   writeMeta(project / "prefabs" / "Yard.prefab", YARD_ID);
+  writeFile(
+      project / "prefabs" / "Gate.prefab",
+      {{"formatVersion", 2},
+       {"root",
+        named(
+            "Gate",
+            {{"GateComponent",
+              {{"first", {{"delay", 1.0}, {"name", "a"}}}, {"count", 2}}}})}});
+  writeMeta(project / "prefabs" / "Gate.prefab", GATE_ID);
   return project;
 }
 } // namespace
@@ -110,7 +184,44 @@ fs::path writeProject()
 int main()
 {
   registerParts();
+  registerGate();
   const fs::path project = writeProject();
+
+  TEST("a field inside an instance's struct should be overridden, and "
+       "reverted, by its path alone")
+  {
+    Editor editor(project);
+    const Entity gate = editor.place(kGate);
+    CHECK(
+        !prefabs::overridesOf(editor.context, gate).contains("GateComponent"));
+
+    editor.history->change(
+        [&] { gate.getComponent<GateComponent>()->first.delay = 4.0f; });
+    const std::set<std::string> overridden =
+        prefabs::overridesOf(editor.context, editor.find("Gate"))
+            .at("GateComponent");
+    CHECK(overridden.contains("first/delay"));
+    CHECK(!overridden.contains("first/name"));
+    CHECK(!overridden.contains("count"));
+
+    // Another change beside it, which the revert keeps.
+    editor.history->change(
+        [&] {
+          editor.find("Gate").getComponent<GateComponent>()->first.name = "b";
+        });
+    prefabs::revertField(
+        editor.context, editor.find("Gate"), "GateComponent", "first/delay");
+    const GateComponent* reverted =
+        editor.find("Gate").getComponent<const GateComponent>();
+    CHECK(reverted && reverted->first.delay == 1.0f);
+    CHECK(reverted && reverted->first.name == "b");
+    CHECK(reverted && reverted->count == 2);
+    const std::set<std::string> left =
+        prefabs::overridesOf(editor.context, editor.find("Gate"))
+            .at("GateComponent");
+    CHECK(!left.contains("first/delay"));
+    CHECK(left.contains("first/name"));
+  }
 
   TEST("reverting an instance should keep the references other entities "
        "hold into it, and its own references out of it")
@@ -245,6 +356,54 @@ int main()
     editor.scene->resetToDefault(EditorScene::Style::Flat);
     CHECK(editor.scene->sceneData<const sfs::DirectionalLighting>() != nullptr);
     CHECK(editor.scene->sceneData<const sfs::Wind>() == nullptr);
+  }
+
+  TEST("each list edit from the Inspector should be one undo step, and a "
+       "list an instance changes overridden and reverted whole")
+  {
+    Editor editor(project);
+    Entity rig = editor.place(kRig);
+    const sfs::reflect::TypeInfo& type = partsType();
+    const sfs::reflect::FieldInfo& blades = type.fields[1];
+    const auto bladesOf = [&]
+    { return editor.find("Rig").getComponent<PartsComponent>()->blades; };
+    const std::vector<Entity> original = bladesOf();
+    CHECK(original.size() == 2);
+
+    const auto edit = [&](const fieldEdits::ListEdit& change)
+    {
+      const Entity holder = editor.find("Rig");
+      fieldEdits::editList(editor.history.get(),
+                           blades,
+                           holder.getComponent<PartsComponent>(),
+                           change);
+    };
+    edit({fieldEdits::ListOp::Move, 1, 0});
+    CHECK(bladesOf() == std::vector<Entity>({original[1], original[0]}));
+    edit({fieldEdits::ListOp::Duplicate, 0});
+    CHECK(bladesOf().size() == 3);
+    edit({fieldEdits::ListOp::Remove, 2});
+    CHECK(bladesOf().size() == 2);
+    CHECK(prefabs::overridesOf(editor.context, rig)
+              .at("PartsComponent")
+              .contains("blades"));
+
+    editor.history->undo(); // the removal
+    CHECK(bladesOf().size() == 3);
+    editor.history->undo(); // the duplicate
+    CHECK(bladesOf().size() == 2);
+    CHECK(bladesOf()[0] == childNamed(editor.find("Rig"), "Blade-2"));
+    editor.history->redo();
+    editor.history->redo();
+
+    prefabs::revertField(
+        editor.context, editor.find("Rig"), "PartsComponent", "blades");
+    const Entity reverted = editor.find("Rig");
+    const std::vector<Entity> back =
+        reverted.getComponent<PartsComponent>()->blades;
+    CHECK(back.size() == 2 && back[0] == childNamed(reverted, "Blade-1"));
+    CHECK(!prefabs::overridesOf(editor.context, reverted)
+               .contains("PartsComponent"));
   }
 
   fs::remove_all(project);

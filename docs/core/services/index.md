@@ -89,9 +89,8 @@ A service works on:
 - **What those lead to**: the entities their components name in entity
   fields, their parent and children (`sfs::hierarchy::parentOf()`,
   `childrenOf()`, `descendants()`), and their
-  [relationships](../relationships/index.md) either way: a target
-  (`entity.target<R>()`) and a target's sources
-  (`sfs::relations::sourcesOf<R>()`).
+  [relationships](../relationships/index.md) either way: the other end
+  (`entity.relation<R>()`) and every other end (`entity.relations<R>()`).
 - **The scene's data**, `sceneData<T>()` ([scene data](../ecs/index.md#scene-data)):
   a clock, the weather, or the service's own state. A service may keep its
   state in scene data as its one writer, taking it mutable with
@@ -138,14 +137,14 @@ a component, and the parent and children of an entity it was handed, are
 still `sfs::Entity`: there it's the rule, not the compiler.
 
 A service may add and remove relationships on the entities it was handed,
-with a reached entity as the target. `relations::clearSources<R>(target)` on
-a handed target counts as changing that target's relationship: its sources
-lose R, with their hooks.
+with a reached entity as the target. Taking a handed entity's sources away
+too is a system's (`registry->clearRelations<R>(e)`): each source is an
+entity the service only reached.
 
 What it can't reach is a list: it has no registry, can't query, has no
 entities of its own and can't observe a list. A reverse lookup ("who carries
 this pickup?") is a [relationship](../relationships/index.md) walked from its
-target (`sfs::relations::sourcesOf<Carrying>(pickup)`), bounded by that
+target (`pickup.relations<Carrying>()`), bounded by that
 entity's own links; anything else a service needs must come in the event, or
 be stored on the side it's handed.
 
@@ -179,7 +178,7 @@ the System of that task works it and sends news when it's done; the
 coordinator then gives the next by adding over the old one:
 
 ```cpp
-struct PatrolTask { sfs::Entity route; float progress = 0.0f; }; // progress: PatrolSystem's
+struct [[sfs::component]] PatrolTask { sfs::Entity route; float progress = 0.0f; }; // progress: PatrolSystem's
 struct [[sfs::event_entity_news]] GuardIdleEvent {};
 struct [[sfs::event_entity_news]] PatrolFinishedEvent {}; // sent by PatrolSystem
 

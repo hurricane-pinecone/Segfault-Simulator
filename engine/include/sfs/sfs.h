@@ -5,6 +5,7 @@
 // `#include <sfs/sfs.h>`.
 
 // IWYU pragma: begin_exports
+#include "engine/core/assets/prefabRef.h"
 #include "engine/core/components/animatorComponent.h"
 #include "engine/core/components/boxCollider2D.h"
 #include "engine/core/components/boxCollider3DComponent.h"

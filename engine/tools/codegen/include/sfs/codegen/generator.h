@@ -35,6 +35,22 @@ std::string generateRegistration(const std::vector<TypeModel>& types,
                                  const GeneratorOptions& options);
 
 /**
+ * C++ source registering `types` with the reflection registry: the script
+ * types, and the value structs (TypeKind::Struct, from ParseResult::
+ * valueStructs) as their own TypeInfos, which their fields point at. Every
+ * field must be resolved (resolveFields()).
+ *
+ * @param types the run's script types and value structs
+ * @param enums the run's enums marked [[sfs::reflect]]; each one a field
+ *        holds gets an EnumInfo
+ * @param options the module, function and includes
+ * @return the source
+ */
+std::string generateRegistration(const std::vector<TypeModel>& types,
+                                 const std::vector<TypeDeclaration>& enums,
+                                 const GeneratorOptions& options);
+
+/**
  * C++ source for a UI preview module (the editor's UI Preview loads it):
  * each view in `types` as a preview (sfs::ui::Preview, named after it),
  * filled with placeholders (sfs::ui::Placeholder, specialised for every type
@@ -140,10 +156,12 @@ NameLookup lookUpName(std::string_view spelling,
 /**
  * The C++ type a field kind stands for, as the generated code spells it.
  *
- * @param kind a FieldModel::kind, e.g. "Vec3"
- * @return e.g. "glm::vec3"; empty for an asset reference or an unknown kind
+ * @param kind a FieldModel::kind, e.g. "Vec3", or a list of one as
+ *        "List<String>"
+ * @return e.g. "glm::vec3" or "std::vector<std::string>"; empty for an asset
+ *         reference, an enum, set or struct, or an unknown kind
  */
-std::string_view cppTypeOfKind(std::string_view kind);
+std::string cppTypeOfKind(std::string_view kind);
 
 /** "castsShadow" -> "Casts Shadow", "MeshRendererComponent" -> "Mesh Renderer".
  */

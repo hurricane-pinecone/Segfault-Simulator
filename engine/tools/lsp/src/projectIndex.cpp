@@ -4,6 +4,7 @@
 #include "sfs/codegen/generator.h"
 #include "sfs/codegen/model.h"
 #include "sfs/codegen/parser.h"
+#include "sfs/codegen/valueTypes.h"
 
 #include <tree_sitter/api.h>
 
@@ -83,6 +84,16 @@ void ProjectIndex::addFiles(std::span<const std::filesystem::path> files)
   }
 }
 
+void ProjectIndex::addTypes(codegen::TypeTable& table,
+                            const std::filesystem::path& except) const
+{
+  const std::string skipped = except.lexically_normal().generic_string();
+
+  for (const auto& [path, file] : m_files)
+    if (path != skipped)
+      table.add(file.declarations);
+}
+
 void ProjectIndex::buildLookup() const
 {
   if (m_lookupBuilt)
@@ -107,6 +118,7 @@ void ProjectIndex::buildLookup() const
     m_sorted.push_back(&file->second);
 
   m_byName.clear();
+  m_plainStructs.clear();
   m_eventsByName.clear();
   m_eventsByQualifiedName.clear();
   m_responseKinds.clear();
@@ -116,6 +128,19 @@ void ProjectIndex::buildLookup() const
   {
     for (const IndexEntry& entry : file->entries)
       m_byName.emplace(entry.name, &entry);
+
+    // A name declared twice is no one struct: it's kept, as null.
+    for (const codegen::TypeDeclaration& declaration : file->declarations)
+    {
+      const bool plain =
+          declaration.kind == codegen::TypeDeclaration::Kind::Struct &&
+          declaration.role.empty() && !declaration.marked && !declaration.based;
+      const auto [at, added] = m_plainStructs.emplace(
+          declaration.name, plain ? &declaration : nullptr);
+
+      if (!added)
+        at->second = nullptr;
+    }
 
     for (const codegen::EventModel& event : file->events)
     {
@@ -234,6 +259,18 @@ const codegen::EventModel* ProjectIndex::findEvent(std::string_view name) const
   return found == m_eventsByName.end() ? nullptr : found->second;
 }
 
+const codegen::TypeDeclaration*
+ProjectIndex::findPlainStruct(std::string_view name) const
+{
+  buildLookup();
+
+  if (find(name))
+    return nullptr;
+
+  const auto found = m_plainStructs.find(name);
+  return found == m_plainStructs.end() ? nullptr : found->second;
+}
+
 std::filesystem::path ProjectIndex::headerOf(std::string_view name) const
 {
   const IndexEntry* entry = find(name);
@@ -267,11 +304,7 @@ void ProjectIndex::indexSlice(TSParser* parser, std::size_t count)
     m_pending.pop_back();
     const std::string source = codegen::readFile(file);
     const std::unique_ptr<TSTree, decltype(&ts_tree_delete)> tree(
-        ts_parser_parse_string(parser,
-                               nullptr,
-                               source.data(),
-                               static_cast<uint32_t>(source.size())),
-        &ts_tree_delete);
+        codegen::parseCpp(parser, source), &ts_tree_delete);
 
     readTree(file, tree.get(), source);
   }
@@ -348,6 +381,7 @@ void ProjectIndex::replace(const std::filesystem::path& header,
   findQueryAliases(tree, source, header, file.aliases);
   replaceResponses(file, header, tree, source, &result.events);
   file.entries.clear();
+  file.declarations = result.declarations;
 
   if (result.type)
     file.entries.push_back({header,
@@ -356,7 +390,7 @@ void ProjectIndex::replace(const std::filesystem::path& header,
                             result.type->kind,
                             result.type->base,
                             result.type->line,
-                            result.type->marked});
+                            result.type->relation.marked});
 
   for (const codegen::TypeModel& type : result.components)
     file.entries.push_back({header,
@@ -365,7 +399,7 @@ void ProjectIndex::replace(const std::filesystem::path& header,
                             type.kind,
                             type.base,
                             type.line,
-                            type.marked});
+                            type.relation.marked});
 }
 
 void ProjectIndex::replaceResponses(

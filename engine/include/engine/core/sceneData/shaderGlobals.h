@@ -15,7 +15,7 @@ namespace sfs
  * One global shader parameter: the name shaders and materials know it by,
  * and its value (a number is its x).
  */
-struct ShaderParameter
+struct [[sfs::reflect]] ShaderParameter
 {
   bool operator==(const ShaderParameter&) const = default;
 

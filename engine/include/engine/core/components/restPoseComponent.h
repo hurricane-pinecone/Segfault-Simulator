@@ -15,7 +15,7 @@ namespace sfs
  * Its fields mirror TransformComponent's, so a part turned from its rest reads
  * `transform.rotation = turn * rest.rotation`.
  */
-struct RestPoseComponent
+struct [[sfs::component]] RestPoseComponent
 {
   /** Its position in its parent's space, as built. */
   glm::vec3 position{0.0f};

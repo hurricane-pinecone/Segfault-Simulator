@@ -17,8 +17,9 @@
 
 namespace sfs
 {
-class Scene;
 class RenderSystem;
+class Scene;
+class ScriptableObjects;
 } // namespace sfs
 
 class EditorHistory;
@@ -93,6 +94,11 @@ struct EditorContext
   // While playing, edits are temporary (Stop restores the scene).
   bool playing = false;
 
+  // The project's game module isn't loaded yet (it's never been built, or is
+  // being rebuilt): the game's types aren't registered, and scenes made
+  // meanwhile expect its meshes to be missing. Set by the app.
+  bool awaitingModule = false;
+
   // A panel (the code editor) owns the keyboard: editor shortcuts stand down.
   bool keyboardCaptured = false;
 
@@ -155,6 +161,11 @@ struct EditorContext
 
   // The project's asset catalogue (its assets/ folder); null without a project.
   sfs::AssetDatabase* assets = nullptr;
+
+  // The scriptable objects loaded from the catalogue (the Game's): what the
+  // Inspector's asset fields pick from, and where an edited asset is read
+  // again. Set by the app.
+  sfs::ScriptableObjects* scriptableObjects = nullptr;
 
   // An asset file was rewritten here (a material saved): the Assets panel's
   // previews check their files again.

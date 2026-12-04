@@ -19,7 +19,7 @@ namespace sfs
  * @param glm::vec3 offset - offset from the target, default 0
  * @param float smoothing - follow ease rate (higher = snappier), default 8
  */
-struct CameraFollowComponent
+struct [[sfs::component]] CameraFollowComponent
 {
   CameraFollowComponent() = default;
   CameraFollowComponent(Entity target,

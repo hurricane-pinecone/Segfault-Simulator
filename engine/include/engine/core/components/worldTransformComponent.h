@@ -24,7 +24,7 @@ namespace sfs
  *
  * 64 bytes: the matrix, then what tells whether it's still current.
  */
-struct WorldTransformComponent
+struct [[sfs::component]] WorldTransformComponent
 {
   /** The world matrix as a 4x4 (bottom row 0, 0, 0, 1). */
   glm::mat4 matrix() const { return glm::mat4(world); }
@@ -56,7 +56,7 @@ struct WorldTransformComponent
  * world matrix wrong once, and said so; it doesn't say so again. Not
  * reflected.
  */
-struct TransformCheckWarned
+struct [[sfs::tag]] TransformCheckWarned
 {
 };
 

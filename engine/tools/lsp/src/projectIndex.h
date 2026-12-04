@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sfs/codegen/model.h"
+#include "sfs/codegen/valueTypes.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -34,8 +35,11 @@ struct IndexEntry
   std::string base;
   /** The line it's declared on, 1-based. */
   unsigned line = 0;
-  /** Whether it's marked [[sfs::component]] or [[sfs::scene_data]]. */
-  bool marked = false;
+  /**
+   * Whether it's marked [[sfs::relationship]]: as a query term it stands for
+   * both ends and binds nothing.
+   */
+  bool relation = false;
 };
 
 /**
@@ -212,6 +216,11 @@ struct ScriptFile
   std::vector<ResponseType> responseTypes;
   /** The names it brings into scope. */
   std::vector<UsingName> usings;
+  /**
+   * The classes, structs, enums and aliases it declares (a header's), which
+   * fields' types are looked up among.
+   */
+  std::vector<codegen::TypeDeclaration> declarations;
 };
 
 /** One indexed send of a response type, by the system it's sent for. */
@@ -258,6 +267,18 @@ public:
    */
   void addFiles(std::span<const std::filesystem::path> files);
 
+  /**
+   * Adds the type declarations of every header read but one to `table`, so a
+   * header's fields can be looked up among the project's types and its own
+   * as typed.
+   *
+   * @param table gains them; it refers to the index's, so it's used before
+   *        the index next changes
+   * @param except the header left out (the one being checked)
+   */
+  void addTypes(codegen::TypeTable& table,
+                const std::filesystem::path& except) const;
+
   /** Whether the root is a project, so the index is in use. */
   bool enabled() const { return m_enabled; }
 
@@ -286,6 +307,17 @@ public:
    * none.
    */
   const codegen::EventModel* findEvent(std::string_view name) const;
+
+  /**
+   * The plain struct a script header declares as `name` (unqualified): one
+   * with no base, no marker and no other role, the one type of that name the
+   * scripts declare.
+   *
+   * @param name the struct's registered name, e.g. "Health"
+   * @return its declaration; null when there's none, or the name is a
+   *         registered type's or declared more than once
+   */
+  const codegen::TypeDeclaration* findPlainStruct(std::string_view name) const;
 
   /**
    * The script header that declares the type `name` (unqualified), or empty.
@@ -445,11 +477,14 @@ private:
   NameMap<ScriptFile> m_files;
 
   // What's derived from the files, built when first needed after a change
-  // (buildLookup()): the files in path order, the entries and events by
-  // name, the response types, and the resolved senders by response type.
+  // (buildLookup()): the files in path order, the entries, plain structs
+  // and events by name, the response types, and the resolved senders by
+  // response type.
   mutable bool m_lookupBuilt = false;
   mutable std::vector<const ScriptFile*> m_sorted;
   mutable NameMap<const IndexEntry*> m_byName;
+  // Plain structs by name; null for a name declared more than once.
+  mutable NameMap<const codegen::TypeDeclaration*> m_plainStructs;
   mutable NameMap<const codegen::EventModel*> m_eventsByName;
   mutable NameMap<const codegen::EventModel*> m_eventsByQualifiedName;
   mutable NameMap<ResponseKind> m_responseKinds;

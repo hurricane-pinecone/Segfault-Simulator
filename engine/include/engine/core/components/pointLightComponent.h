@@ -29,7 +29,7 @@ namespace sfs
  * @param float outerAngle - where a spot's light has faded out, degrees from
  *                           its axis (it fades between the two), default 30
  */
-struct PointLightComponent
+struct [[sfs::component]] PointLightComponent
 {
   PointLightComponent() = default;
 

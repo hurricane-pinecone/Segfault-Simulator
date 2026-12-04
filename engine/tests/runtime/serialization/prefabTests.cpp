@@ -36,6 +36,7 @@ using namespace sfs;
 using sfs::testing3d::LogLines;
 using sfs::testing3d::MockRenderer;
 using sfs::testing3d::PartRigComponent;
+using sfs::testing3d::PinRigComponent;
 using sfs::testing3d::registerRig;
 using sfs::testing3d::RigComponent;
 using json = nlohmann::json;
@@ -600,6 +601,35 @@ int main()
     CHECK(log.count("asset:good") == 0u);
     CHECK(log.count("no entity at '57'") == 1u);
     CHECK(log.count("repeated") == 0u);
+  }
+
+  TEST("a part reference to a node lacking its part's component should be "
+       "logged once per prefab and field")
+  {
+    debugFeatures::allow(true);
+    World w;
+    json pinned = rigPrefab();
+    pinned["root"]["children"][0]["PinComponent"] = json::object();
+    json good = pinned;
+    good["root"]["PinRigComponent"] = {{"pin", "1"}};
+    json bare = pinned;
+    bare["root"]["PinRigComponent"] = {{"pin", "2"}};
+    w.prefabs["asset:pinned"] = good;
+    w.prefabs["asset:bare"] = bare;
+
+    LogLines log;
+
+    for (int i = 0; i < 3; ++i)
+    {
+      const Entity made = w.serializer().instantiate("asset:pinned", w.scene);
+      CHECK(made.getComponent<PinRigComponent>()->pin ==
+            childNamed(made, "Arm"));
+      w.serializer().instantiate("asset:bare", w.scene);
+    }
+
+    CHECK(log.count("which has no PinComponent") == 1u);
+    CHECK(log.count("asset:bare: PinRigComponent.pin names 'Blade A'") == 1u);
+    CHECK(log.count("asset:pinned") == 0u);
   }
 
   TEST("copying an instance whose prefab is missing should not copy its "

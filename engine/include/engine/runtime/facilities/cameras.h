@@ -10,6 +10,9 @@
 #include "engine/runtime/sceneManager/scene.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
+
+#include <optional>
 
 namespace sfs
 {
@@ -23,7 +26,8 @@ namespace facility
 /**
  * The scene's cameras, as game code uses it (`cameras()` on a System,
  * Service, GameObject or Scene): which camera entity is active, the camera
- * as last drawn, and the ray through a pixel of the view. A value handle
+ * as last drawn, the ray through a pixel of the view and the pixel a world
+ * point shows at. A value handle
  * over the scene's CameraSystem and RenderSystem, valid for the step that
  * got it: get it where it's used and keep it in no member. Without them its
  * queries give empty answers, with one warning a run (available() tells).
@@ -41,8 +45,8 @@ public:
 
   /**
    * @return whether the scene has both a CameraSystem (for active()) and a
-   *         RenderSystem (for rendered() and screenRay()); each of those
-   *         answers with the one it needs
+   *         RenderSystem (for rendered(), screenRay() and worldToScreen());
+   *         each of those answers with the one it needs
    */
   inline bool available() const { return m_cameras && m_render; }
 
@@ -67,6 +71,17 @@ public:
    * @return the ray; a default one when the scene doesn't render
    */
   Ray screenRay(const glm::vec2& pixel) const;
+
+  /**
+   * The pixel of the scene's view a world point shows at, from the camera as
+   * last drawn: the inverse of screenRay(), for a label or marker over
+   * something in the world. A point off the screen still gets its pixel,
+   * outside the view.
+   * @param point the point, in world space
+   * @return the pixel; none for a point level with or behind the eye, or
+   *         when the scene doesn't render
+   */
+  std::optional<glm::vec2> worldToScreen(const glm::vec3& point) const;
 
 private:
   inline Cameras(CameraSystem* cameras, RenderSystem* render)

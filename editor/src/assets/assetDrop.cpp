@@ -29,8 +29,7 @@ const sfs::AssetRecord* draggedAsset(const ImGuiPayload* payload,
 
 bool placeable(const sfs::AssetRecord& record)
 {
-  return record.kind == sfs::AssetKind::Prefab ||
-         record.kind == sfs::AssetKind::Model;
+  return sfs::isPrefabKind(record.kind);
 }
 
 bool fitsMaterialSlot(const sfs::AssetRecord& record)

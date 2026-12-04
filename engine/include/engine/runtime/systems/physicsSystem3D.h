@@ -5,14 +5,18 @@
 #include "engine/core/ecs/system.h"
 #include "engine/core/rendering/camera.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
+#include "engine/runtime/systems/overlapFilter3D.h"
 #include "engine/runtime/systems/raycastHit3D.h"
 
+#include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace sfs
@@ -47,7 +51,8 @@ class Scene;
  * how a game system reads contacts. The getters are for tools and tests.
  *
  * Game code uses it through its physics() facility (facility::Physics3D:
- * raycasts, forces, velocities, snapshots), never by looking it up.
+ * raycasts, overlaps, forces, velocities, snapshots), never by looking it
+ * up.
  *
  * A scene lists it by name ("PhysicsSystem3D") to have physics. The editor
  * keeps it disabled while editing, so nothing falls until Play.
@@ -88,6 +93,22 @@ public:
   /** Whether the entity currently has a physics body. */
   bool hasBody(const Entity& entity) const;
   const UpdateStats& lastUpdateStats() const;
+  /**
+   * The entities whose bodies overlap a shape at a pose, as of the last
+   * update, each once (Physics3D::overlap()). Touching counts. Allocates
+   * nothing.
+   * @param shape the shape (its offset and rotation within the pose)
+   * @param position where the shape's origin is
+   * @param rotation how the shape is turned
+   * @param filter which bodies count
+   * @param out where the entities go; it stops when it's full
+   * @return how many it wrote
+   */
+  std::size_t overlap(const CollisionShape3D& shape,
+                      const glm::vec3& position,
+                      const glm::quat& rotation,
+                      const OverlapFilter3D& filter,
+                      std::span<EntityView> out) const;
   /**
    * The nearest body the ray hits within `maxDistance` (triggers are ignored),
    * as of the last update. Pair with a screen ray (cameras().screenRay()) to

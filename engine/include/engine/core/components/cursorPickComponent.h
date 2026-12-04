@@ -19,7 +19,7 @@ namespace sfs
  * @param bool hover - pick every frame (the thing under the cursor); off, it
  *        picks only on frames a mouse button is pressed
  */
-struct CursorPickComponent
+struct [[sfs::component]] CursorPickComponent
 {
   bool hover = false;
 

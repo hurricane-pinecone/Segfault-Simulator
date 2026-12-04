@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/core/assets/assetId.h"
+
 #include <nlohmann/json.hpp>
 
 #include <cstddef>
@@ -13,36 +15,6 @@
 
 namespace sfs
 {
-
-/**
- * An asset's stable identity: 128 random bits, written as 32 hex digits. It
- * lives in the asset's .meta file, so it survives renames and moves, and is
- * what scenes and code should keep to refer to an asset.
- */
-struct AssetId
-{
-  /** A new, random id. */
-  static AssetId generate();
-
-  auto operator<=>(const AssetId&) const = default;
-
-  /** Read 32 hex digits; nothing if `text` isn't one. */
-  static std::optional<AssetId> parse(std::string_view text);
-
-  std::string toString() const;
-  bool valid() const { return high != 0 || low != 0; }
-
-  uint64_t high = 0;
-  uint64_t low = 0;
-};
-
-struct AssetIdHash
-{
-  std::size_t operator()(const AssetId& id) const
-  {
-    return std::hash<uint64_t>()(id.high ^ (id.low * 31));
-  }
-};
 
 /** What an asset is, from its file extension. */
 enum class AssetKind
@@ -63,6 +35,15 @@ enum class AssetKind
 AssetKind assetKindOf(const std::filesystem::path& file);
 const char* assetKindName(AssetKind kind);
 
+/**
+ * Whether assets of a kind are prefabs, which a scene copies (a scene file's
+ * instances, the `prefabs()` facility, sfs::PrefabRef): a .prefab, or a
+ * model, whose node tree is one.
+ * @param kind the asset's kind
+ * @return true for Prefab and Model
+ */
+bool isPrefabKind(AssetKind kind);
+
 /** One file in an AssetDatabase. */
 struct AssetRecord
 {
@@ -72,6 +53,12 @@ struct AssetRecord
   AssetKind kind = AssetKind::Other;
   nlohmann::json settings =
       nlohmann::json::object(); // import settings, from the .meta
+  /**
+   * When its file last changed on disk, as the last scan read it (the default
+   * when unknown). Not part of what the catalogue lists: a file changed in
+   * place keeps its record, and only takeModified() hears of it.
+   */
+  std::filesystem::file_time_type modified{};
 };
 
 /**
@@ -150,8 +137,31 @@ public:
                    const std::vector<std::filesystem::path>& folders,
                    const std::vector<AssetRecord>& previous = {});
   Scan scan() const { return scan(m_root, m_mode, m_scanned, m_records); }
-  /** @return true if the catalogue changed */
+  /**
+   * Takes a scan in. Files whose modified time moved since the catalogue last
+   * read it are noted for takeModified(); that alone isn't a change.
+   * @return true if the catalogue changed
+   */
   bool apply(Scan scan);
+
+  /**
+   * Takes the assets whose files changed on disk since the last call, as
+   * rescans (refresh(), apply()) found them: edited in place, by another
+   * program or by hand. Files added, removed or moved change the catalogue
+   * instead. A file the caller wrote and passed to noteWritten() isn't among
+   * them. A shipped
+   * game never rescans, so it never has any.
+   * @return their ids, each once
+   */
+  std::vector<AssetId> takeModified();
+
+  /**
+   * Reads an asset's file time again, after the caller wrote the file itself
+   * and has dealt with the change: the next rescan doesn't report it to
+   * takeModified().
+   * @param id the asset
+   */
+  void noteWritten(const AssetId& id);
 
   /** The folders catalogued (empty: the whole root). */
   const std::vector<std::filesystem::path>& scannedFolders() const
@@ -246,6 +256,7 @@ private:
   std::vector<std::filesystem::path> m_folders;
   std::unordered_map<AssetId, std::size_t, AssetIdHash> m_byId;
   std::unordered_map<std::string, std::size_t> m_byPath; // generic path strings
+  std::vector<AssetId> m_modified;                       // for takeModified()
   uint64_t m_version = 0;
 };
 

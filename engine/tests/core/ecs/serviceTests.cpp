@@ -1,6 +1,5 @@
 #include "../../testHarness.h"
 #include "engine/core/ecs/ecs.h"
-#include "engine/core/ecs/relations.h"
 #include "engine/core/events/events.h"
 #include "engine/core/events/responder.h"
 #include "engine/core/hierarchy/hierarchy.h"
@@ -861,11 +860,12 @@ int main()
           idle = h.consumer<GuardIdleEvent>().onEvent(
               [&](const Entity& guard, const GuardIdleEvent&)
               {
-                const EntityView team = guard.target<MemberOf>();
+                const EntityView team = guard.relation<MemberOf>();
 
-                for (auto [member, membership, health] :
-                     relations::sourcesOf<MemberOf, MemberOf, Health>(team))
-                  seen.push_back(membership.rank * 10 + health.value);
+                for (const EntityView& member : team.relations<MemberOf>())
+                  if (const Health* health = member.getComponent<Health>())
+                    seen.push_back(member.getComponent<MemberOf>()->rank * 10 +
+                                   health->value);
 
                 if (const Holder* holder = team.getComponent<const Holder>())
                   guard.addRelation<MemberOf>(holder->target, MemberOf{9});
@@ -886,7 +886,47 @@ int main()
     CHECK((seen == std::vector<int>{11, 32}));
     CHECK(guard.target<MemberOf>() == blue);
     CHECK(guard.getComponent<const MemberOf>()->rank == 9);
-    CHECK(relations::sourceOf<MemberOf>(red) == other);
+    CHECK(*red.relations<MemberOf>().begin() == other);
+  }
+
+  TEST("a handler should read either end of a relationship as views, and "
+       "change only what it's handed")
+  {
+    Registry registry;
+    EventConsumer<GuardIdleEvent> idle;
+    std::vector<int> seen;
+    registry.addService<Host>(
+        [&](Host& h)
+        {
+          idle = h.consumer<GuardIdleEvent>().onEvent(
+              [&](const Entity& guard, const GuardIdleEvent&)
+              {
+                const EntityView team = guard.relation<MemberOf>();
+                static_assert(std::is_same_v<decltype(team), const EntityView>);
+
+                for (const EntityView& member : team.relations<MemberOf>())
+                  if (const Health* health = member.getComponent<Health>())
+                    seen.push_back(member.getComponent<MemberOf>()->rank * 10 +
+                                   health->value);
+
+                if (team.hasRelation<MemberOf>() &&
+                    guard.hasRelation<MemberOf>())
+                  guard.removeRelation<MemberOf>();
+              });
+        });
+    const Entity red = registry.createEntity();
+    const Entity guard = registry.createEntity();
+    const Entity other = registry.createEntity();
+    guard.addComponent<Health>(Health{1});
+    other.addComponent<Health>(Health{2});
+    guard.addRelation<MemberOf>(red, MemberOf{1});
+    other.addRelation<MemberOf>(red, MemberOf{3});
+    registry.events().send(guard, GuardIdleEvent{});
+    step(registry);
+
+    CHECK((seen == std::vector<int>{11, 32}));
+    CHECK(!guard.hasRelation<MemberOf>());
+    CHECK(*red.relations<MemberOf>().begin() == other);
   }
 
   TEST("a disabled service should miss nothing, and a paused registry still "

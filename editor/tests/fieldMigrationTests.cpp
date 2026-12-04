@@ -339,5 +339,173 @@ int main()
     CHECK(!apply(changes, scene));
   }
 
+  TEST("a value struct's field renamed should follow wherever the struct is "
+       "saved: in a list, nested in another, and in an override")
+  {
+    const Layout spawner = component(
+        "Spawner", {{"waves", FieldKind::List, FieldKind::Struct, "Wave"}});
+    const Layout round = {
+        "Round",
+        TypeKind::Struct,
+        {{"first", FieldKind::Struct, FieldKind::Bool, "Wave"},
+         {"count", FieldKind::Int}}};
+    const Layout holder = component(
+        "Holder", {{"round", FieldKind::Struct, FieldKind::Bool, "Round"}});
+    const Changes changes =
+        diff({spawner,
+              round,
+              holder,
+              {"Wave",
+               TypeKind::Struct,
+               {{"delay", FieldKind::Float}, {"name", FieldKind::String}}}},
+             {spawner,
+              round,
+              holder,
+              {"Wave",
+               TypeKind::Struct,
+               {{"wait", FieldKind::Float}, {"name", FieldKind::String}}}});
+    CHECK(changes.structs.at("Wave").renamed.at("delay") == "wait");
+    CHECK(!changes.empty());
+
+    json scene = {
+        {"entities",
+         json::array(
+             {{{"Spawner",
+                {{"waves",
+                  json::array({{{"delay", 1}, {"name", "a"}},
+                               {{"delay", 2}, {"name", "b"}}})}}},
+               {"Holder",
+                {{"round", {{"first", {{"delay", 3}}}, {"count", 2}}}}}},
+              {{"$prefab", "asset:rig"},
+               {"$overrides",
+                {{"",
+                  {{"Holder",
+                    {{"round", {{"first", {{"delay", 4}}}}}}}}}}}}})}};
+    CHECK(apply(changes, scene));
+    const json& entity = scene["entities"][0];
+    CHECK(entity["Spawner"]["waves"][1] == json({{"wait", 2}, {"name", "b"}}));
+    CHECK(entity["Holder"]["round"]["first"] == json({{"wait", 3}}));
+    CHECK(entity["Holder"]["round"]["count"] == 2);
+    CHECK(scene["entities"][1]["$overrides"][""]["Holder"]["round"]["first"] ==
+          json({{"wait", 4}}));
+    CHECK(!apply(changes, scene)); // already done
+  }
+
+  TEST("an enumerator renamed in place should be renamed in every saved name "
+       "of it, sets and lists included")
+  {
+    const Layout door =
+        component("Door",
+                  {{"swing", FieldKind::Enum, FieldKind::Bool, "Swing"},
+                   {"allowed", FieldKind::EnumSet, FieldKind::Bool, "Swing"},
+                   {"history", FieldKind::List, FieldKind::Enum, "Swing"}});
+    Layouts before{door};
+    before.enums = {{"Swing", {{"Inward", 0}, {"Outward", 1}, {"Sliding", 2}}}};
+    Layouts after{door};
+    // Outward renamed Open (same value); Sliding renamed Rolling with a new
+    // value, but at its place.
+    after.enums = {{"Swing", {{"Inward", 0}, {"Open", 1}, {"Rolling", 5}}}};
+    const Changes changes = diff(before, after);
+    CHECK(changes.enums.at("Swing").at("Outward") == "Open");
+    CHECK(changes.enums.at("Swing").at("Sliding") == "Rolling");
+    CHECK(changes.describe().find("Swing::Outward -> Open") !=
+          std::string::npos);
+
+    json scene = {{"entities",
+                   json::array({{{"Door",
+                                  {{"swing", "Outward"},
+                                   {"allowed", {"Inward", "Sliding"}},
+                                   {"history", {"Outward", "Inward"}}}}}})}};
+    CHECK(apply(changes, scene));
+    const json& saved = scene["entities"][0]["Door"];
+    CHECK(saved["swing"] == "Open");
+    CHECK(saved["allowed"] == json({"Inward", "Rolling"}));
+    CHECK(saved["history"] == json({"Open", "Inward"}));
+
+    // A scriptable object's fields too.
+    Layouts beforeAsset{
+        {"DoorSpec",
+         TypeKind::ScriptableObject,
+         {{"swing", FieldKind::Enum, FieldKind::Bool, "Swing"}}}};
+    beforeAsset.enums = before.enums;
+    Layouts afterAsset = beforeAsset;
+    afterAsset.enums = after.enums;
+    json asset = {{"type", "DoorSpec"}, {"fields", {{"swing", "Outward"}}}};
+    CHECK(applyToScriptableObject(diff(beforeAsset, afterAsset), asset));
+    CHECK(asset["fields"]["swing"] == "Open");
+  }
+
+  TEST("an enumerator removed while another is inserted should be a removal, "
+       "not a rename")
+  {
+    const Layout door = component(
+        "Door", {{"swing", FieldKind::Enum, FieldKind::Bool, "Swing"}});
+    Layouts before{door};
+    before.enums = {{"Swing", {{"Inward", 0}, {"Outward", 1}, {"Sliding", 2}}}};
+    Layouts after{door};
+    // Outward's value and place taken by a new one, with another inserted:
+    // which, if either, was Outward can't be told.
+    after.enums = {
+        {"Swing",
+         {{"Inward", 0}, {"Open", 1}, {"Folding", 2}, {"Sliding", 3}}}};
+    const Changes changes = diff(before, after);
+    CHECK(!changes.enums.contains("Swing"));
+
+    json scene = {
+        {"entities", json::array({{{"Door", {{"swing", "Outward"}}}}})}};
+    CHECK(!apply(changes, scene));
+    CHECK(scene["entities"][0]["Door"]["swing"] == "Outward");
+  }
+
+  TEST("a value struct's field removed should be dropped wherever it's saved")
+  {
+    const Layout spawner = component(
+        "Spawner", {{"waves", FieldKind::List, FieldKind::Struct, "Wave"}});
+    const Changes changes = diff(
+        {spawner,
+         {"Wave",
+          TypeKind::Struct,
+          {{"delay", FieldKind::Float}, {"name", FieldKind::String}}}},
+        {spawner, {"Wave", TypeKind::Struct, {{"name", FieldKind::String}}}});
+    CHECK(changes.structs.at("Wave").removed.contains("delay"));
+
+    json scene = {
+        {"entities",
+         json::array({{{"Spawner",
+                        {{"waves",
+                          json::array({{{"delay", 1}, {"name", "a"}},
+                                       {{"delay", 2}, {"name", "b"}}})}}}}})}};
+    CHECK(apply(changes, scene));
+    CHECK(scene["entities"][0]["Spawner"]["waves"] ==
+          json::array({{{"name", "a"}}, {{"name", "b"}}}));
+  }
+
+  TEST("an enumerator added, or an alias kept for an old name, should change "
+       "nothing")
+  {
+    const Layout door = component(
+        "Door", {{"swing", FieldKind::Enum, FieldKind::Bool, "Swing"}});
+    Layouts before{door};
+    before.enums = {{"Swing", {{"Inward", 0}, {"Open", 1}}}};
+    Layouts after{door};
+    after.enums = {
+        {"Swing",
+         {{"Inward", 0}, {"Outward", 1}, {"Open", 1}, {"Sliding", 2}}}};
+    CHECK(diff(before, after).empty());
+  }
+
+  TEST("a list's field renamed should be a rename only for a list of the same "
+       "kind")
+  {
+    const Changes same = diff(
+        {component("Path", {{"points", FieldKind::List, FieldKind::Vec3}})},
+        {component("Path", {{"stops", FieldKind::List, FieldKind::Vec3}})});
+    CHECK(same.components.at("Path").renamed.at("points") == "stops");
+    const Changes other = diff(
+        {component("Path", {{"points", FieldKind::List, FieldKind::Vec3}})},
+        {component("Path", {{"names", FieldKind::List, FieldKind::String}})});
+    CHECK(other.components.at("Path").removed.contains("points"));
+  }
+
   return testing::report("fieldMigrationTests");
 }

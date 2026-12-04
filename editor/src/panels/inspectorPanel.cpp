@@ -6,6 +6,7 @@
 #include "editorContext.h"
 #include "engine/core/animation/animation.h"
 #include "engine/core/assets/assetDatabase.h"
+#include "engine/core/assets/prefabRef.h"
 #include "engine/core/components/animatorComponent.h"
 #include "engine/core/components/boxCollider2D.h"
 #include "engine/core/components/boxCollider3DComponent.h"
@@ -19,12 +20,12 @@
 #include "engine/core/ecs/ecs.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
+#include "engine/core/reflection/enumSet.h"
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/rendering/aabb.h"
 #include "engine/core/rendering/emissionLights.h"
 #include "engine/core/rendering/mesh.h"
 #include "engine/core/rendering/terrain.h"
-#include "engine/core/sceneData/shaderGlobals.h"
 #include "engine/core/util/atomicFile.h"
 #include "engine/core/util/string.h"
 #include "engine/runtime/animation/animationSystem.h"
@@ -46,6 +47,7 @@
 #include "platform/shell.h"
 #include "scene/editorScene.h"
 #include "scene/entityLabel.h"
+#include "scene/fieldEdits.h"
 #include "scene/parts.h"
 #include "scene/prefabs.h"
 #include "scene/references.h"
@@ -69,6 +71,7 @@
 #include <cfloat>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -91,11 +94,155 @@ using sfs::reflect::FieldKind;
 using sfs::reflect::TypeInfo;
 
 constexpr const char* NAME_TYPE = "NameComponent";
+// What a list item's handle carries while it's dragged (ListDrag).
+constexpr const char* LIST_ITEM_PAYLOAD = "SFS_LIST_ITEM";
+
+// A list item being dragged by its handle: its list (the list's ImGui id) and
+// its index.
+struct ListDrag
+{
+  ImGuiID list = 0;
+  std::size_t item = 0;
+};
+
+// A [[sfs::script]] string: pick one of the game object scripts.
+// What can be done with a script from its field: open it in the code panel,
+// or show it in the Assets panel.
+struct ScriptActions
+{
+  std::function<void(const std::string& script)> edit;
+  std::function<void(const std::string& script)> reveal;
+};
+
+// What an entity reference slot needs beyond its value: the entity and the
+// component holding it, the editor (to select a target, and whether a
+// prefab's content is edited on its own), and its picker's search. For a
+// relationship's target, `relation` is set, `type` is the relationship's and
+// `others` the rest of a multi-selection, set with it.
+struct RefSlot
+{
+  EditorContext& context;
+  sfs::Entity holder;
+  const TypeInfo& type;
+  EntityPickerSearch& search;
+  bool relation = false;
+  std::span<const sfs::Entity> others = {};
+};
+
+// How an entity slot is drawn: with an "x" that clears it (a list's rows have
+// their own), several selected objects' differing values as "Mixed", read-only
+// (Play: its target can still be selected), its picker opened at once, and
+// as one being made (a relationship being added: its "x" drops it).
+struct SlotLook
+{
+  bool clear = true;
+  bool mixed = false;
+  bool readOnly = false;
+  bool openPicker = false;
+  bool pending = false;
+  /** A relationship's saved target that didn't resolve, shown as missing. */
+  const std::string* missing = nullptr;
+};
+
+// What a slot was given this frame: an entity, or none ("x").
+struct SlotChoice
+{
+  sfs::Entity target;
+  bool cleared = false;
+};
+
+// What a material slot's icons do with its material asset: edit it (a graph
+// in the node editor; a standard one in the Inspector) and find it in the
+// Assets panel.
+struct MaterialActions
+{
+  std::function<void(const sfs::AssetRecord& material)> edit;
+  std::function<void(const sfs::AssetRecord& material)> reveal;
+};
+
+/** What drawing a field's widget needs besides the field and its object. */
+struct FieldDraw
+{
+  /** The mesh library a mesh field picks from; may be null. */
+  sfs::MeshLibrary* meshes = nullptr;
+  /** The project's catalogue, which assets are dropped from; may be null. */
+  const sfs::AssetDatabase* assets = nullptr;
+  /** The scriptable objects AssetRef fields pick from; may be null. */
+  sfs::ScriptableObjects* scriptableObjects = nullptr;
+  /** Where edits are recorded; null: not recorded. */
+  EditorHistory* history = nullptr;
+  /** What a script field's icons do; may be null. */
+  const ScriptActions* scriptActions = nullptr;
+  /** What a material field's icons do; may be null. */
+  const MaterialActions* materialActions = nullptr;
+  /**
+   * What an Entity or EntityList field's slot needs; null where there are
+   * none (only components have them).
+   */
+  const RefSlot* refs = nullptr;
+  /**
+   * A prefab instance's overrides of these fields, by path ("top",
+   * "top/angle"; prefabs::overridesOf()); null if none.
+   */
+  const std::set<std::string>* overridden = nullptr;
+  /** Reverts one overridden path to the prefab's. */
+  std::function<void(const std::string& path)> revert;
+};
+
+void fieldWidget(const FieldInfo& field,
+                 void* object,
+                 const FieldDraw& draw,
+                 const std::string& path,
+                 bool labelled = true);
+
+// Whose a component's entity reference fields are: the entity, the
+// component's type, and whether the scene is a prefab's content (a prefab's
+// tab).
+struct RefHolder
+{
+  sfs::Entity entity;
+  const TypeInfo* type = nullptr;
+  bool prefabContent = false;
+};
+
+// What the Inspector's widgets draw on besides the object: the meshes in the
+// scene a collider is fitted to (or, in a 2D game, the sprites), and the
+// project's catalogue and scriptable objects.
+struct MeshScene
+{
+  const sfs::MeshLibrary* meshes = nullptr;
+  sfs::AssetDatabase* assets = nullptr; // where Extract writes materials
+  const sfs::RenderSystem* render = nullptr;
+  sfs::AssetStore* store = nullptr;          // sprites' images
+  sfs::AnimationSystem* animation = nullptr; // animators' previews
+  sfs::ScriptableObjects* scriptableObjects =
+      nullptr;                // what AssetRef fields pick from
+  bool prefabContent = false; // a prefab's content, edited in its own tab
+};
+
+// What an Add button lists: components, tags, or relationship types.
+enum class AddKind
+{
+  Component,
+  Tag,
+  Relationship,
+};
+
+// What a relationship row is of: a relationship the entity has, one being
+// added (no target yet), or one kept from its file because its target
+// didn't resolve (sfs::UnresolvedComponents).
+enum class RowKind
+{
+  Has,
+  Fresh,
+  Kept,
+};
 
 void meshField(const FieldInfo& field,
                void* object,
                sfs::MeshLibrary* meshes,
-               EditorHistory* history)
+               EditorHistory* history,
+               const sfs::AssetDatabase* assets)
 {
   sfs::MeshHandle& mesh = field.in<sfs::MeshHandle>(object);
   std::string current = meshes && mesh.valid()
@@ -116,7 +263,6 @@ void meshField(const FieldInfo& field,
     else
       mesh = chosen;
   };
-  widgets::propertyLabel(field.displayName.c_str());
 
   if (ImGui::BeginCombo("##value", preview))
   {
@@ -152,9 +298,6 @@ void meshField(const FieldInfo& field,
   }
 
   // Or a model dropped from the Assets panel: the whole model.
-  const sfs::AssetDatabase* assets =
-      sfs::scriptableObjects().catalogue(); // the project's
-
   if (meshes && assets && ImGui::BeginDragDropTarget())
   {
     const sfs::AssetRecord* dragged =
@@ -182,8 +325,6 @@ void textureField(const FieldInfo& field,
   const std::string current = texture.empty() ? "None"
                               : meshes        ? meshes->label(texture)
                                               : texture;
-
-  widgets::propertyLabel(field.displayName.c_str());
 
   if (!ImGui::BeginCombo("##value", current.c_str()))
     return;
@@ -213,15 +354,6 @@ void textureField(const FieldInfo& field,
   ImGui::EndCombo();
 }
 
-// A [[sfs::script]] string: pick one of the game object scripts.
-// What can be done with a script from its field: open it in the code panel,
-// or show it in the Assets panel.
-struct ScriptActions
-{
-  std::function<void(const std::string& script)> edit;
-  std::function<void(const std::string& script)> reveal;
-};
-
 void scriptField(const FieldInfo& field,
                  void* object,
                  EditorHistory* history,
@@ -237,7 +369,6 @@ void scriptField(const FieldInfo& field,
   const float iconsWidth =
       icons ? 2.0f * (ImGui::GetFrameHeight() + style.ItemInnerSpacing.x)
             : 0.0f;
-  widgets::propertyLabel(field.displayName.c_str());
   ImGui::SetNextItemWidth(std::max(
       ImGui::GetContentRegionAvail().x - iconsWidth, ImGui::GetFrameHeight()));
   const bool picking = ImGui::BeginCombo("##script", preview);
@@ -288,23 +419,25 @@ void scriptField(const FieldInfo& field,
   iconsAfter();
 }
 
-// A pick of the project's scriptable objects of `type` (or none). True when
-// one's picked.
+// A pick of the project's scriptable objects of `type` (or none), from the
+// catalogue and its scriptable objects (either may be null: nothing to pick).
+// True when one's picked. Drawn every frame for every reference, so the list
+// is only made while the combo is open or something's dragged over it.
 bool assetRefCombo(const char* label,
                    const std::string& type,
-                   std::string& asset)
+                   sfs::AssetRefBase& asset,
+                   const sfs::AssetDatabase* catalogue,
+                   sfs::ScriptableObjects* scriptableObjects)
 {
-  const std::vector<sfs::ScriptableObjects::Entry> entries =
-      sfs::scriptableObjects().list(type);
   std::string preview = "None";
 
   if (!asset.empty())
   {
-    preview = "Missing";
-
-    for (const sfs::ScriptableObjects::Entry& entry : entries)
-      if (entry.asset == asset)
-        preview = entry.name;
+    const sfs::AssetRecord* record =
+        catalogue ? catalogue->find(asset.asset()) : nullptr;
+    preview = record && record->kind == sfs::AssetKind::ScriptableObject
+                  ? record->path.stem().string()
+                  : "Missing";
   }
 
   bool picked = false;
@@ -313,17 +446,22 @@ bool assetRefCombo(const char* label,
   {
     if (ImGui::Selectable("None", asset.empty()))
     {
-      asset.clear();
+      asset.setAsset({});
       picked = true;
     }
 
-    for (const sfs::ScriptableObjects::Entry& entry : entries)
-    {
-      ImGui::PushID(entry.asset.c_str());
+    const std::vector<sfs::ScriptableObjects::Entry> entries =
+        scriptableObjects ? scriptableObjects->list(type)
+                          : std::vector<sfs::ScriptableObjects::Entry>();
 
-      if (ImGui::Selectable(entry.name.c_str(), entry.asset == asset))
+    for (std::size_t i = 0; i < entries.size(); ++i)
+    {
+      ImGui::PushID(static_cast<int>(i));
+
+      if (ImGui::Selectable(
+              entries[i].name.c_str(), entries[i].asset == asset.asset()))
       {
-        asset = entry.asset;
+        asset.setAsset(entries[i].asset);
         picked = true;
       }
 
@@ -338,22 +476,21 @@ bool assetRefCombo(const char* label,
   }
 
   // Or dropped from the Assets panel: one of this type.
-  const sfs::AssetDatabase* catalogue = sfs::scriptableObjects().catalogue();
-
-  if (catalogue && ImGui::BeginDragDropTarget())
+  if (catalogue && scriptableObjects && ImGui::BeginDragDropTarget())
   {
     if (const sfs::AssetRecord* dragged =
             assetDrop::draggedAsset(ImGui::GetDragDropPayload(), *catalogue))
     {
-      const std::string ref = "asset:" + dragged->id.toString();
+      const std::vector<sfs::ScriptableObjects::Entry> entries =
+          scriptableObjects->list(type);
       const bool fits =
           std::any_of(entries.begin(),
                       entries.end(),
-                      [&](const auto& e) { return e.asset == ref; });
+                      [&](const auto& e) { return e.asset == dragged->id; });
 
       if (fits && ImGui::AcceptDragDropPayload(assetDrop::kAssetPayload))
       {
-        asset = ref;
+        asset.setAsset(dragged->id);
         picked = true;
       }
     }
@@ -364,166 +501,312 @@ bool assetRefCombo(const char* label,
   return picked;
 }
 
-// A list's rows, as the Inspector edits a list field: the label on its first
-// row, each item drawn by `item(i)` (in its own ID scope, with room left for
-// an "x" that takes it out), then a "+" row that adds one at the end. A
-// removal or addition is one undo step: `remove(i)` or `add()` makes it. True
-// when the list changed (an item's own edit included).
-template <typename Item, typename Remove, typename Add>
-bool listRows(const char* label,
-              std::size_t count,
-              EditorHistory* history,
-              Item&& item,
-              Remove&& remove,
-              Add&& add)
+// A PrefabRef: a pick of the project's prefabs and models (or none), or one
+// dropped from the Assets panel. True when one's picked. The choices are made
+// again only when the catalogue changes, so an open picker costs nothing
+// more a frame.
+bool prefabCombo(const char* label,
+                 sfs::PrefabRef& prefab,
+                 const sfs::AssetDatabase* catalogue)
 {
-  bool changed = false;
-  std::optional<std::size_t> removed;
+  bool picked = false;
+  const std::string preview = fieldEdits::prefabPreview(prefab, catalogue);
+
+  if (ImGui::BeginCombo(label, preview.c_str()))
+  {
+    if (ImGui::Selectable("None", prefab.empty()))
+    {
+      prefab.setAsset({});
+      picked = true;
+    }
+
+    static std::vector<const sfs::AssetRecord*> choices;
+    static const sfs::AssetDatabase* chosenFrom = nullptr;
+    static uint64_t chosenAt = 0;
+
+    if (!catalogue)
+    {
+      choices.clear();
+      chosenFrom = nullptr;
+    }
+    else if (catalogue != chosenFrom || catalogue->version() != chosenAt)
+    {
+      fieldEdits::prefabChoices(*catalogue, choices);
+      chosenFrom = catalogue;
+      chosenAt = catalogue->version();
+    }
+
+    sfs::AssetKind group = sfs::AssetKind::Other;
+
+    for (const sfs::AssetRecord* record : choices)
+    {
+      if (record->kind != group)
+      {
+        group = record->kind;
+        ImGui::SeparatorText(group == sfs::AssetKind::Prefab ? "Prefabs"
+                                                             : "Models");
+      }
+
+      ImGui::PushID(record);
+
+      if (ImGui::Selectable(record->path.stem().string().c_str(),
+                            record->id == prefab.asset()))
+      {
+        prefab.setAsset(record->id);
+        picked = true;
+      }
+
+      ImGui::SetItemTooltip("%s", record->path.generic_string().c_str());
+      ImGui::PopID();
+    }
+
+    if (choices.empty())
+      ImGui::TextDisabled("No prefabs or models in the project yet");
+
+    ImGui::EndCombo();
+  }
+
+  // Or dropped from the Assets panel: a prefab or a model.
+  if (catalogue && ImGui::BeginDragDropTarget())
+  {
+    const sfs::AssetRecord* dragged =
+        assetDrop::draggedAsset(ImGui::GetDragDropPayload(), *catalogue);
+
+    if (dragged && sfs::isPrefabKind(dragged->kind) &&
+        ImGui::AcceptDragDropPayload(assetDrop::kAssetPayload))
+    {
+      prefab.setAsset(dragged->id);
+      picked = true;
+    }
+
+    ImGui::EndDragDropTarget();
+  }
+
+  return picked;
+}
+
+/**
+ * The handle at the start of a list item's row: dragged onto another item's
+ * row, it moves the item there; clicked, it opens the item's menu.
+ *
+ * @param list the list's ImGui id, so an item is only dropped in its own list
+ * @param i the item
+ * @param count how many items the list holds
+ * @return the edit its menu chose this frame, if any
+ */
+std::optional<fieldEdits::ListEdit>
+itemHandle(ImGuiID list, std::size_t i, std::size_t count)
+{
+  using fieldEdits::ListOp;
+  std::optional<fieldEdits::ListEdit> edit;
+  const float height = ImGui::GetFrameHeight();
+
+  if (ImGui::Button(":", ImVec2(height * 0.6f, height)))
+    ImGui::OpenPopup("item");
+
+  ImGui::SetItemTooltip("Drag it to another row to move it, or click for more");
+
+  if (ImGui::BeginDragDropSource())
+  {
+    const ListDrag drag{list, i};
+    ImGui::SetDragDropPayload(LIST_ITEM_PAYLOAD, &drag, sizeof drag);
+    ImGui::Text("Item %zu", i);
+    ImGui::EndDragDropSource();
+  }
+
+  if (!ImGui::BeginPopup("item"))
+    return edit;
+
+  if (ImGui::MenuItem("Duplicate"))
+    edit = fieldEdits::ListEdit{ListOp::Duplicate, i};
+
+  if (ImGui::MenuItem("Insert Above"))
+    edit = fieldEdits::ListEdit{ListOp::InsertAbove, i};
+
+  if (ImGui::MenuItem("Move Up", nullptr, false, i > 0))
+    edit = fieldEdits::ListEdit{ListOp::Move, i, i - 1};
+
+  if (ImGui::MenuItem("Move Down", nullptr, false, i + 1 < count))
+    edit = fieldEdits::ListEdit{ListOp::Move, i, i + 1};
+
+  ImGui::Separator();
+
+  if (ImGui::MenuItem("Remove"))
+    edit = fieldEdits::ListEdit{ListOp::Remove, i};
+
+  ImGui::EndPopup();
+  return edit;
+}
+
+/**
+ * Whether a list item's handle was dropped on the row just drawn (the last
+ * item), from the same list.
+ *
+ * @param list the list's ImGui id
+ * @param i the row's item
+ * @return the move, if one was dropped here this frame
+ */
+std::optional<fieldEdits::ListEdit> itemDrop(ImGuiID list, std::size_t i)
+{
+  std::optional<fieldEdits::ListEdit> edit;
+
+  if (!ImGui::BeginDragDropTarget())
+    return edit;
+
+  const ImGuiPayload* dragged = ImGui::GetDragDropPayload();
+  ListDrag drag;
+
+  if (dragged && dragged->IsDataType(LIST_ITEM_PAYLOAD) &&
+      dragged->DataSize == sizeof drag)
+  {
+    std::memcpy(&drag, dragged->Data, sizeof drag);
+
+    if (drag.list == list && drag.item != i &&
+        ImGui::AcceptDragDropPayload(LIST_ITEM_PAYLOAD))
+      edit = fieldEdits::ListEdit{fieldEdits::ListOp::Move, drag.item, i};
+  }
+
+  ImGui::EndDragDropTarget();
+  return edit;
+}
+
+/**
+ * A list's rows, as the Inspector edits a list field: the label on its first
+ * row, then a row per item in its own ID scope (a handle to drag it to
+ * another row or open its menu of Duplicate, Insert Above, Move Up, Move Down
+ * and Remove; its widget; an "x" that takes it out), then a "+" row that
+ * adds one at the end. A fixed list (a std::array) has its rows' widgets
+ * alone: no handle, "x" or "+". A list of one-row items is clipped to what's
+ * in view. Edits are made after every row is drawn.
+ *
+ * @param label the field's label
+ * @param count how many items it holds
+ * @param fixed its length and order never change (a std::array)
+ * @param uniform every item is one row with nothing below it, so the rows can
+ *        be clipped
+ * @param item draws item i's widget in the room left for it (its width set
+ *        for the next item)
+ * @param below draws any rows below item i's (a struct item's fields)
+ * @param edit makes a list edit, as one undo step
+ */
+template <typename Item, typename Below, typename Edit>
+void listRows(const char* label,
+              std::size_t count,
+              bool fixed,
+              bool uniform,
+              Item&& item,
+              Below&& below,
+              Edit&& edit)
+{
+  const ImGuiID list = ImGui::GetID("list");
   const float button = ImGui::GetFrameHeight();
   const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+  std::optional<fieldEdits::ListEdit> pending;
 
-  for (std::size_t i = 0; i < count; ++i)
+  const auto row = [&](std::size_t i)
   {
     ImGui::PushID(static_cast<int>(i));
     widgets::propertyLabel(i == 0 ? label : "##item");
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - button -
-                            spacing);
-    changed |= item(i);
+    const float right =
+        ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+    ImGui::BeginGroup();
+
+    if (fixed)
+    {
+      ImGui::SetNextItemWidth(std::max(right - ImGui::GetCursorPosX(), 1.0f));
+      item(i);
+      ImGui::EndGroup();
+      below(i);
+      ImGui::PopID();
+      return;
+    }
+
+    if (const auto chosen = itemHandle(list, i, count))
+      pending = chosen;
+
     ImGui::SameLine(0.0f, spacing);
+    ImGui::SetNextItemWidth(
+        std::max(right - button - spacing - ImGui::GetCursorPosX(), 1.0f));
+    item(i);
+    ImGui::SameLine(0.0f, spacing);
+    ImGui::SetCursorPosX(std::max(right - button, ImGui::GetCursorPosX()));
 
     if (ImGui::Button("x", ImVec2(button, button)))
-      removed = i;
+      pending = fieldEdits::ListEdit{fieldEdits::ListOp::Remove, i};
 
     ImGui::SetItemTooltip("Take it out of the list");
+    ImGui::EndGroup();
+
+    if (const auto dropped = itemDrop(list, i))
+      pending = dropped;
+
+    below(i);
     ImGui::PopID();
+  };
+
+  if (uniform)
+  {
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(count));
+
+    while (clipper.Step())
+      for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+        row(static_cast<std::size_t>(i));
   }
+  else
+    for (std::size_t i = 0; i < count; ++i)
+      row(i);
+
+  if (fixed)
+    return;
 
   widgets::propertyLabel(count == 0 ? label : "##add");
-  const bool adding = ImGui::Button("+");
+
+  if (ImGui::Button("+"))
+    pending = fieldEdits::ListEdit{fieldEdits::ListOp::Add};
+
   ImGui::SetItemTooltip("Add one to the end");
 
-  if (removed || adding)
-  {
-    if (history)
-      history->beginChange();
-
-    if (removed)
-      remove(*removed);
-    else
-      add();
-
-    if (history)
-      history->endChange();
-
-    changed = true;
-  }
-
-  return changed;
+  if (pending)
+    edit(*pending);
 }
+
+/** listRows()'s `below` for items that are one row. */
+void noRowsBelow(std::size_t) {}
 
 // A list of the project's scriptable objects of `type`, in order: a row each,
-// picked (or dropped) as an AssetRef is, taken out with its "x", and one more
-// added at the end with "+". Each change is an undo step. True when it's
-// changed.
-bool assetRefList(const char* label,
+// picked (or dropped) as an AssetRef is, and edited as every list is
+// (listRows()). Each change is an undo step.
+void assetRefList(const char* label,
                   const std::string& type,
-                  std::vector<std::string>& assets,
-                  EditorHistory* history)
+                  std::vector<sfs::AssetRefBase>& assets,
+                  EditorHistory* history,
+                  const sfs::AssetDatabase* catalogue,
+                  sfs::ScriptableObjects* scriptableObjects)
 {
-  return listRows(
+  listRows(
       label,
       assets.size(),
-      history,
+      false,
+      true,
       [&](std::size_t i)
       {
-        return widgets::undoable(history,
-                                 assets[i],
-                                 [&](std::string& asset) {
-                                   return assetRefCombo("##asset", type, asset);
-                                 });
+        widgets::undoable(
+            history,
+            assets[i],
+            [&](sfs::AssetRefBase& asset)
+            {
+              return assetRefCombo(
+                  "##asset", type, asset, catalogue, scriptableObjects);
+            });
       },
-      [&](std::size_t i)
-      { assets.erase(assets.begin() + static_cast<std::ptrdiff_t>(i)); },
-      [&] { assets.emplace_back(); });
-}
-
-// The scene's global shader parameters (ShaderGlobals): a row each, its name
-// and its value, taken out with its "x", and one more added at the end with
-// "+". Each change is an undo step. True when it's changed.
-bool shaderParameterList(const char* label,
-                         std::vector<sfs::ShaderParameter>& parameters,
-                         EditorHistory* history)
-{
-  return listRows(
-      label,
-      parameters.size(),
-      history,
-      [&](std::size_t i)
+      noRowsBelow,
+      [&](const fieldEdits::ListEdit& edit)
       {
-        sfs::ShaderParameter& parameter = parameters[i];
-        const float width = ImGui::CalcItemWidth();
-        const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
-        const float nameWidth = std::max(width * 0.35f, 1.0f);
-        ImGui::SetNextItemWidth(nameWidth);
-        bool changed = widgets::undoable(
-            history,
-            parameter.name,
-            [](std::string& name)
-            { return widgets::inputTextOnCommit("##name", name); });
-        ImGui::SetItemTooltip("Its name, as shaders and materials' Global "
-                              "Parameter nodes read it");
-        ImGui::SameLine(0.0f, spacing);
-        ImGui::SetNextItemWidth(std::max(width - nameWidth - spacing, 1.0f));
-        changed |= widgets::undoable(
-            history,
-            parameter.value,
-            [](glm::vec4& v)
-            { return ImGui::DragFloat4("##value", &v.x, 0.01f); });
-        ImGui::SetItemTooltip("Its value (a number is its first)");
-        return changed;
-      },
-      [&](std::size_t i) {
-        parameters.erase(parameters.begin() + static_cast<std::ptrdiff_t>(i));
-      },
-      [&] { parameters.emplace_back(); });
+        fieldEdits::asOneStep(
+            history, [&] { fieldEdits::applyListEdit(assets, edit); });
+      });
 }
-
-// What an entity reference slot needs beyond its value: the entity and the
-// component holding it, the editor (to select a target, and whether a
-// prefab's content is edited on its own), and its picker's search. For a
-// relationship's target, `relation` is set, `type` is the relationship's and
-// `others` the rest of a multi-selection, set with it.
-struct RefSlot
-{
-  EditorContext& context;
-  sfs::Entity holder;
-  const TypeInfo& type;
-  EntityPickerSearch& search;
-  bool relation = false;
-  std::span<const sfs::Entity> others = {};
-};
-
-// How an entity slot is drawn: with an "x" that clears it (a list's rows have
-// their own), several selected objects' differing values as "Mixed", read-only
-// (Play: its target can still be selected), its picker opened at once, and
-// as one being made (a relationship being added: its "x" drops it).
-struct SlotLook
-{
-  bool clear = true;
-  bool mixed = false;
-  bool readOnly = false;
-  bool openPicker = false;
-  bool pending = false;
-  /** A relationship's saved target that didn't resolve, shown as missing. */
-  const std::string* missing = nullptr;
-};
-
-// What a slot was given this frame: an entity, or none ("x").
-struct SlotChoice
-{
-  sfs::Entity target;
-  bool cleared = false;
-};
 
 // The root a slot's references are named from (references::contextRoot()).
 sfs::Entity contextOf(const RefSlot& slot)
@@ -673,10 +956,9 @@ void refreshSearch(const RefSlot& slot,
   const auto found = [&](const sfs::Entity& entity)
   { return toLower(entityLabel(entity)).find(text) != std::string::npos; };
 
-  if (field && !field->attributes.part.empty())
+  if (field && parts::isPart(*field))
     for (const sfs::Entity& entity : sfs::hierarchy::descendants(slot.holder))
-      if (sfs::matchesPart(entityLabel(entity), field->attributes.part) &&
-          found(entity))
+      if (parts::fits(entity, *field) && found(entity))
         search.named.push_back(entity);
 
   if (text.empty())
@@ -713,6 +995,29 @@ void refreshSearch(const RefSlot& slot,
   if (!slot.context.editingPrefab && slot.context.scene)
     for (const sfs::Entity& root : slot.context.scene->roots())
       collect(root, search.scene);
+}
+
+/**
+ * What a part field's matches are listed under in its picker: the name
+ * pattern and the component its parts have, as it says them.
+ *
+ * @param field an [[sfs::part]] field (parts::isPart())
+ * @return e.g. "Named \"blade-*\"", "With WheelComponent", or both
+ */
+std::string partHeading(const FieldInfo& field)
+{
+  const std::string& name = field.attributes.part;
+  const std::string& component = field.attributes.partType;
+
+  if (name.empty())
+    return "With " + component;
+
+  const std::string named = "Named \"" + name + "\"";
+
+  if (component.empty())
+    return named;
+
+  return named + " with " + component;
 }
 
 // The pick button's popup: the holder's [[sfs::part]] matches first (an
@@ -758,13 +1063,13 @@ std::optional<sfs::Entity> entityPicker(const RefSlot& slot,
         picked = entity;
   };
 
-  if (field && !field->attributes.part.empty())
+  if (field && parts::isPart(*field))
   {
-    ImGui::SeparatorText(("Named \"" + field->attributes.part + "\"").c_str());
+    ImGui::SeparatorText(partHeading(*field).c_str());
     rows(search.named, slot.holder);
 
     if (search.named.empty())
-      ImGui::TextDisabled("Nothing below it has that name");
+      ImGui::TextDisabled("Nothing below it is its part");
   }
 
   if (own.isValid())
@@ -874,6 +1179,10 @@ std::optional<SlotChoice> slotWidget(const RefSlot& slot,
       button,
       ImGui::CalcItemWidth() - buttons * (button + style.ItemInnerSpacing.x));
   const bool alive = value.isValid();
+  // A part field's target that isn't its part (not named so, or without its
+  // component): code reading it may find nothing there.
+  const bool stray =
+      alive && field && parts::isPart(*field) && !parts::fits(value, *field);
   const std::string* kept = nullptr;
 
   if (!alive)
@@ -897,7 +1206,9 @@ std::optional<SlotChoice> slotWidget(const RefSlot& slot,
   else if (alive)
   {
     const std::string name = entityLabel(value);
-    draw->AddText(text, ImGui::GetColorU32(ImGuiCol_Text), name.c_str());
+    const ImU32 color =
+        stray ? theme::kMissing : ImGui::GetColorU32(ImGuiCol_Text);
+    draw->AddText(text, color, name.c_str());
     const std::string where =
         references::namePath(sfs::hierarchy::parentOf(value), contextOf(slot));
 
@@ -921,6 +1232,11 @@ std::optional<SlotChoice> slotWidget(const RefSlot& slot,
     if (look.mixed)
       ImGui::TextUnformatted(
           "Differs between the selected objects: setting it sets them all");
+    else if (stray)
+      ImGui::Text("%s\nIsn't its part (%s): code reading it may find nothing "
+                  "there. Click to select it",
+                  references::namePath(value, {}).c_str(),
+                  partHeading(*field).c_str());
     else if (alive)
       ImGui::Text(
           "%s\nClick to select it", references::namePath(value, {}).c_str());
@@ -1027,41 +1343,42 @@ bool entitySlot(const RefSlot& slot,
   return true;
 }
 
-// An entity list: a row per item, set as an Entity field is, taken out with
-// its "x" (the values kept for the items after it moving up with them), and
-// one more added at the end with "+". Each change is an undo step. True when
-// it's changed.
-bool entityList(const char* label,
+// An entity list: a row per item, set as an Entity field is, and edited as
+// every list is (listRows()), the values kept for its items going with them.
+// Each change is an undo step.
+void entityList(const char* label,
                 const RefSlot& slot,
                 const FieldInfo& field,
-                std::vector<sfs::Entity>& targets,
+                void* object,
                 EditorHistory* history)
 {
-  return listRows(
+  std::vector<sfs::Entity>& targets =
+      field.in<std::vector<sfs::Entity>>(object);
+  const std::size_t count = targets.size();
+
+  listRows(
       label,
-      targets.size(),
-      history,
+      count,
+      false,
+      true,
       [&](std::size_t i)
       {
-        return entitySlot(
+        entitySlot(
             slot, field, static_cast<uint32_t>(i), targets[i], history, false);
       },
-      [&](std::size_t i)
+      noRowsBelow,
+      [&](const fieldEdits::ListEdit& edit)
       {
-        targets.erase(targets.begin() + static_cast<std::ptrdiff_t>(i));
-        references::eraseKeptItem(slot.holder, slot.type, field, i);
-      },
-      [&] { targets.emplace_back(); });
+        fieldEdits::editList(history,
+                             field,
+                             object,
+                             edit,
+                             [&] {
+                               references::editKeptItems(
+                                   slot.holder, slot.type, field, edit, count);
+                             });
+      });
 }
-
-// What a material slot's icons do with its material asset: edit it (a graph
-// in the node editor; a standard one in the Inspector) and find it in the
-// Assets panel.
-struct MaterialActions
-{
-  std::function<void(const sfs::AssetRecord& material)> edit;
-  std::function<void(const sfs::AssetRecord& material)> reveal;
-};
 
 // A material's variants: another material to draw instead while the scene's
 // visual style has the tag (see sfs::MaterialAsset::variants). Each row a tag
@@ -1199,17 +1516,16 @@ void materialField(const FieldInfo& field,
                    void* object,
                    sfs::MeshLibrary* meshes,
                    EditorHistory* history,
-                   const MaterialActions* actions)
+                   const MaterialActions* actions,
+                   const sfs::AssetDatabase* assets)
 {
   std::string& material = field.in<std::string>(object);
   const sfs::AssetRecord* picked =
-      actions ? materialAsset(material, sfs::scriptableObjects().catalogue())
-              : nullptr;
+      actions ? materialAsset(material, assets) : nullptr;
   const ImGuiStyle& style = ImGui::GetStyle();
   const float iconsWidth =
       picked ? 2.0f * (ImGui::GetFrameHeight() + style.ItemInnerSpacing.x)
              : 0.0f;
-  widgets::propertyLabel(field.displayName.c_str());
   ImGui::SetNextItemWidth(std::max(
       ImGui::GetContentRegionAvail().x - iconsWidth, ImGui::GetFrameHeight()));
   std::string chosen = material;
@@ -1240,30 +1556,315 @@ void materialField(const FieldInfo& field,
   }
 }
 
-// One field, with the widget its kind and attributes call for. Every edit is
-// recorded for undo. `refs`: what an Entity or EntityList field's slot needs
-// (only components have them).
+// Whether a field's [[sfs::showIf(field)]] switch is on (or it has none).
+bool fieldShown(const TypeInfo& type, void* object, const FieldInfo& field)
+{
+  std::string_view name = field.attributes.showIf;
+
+  if (name.empty())
+    return true;
+
+  const bool whenOff = name.starts_with('!'); // "!field": while it's off
+
+  if (whenOff)
+    name.remove_prefix(1);
+
+  const auto other =
+      std::find_if(type.fields.begin(),
+                   type.fields.end(),
+                   [&](const FieldInfo& f) { return f.name == name; });
+  return other == type.fields.end() || other->kind != FieldKind::Bool ||
+         other->in<bool>(object) != whenOff;
+}
+
+/**
+ * Marks the row just drawn (the last item) as a prefab instance's override:
+ * a sage bar at the window's edge, `tooltip` on hover, and Revert to Prefab
+ * on right-click.
+ *
+ * @param tooltip what the hover says
+ * @return true when Revert to Prefab is chosen
+ */
+bool overrideMark(const char* tooltip)
+{
+  const float x = ImGui::GetWindowPos().x + 3.0f;
+  ImGui::GetWindowDrawList()->AddRectFilled(
+      ImVec2(x, ImGui::GetItemRectMin().y),
+      ImVec2(x + 3.0f, ImGui::GetItemRectMax().y),
+      theme::kAccent,
+      1.5f);
+  bool revert = false;
+
+  if (ImGui::BeginPopupContextItem("override"))
+  {
+    revert = ImGui::MenuItem("Revert to Prefab");
+    ImGui::EndPopup();
+  }
+
+  ImGui::SetItemTooltip("%s", tooltip);
+  return revert;
+}
+
+/**
+ * Marks the field just drawn (the last item) as a prefab instance's override,
+ * if it's one, with Revert to Prefab on right-click.
+ *
+ * @param draw the overrides and how to revert one
+ * @param path the field's path; empty for a list's item, never marked
+ */
+void markOverride(const FieldDraw& draw, const std::string& path)
+{
+  if (path.empty() || !draw.overridden || !draw.overridden->contains(path))
+    return;
+
+  if (overrideMark("Changed on this copy of the prefab (right-click to "
+                   "revert)") &&
+      draw.revert)
+    draw.revert(path);
+}
+
+/**
+ * An enum's dropdown: each value once, by its display name; a value no
+ * enumerator names shows as its number. One undo step per pick.
+ *
+ * @param field the Enum field
+ * @param object the object holding it
+ * @param history where the pick is recorded; may be null
+ */
+void enumCombo(const FieldInfo& field, void* object, EditorHistory* history)
+{
+  const sfs::reflect::EnumInfo& info = *field.enumType;
+  void* address = field.address(object);
+  const int64_t value = info.read(address);
+  const sfs::reflect::EnumValue* named = info.byValue(value);
+  // A value no enumerator names (rare) is shown as its number.
+  const std::string number = named ? std::string() : std::to_string(value);
+
+  if (!ImGui::BeginCombo(
+          "##value", named ? named->displayName.c_str() : number.c_str()))
+    return;
+
+  for (const sfs::reflect::EnumValue& option : info.values)
+    if (fieldEdits::shown(info, option) &&
+        ImGui::Selectable(option.displayName.c_str(), option.value == value) &&
+        option.value != value)
+      fieldEdits::asOneStep(
+          history, [&] { info.write(address, option.value); });
+
+  ImGui::EndCombo();
+}
+
+/**
+ * An EnumSet's dropdown: a checkbox per value, the closed combo reading the
+ * values set ("Inward, Outward", "None" or "All"). One undo step per click.
+ *
+ * @param field the EnumSet field
+ * @param object the object holding it
+ * @param history where each click is recorded; may be null
+ */
+void enumSetCombo(const FieldInfo& field, void* object, EditorHistory* history)
+{
+  uint64_t& bits = field.in<sfs::EnumSetBase>(object).bits;
+  // Drawn every frame: one buffer, grown once.
+  static std::string preview;
+  fieldEdits::setPreview(*field.enumType, bits, preview);
+
+  if (!ImGui::BeginCombo("##value", preview.c_str()))
+    return;
+
+  for (const sfs::reflect::EnumValue& option : field.enumType->values)
+  {
+    if (!fieldEdits::shown(*field.enumType, option) || option.value < 0 ||
+        option.value > 63)
+      continue;
+
+    const uint64_t bit = uint64_t{1} << option.value;
+    bool on = (bits & bit) != 0;
+
+    if (ImGui::Checkbox(option.displayName.c_str(), &on))
+      fieldEdits::asOneStep(history, [&] { bits ^= bit; });
+  }
+
+  ImGui::EndCombo();
+}
+
+/**
+ * A value struct's fields as indented rows below its own, each with the
+ * widget its kind calls for. Its fields' overrides are marked one by one,
+ * since an instance patches a nested struct field by field.
+ *
+ * @param field the Struct field (or a list's struct item)
+ * @param object the object holding it (the item itself for a list's item)
+ * @param draw what the widgets need
+ * @param path the struct's path ("top"); empty for a list's item, whose
+ *        fields are never marked
+ */
+void structRows(const FieldInfo& field,
+                void* object,
+                const FieldDraw& draw,
+                const std::string& path)
+{
+  const TypeInfo& type = *field.structType;
+  void* inner = field.address(object);
+  ImGui::Indent();
+
+  for (const FieldInfo& member : type.fields)
+  {
+    if (!fieldShown(type, inner, member))
+      continue;
+
+    // Paths only matter where something can be overridden.
+    const std::string memberPath =
+        path.empty() || !draw.overridden || draw.overridden->empty()
+            ? std::string()
+            : fieldEdits::fieldPath(path, member.name);
+    ImGui::PushID(member.name.c_str());
+    ImGui::BeginGroup();
+    fieldWidget(member, inner, draw, memberPath);
+    ImGui::EndGroup();
+
+    if (member.kind != FieldKind::Struct)
+      markOverride(draw, memberPath);
+
+    ImGui::PopID();
+  }
+
+  ImGui::Unindent();
+}
+
+/**
+ * A compact value struct's fields side by side in the width set for the next
+ * item (fieldEdits::compactStruct()), each named by its tooltip.
+ *
+ * @param type the struct
+ * @param item the struct's address
+ * @param draw what the widgets need
+ */
+void compactRow(const TypeInfo& type, void* item, const FieldDraw& draw)
+{
+  const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+  const float room = ImGui::CalcItemWidth() -
+                     spacing * static_cast<float>(type.fields.size() - 1);
+  float shares = 0.0f;
+
+  for (const FieldInfo& member : type.fields)
+    shares += fieldEdits::compactShare(member);
+
+  for (std::size_t i = 0; i < type.fields.size(); ++i)
+  {
+    const FieldInfo& member = type.fields[i];
+
+    if (i > 0)
+      ImGui::SameLine(0.0f, spacing);
+
+    ImGui::PushID(member.name.c_str());
+    ImGui::SetNextItemWidth(
+        std::max(room * fieldEdits::compactShare(member) / shares, 1.0f));
+    fieldWidget(member, item, draw, {}, false);
+    ImGui::SetItemTooltip("%s", member.displayName.c_str());
+    ImGui::PopID();
+  }
+}
+
+/**
+ * A List field: its items as listRows() edits them, each drawn as its kind
+ * calls for (a struct as a foldout labelled by its first string field, or
+ * on one row when it's compact). Each add, remove, move or duplicate is one
+ * undo step; the whole list is one override. A std::array shows its N rows,
+ * with nothing to add, remove or move.
+ *
+ * @param field the List field
+ * @param object the object holding it
+ * @param draw what the widgets need
+ */
+void listField(const FieldInfo& field, void* object, const FieldDraw& draw)
+{
+  const FieldInfo& element = *field.element;
+  const sfs::reflect::ListOps& ops = *field.list;
+  void* list = field.address(object);
+  const bool foldouts = element.kind == FieldKind::Struct &&
+                        !fieldEdits::compactStruct(*element.structType);
+  // The item drawn last: whether it's open, for the rows below it.
+  bool open = false;
+
+  listRows(
+      field.displayName.c_str(),
+      ops.size(list),
+      ops.fixedSize != 0,
+      !foldouts,
+      [&](std::size_t i)
+      {
+        void* item = ops.item(list, i);
+
+        if (!foldouts && element.kind == FieldKind::Struct)
+          compactRow(*element.structType, item, draw);
+        else if (!foldouts)
+          fieldWidget(element, item, draw, {}, false);
+        else
+        {
+          const std::string* name = fieldEdits::itemName(element, item);
+          open = name ? ImGui::TreeNodeEx("##item",
+                                          ImGuiTreeNodeFlags_NoTreePushOnOpen,
+                                          "%s",
+                                          name->c_str())
+                      : ImGui::TreeNodeEx("##item",
+                                          ImGuiTreeNodeFlags_NoTreePushOnOpen,
+                                          "Item %zu",
+                                          i);
+        }
+      },
+      [&](std::size_t i)
+      {
+        if (foldouts && open)
+          structRows(element, ops.item(list, i), draw, {});
+      },
+      [&](const fieldEdits::ListEdit& edit)
+      { fieldEdits::editList(draw.history, field, object, edit); });
+}
+
+/**
+ * One field, with the widget its kind and attributes call for. Every edit is
+ * recorded for undo.
+ *
+ * @param field the field
+ * @param object the object holding it
+ * @param draw what the widgets need
+ * @param path the field's path for a prefab instance's overrides ("top",
+ *        "top/angle"): a struct marks its own row and its fields' by it;
+ *        empty for a list's item
+ * @param labelled draw the label column first; without it, just the widget,
+ *        in the width set for the next item (a list's item, a compact
+ *        struct's field), for kinds that fit a row
+ */
 void fieldWidget(const FieldInfo& field,
                  void* object,
-                 sfs::MeshLibrary* meshes,
-                 EditorHistory* history,
-                 const ScriptActions* scriptActions = nullptr,
-                 const MaterialActions* materialActions = nullptr,
-                 const RefSlot* refs = nullptr)
+                 const FieldDraw& draw,
+                 const std::string& path,
+                 bool labelled)
 {
   const char* label = field.displayName.c_str();
   const auto& attributes = field.attributes;
+  EditorHistory* history = draw.history;
+  sfs::MeshLibrary* meshes = draw.meshes;
   using widgets::undoable;
   // The label on the left, the widget (with this hidden id) on the right.
   const char* id = "##value";
-  const auto row = [label] { widgets::propertyLabel(label); };
+  const auto row = [label, labelled]
+  {
+    if (labelled)
+      widgets::propertyLabel(label);
+  };
 
   switch (field.kind)
   {
   case FieldKind::Bool:
     undoable(history,
              field.in<bool>(object),
-             [&](bool& v) { return widgets::propertyCheckbox(label, &v); });
+             [&](bool& v)
+             {
+               return labelled ? widgets::propertyCheckbox(label, &v)
+                               : ImGui::Checkbox(id, &v);
+             });
     break;
   case FieldKind::Int:
     row();
@@ -1299,19 +1900,19 @@ void fieldWidget(const FieldInfo& field,
              });
     break;
   case FieldKind::String:
+    row();
+
     if (attributes.script)
-      scriptField(field, object, history, scriptActions);
+      scriptField(field, object, history, draw.scriptActions);
     else if (attributes.material)
-      materialField(field, object, meshes, history, materialActions);
+      materialField(
+          field, object, meshes, history, draw.materialActions, draw.assets);
     else if (attributes.texture)
       textureField(field, object, meshes, history);
     else
-    {
-      row();
       undoable(history,
                field.in<std::string>(object),
                [&](std::string& v) { return widgets::inputText(id, v); });
-    }
 
     break;
   case FieldKind::Vec2:
@@ -1357,35 +1958,70 @@ void fieldWidget(const FieldInfo& field,
              });
     break;
   case FieldKind::Mesh:
-    meshField(field, object, meshes, history);
+    row();
+    meshField(field, object, meshes, history, draw.assets);
     break;
   case FieldKind::Json:
     break; // free-form data, edited by whatever owns it (e.g. scriptFields)
-  case FieldKind::StringList:
+  case FieldKind::Enum:
     row();
-    ImGui::TextDisabled(
-        "%zu entries", field.in<std::vector<std::string>>(object).size());
+    enumCombo(field, object, history);
+    break;
+  case FieldKind::EnumSet:
+    row();
+    enumSetCombo(field, object, history);
+    break;
+  case FieldKind::Struct:
+  {
+    ImGui::BeginGroup();
+    const bool open = widgets::propertyFoldLabel(label);
+    ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
+    ImGui::EndGroup();
+    markOverride(draw, path);
+
+    if (open)
+      structRows(field, object, draw, path);
+
+    break;
+  }
+  case FieldKind::List:
+    listField(field, object, draw);
     break;
   case FieldKind::AssetRef:
     undoable(history,
-             field.in<sfs::AssetRefBase>(object).asset,
-             [&](std::string& asset)
+             field.in<sfs::AssetRefBase>(object),
+             [&](sfs::AssetRefBase& asset)
              {
                row();
-               return assetRefCombo(id, attributes.assetType, asset);
+               return assetRefCombo(id,
+                                    attributes.assetType,
+                                    asset,
+                                    draw.assets,
+                                    draw.scriptableObjects);
+             });
+    break;
+  case FieldKind::Prefab:
+    undoable(history,
+             field.in<sfs::PrefabRef>(object),
+             [&](sfs::PrefabRef& prefab)
+             {
+               row();
+               return prefabCombo(id, prefab, draw.assets);
              });
     break;
   case FieldKind::AssetRefList:
     assetRefList(label,
                  attributes.assetType,
                  field.in<sfs::AssetRefListBase>(object).assets,
-                 history);
+                 history,
+                 draw.assets,
+                 draw.scriptableObjects);
     break;
   case FieldKind::Entity:
     row();
 
-    if (refs)
-      entitySlot(*refs,
+    if (draw.refs)
+      entitySlot(*draw.refs,
                  field,
                  references::kNoItem,
                  field.in<sfs::Entity>(object),
@@ -1394,30 +2030,12 @@ void fieldWidget(const FieldInfo& field,
 
     break;
   case FieldKind::EntityList:
-    if (refs)
-      entityList(label,
-                 *refs,
-                 field,
-                 field.in<std::vector<sfs::Entity>>(object),
-                 history);
+    if (draw.refs)
+      entityList(label, *draw.refs, field, object, history);
 
-    break;
-  case FieldKind::ShaderParameters:
-    shaderParameterList(
-        label, field.in<std::vector<sfs::ShaderParameter>>(object), history);
     break;
   }
 }
-
-// Whose a component's entity reference fields are: the entity, the
-// component's type, and whether the scene is a prefab's content (a prefab's
-// tab).
-struct RefHolder
-{
-  sfs::Entity entity;
-  const TypeInfo* type = nullptr;
-  bool prefabContent = false;
-};
 
 // A field's value as JSON (a mesh by its handle's id; a reference as
 // references::comparable() gives it for its holder), to compare and copy
@@ -1464,25 +2082,44 @@ nlohmann::json fieldValue(const FieldInfo& field,
     return field.in<sfs::MeshHandle>(object).id;
   case Kind::Json:
     return field.in<nlohmann::json>(object);
-  case Kind::StringList:
-    return field.in<std::vector<std::string>>(object);
   case Kind::AssetRef:
-    return field.in<sfs::AssetRefBase>(object).asset;
+    return field.in<sfs::AssetRefBase>(object).asset().reference();
   case Kind::AssetRefList:
-    return field.in<sfs::AssetRefListBase>(object).assets;
-  case Kind::ShaderParameters:
   {
-    nlohmann::json parameters = nlohmann::json::array();
+    nlohmann::json assets = nlohmann::json::array();
 
-    for (const sfs::ShaderParameter& parameter :
-         field.in<std::vector<sfs::ShaderParameter>>(object))
-      parameters.push_back({parameter.name,
-                            parameter.value.x,
-                            parameter.value.y,
-                            parameter.value.z,
-                            parameter.value.w});
+    for (const sfs::AssetRefBase& asset :
+         field.in<sfs::AssetRefListBase>(object).assets)
+      assets.push_back(asset.asset().reference());
 
-    return parameters;
+    return assets;
+  }
+  case Kind::Prefab:
+    return field.in<sfs::PrefabRef>(object).asset().reference();
+  case Kind::Enum:
+    return field.enumType->read(field.address(object));
+  case Kind::EnumSet:
+    return field.in<sfs::EnumSetBase>(object).bits;
+  case Kind::Struct:
+  {
+    void* inner = field.address(object);
+    nlohmann::json fields = nlohmann::json::object();
+
+    for (const FieldInfo& member : field.structType->fields)
+      fields[member.name] = fieldValue(member, inner);
+
+    return fields;
+  }
+  case Kind::List:
+  {
+    void* list = field.address(object);
+    const std::size_t count = field.list->size(list);
+    nlohmann::json items = nlohmann::json::array();
+
+    for (std::size_t i = 0; i < count; ++i)
+      items.push_back(fieldValue(*field.element, field.list->item(list, i)));
+
+    return items;
   }
   case Kind::Entity:
   case Kind::EntityList:
@@ -1544,20 +2181,41 @@ void copyField(const FieldInfo& field,
   case Kind::Json:
     field.in<nlohmann::json>(to) = field.in<nlohmann::json>(from);
     break;
-  case Kind::StringList:
-    field.in<std::vector<std::string>>(to) =
-        field.in<std::vector<std::string>>(from);
-    break;
   case Kind::AssetRef:
     field.in<sfs::AssetRefBase>(to) = field.in<sfs::AssetRefBase>(from);
     break;
   case Kind::AssetRefList:
     field.in<sfs::AssetRefListBase>(to) = field.in<sfs::AssetRefListBase>(from);
     break;
-  case Kind::ShaderParameters:
-    field.in<std::vector<sfs::ShaderParameter>>(to) =
-        field.in<std::vector<sfs::ShaderParameter>>(from);
+  case Kind::Prefab:
+    field.in<sfs::PrefabRef>(to) = field.in<sfs::PrefabRef>(from);
     break;
+  case Kind::Enum:
+    field.enumType->write(
+        field.address(to), field.enumType->read(field.address(from)));
+    break;
+  case Kind::EnumSet:
+    field.in<sfs::EnumSetBase>(to) = field.in<sfs::EnumSetBase>(from);
+    break;
+  case Kind::Struct:
+    for (const FieldInfo& member : field.structType->fields)
+      copyField(member, field.address(from), field.address(to));
+
+    break;
+  case Kind::List:
+  {
+    void* source = field.address(from);
+    void* target = field.address(to);
+    const std::size_t count = field.list->size(source);
+    field.list->resize(target, count);
+
+    for (std::size_t i = 0; i < count; ++i)
+      copyField(*field.element,
+                field.list->item(source, i),
+                field.list->item(target, i));
+
+    break;
+  }
   case Kind::Entity:
   case Kind::EntityList:
     if (fromHolder)
@@ -1578,6 +2236,7 @@ void copyField(const FieldInfo& field,
 // scratch instance of the script, so its widgets are the components' ones.
 void scriptFields(sfs::ScriptComponent& component,
                   sfs::MeshLibrary* meshes,
+                  const MeshScene& scene,
                   EditorHistory* history,
                   std::span<sfs::ScriptComponent* const> others = {})
 {
@@ -1644,7 +2303,12 @@ void scriptFields(sfs::ScriptComponent& component,
       ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);
 
     ImGui::BeginGroup();
-    fieldWidget(field, object.get(), meshes, nullptr);
+    fieldWidget(field,
+                object.get(),
+                FieldDraw{.meshes = meshes,
+                          .assets = scene.assets,
+                          .scriptableObjects = scene.scriptableObjects},
+                {});
     ImGui::EndGroup();
 
     if (mixed)
@@ -1827,27 +2491,6 @@ void materialsField(const TypeInfo& type,
   }
 }
 
-// Whether a field's [[sfs::showIf(field)]] switch is on (or it has none).
-bool fieldShown(const TypeInfo& type, void* object, const FieldInfo& field)
-{
-  std::string_view name = field.attributes.showIf;
-
-  if (name.empty())
-    return true;
-
-  const bool whenOff = name.starts_with('!'); // "!field": while it's off
-
-  if (whenOff)
-    name.remove_prefix(1);
-
-  const auto other =
-      std::find_if(type.fields.begin(),
-                   type.fields.end(),
-                   [&](const FieldInfo& f) { return f.name == name; });
-  return other == type.fields.end() || other->kind != FieldKind::Bool ||
-         other->in<bool>(object) != whenOff;
-}
-
 // Whether any of a component's materials can glow (see sfs::canGlow): those
 // in its [[sfs::materials]] field's slots, or its mesh's own where a slot has
 // none. Its [[sfs::emissionLight]] settings are shown only then.
@@ -1866,7 +2509,7 @@ bool materialsCanGlow(const TypeInfo& type,
       type.fields.begin(),
       type.fields.end(),
       [](const FieldInfo& f)
-      { return f.attributes.materials && f.kind == FieldKind::StringList; });
+      { return f.attributes.materials && sfs::reflect::isStringList(f); });
 
   if (meshField == type.fields.end())
     return true;
@@ -1893,17 +2536,6 @@ bool materialsCanGlow(const TypeInfo& type,
 
   return false;
 }
-
-// What a collider is fitted to: the meshes in the scene (or, in a 2D game,
-// the sprites).
-struct MeshScene
-{
-  const sfs::MeshLibrary* meshes = nullptr;
-  sfs::AssetDatabase* assets = nullptr; // where Extract writes materials
-  const sfs::RenderSystem* render = nullptr;
-  sfs::AssetStore* store = nullptr;          // sprites' images
-  sfs::AnimationSystem* animation = nullptr; // animators' previews
-};
 
 // An AnimatorComponent's clip: none (its model as bound), or one of its
 // model's clips (listed once it has loaded).
@@ -2305,34 +2937,6 @@ void planarTransform(const sfs::Entity& entity,
 }
 
 /**
- * Marks the row just drawn (the last item) as a prefab instance's override:
- * a sage bar at the window's edge, `tooltip` on hover, and Revert to Prefab
- * on right-click.
- *
- * @param tooltip what the hover says
- * @return true when Revert to Prefab is chosen
- */
-bool overrideMark(const char* tooltip)
-{
-  const float x = ImGui::GetWindowPos().x + 3.0f;
-  ImGui::GetWindowDrawList()->AddRectFilled(
-      ImVec2(x, ImGui::GetItemRectMin().y),
-      ImVec2(x + 3.0f, ImGui::GetItemRectMax().y),
-      theme::kAccent,
-      1.5f);
-  bool revert = false;
-
-  if (ImGui::BeginPopupContextItem("override"))
-  {
-    revert = ImGui::MenuItem("Revert to Prefab");
-    ImGui::EndPopup();
-  }
-
-  ImGui::SetItemTooltip("%s", tooltip);
-  return revert;
-}
-
-/**
  * The rows of a component's fields (or a relationship's data), each with the
  * widget its kind and attributes call for, every edit an undo step.
  *
@@ -2344,7 +2948,8 @@ bool overrideMark(const char* tooltip)
  * @param history where edits are recorded
  * @param overridden the fields a prefab instance overrides here (marked, with
  *        Revert to Prefab on right-click, which calls `revert`); null if none
- * @param revert reverts one field to the prefab's
+ * @param revert reverts one field to the prefab's, by its path (a nested
+ *        struct's fields: "top/angle")
  * @param scriptActions what a script field's icons do
  * @param materialActions what a material field's icons do
  * @param others the rest of a multi-selection: edits go to them too, and
@@ -2368,6 +2973,15 @@ void fieldRows(const TypeInfo& type,
 {
   const RefHolder holder{entity, &type, prefabContent};
   const bool glows = materialsCanGlow(type, object, meshes);
+  const FieldDraw draw{.meshes = meshes,
+                       .assets = scene.assets,
+                       .scriptableObjects = scene.scriptableObjects,
+                       .history = history,
+                       .scriptActions = scriptActions,
+                       .materialActions = materialActions,
+                       .refs = refs,
+                       .overridden = overridden,
+                       .revert = revert};
 
   for (const FieldInfo& field : type.fields)
   {
@@ -2405,17 +3019,11 @@ void fieldRows(const TypeInfo& type,
       animatorClipField(field, object, entity, scene, history);
     else if (type.name == "AnimatorComponent" && field.name == "source")
       animatorSourceField(field, object, scene, history);
-    else if (field.attributes.materials && field.kind == FieldKind::StringList)
+    else if (field.attributes.materials && sfs::reflect::isStringList(field))
       materialsField(
           type, field, object, meshes, scene.assets, history, materialActions);
     else
-      fieldWidget(field,
-                  object,
-                  meshes,
-                  history,
-                  scriptActions,
-                  materialActions,
-                  refs ? &*refs : nullptr);
+      fieldWidget(field, object, draw, field.name);
 
     ImGui::EndGroup();
 
@@ -2437,11 +3045,9 @@ void fieldRows(const TypeInfo& type,
         history->amendLast();
     }
 
-    if (overridden && overridden->contains(field.name) &&
-        overrideMark("Changed on this copy of the prefab (right-click to "
-                     "revert)") &&
-        revert)
-      revert(field.name);
+    // A struct marks its own row, and its fields' (fieldWidget()).
+    if (field.kind != FieldKind::Struct)
+      markOverride(draw, field.name);
 
     ImGui::PopID();
   }
@@ -2503,10 +3109,10 @@ void componentSection(
     history->change(
         [&]
         {
-          parts::fill(entity, type);
+          parts::fill(entity, type, scene.prefabContent);
 
           for (const sfs::Entity& other : others)
-            parts::fill(other, type);
+            parts::fill(other, type, scene.prefabContent);
         });
   else if (expanded)
   {
@@ -2590,7 +3196,7 @@ void componentSection(
                       otherScripts.end(),
                       [&](const sfs::ScriptComponent* other)
                       { return other->script == script.script; }))
-        scriptFields(script, meshes, history, otherScripts);
+        scriptFields(script, meshes, scene, history, otherScripts);
       else
         ImGui::TextDisabled(
             "They run different scripts: select ones running the same "
@@ -2600,14 +3206,6 @@ void componentSection(
 
   ImGui::PopID();
 }
-
-// What an Add button lists: components, tags, or relationship types.
-enum class AddKind
-{
-  Component,
-  Tag,
-  Relationship,
-};
 
 /**
  * A button opening a picker of the components, tags or relationship types
@@ -2723,7 +3321,7 @@ void addTypeButton(const char* label,
           {
             type->component.add(entity);
             fitCollider(*type, entity, scene);
-            parts::fill(entity, *type, true);
+            parts::fill(entity, *type, scene.prefabContent, true);
           }
 
           // To every selected object that hasn't one.
@@ -2732,7 +3330,7 @@ void addTypeButton(const char* label,
             {
               type->component.add(other);
               fitCollider(*type, other, scene);
-              parts::fill(other, *type, true);
+              parts::fill(other, *type, scene.prefabContent, true);
             }
         });
   }
@@ -2853,16 +3451,6 @@ void tagsSection(const sfs::Entity& entity,
                 filter,
                 others);
 }
-
-// What a relationship row is of: a relationship the entity has, one being
-// added (no target yet), or one kept from its file because its target
-// didn't resolve (sfs::UnresolvedComponents).
-enum class RowKind
-{
-  Has,
-  Fresh,
-  Kept,
-};
 
 /**
  * One relationship's row: its name (a fold for its data's fields, if it has
@@ -3194,7 +3782,7 @@ void relationshipsSection(
 }
 
 /**
- * Targeted by: each entity whose relationship points at this one, with the
+ * Linked from: each entity whose relationship points at this one, with the
  * relationship's name; a click selects it. Read-only, and left out when
  * nothing points at it.
  *
@@ -3202,7 +3790,7 @@ void relationshipsSection(
  * @param entity the entity shown
  * @param sources scratch for each type's sources, kept between frames
  */
-void targetedBySection(EditorContext& context,
+void linkedFromSection(EditorContext& context,
                        const sfs::Entity& entity,
                        std::vector<sfs::EntityView>& sources)
 {
@@ -3210,11 +3798,11 @@ void targetedBySection(EditorContext& context,
 
   for (const TypeInfo& type : sfs::reflect::types().types())
   {
-    if (!type.relation || !type.relationOps.targeted(entity))
+    if (!type.relation || !type.relationOps.hasSources(entity))
       continue;
 
     if (!any)
-      ImGui::TextUnformatted("Targeted by");
+      ImGui::TextUnformatted("Linked from");
 
     any = true;
     type.relationOps.sources(entity, sources);
@@ -3252,7 +3840,8 @@ void targetedBySection(EditorContext& context,
 void reflectedFields(const TypeInfo& type,
                      void* object,
                      sfs::MeshLibrary* meshes,
-                     EditorHistory* history)
+                     EditorHistory* history,
+                     const EditorContext& context)
 {
   for (const FieldInfo& field : type.fields)
   {
@@ -3261,7 +3850,13 @@ void reflectedFields(const TypeInfo& type,
 
     // Each field in its own ID scope, as a component's.
     ImGui::PushID(field.name.c_str());
-    fieldWidget(field, object, meshes, history);
+    fieldWidget(field,
+                object,
+                FieldDraw{.meshes = meshes,
+                          .assets = context.assets,
+                          .scriptableObjects = context.scriptableObjects,
+                          .history = history},
+                {});
     ImGui::PopID();
   }
 }
@@ -3525,11 +4120,552 @@ static bool textureCombo(const char* label,
   return picked;
 }
 
+void InspectorPanel::drawContents(EditorContext& context)
+{
+  // Something another panel has selected shows until an entity or an asset
+  // is selected after it.
+  const bool newEntity =
+      context.hasSelection() && context.selection != m_shownSelection;
+  const bool newAsset =
+      context.selectedAsset.valid() && context.selectedAsset != m_shownAsset;
+  m_shownSelection = context.selection;
+  m_shownAsset = context.selectedAsset;
+
+  if (newEntity || newAsset)
+    context.inspected = nullptr;
+
+  // A relationship being added, and an eyedropper waiting for a pick, are
+  // the entity's that was shown.
+  if (newEntity || !context.hasSelection())
+  {
+    m_newRelation.clear();
+    m_openRelationPicker.clear();
+    context.eyedropper = {};
+  }
+
+  if (context.inspected)
+  {
+    context.inspected->drawInspector(context);
+    return;
+  }
+
+  // An entity selection wins over an asset one (and replaces it).
+  if (context.hasSelection())
+    context.selectedAsset = {};
+  else
+  {
+    const sfs::AssetRecord* asset =
+        context.assets && context.selectedAsset.valid()
+            ? context.assets->find(context.selectedAsset)
+            : nullptr;
+
+    if (asset)
+    {
+      assetDetails(*context.assets, *asset);
+
+      if (asset->kind == sfs::AssetKind::Texture)
+        textureSettings(context, *asset);
+
+      if (asset->kind == sfs::AssetKind::Material)
+        drawMaterial(context, *asset);
+
+      if (asset->kind == sfs::AssetKind::ScriptableObject)
+        drawScriptableObject(context, *asset);
+
+      if (asset->kind == sfs::AssetKind::VisualStyle)
+        drawVisualStyle(context, *asset);
+
+      if (asset->kind == sfs::AssetKind::Prefab && ImGui::Button("Edit Prefab"))
+        context.openPrefab = asset->id;
+
+      if (asset->kind == sfs::AssetKind::Model)
+        modelAnimations(context, *asset);
+    }
+    else
+      ImGui::TextDisabled("Nothing selected");
+
+    return;
+  }
+
+  // A copy: buttons below may change the selection (Select Asset clears it).
+  const sfs::Entity entity = context.selection;
+  sfs::MeshLibrary* meshes =
+      context.render ? &context.render->meshes() : nullptr;
+  const MeshScene scene{
+      meshes,
+      context.assets,
+      context.render,
+      context.scene ? &context.scene->assetStore() : nullptr,
+      context.scene ? context.scene->tryGetSystem<sfs::AnimationSystem>()
+                    : nullptr,
+      context.scriptableObjects,
+      context.editingPrefab};
+
+  EditorHistory* history = context.history;
+
+  // Several selected: what they share, edited on them all at once.
+  const std::vector<sfs::Entity> selected = context.selected();
+  const std::span<const sfs::Entity> others =
+      std::span<const sfs::Entity>(selected).subspan(1);
+
+  if (!others.empty())
+  {
+    ImGui::Text("%zu objects selected", selected.size());
+    ImGui::TextDisabled("The components they all have: edits go to every one");
+    ImGui::Separator();
+  }
+  else
+  {
+    if (!entity.hasComponent<sfs::NameComponent>())
+      sfs::Entity(entity).addComponent<sfs::NameComponent>();
+
+    widgets::undoable(history,
+                      entity.getComponent<sfs::NameComponent>()->name,
+                      [](std::string& name)
+                      {
+                        widgets::propertyLabel("Name");
+                        return widgets::inputText("##name", name);
+                      });
+    drawModelNode(context, entity);
+    ImGui::Separator();
+
+    drawPrefabHeader(context, entity);
+  }
+
+  // A script's icons: edit it in the code panel, or find it in Assets.
+  const auto withScriptFile = [&](const std::string& script,
+                                  std::filesystem::path EditorContext::*request)
+  {
+    if (!context.project)
+      return;
+
+    if (const auto file = scriptFiles::find(context.project->scriptsFolder(),
+                                            script,
+                                            scriptFiles::Prefer::Source))
+      context.*request = *file;
+    else
+      LOG_ERROR("Can't find " + script + ".cpp or " + script +
+                ".h in the scripts folder");
+  };
+  const ScriptActions scriptActions{
+      .edit = [&](const std::string& script)
+      { withScriptFile(script, &EditorContext::openText); },
+      .reveal = [&](const std::string& script)
+      { withScriptFile(script, &EditorContext::revealFile); }};
+
+  // A node-graph material opens in the node editor; a standard one, which
+  // the Inspector edits, is selected so it shows there (with Convert to Node
+  // Graph). Finding one shows it highlighted in the Assets panel, as a
+  // script's is.
+  const MaterialActions materialActions{
+      .edit =
+          [&](const sfs::AssetRecord& material)
+      {
+        const std::optional<sfs::MaterialAsset> asset =
+            context.assets ? materialFiles::read(*context.assets, material)
+                           : std::nullopt;
+
+        if (asset && asset->graph)
+          context.openMaterial = material.id;
+        else
+        {
+          context.selectedAsset = material.id;
+          context.selection = {};
+        }
+      },
+      .reveal =
+          [&](const sfs::AssetRecord& material)
+      {
+        if (context.assets)
+          context.revealFile = context.assets->absolutePath(material);
+      }};
+
+  const auto overrides = prefabs::overridesOf(context, entity);
+  tagsSection(entity, others, overrides, scene, history, m_tagFilter);
+  relationshipsSection(context,
+                       entity,
+                       others,
+                       overrides,
+                       meshes,
+                       scene,
+                       m_pickSearch,
+                       m_relationFilter,
+                       m_newRelation,
+                       m_openRelationPicker,
+                       [&](const std::string& type, const std::string& field) {
+                         m_pendingRevert = {type, field};
+                       });
+
+  if (others.empty())
+    linkedFromSection(context, entity, m_sources);
+
+  ImGui::Separator();
+
+  for (const TypeInfo& type : sfs::reflect::types().types())
+    if (type.kind == sfs::reflect::TypeKind::Component && !type.tag &&
+        !type.relation && type.name != NAME_TYPE &&
+        type.component.has(entity) &&
+        std::all_of(others.begin(),
+                    others.end(),
+                    [&](const sfs::Entity& other)
+                    { return type.component.has(other); }))
+    {
+      const auto it = overrides.find(type.name);
+      componentSection(
+          type,
+          entity,
+          meshes,
+          scene,
+          history,
+          it != overrides.end() ? &it->second : nullptr,
+          [&](const std::string& field) {
+            m_pendingRevert = {type.name, field};
+          },
+          &scriptActions,
+          &materialActions,
+          others,
+          &context,
+          &m_pickSearch);
+    }
+
+  ImGui::Spacing();
+  addTypeButton("Add Component",
+                "AddComponent",
+                AddKind::Component,
+                ImVec2(-1.0f, 0.0f),
+                entity,
+                scene,
+                history,
+                m_componentFilter,
+                others);
+
+  // Prefab actions rebuild entities: after drawing, not mid-way.
+  if (m_pendingRevert)
+    prefabs::revertField(
+        context, entity, m_pendingRevert->first, m_pendingRevert->second);
+
+  m_pendingRevert.reset();
+
+  if (m_pendingInstanceAction)
+  {
+    const sfs::Entity root = sfs::SceneSerializer::instanceRootOf(entity);
+
+    if (*m_pendingInstanceAction == InstanceAction::Apply)
+      prefabs::apply(context, root);
+    else
+      prefabs::revert(context, root);
+  }
+
+  m_pendingInstanceAction.reset();
+
+  if (!m_pendingReattach.empty())
+    prefabs::reattachUnused(context,
+                            sfs::SceneSerializer::instanceRootOf(entity),
+                            m_pendingReattach);
+
+  m_pendingReattach.clear();
+
+  if (m_pendingRemoveUnused)
+    prefabs::removeUnused(context,
+                          sfs::SceneSerializer::instanceRootOf(entity),
+                          *m_pendingRemoveUnused);
+
+  m_pendingRemoveUnused.reset();
+}
+
+void InspectorPanel::drawMaterial(EditorContext& context,
+                                  const sfs::AssetRecord& record)
+{
+  // Read once per selection; every edit saves the file and updates the scene.
+  if (m_materialId != record.id)
+  {
+    m_materialId = record.id;
+    m_material = materialFiles::read(*context.assets, record);
+  }
+
+  ImGui::SeparatorText("Material");
+
+  if (!m_material || !context.render)
+  {
+    ImGui::TextDisabled(m_material ? "Open a scene to edit materials"
+                                   : "Can't read this material");
+    return;
+  }
+
+  sfs::MaterialAsset& material = *m_material;
+  sfs::MeshLibrary& meshes = context.render->meshes();
+
+  // A node-graph material is edited in its own tab.
+  if (material.graph)
+  {
+    ImGui::TextWrapped(
+        "A node-graph material: its look comes from its graph of nodes.");
+
+    if (ImGui::Button("Edit Graph"))
+      context.openMaterial = record.id;
+
+    ImGui::SetItemTooltip("Open the graph in its own tab (or double-click the "
+                          "material in Assets)");
+
+    if (materialVariants(material, meshes, m_newVariantTag) &&
+        materialFiles::write(*context.assets, record, material))
+    {
+      context.scene->assetStore().forgetMaterial(record.id);
+      meshes.reloadMaterial("asset:" + record.id.toString());
+    }
+
+    return;
+  }
+
+  bool changed = false;
+  // Each row's label on the left, its widget (by this hidden id) on the right.
+  const auto row = [](const char* label)
+  {
+    widgets::propertyLabel(label);
+    return std::string("##") + label;
+  };
+
+  // A terrain material: its layers and splat map.
+  if (material.terrain)
+  {
+    changed |= drawTerrain(context, record, *material.terrain);
+    changed |= materialVariants(material, meshes, m_newVariantTag);
+
+    if (changed && materialFiles::write(*context.assets, record, material))
+    {
+      context.assetFilesChanged = true;
+      context.scene->assetStore().forgetMaterial(record.id);
+      meshes.reloadMaterial("asset:" + record.id.toString());
+    }
+
+    return;
+  }
+
+  changed |=
+      widgets::colorEdit4(row("Base Colour").c_str(), &material.baseColor.x);
+  changed |= textureCombo("Texture", material.baseTexture, meshes);
+  changed |=
+      ImGui::DragFloat2(row("Tiling").c_str(), &material.tiling.x, 0.05f);
+  ImGui::SetItemTooltip(
+      "How many times the textures repeat across the surface");
+  changed |=
+      ImGui::DragFloat2(row("Offset").c_str(), &material.offset.x, 0.01f);
+  ImGui::SetItemTooltip("Shifts the textures, in texture widths");
+  changed |= ImGui::SliderFloat(
+      row("Metallic").c_str(), &material.metallic, 0.0f, 1.0f);
+  ImGui::SetItemTooltip("0 for paint, wood, plastic; 1 for bare metal");
+  changed |= ImGui::SliderFloat(
+      row("Roughness").c_str(), &material.roughness, 0.0f, 1.0f);
+  ImGui::SetItemTooltip("0 is mirror-smooth, 1 is matte");
+  changed |= textureCombo(
+      "Metal/Rough Texture", material.metallicRoughnessTexture, meshes);
+  ImGui::SetItemTooltip(
+      "Metalness in blue, roughness in green; multiplies the two above");
+  changed |= textureCombo("Normal Map", material.normalTexture, meshes);
+  ImGui::SetItemTooltip("Bumps and grooves painted as colours (the bluish "
+                        "image that comes with many\n"
+                        "textures; OpenGL style, green up), so light catches "
+                        "detail the mesh doesn't have");
+
+  if (!material.normalTexture.empty())
+  {
+    changed |= ImGui::DragFloat(row("Bump Strength").c_str(),
+                                &material.normalScale,
+                                0.01f,
+                                0.0f,
+                                10.0f);
+    ImGui::SetItemTooltip(
+        "How deep the normal map's bumps look: 0 is flat, above 1 deeper");
+  }
+
+  const char* modes[] = {
+      "Opaque", "Cut-out (mask)", "See-through (blend)", "Glow (additive)"};
+  int mode = static_cast<int>(material.alphaMode);
+
+  if (ImGui::Combo(row("Transparency").c_str(), &mode, modes, 4))
+  {
+    material.alphaMode = static_cast<sfs::AlphaMode>(mode);
+    changed = true;
+  }
+
+  if (material.alphaMode == sfs::AlphaMode::Mask)
+    changed |= ImGui::SliderFloat(
+        row("Cutoff").c_str(), &material.alphaCutoff, 0.0f, 1.0f);
+  else if (sfs::isSeeThrough(material.alphaMode))
+    ImGui::TextDisabled(
+        "Opacity is the base colour's alpha, times the texture's");
+
+  // Or work it out with nodes: the same look to start from.
+  ImGui::Spacing();
+
+  if (ImGui::Button("Convert to Node Graph"))
+  {
+    material.graph = material.toGraph();
+    changed = true;
+    context.openMaterial = record.id;
+  }
+
+  ImGui::SetItemTooltip(
+      "Make this material a node graph, to build its look from nodes (noise, "
+      "masks,\n"
+      "glow, ...). It looks the same until you change the graph.");
+  ImGui::SameLine();
+
+  if (ImGui::Button("Convert to Terrain"))
+  {
+    // Its texture as the first layer, tiled about every 4 m.
+    sfs::TerrainAsset terrain;
+    sfs::TerrainLayerAsset first;
+    first.name = "Ground";
+    first.baseTexture = material.baseTexture;
+    first.normalTexture = material.normalTexture;
+    first.tint = glm::vec3(material.baseColor);
+    first.roughness = material.roughness;
+    first.normalScale = material.normalScale;
+    terrain.layers.push_back(first);
+    material.terrain = terrain;
+    material.alphaMode = sfs::AlphaMode::Opaque;
+    changed = true;
+  }
+
+  ImGui::SetItemTooltip(
+      "Make this a terrain material: ground layers (grass, dirt, a path, "
+      "rock) laid\nover the world from above without repeating, blended by "
+      "a splat map you\npaint with the Terrain brush (T) on a mesh drawn "
+      "with it.");
+
+  changed |= materialVariants(material, meshes, m_newVariantTag);
+
+  if (changed && materialFiles::write(*context.assets, record, material))
+  {
+    context.assetFilesChanged = true; // its preview
+    const std::string name = "asset:" + record.id.toString();
+    context.scene->assetStore().forgetMaterial(record.id);
+    meshes.reloadMaterial(name);
+  }
+}
+
+void InspectorPanel::drawModelNode(EditorContext& context,
+                                   const sfs::Entity& entity)
+{
+  const ModelNodes* model = modelNodesOf(context, entity);
+
+  if (!model)
+    return;
+
+  const uint32_t id = entity.getComponent<const sfs::PrefabLinkComponent>()->id;
+  const auto node =
+      std::find_if(model->nodes.begin(),
+                   model->nodes.end(),
+                   [&](const sfs::ModelNode& each) { return each.id == id; });
+
+  if (node == model->nodes.end())
+  {
+    ImGui::TextDisabled("Node %u: not in the model file now", id);
+    return;
+  }
+
+  const std::size_t index =
+      static_cast<std::size_t>(node - model->nodes.begin());
+  ImGui::TextDisabled("Node %u  %s", id, model->paths[index].c_str());
+  ImGui::SetItemTooltip("Its id in the model, made from its name path: "
+                        "renaming it (or a node above it) in the source file "
+                        "gives it a new one");
+  const std::size_t sharing = static_cast<std::size_t>(std::count_if(
+      model->nodes.begin(),
+      model->nodes.end(),
+      [&](const sfs::ModelNode& each)
+      { return each.parent == node->parent && each.name == node->name; }));
+
+  if (sharing > 1)
+    ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.45f, 1.0f),
+                       "%zu siblings share this name; its id follows their "
+                       "order in the model file.",
+                       sharing);
+}
+
+void InspectorPanel::drawPrefabHeader(EditorContext& context,
+                                      const sfs::Entity& entity)
+{
+  if (sfs::MissingPrefabComponent* missingPrefab =
+          entity.getComponent<sfs::MissingPrefabComponent>())
+  {
+    ImGui::TextColored(
+        ImGui::ColorConvertU32ToFloat4(theme::kMissing), "Missing prefab");
+    ImGui::TextWrapped("%s", missingPrefab->entry.value("$prefab", "").c_str());
+    ImGui::TextDisabled("Kept as saved until its prefab is back");
+    ImGui::Separator();
+    return;
+  }
+
+  const sfs::Entity root = sfs::SceneSerializer::instanceRootOf(entity);
+  const auto* instance =
+      root.getComponent<const sfs::PrefabInstanceComponent>();
+
+  if (!instance)
+    return;
+
+  const std::string name = instance->prefab;
+  const sfs::AssetRecord* record = prefabs::recordOf(context, name);
+
+  ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme::kAccent),
+                     entity == root ? "Prefab" : "Part of prefab");
+  ImGui::SameLine();
+  ImGui::TextUnformatted(prefabs::label(context, name).c_str());
+
+  if (entity != root)
+  {
+    if (ImGui::SmallButton("Select Instance"))
+      context.selection = root;
+
+    ImGui::Separator();
+    return;
+  }
+
+  const bool canApply = record && record->kind == sfs::AssetKind::Prefab;
+  ImGui::BeginDisabled(!canApply);
+
+  if (ImGui::SmallButton("Edit"))
+    context.openPrefab = record->id;
+
+  ImGui::EndDisabled();
+  ImGui::SetItemTooltip("Edit the prefab in its own tab");
+  ImGui::SameLine();
+
+  if (record && ImGui::SmallButton("Select Asset"))
+  {
+    context.selectedAsset = record->id;
+    context.revealAsset = record->id;
+    context.selection = {};
+  }
+
+  ImGui::SetItemTooltip("Show the prefab in the Assets panel");
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!canApply);
+
+  if (ImGui::SmallButton("Apply"))
+    m_pendingInstanceAction = InstanceAction::Apply;
+
+  ImGui::EndDisabled();
+  ImGui::SetItemTooltip(
+      canApply ? "Write this copy's changes into the prefab: every copy updates"
+               : "A model's own content can't be changed; make a prefab of it "
+                 "first");
+  ImGui::SameLine();
+
+  if (ImGui::SmallButton("Revert"))
+    m_pendingInstanceAction = InstanceAction::Revert;
+
+  ImGui::SetItemTooltip("Drop this copy's changes (it stays where it is)");
+  drawUnusedOverrides(context, root);
+  ImGui::Separator();
+}
+
 void InspectorPanel::drawScriptableObject(EditorContext& context,
                                           const sfs::AssetRecord& record)
 {
-  // Read once per selection; every edit saves the file, and a playing scene
-  // reads it again.
+  // Read once per selection; every edit saves the file, and the scene reads
+  // it again.
   if (m_scriptableId != record.id)
   {
     m_scriptableId = record.id;
@@ -3578,7 +4714,12 @@ void InspectorPanel::drawScriptableObject(EditorContext& context,
     }
 
     ImGui::PushID(field.name.c_str());
-    fieldWidget(field, object.get(), meshes, nullptr);
+    fieldWidget(field,
+                object.get(),
+                FieldDraw{.meshes = meshes,
+                          .assets = context.assets,
+                          .scriptableObjects = context.scriptableObjects},
+                {});
     ImGui::PopID();
   }
 
@@ -3591,127 +4732,10 @@ void InspectorPanel::drawScriptableObject(EditorContext& context,
       scriptableObjectFiles::write(*context.assets, record, typeName, after))
   {
     (*m_data)["fields"] = after;
-    sfs::scriptableObjects().forget("asset:" + record.id.toString());
-  }
-}
+    context.assets->noteWritten(record.id);
 
-void InspectorPanel::drawVisualStyle(EditorContext& context,
-                                     const sfs::AssetRecord& record)
-{
-  // Read once per selection; every edit saves the file and, if the scene
-  // uses the style, shows in it at once.
-  if (m_styleId != record.id)
-  {
-    m_styleId = record.id;
-    m_style = context.scene ? context.scene->assetStore().visualStyle(record.id)
-                            : std::nullopt;
-  }
-
-  ImGui::SeparatorText("Visual Style");
-
-  if (!m_style || !context.render)
-  {
-    ImGui::TextDisabled(m_style ? "Open a scene to edit visual styles"
-                                : "Can't read this visual style");
-    return;
-  }
-
-  sfs::RenderSystem& render = *context.render;
-  const std::string name = "asset:" + record.id.toString();
-  const bool inUse = render.visualStyleName() == name;
-
-  if (inUse)
-    ImGui::TextDisabled("The scene's look: edits show at once");
-  else if (ImGui::Button("Use in Scene"))
-    context.history->change([&] { render.setVisualStyle(name); });
-
-  if (!inUse)
-    ImGui::SetItemTooltip("Make it the scene's visual style (Scene Settings > "
-                          "Look), to see edits as they're made");
-
-  bool changed = lookWidgets::visualStyle(*m_style);
-
-  // Materials drawn as others while it's on, by name: also those a game makes
-  // in code (its painted ground, say), which have no variants of their own.
-  ImGui::SeparatorText("Material Overrides");
-  ImGui::TextDisabled("Draw a material (by name, a game's own too) as another");
-  sfs::MeshLibrary& meshes = render.meshes();
-  const auto materials = meshes.availableMaterials();
-  std::optional<std::string> removed;
-
-  for (auto& [from, to] : m_style->materials)
-  {
-    ImGui::PushID(from.c_str());
-    widgets::propertyLabel(from.c_str());
-    ImGui::SetNextItemWidth(-FLT_MIN - ImGui::GetFrameHeight() -
-                            ImGui::GetStyle().ItemSpacing.x);
-    std::string preview = to;
-
-    for (const auto& [candidate, label] : materials)
-      if (candidate == to)
-        preview = label;
-
-    if (ImGui::BeginCombo("##override", preview.c_str()))
-    {
-      for (const auto& [candidate, label] : materials)
-        if (ImGui::Selectable(label.c_str(), candidate == to))
-        {
-          to = candidate;
-          changed = true;
-        }
-
-      ImGui::EndCombo();
-    }
-
-    ImGui::SameLine();
-
-    if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0.0f)))
-      removed = from;
-
-    ImGui::PopID();
-  }
-
-  if (removed)
-  {
-    m_style->materials.erase(*removed);
-    changed = true;
-  }
-
-  widgets::propertyLabel("Add Override");
-  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
-  widgets::inputText("##overrideName", m_newOverrideName);
-  ImGui::SetItemTooltip("The material's name, as an entity's material slot has "
-                        "it (e.g. asset:..., or a game's "
-                        "own such as game:ground-paint)");
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(-FLT_MIN);
-  ImGui::BeginDisabled(m_newOverrideName.empty() ||
-                       m_style->materials.contains(m_newOverrideName));
-
-  if (ImGui::BeginCombo("##overrideMaterial", "Material..."))
-  {
-    for (const auto& [candidate, label] : materials)
-      if (ImGui::Selectable(label.c_str()))
-      {
-        m_style->materials[m_newOverrideName] = candidate;
-        m_newOverrideName.clear();
-        changed = true;
-      }
-
-    ImGui::EndCombo();
-  }
-
-  ImGui::EndDisabled();
-
-  if (changed)
-  {
-    const std::filesystem::path file = context.assets->absolutePath(record);
-
-    if (!sfs::writeFileAtomically(file, m_style->toJson().dump(2) + "\n"))
-      LOG_ERROR("Can't write the visual style " + record.path.generic_string());
-
-    if (render.visualStyleName() == name)
-      render.setVisualStyle(name, *m_style);
+    if (context.scriptableObjects)
+      context.scriptableObjects->forget(record.id);
   }
 }
 
@@ -3930,595 +4954,6 @@ bool InspectorPanel::drawTerrain(EditorContext& context,
   return changed;
 }
 
-void InspectorPanel::drawMaterial(EditorContext& context,
-                                  const sfs::AssetRecord& record)
-{
-  // Read once per selection; every edit saves the file and updates the scene.
-  if (m_materialId != record.id)
-  {
-    m_materialId = record.id;
-    m_material = materialFiles::read(*context.assets, record);
-  }
-
-  ImGui::SeparatorText("Material");
-
-  if (!m_material || !context.render)
-  {
-    ImGui::TextDisabled(m_material ? "Open a scene to edit materials"
-                                   : "Can't read this material");
-    return;
-  }
-
-  sfs::MaterialAsset& material = *m_material;
-  sfs::MeshLibrary& meshes = context.render->meshes();
-
-  // A node-graph material is edited in its own tab.
-  if (material.graph)
-  {
-    ImGui::TextWrapped(
-        "A node-graph material: its look comes from its graph of nodes.");
-
-    if (ImGui::Button("Edit Graph"))
-      context.openMaterial = record.id;
-
-    ImGui::SetItemTooltip("Open the graph in its own tab (or double-click the "
-                          "material in Assets)");
-
-    if (materialVariants(material, meshes, m_newVariantTag) &&
-        materialFiles::write(*context.assets, record, material))
-    {
-      context.scene->assetStore().forgetMaterial(record.id);
-      meshes.reloadMaterial("asset:" + record.id.toString());
-    }
-
-    return;
-  }
-
-  bool changed = false;
-  // Each row's label on the left, its widget (by this hidden id) on the right.
-  const auto row = [](const char* label)
-  {
-    widgets::propertyLabel(label);
-    return std::string("##") + label;
-  };
-
-  // A terrain material: its layers and splat map.
-  if (material.terrain)
-  {
-    changed |= drawTerrain(context, record, *material.terrain);
-    changed |= materialVariants(material, meshes, m_newVariantTag);
-
-    if (changed && materialFiles::write(*context.assets, record, material))
-    {
-      context.assetFilesChanged = true;
-      context.scene->assetStore().forgetMaterial(record.id);
-      meshes.reloadMaterial("asset:" + record.id.toString());
-    }
-
-    return;
-  }
-
-  changed |=
-      widgets::colorEdit4(row("Base Colour").c_str(), &material.baseColor.x);
-  changed |= textureCombo("Texture", material.baseTexture, meshes);
-  changed |=
-      ImGui::DragFloat2(row("Tiling").c_str(), &material.tiling.x, 0.05f);
-  ImGui::SetItemTooltip(
-      "How many times the textures repeat across the surface");
-  changed |=
-      ImGui::DragFloat2(row("Offset").c_str(), &material.offset.x, 0.01f);
-  ImGui::SetItemTooltip("Shifts the textures, in texture widths");
-  changed |= ImGui::SliderFloat(
-      row("Metallic").c_str(), &material.metallic, 0.0f, 1.0f);
-  ImGui::SetItemTooltip("0 for paint, wood, plastic; 1 for bare metal");
-  changed |= ImGui::SliderFloat(
-      row("Roughness").c_str(), &material.roughness, 0.0f, 1.0f);
-  ImGui::SetItemTooltip("0 is mirror-smooth, 1 is matte");
-  changed |= textureCombo(
-      "Metal/Rough Texture", material.metallicRoughnessTexture, meshes);
-  ImGui::SetItemTooltip(
-      "Metalness in blue, roughness in green; multiplies the two above");
-  changed |= textureCombo("Normal Map", material.normalTexture, meshes);
-  ImGui::SetItemTooltip("Bumps and grooves painted as colours (the bluish "
-                        "image that comes with many\n"
-                        "textures; OpenGL style, green up), so light catches "
-                        "detail the mesh doesn't have");
-
-  if (!material.normalTexture.empty())
-  {
-    changed |= ImGui::DragFloat(row("Bump Strength").c_str(),
-                                &material.normalScale,
-                                0.01f,
-                                0.0f,
-                                10.0f);
-    ImGui::SetItemTooltip(
-        "How deep the normal map's bumps look: 0 is flat, above 1 deeper");
-  }
-
-  const char* modes[] = {
-      "Opaque", "Cut-out (mask)", "See-through (blend)", "Glow (additive)"};
-  int mode = static_cast<int>(material.alphaMode);
-
-  if (ImGui::Combo(row("Transparency").c_str(), &mode, modes, 4))
-  {
-    material.alphaMode = static_cast<sfs::AlphaMode>(mode);
-    changed = true;
-  }
-
-  if (material.alphaMode == sfs::AlphaMode::Mask)
-    changed |= ImGui::SliderFloat(
-        row("Cutoff").c_str(), &material.alphaCutoff, 0.0f, 1.0f);
-  else if (sfs::isSeeThrough(material.alphaMode))
-    ImGui::TextDisabled(
-        "Opacity is the base colour's alpha, times the texture's");
-
-  // Or work it out with nodes: the same look to start from.
-  ImGui::Spacing();
-
-  if (ImGui::Button("Convert to Node Graph"))
-  {
-    material.graph = material.toGraph();
-    changed = true;
-    context.openMaterial = record.id;
-  }
-
-  ImGui::SetItemTooltip(
-      "Make this material a node graph, to build its look from nodes (noise, "
-      "masks,\n"
-      "glow, ...). It looks the same until you change the graph.");
-  ImGui::SameLine();
-
-  if (ImGui::Button("Convert to Terrain"))
-  {
-    // Its texture as the first layer, tiled about every 4 m.
-    sfs::TerrainAsset terrain;
-    sfs::TerrainLayerAsset first;
-    first.name = "Ground";
-    first.baseTexture = material.baseTexture;
-    first.normalTexture = material.normalTexture;
-    first.tint = glm::vec3(material.baseColor);
-    first.roughness = material.roughness;
-    first.normalScale = material.normalScale;
-    terrain.layers.push_back(first);
-    material.terrain = terrain;
-    material.alphaMode = sfs::AlphaMode::Opaque;
-    changed = true;
-  }
-
-  ImGui::SetItemTooltip(
-      "Make this a terrain material: ground layers (grass, dirt, a path, "
-      "rock) laid\nover the world from above without repeating, blended by "
-      "a splat map you\npaint with the Terrain brush (T) on a mesh drawn "
-      "with it.");
-
-  changed |= materialVariants(material, meshes, m_newVariantTag);
-
-  if (changed && materialFiles::write(*context.assets, record, material))
-  {
-    context.assetFilesChanged = true; // its preview
-    const std::string name = "asset:" + record.id.toString();
-    context.scene->assetStore().forgetMaterial(record.id);
-    meshes.reloadMaterial(name);
-  }
-}
-
-void InspectorPanel::drawContents(EditorContext& context)
-{
-  // Something another panel has selected shows until an entity or an asset
-  // is selected after it.
-  const bool newEntity =
-      context.hasSelection() && context.selection != m_shownSelection;
-  const bool newAsset =
-      context.selectedAsset.valid() && context.selectedAsset != m_shownAsset;
-  m_shownSelection = context.selection;
-  m_shownAsset = context.selectedAsset;
-
-  if (newEntity || newAsset)
-    context.inspected = nullptr;
-
-  // A relationship being added, and an eyedropper waiting for a pick, are
-  // the entity's that was shown.
-  if (newEntity || !context.hasSelection())
-  {
-    m_newRelation.clear();
-    m_openRelationPicker.clear();
-    context.eyedropper = {};
-  }
-
-  if (context.inspected)
-  {
-    context.inspected->drawInspector(context);
-    return;
-  }
-
-  // An entity selection wins over an asset one (and replaces it).
-  if (context.hasSelection())
-    context.selectedAsset = {};
-  else
-  {
-    const sfs::AssetRecord* asset =
-        context.assets && context.selectedAsset.valid()
-            ? context.assets->find(context.selectedAsset)
-            : nullptr;
-
-    if (asset)
-    {
-      assetDetails(*context.assets, *asset);
-
-      if (asset->kind == sfs::AssetKind::Texture)
-        textureSettings(context, *asset);
-
-      if (asset->kind == sfs::AssetKind::Material)
-        drawMaterial(context, *asset);
-
-      if (asset->kind == sfs::AssetKind::ScriptableObject)
-        drawScriptableObject(context, *asset);
-
-      if (asset->kind == sfs::AssetKind::VisualStyle)
-        drawVisualStyle(context, *asset);
-
-      if (asset->kind == sfs::AssetKind::Prefab && ImGui::Button("Edit Prefab"))
-        context.openPrefab = asset->id;
-
-      if (asset->kind == sfs::AssetKind::Model)
-        modelAnimations(context, *asset);
-    }
-    else
-      ImGui::TextDisabled("Nothing selected");
-
-    return;
-  }
-
-  // A copy: buttons below may change the selection (Select Asset clears it).
-  const sfs::Entity entity = context.selection;
-  sfs::MeshLibrary* meshes =
-      context.render ? &context.render->meshes() : nullptr;
-  const MeshScene scene{
-      meshes,
-      context.assets,
-      context.render,
-      context.scene ? &context.scene->assetStore() : nullptr,
-      context.scene ? context.scene->tryGetSystem<sfs::AnimationSystem>()
-                    : nullptr};
-
-  EditorHistory* history = context.history;
-
-  // Several selected: what they share, edited on them all at once.
-  const std::vector<sfs::Entity> selected = context.selected();
-  const std::span<const sfs::Entity> others =
-      std::span<const sfs::Entity>(selected).subspan(1);
-
-  if (!others.empty())
-  {
-    ImGui::Text("%zu objects selected", selected.size());
-    ImGui::TextDisabled("The components they all have: edits go to every one");
-    ImGui::Separator();
-  }
-  else
-  {
-    if (!entity.hasComponent<sfs::NameComponent>())
-      sfs::Entity(entity).addComponent<sfs::NameComponent>();
-
-    widgets::undoable(history,
-                      entity.getComponent<sfs::NameComponent>()->name,
-                      [](std::string& name)
-                      {
-                        widgets::propertyLabel("Name");
-                        return widgets::inputText("##name", name);
-                      });
-    drawModelNode(context, entity);
-    ImGui::Separator();
-
-    drawPrefabHeader(context, entity);
-  }
-
-  // A script's icons: edit it in the code panel, or find it in Assets.
-  const auto withScriptFile = [&](const std::string& script,
-                                  std::filesystem::path EditorContext::*request)
-  {
-    if (!context.project)
-      return;
-
-    if (const auto file = scriptFiles::find(context.project->scriptsFolder(),
-                                            script,
-                                            scriptFiles::Prefer::Source))
-      context.*request = *file;
-    else
-      LOG_ERROR("Can't find " + script + ".cpp or " + script +
-                ".h in the scripts folder");
-  };
-  const ScriptActions scriptActions{
-      .edit = [&](const std::string& script)
-      { withScriptFile(script, &EditorContext::openText); },
-      .reveal = [&](const std::string& script)
-      { withScriptFile(script, &EditorContext::revealFile); }};
-
-  // A node-graph material opens in the node editor; a standard one, which
-  // the Inspector edits, is selected so it shows there (with Convert to Node
-  // Graph). Finding one shows it highlighted in the Assets panel, as a
-  // script's is.
-  const MaterialActions materialActions{
-      .edit =
-          [&](const sfs::AssetRecord& material)
-      {
-        const std::optional<sfs::MaterialAsset> asset =
-            context.assets ? materialFiles::read(*context.assets, material)
-                           : std::nullopt;
-
-        if (asset && asset->graph)
-          context.openMaterial = material.id;
-        else
-        {
-          context.selectedAsset = material.id;
-          context.selection = {};
-        }
-      },
-      .reveal =
-          [&](const sfs::AssetRecord& material)
-      {
-        if (context.assets)
-          context.revealFile = context.assets->absolutePath(material);
-      }};
-
-  const auto overrides = prefabs::overridesOf(context, entity);
-  tagsSection(entity, others, overrides, scene, history, m_tagFilter);
-  relationshipsSection(context,
-                       entity,
-                       others,
-                       overrides,
-                       meshes,
-                       scene,
-                       m_pickSearch,
-                       m_relationFilter,
-                       m_newRelation,
-                       m_openRelationPicker,
-                       [&](const std::string& type, const std::string& field) {
-                         m_pendingRevert = {type, field};
-                       });
-
-  if (others.empty())
-    targetedBySection(context, entity, m_sources);
-
-  ImGui::Separator();
-
-  for (const TypeInfo& type : sfs::reflect::types().types())
-    if (type.kind == sfs::reflect::TypeKind::Component && !type.tag &&
-        !type.relation && type.name != NAME_TYPE &&
-        type.component.has(entity) &&
-        std::all_of(others.begin(),
-                    others.end(),
-                    [&](const sfs::Entity& other)
-                    { return type.component.has(other); }))
-    {
-      const auto it = overrides.find(type.name);
-      componentSection(
-          type,
-          entity,
-          meshes,
-          scene,
-          history,
-          it != overrides.end() ? &it->second : nullptr,
-          [&](const std::string& field) {
-            m_pendingRevert = {type.name, field};
-          },
-          &scriptActions,
-          &materialActions,
-          others,
-          &context,
-          &m_pickSearch);
-    }
-
-  ImGui::Spacing();
-  addTypeButton("Add Component",
-                "AddComponent",
-                AddKind::Component,
-                ImVec2(-1.0f, 0.0f),
-                entity,
-                scene,
-                history,
-                m_componentFilter,
-                others);
-
-  // Prefab actions rebuild entities: after drawing, not mid-way.
-  if (m_pendingRevert)
-    prefabs::revertField(
-        context, entity, m_pendingRevert->first, m_pendingRevert->second);
-
-  m_pendingRevert.reset();
-
-  if (m_pendingInstanceAction)
-  {
-    const sfs::Entity root = sfs::SceneSerializer::instanceRootOf(entity);
-
-    if (*m_pendingInstanceAction == InstanceAction::Apply)
-      prefabs::apply(context, root);
-    else
-      prefabs::revert(context, root);
-  }
-
-  m_pendingInstanceAction.reset();
-
-  if (!m_pendingReattach.empty())
-    prefabs::reattachUnused(context,
-                            sfs::SceneSerializer::instanceRootOf(entity),
-                            m_pendingReattach);
-
-  m_pendingReattach.clear();
-
-  if (m_pendingRemoveUnused)
-    prefabs::removeUnused(context,
-                          sfs::SceneSerializer::instanceRootOf(entity),
-                          *m_pendingRemoveUnused);
-
-  m_pendingRemoveUnused.reset();
-}
-
-void InspectorPanel::drawPrefabHeader(EditorContext& context,
-                                      const sfs::Entity& entity)
-{
-  if (sfs::MissingPrefabComponent* missingPrefab =
-          entity.getComponent<sfs::MissingPrefabComponent>())
-  {
-    ImGui::TextColored(
-        ImGui::ColorConvertU32ToFloat4(theme::kMissing), "Missing prefab");
-    ImGui::TextWrapped("%s", missingPrefab->entry.value("$prefab", "").c_str());
-    ImGui::TextDisabled("Kept as saved until its prefab is back");
-    ImGui::Separator();
-    return;
-  }
-
-  const sfs::Entity root = sfs::SceneSerializer::instanceRootOf(entity);
-  const auto* instance =
-      root.getComponent<const sfs::PrefabInstanceComponent>();
-
-  if (!instance)
-    return;
-
-  const std::string name = instance->prefab;
-  const sfs::AssetRecord* record = prefabs::recordOf(context, name);
-
-  ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme::kAccent),
-                     entity == root ? "Prefab" : "Part of prefab");
-  ImGui::SameLine();
-  ImGui::TextUnformatted(prefabs::label(context, name).c_str());
-
-  if (entity != root)
-  {
-    if (ImGui::SmallButton("Select Instance"))
-      context.selection = root;
-
-    ImGui::Separator();
-    return;
-  }
-
-  const bool canApply = record && record->kind == sfs::AssetKind::Prefab;
-  ImGui::BeginDisabled(!canApply);
-
-  if (ImGui::SmallButton("Edit"))
-    context.openPrefab = record->id;
-
-  ImGui::EndDisabled();
-  ImGui::SetItemTooltip("Edit the prefab in its own tab");
-  ImGui::SameLine();
-
-  if (record && ImGui::SmallButton("Select Asset"))
-  {
-    context.selectedAsset = record->id;
-    context.revealAsset = record->id;
-    context.selection = {};
-  }
-
-  ImGui::SetItemTooltip("Show the prefab in the Assets panel");
-  ImGui::SameLine();
-  ImGui::BeginDisabled(!canApply);
-
-  if (ImGui::SmallButton("Apply"))
-    m_pendingInstanceAction = InstanceAction::Apply;
-
-  ImGui::EndDisabled();
-  ImGui::SetItemTooltip(
-      canApply ? "Write this copy's changes into the prefab: every copy updates"
-               : "A model's own content can't be changed; make a prefab of it "
-                 "first");
-  ImGui::SameLine();
-
-  if (ImGui::SmallButton("Revert"))
-    m_pendingInstanceAction = InstanceAction::Revert;
-
-  ImGui::SetItemTooltip("Drop this copy's changes (it stays where it is)");
-  drawUnusedOverrides(context, root);
-  ImGui::Separator();
-}
-
-const InspectorPanel::ModelNodes*
-InspectorPanel::modelNodesOf(EditorContext& context, const sfs::Entity& entity)
-{
-  const auto* link = entity.getComponent<const sfs::PrefabLinkComponent>();
-
-  if (!context.assets || !link || (link->id & sfs::kModelNodeIdBit) == 0)
-    return nullptr;
-
-  const sfs::Entity model = sfs::SceneSerializer::instanceRootOf(entity);
-  const auto* instance =
-      model.getComponent<const sfs::PrefabInstanceComponent>();
-
-  if (!instance || model == entity)
-    return nullptr;
-
-  const sfs::AssetRecord* record = prefabs::recordOf(context, instance->prefab);
-
-  if (!record || record->kind != sfs::AssetKind::Model)
-    return nullptr;
-
-  // Read once per model, even when it can't be (then it has no nodes), and
-  // again when its file changes: looked at once a second, not every frame.
-  const double now = ImGui::GetTime();
-
-  if (m_modelNodes && m_modelNodes->model == record->id &&
-      now - m_modelNodes->checked < 1.0)
-    return m_modelNodes->nodes.empty() ? nullptr : &*m_modelNodes;
-
-  const std::filesystem::path file = context.assets->absolutePath(*record);
-  std::error_code error;
-  const std::filesystem::file_time_type written =
-      std::filesystem::last_write_time(file, error);
-
-  if (!m_modelNodes || m_modelNodes->model != record->id ||
-      m_modelNodes->written != written)
-  {
-    m_modelNodes = ModelNodes{record->id, written, now, {}, {}};
-
-    if (std::optional<std::vector<sfs::ModelNode>> nodes =
-            sfs::importModelNodes(
-                file,
-                sfs::ModelImportSettings::fromJson(record->settings),
-                &m_modelNodes->paths))
-      m_modelNodes->nodes = std::move(*nodes);
-  }
-
-  m_modelNodes->checked = now;
-  return m_modelNodes->nodes.empty() ? nullptr : &*m_modelNodes;
-}
-
-void InspectorPanel::drawModelNode(EditorContext& context,
-                                   const sfs::Entity& entity)
-{
-  const ModelNodes* model = modelNodesOf(context, entity);
-
-  if (!model)
-    return;
-
-  const uint32_t id = entity.getComponent<const sfs::PrefabLinkComponent>()->id;
-  const auto node =
-      std::find_if(model->nodes.begin(),
-                   model->nodes.end(),
-                   [&](const sfs::ModelNode& each) { return each.id == id; });
-
-  if (node == model->nodes.end())
-  {
-    ImGui::TextDisabled("Node %u: not in the model file now", id);
-    return;
-  }
-
-  const std::size_t index =
-      static_cast<std::size_t>(node - model->nodes.begin());
-  ImGui::TextDisabled("Node %u  %s", id, model->paths[index].c_str());
-  ImGui::SetItemTooltip("Its id in the model, made from its name path: "
-                        "renaming it (or a node above it) in the source file "
-                        "gives it a new one");
-  const std::size_t sharing = static_cast<std::size_t>(std::count_if(
-      model->nodes.begin(),
-      model->nodes.end(),
-      [&](const sfs::ModelNode& each)
-      { return each.parent == node->parent && each.name == node->name; }));
-
-  if (sharing > 1)
-    ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.45f, 1.0f),
-                       "%zu siblings share this name; its id follows their "
-                       "order in the model file.",
-                       sharing);
-}
-
 void InspectorPanel::drawUnusedOverrides(EditorContext& context,
                                          const sfs::Entity& root)
 {
@@ -4676,4 +5111,174 @@ void InspectorPanel::drawUnusedOverrides(EditorContext& context,
 
     ImGui::PopID();
   }
+}
+
+void InspectorPanel::drawVisualStyle(EditorContext& context,
+                                     const sfs::AssetRecord& record)
+{
+  // Read once per selection; every edit saves the file and, if the scene
+  // uses the style, shows in it at once.
+  if (m_styleId != record.id)
+  {
+    m_styleId = record.id;
+    m_style = context.scene ? context.scene->assetStore().visualStyle(record.id)
+                            : std::nullopt;
+  }
+
+  ImGui::SeparatorText("Visual Style");
+
+  if (!m_style || !context.render)
+  {
+    ImGui::TextDisabled(m_style ? "Open a scene to edit visual styles"
+                                : "Can't read this visual style");
+    return;
+  }
+
+  sfs::RenderSystem& render = *context.render;
+  const std::string name = "asset:" + record.id.toString();
+  const bool inUse = render.visualStyleName() == name;
+
+  if (inUse)
+    ImGui::TextDisabled("The scene's look: edits show at once");
+  else if (ImGui::Button("Use in Scene"))
+    context.history->change([&] { render.setVisualStyle(name); });
+
+  if (!inUse)
+    ImGui::SetItemTooltip("Make it the scene's visual style (Scene Settings > "
+                          "Look), to see edits as they're made");
+
+  bool changed = lookWidgets::visualStyle(*m_style);
+
+  // Materials drawn as others while it's on, by name: also those a game makes
+  // in code (its painted ground, say), which have no variants of their own.
+  ImGui::SeparatorText("Material Overrides");
+  ImGui::TextDisabled("Draw a material (by name, a game's own too) as another");
+  sfs::MeshLibrary& meshes = render.meshes();
+  const auto materials = meshes.availableMaterials();
+  std::optional<std::string> removed;
+
+  for (auto& [from, to] : m_style->materials)
+  {
+    ImGui::PushID(from.c_str());
+    widgets::propertyLabel(from.c_str());
+    ImGui::SetNextItemWidth(-FLT_MIN - ImGui::GetFrameHeight() -
+                            ImGui::GetStyle().ItemSpacing.x);
+    std::string preview = to;
+
+    for (const auto& [candidate, label] : materials)
+      if (candidate == to)
+        preview = label;
+
+    if (ImGui::BeginCombo("##override", preview.c_str()))
+    {
+      for (const auto& [candidate, label] : materials)
+        if (ImGui::Selectable(label.c_str(), candidate == to))
+        {
+          to = candidate;
+          changed = true;
+        }
+
+      ImGui::EndCombo();
+    }
+
+    ImGui::SameLine();
+
+    if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0.0f)))
+      removed = from;
+
+    ImGui::PopID();
+  }
+
+  if (removed)
+  {
+    m_style->materials.erase(*removed);
+    changed = true;
+  }
+
+  widgets::propertyLabel("Add Override");
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
+  widgets::inputText("##overrideName", m_newOverrideName);
+  ImGui::SetItemTooltip("The material's name, as an entity's material slot has "
+                        "it (e.g. asset:..., or a game's "
+                        "own such as game:ground-paint)");
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(-FLT_MIN);
+  ImGui::BeginDisabled(m_newOverrideName.empty() ||
+                       m_style->materials.contains(m_newOverrideName));
+
+  if (ImGui::BeginCombo("##overrideMaterial", "Material..."))
+  {
+    for (const auto& [candidate, label] : materials)
+      if (ImGui::Selectable(label.c_str()))
+      {
+        m_style->materials[m_newOverrideName] = candidate;
+        m_newOverrideName.clear();
+        changed = true;
+      }
+
+    ImGui::EndCombo();
+  }
+
+  ImGui::EndDisabled();
+
+  if (changed)
+  {
+    const std::filesystem::path file = context.assets->absolutePath(record);
+
+    if (!sfs::writeFileAtomically(file, m_style->toJson().dump(2) + "\n"))
+      LOG_ERROR("Can't write the visual style " + record.path.generic_string());
+
+    if (render.visualStyleName() == name)
+      render.setVisualStyle(name, *m_style);
+  }
+}
+
+const InspectorPanel::ModelNodes*
+InspectorPanel::modelNodesOf(EditorContext& context, const sfs::Entity& entity)
+{
+  const auto* link = entity.getComponent<const sfs::PrefabLinkComponent>();
+
+  if (!context.assets || !link || (link->id & sfs::kModelNodeIdBit) == 0)
+    return nullptr;
+
+  const sfs::Entity model = sfs::SceneSerializer::instanceRootOf(entity);
+  const auto* instance =
+      model.getComponent<const sfs::PrefabInstanceComponent>();
+
+  if (!instance || model == entity)
+    return nullptr;
+
+  const sfs::AssetRecord* record = prefabs::recordOf(context, instance->prefab);
+
+  if (!record || record->kind != sfs::AssetKind::Model)
+    return nullptr;
+
+  // Read once per model, even when it can't be (then it has no nodes), and
+  // again when its file changes: looked at once a second, not every frame.
+  const double now = ImGui::GetTime();
+
+  if (m_modelNodes && m_modelNodes->model == record->id &&
+      now - m_modelNodes->checked < 1.0)
+    return m_modelNodes->nodes.empty() ? nullptr : &*m_modelNodes;
+
+  const std::filesystem::path file = context.assets->absolutePath(*record);
+  std::error_code error;
+  const std::filesystem::file_time_type written =
+      std::filesystem::last_write_time(file, error);
+
+  if (!m_modelNodes || m_modelNodes->model != record->id ||
+      m_modelNodes->written != written)
+  {
+    m_modelNodes = ModelNodes{record->id, written, now, {}, {}};
+
+    if (std::optional<std::vector<sfs::ModelNode>> nodes =
+            sfs::importModelNodes(
+                file,
+                sfs::ModelImportSettings::fromJson(record->settings),
+                &m_modelNodes->paths))
+      m_modelNodes->nodes = std::move(*nodes);
+  }
+
+  m_modelNodes->checked = now;
+  return m_modelNodes->nodes.empty() ? nullptr : &*m_modelNodes;
 }

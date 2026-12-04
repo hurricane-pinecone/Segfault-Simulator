@@ -4,7 +4,6 @@
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/components/nameComponent.h"
 #include "engine/core/ecs/ecs.h"
-#include "engine/core/ecs/relations.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/reflection/registration.h"
@@ -31,7 +30,7 @@
 
 // The editor's side of relationships (docs/editor: Relationships): setting,
 // retargeting and removing one as undo steps, what a target slot refuses,
-// Targeted by, a delete that takes delete-policy sources with it, copies, and
+// Linked from, a delete that takes delete-policy sources with it, copies, and
 // prefab rebuilds keeping relationships onto an instance.
 
 using namespace partsTests;
@@ -294,7 +293,7 @@ int main()
           "A prefab can only name its own entities");
   }
 
-  TEST("Targeted by should list each source of each relationship type, in id "
+  TEST("Linked from should list each source of each relationship type, in id "
        "order")
   {
     Editor editor(project);
@@ -307,8 +306,8 @@ int main()
     mounted.relate(rider, team);
 
     std::vector<sfs::EntityView> sources;
-    CHECK(member.targeted(team) && mounted.targeted(team) &&
-          !fired.targeted(team));
+    CHECK(member.hasSources(team) && mounted.hasSources(team) &&
+          !fired.hasSources(team));
     member.sources(team, sources);
     CHECK(sources == std::vector<sfs::EntityView>({guard3, guard7}));
     mounted.sources(team, sources);
@@ -352,7 +351,7 @@ int main()
     deletion::destroy(editor.context, std::vector<Entity>{turret});
     CHECK(!turret.isValid() && !barrel.isValid() && !shell1.isValid() &&
           !shell2.isValid() && !spark.isValid() && !inside.isValid());
-    CHECK(team.isValid() && !member.targeted(team));
+    CHECK(team.isValid() && !member.hasSources(team));
     CHECK(!editor.context.selection.isValid());
 
     editor.history->undo();

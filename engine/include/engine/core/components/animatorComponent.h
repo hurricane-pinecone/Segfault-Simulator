@@ -55,7 +55,7 @@ struct AnimatorSkin
   std::vector<int> joints; // each skin joint's node (-1: none found)
 };
 
-struct AnimatorComponent
+struct [[sfs::component]] AnimatorComponent
 {
   std::string clip;
   [[sfs::range(-3, 3)]] float speed = 1.0f;

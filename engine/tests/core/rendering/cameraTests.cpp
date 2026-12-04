@@ -4,6 +4,7 @@
 
 #include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/quaternion_float.hpp>
+#include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/ext/vector_float4.hpp>
 #include <glm/glm/geometric.hpp>
@@ -113,6 +114,70 @@ int main()
     float distance = 0.0f;
     CHECK(ray.intersectPlaneZ(0.0f, distance));
     CHECK(nearVec(ray.at(distance), camera.target, 1e-2f));
+  }
+
+  TEST("worldToScreen should give back the pixel a screen ray went through")
+  {
+    const glm::vec2 viewport{1280.0f, 720.0f};
+    const glm::vec2 pixels[] = {
+        {640.0f, 360.0f}, {100.0f, 50.0f}, {1200.0f, 700.0f}};
+
+    for (const Camera::Projection projection :
+         {Camera::Projection::Perspective, Camera::Projection::Orthographic})
+    {
+      Camera camera;
+      camera.projection = projection;
+      camera.target = {3.0f, -1.0f, 0.5f};
+      camera.yaw = 2.3f;
+      camera.pitch = 0.5f;
+
+      for (const glm::vec2& pixel : pixels)
+      {
+        const Ray ray = camera.screenRay(pixel, viewport);
+        const auto back = camera.worldToScreen(ray.at(15.0f), viewport);
+        CHECK(back.has_value());
+        CHECK(back && testing::approx(back->x, pixel.x, 0.05f));
+        CHECK(back && testing::approx(back->y, pixel.y, 0.05f));
+      }
+
+      // The target sits at the centre; up the screen is a smaller y.
+      const auto centre = camera.worldToScreen(camera.target, viewport);
+      CHECK(centre && testing::approx(centre->x, 640.0f, 0.05f));
+      CHECK(centre && testing::approx(centre->y, 360.0f, 0.05f));
+      const auto above = camera.worldToScreen(
+          camera.target + glm::vec3(0.0f, 0.0f, 1.0f), viewport);
+      CHECK(centre && above && above->y < centre->y);
+    }
+  }
+
+  TEST("worldToScreen should give no pixel for a point behind the eye")
+  {
+    const glm::vec2 viewport{800.0f, 600.0f};
+
+    for (const Camera::Projection projection :
+         {Camera::Projection::Perspective, Camera::Projection::Orthographic})
+    {
+      Camera camera;
+      camera.projection = projection;
+      camera.yaw = 0.4f;
+      const glm::vec3 eye = camera.position();
+      const glm::vec3 forward = camera.viewDirection();
+      CHECK(!camera.worldToScreen(eye - forward * 5.0f, viewport));
+      CHECK(!camera.worldToScreen(eye, viewport));
+      // Off the screen but in front: still a pixel, outside the viewport.
+      const auto aside = camera.worldToScreen(
+          eye + forward + camera.groundRight() * 50.0f, viewport);
+      CHECK(aside && aside->x > viewport.x);
+    }
+  }
+
+  TEST("worldToScreen should give no pixel for a viewport with no area")
+  {
+    const Camera camera;
+
+    for (const glm::vec2 viewport :
+         {glm::vec2(800.0f, 0.0f), glm::vec2(0.0f, 600.0f), glm::vec2(-1.0f)})
+      CHECK(!camera.worldToScreen(camera.target, viewport));
   }
 
   TEST("a ray from above should not hit a plane above the eye")

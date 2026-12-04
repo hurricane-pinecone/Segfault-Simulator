@@ -1,14 +1,20 @@
 #include "../../testHarness.h"
+#include "engine/core/assets/scriptableObject.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/ecs/ecs.h"
+#include "engine/core/reflection/enumSet.h"
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/reflection/registration.h"
 
 #include <glm/glm/ext/vector_float3.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
+#include <typeinfo>
+#include <vector>
 
 using namespace sfs;
 
@@ -21,6 +27,43 @@ struct EmptyMark
 struct OnlyHidden
 {
   [[sfs::hide]] int count = 0;
+};
+
+enum class Small : int8_t
+{
+  Low = -2,
+  High = 100,
+};
+
+enum class Byte : uint8_t
+{
+  Zero,
+  Max = 255,
+};
+
+enum class Wide : int32_t
+{
+  Below = -100000,
+  Above = 100000,
+  // An alias, after the name it stands for.
+  Up = Above,
+};
+
+enum class Count : uint32_t
+{
+  Many = 4000000000u,
+};
+
+struct Wave
+{
+  std::string name;
+  float delay = 5.0f;
+};
+
+struct Item : ScriptableObject
+{
+  int value = 10;
+  std::vector<float> weights;
 };
 
 const reflect::FieldInfo* findField(const reflect::TypeInfo& type,
@@ -134,6 +177,123 @@ int main()
     const reflect::TypeInfo* solid = reflect::types().find("SolidObject");
     CHECK(solid != nullptr && solid->tag);
     CHECK(!reflect::types().find("TransformComponent")->tag);
+  }
+
+  TEST("an EnumInfo should read and write enums of every width and sign")
+  {
+    const reflect::EnumInfo small = reflect::enumInfo<Small>(
+        "Small", {{"Low", "Low", Small::Low}, {"High", "High", Small::High}});
+    Small s = Small::High;
+    CHECK(small.read(&s) == 100);
+    small.write(&s, -2);
+    CHECK(s == Small::Low);
+    CHECK(small.byName("Low")->value == -2);
+    CHECK(small.byName("low") == nullptr);
+
+    const reflect::EnumInfo byte =
+        reflect::enumInfo<Byte>("Byte", {{"Max", "Max", Byte::Max}});
+    Byte b = Byte::Max;
+    CHECK(byte.read(&b) == 255);
+    byte.write(&b, 0);
+    CHECK(b == Byte::Zero);
+
+    const reflect::EnumInfo wide =
+        reflect::enumInfo<Wide>("Wide",
+                                {{"Below", "Below", Wide::Below},
+                                 {"Above", "Above", Wide::Above},
+                                 {"Up", "Up", Wide::Up}});
+    Wide w = Wide::Below;
+    CHECK(wide.read(&w) == -100000);
+    wide.write(&w, 100000);
+    CHECK(w == Wide::Above);
+    // A value's first name is the one byValue gives, an alias's too.
+    CHECK(wide.byValue(100000)->name == "Above");
+    CHECK(wide.byName("Up")->value == 100000);
+    CHECK(wide.byValue(7) == nullptr);
+
+    const reflect::EnumInfo count =
+        reflect::enumInfo<Count>("Count", {{"Many", "Many", Count::Many}});
+    Count c = Count::Many;
+    CHECK(count.read(&c) == 4000000000);
+    count.write(&c, 1);
+    CHECK(static_cast<uint32_t>(c) == 1u);
+  }
+
+  TEST("an EnumSet should hold values 0..63 and ignore others")
+  {
+    EnumSet<Wide> none;
+    CHECK(none.empty());
+    EnumSet<Small> set{Small::High};
+    CHECK(set.empty()); // 100 is past 63
+
+    enum class Flag : uint8_t
+    {
+      A,
+      B,
+      C = 63,
+    };
+    EnumSet<Flag> flags{Flag::A, Flag::C};
+    CHECK(flags.contains(Flag::A) && flags.contains(Flag::C));
+    CHECK(!flags.contains(Flag::B));
+    CHECK(flags.bits == ((uint64_t{1} << 63) | 1u));
+    flags.erase(Flag::A);
+    flags.insert(Flag::B);
+    CHECK(flags == EnumSet<Flag>{Flag::B, Flag::C});
+    flags.erase(Flag::B);
+    flags.erase(Flag::C);
+    CHECK(flags.empty());
+  }
+
+  TEST("ListOps should resize, insert, duplicate, erase and move items, and "
+       "ignore indexes out of range")
+  {
+    const reflect::ListOps& ops = reflect::listOps<std::vector<Wave>>();
+    CHECK(&ops == &reflect::listOps<std::vector<Wave>>());
+    std::vector<Wave> waves;
+    ops.resize(&waves, 3);
+    CHECK(ops.size(&waves) == 3u);
+
+    for (std::size_t i = 0; i < 3; ++i)
+      static_cast<Wave*>(ops.item(&waves, i))->name =
+          std::string(1, static_cast<char>('a' + i));
+
+    ops.duplicate(&waves, 1); // a b b c
+    ops.insert(&waves, 0);    // _ a b b c
+    ops.erase(&waves, 2);     // _ a b c
+    ops.move(&waves, 3, 0);   // c _ a b
+    ops.move(&waves, 1, 3);   // c a b _
+    std::string order;
+
+    for (const Wave& wave : waves)
+      order += wave.name.empty() ? "_" : wave.name;
+
+    CHECK(order == "cab_");
+    CHECK(waves[3].delay == 5.0f);
+
+    ops.insert(&waves, 9);
+    ops.duplicate(&waves, 9);
+    ops.erase(&waves, 9);
+    ops.move(&waves, 0, 9);
+    CHECK(ops.size(&waves) == 4u);
+  }
+
+  TEST("a scriptable object type should know its C++ type and reset in place")
+  {
+    const reflect::TypeInfo type =
+        reflect::scriptableObjectType<Item>("Item", "Item", "tests");
+    CHECK(type.scriptable.cppType == &typeid(Item));
+    Item item;
+    item.value = 3;
+    item.weights = {1.0f};
+    const Item* before = &item;
+    type.scriptable.reset(static_cast<ScriptableObject*>(&item));
+    CHECK(&item == before);
+    CHECK(item.value == 10);
+    CHECK(item.weights.empty());
+
+    const reflect::TypeInfo wave =
+        reflect::structType<Wave>("Wave", "Wave", "tests");
+    CHECK(wave.kind == reflect::TypeKind::Struct);
   }
 
   return testing::report("reflectionTests");

@@ -30,6 +30,8 @@ enum class AttributeId : uint8_t
   ShowIf,
   Part,
   Component,
+  Tag,
+  Reflect,
   SceneData,
   Relationship,
   EventNews,
@@ -54,6 +56,7 @@ enum class AttributeArgs : uint8_t
   String,    // ("text"): one non-empty string literal
   Roles,     // (S, progress = P, failure = F): a request's response types
   Options,   // (flag, key = value): named options, any order, each once
+  Part,      // ("glob"), (Type) or both, either order: a name and a component
 };
 
 /**
@@ -110,8 +113,14 @@ bool isEventAttribute(AttributeId id);
 const AttributeInfo* closestAttribute(std::string_view name);
 
 /**
- * Whether `info` applies to a field of `kind` (a FieldModel::kind, e.g.
- * "Vec3").
+ * Whether `info` applies to a field of `kind`: a FieldModel::kind such as
+ * "Vec3", or a list as "List<Item>" (e.g. "List<String>"). An attribute that
+ * names no list kind applies to a list when it applies to its items, and is
+ * then the items' (`[[sfs::range(0, 1)]] std::vector<float>`).
+ *
+ * @param info the attribute
+ * @param kind the field's kind
+ * @return whether it applies
  */
 bool appliesTo(const AttributeInfo& info, std::string_view kind);
 

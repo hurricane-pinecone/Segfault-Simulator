@@ -13,7 +13,7 @@ namespace sfs
  *
  * @param std::string name - display name
  */
-struct NameComponent
+struct [[sfs::component]] NameComponent
 {
   NameComponent() = default;
   explicit NameComponent(std::string name) : name(std::move(name)) {}

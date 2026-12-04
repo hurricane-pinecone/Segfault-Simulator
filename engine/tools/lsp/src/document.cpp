@@ -1,6 +1,7 @@
 #include "document.h"
 
 #include "sfs/codegen/model.h"
+#include "sfs/codegen/parser.h"
 #include "sfs/lsp/protocol.h"
 
 #include <nlohmann/json.hpp>
@@ -175,11 +176,8 @@ void reparse(Document& document, TSParser* parser)
   if (!document.stale && document.tree)
     return;
 
-  TSTree* tree =
-      ts_parser_parse_string(parser,
-                             document.tree.get(),
-                             document.text.data(),
-                             static_cast<uint32_t>(document.text.size()));
+  TSTree* tree = codegen::parseCpp(
+      parser, document.text, document.tree.get(), &document.masked);
   document.tree.reset(tree);
   document.stale = false;
 }

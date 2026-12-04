@@ -112,6 +112,14 @@ public:
    */
   Ray screenRay(const glm::vec2& pixel) const;
 
+  /**
+   * The pixel of the scene's view a world point shows at, from the camera as
+   * last rendered (Camera::worldToScreen()).
+   * @param point the point, in world space
+   * @return the pixel; none for a point level with or behind the eye
+   */
+  std::optional<glm::vec2> worldToScreen(const glm::vec3& point) const;
+
   /** The scene's uploaded meshes. Freed with this system. */
   MeshLibrary& meshes() { return m_meshes; }
 
@@ -353,6 +361,9 @@ protected:
   ModuleInit moduleInit() override { return {registry, nullptr}; }
 
 private:
+  // The size in pixels the scene was last drawn at (at least 1 x 1).
+  glm::vec2 drawnViewportSize() const;
+
   // Set each MeshRendererComponent's bounds from the library when its mesh
   // has changed since they were taken (a handle compare each).
   void refreshMeshBounds();

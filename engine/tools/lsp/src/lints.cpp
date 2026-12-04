@@ -18,6 +18,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -68,7 +69,7 @@ constexpr std::array<std::string_view, 7> ENTITY_MAPS = {"map",
                                                          "flat_set"};
 
 // Calls that change the registry's lists. A relationship's changes reach
-// its target's Targeted<R> too, and clearSources() changes its sources.
+// its other end's lists too, and clearRelations() changes its sources'.
 constexpr std::array<std::string_view, 10> MUTATORS = {"addComponent",
                                                        "addTag",
                                                        "removeComponent",
@@ -78,7 +79,7 @@ constexpr std::array<std::string_view, 10> MUTATORS = {"addComponent",
                                                        "removeSystem",
                                                        "addRelation",
                                                        "removeRelation",
-                                                       "clearSources"};
+                                                       "clearRelations"};
 
 // Calls that look a system up, which game code never makes.
 constexpr std::array<std::string_view, 5> SYSTEM_LOOKUPS = {"getSystem",
@@ -245,6 +246,8 @@ struct Linter::Walk : lint::LintFile
   std::vector<std::string_view> facilityNames;
   std::vector<Term> terms;
   std::vector<Group> groups;
+  // checkComponentNames()'s scratch: the components a term names.
+  std::vector<lint::TermMember> named;
   // The file's responses and response types, for response-sent-twice.
   std::vector<ResponseSend> responseSends;
   std::vector<ResponseType> responseTypes;
@@ -395,7 +398,6 @@ struct Linter::Walk : lint::LintFile
       return false;
 
     ClassScope scope{text(field(node, "name")), false, false, false};
-    bool based = false;
     bool event = false;
 
     for (uint32_t i = 0; i < namedCount(node); ++i)
@@ -404,14 +406,13 @@ struct Linter::Walk : lint::LintFile
 
       if (kind(child) == Kind::AttributeDeclaration)
       {
-        scope.component = scope.component || marks(child, "component");
+        scope.component = scope.component || marks(child, "component") ||
+                          marks(child, "tag") || marks(child, "relationship");
         event = event || marksEvent(child);
       }
 
       if (kind(child) != Kind::BaseClassClause)
         continue;
-
-      based = true;
 
       for (uint32_t b = 0; b < namedCount(child); ++b)
       {
@@ -425,18 +426,10 @@ struct Linter::Walk : lint::LintFile
       }
     }
 
-    // Codegen takes a type marked both [[sfs::component]] and an event
-    // attribute as an event. It registers the baseless
-    // namespace-scope class named after a script header as a component,
-    // which the index has for that header.
+    // Codegen takes a type marked both as a component and an event as an
+    // event.
     if (event)
       scope.component = false;
-    else if (!scope.component && !based && classes.empty() && functions.empty())
-    {
-      const IndexEntry* entry = index->find(scope.name);
-      scope.component = entry && entry->kind == codegen::TypeKind::Component &&
-                        entry->header == path->lexically_normal();
-    }
 
     fileClasses.push_back(
         {scope.name, node, scope.system, scope.component, scope.service});
@@ -664,6 +657,9 @@ struct Linter::Walk : lint::LintFile
         functions.empty() ? nullptr : &functions.back();
     const bool hasArguments = !ts_node_is_null(arguments);
 
+    if (hasArguments)
+      checkComponentNames(call, name, arguments);
+
     if (name == "hasComponent" && hasArguments)
       hasCalls.push_back(call);
     else if (name == "getComponent" && hasArguments)
@@ -874,8 +870,7 @@ struct Linter::Walk : lint::LintFile
   // ---------------------------------------------------------------- events
 
   // A call through a qualified name: `sfs::EventVerbs::consumer<E>()` is a
-  // system's own consumer<E>(), and `sfs::relations::clearSources<R>(t)`
-  // changes the lists.
+  // system's own consumer<E>().
   void readQualifiedCall(TSNode call)
   {
     TSNode name = field(call, "function");
@@ -885,14 +880,6 @@ struct Linter::Walk : lint::LintFile
     {
       scope = text(field(name, "scope"));
       name = field(name, "name");
-    }
-
-    if (kind(name) == Kind::TemplateFunction &&
-        lastName(scope) == "relations" &&
-        text(field(name, "name")) == "clearSources")
-    {
-      checkHookMutates(call, "clearSources");
-      return;
     }
 
     if (kind(name) != Kind::TemplateFunction || lastName(scope) != "EventVerbs")
@@ -1920,6 +1907,82 @@ struct Linter::Walk : lint::LintFile
                    tidy(terms[i].spelling) +
                    " is both required and excluded. Keep it in only one of "
                    "the two.");
+  }
+
+  // unmarked-component-use: a component call's type, or a term of a
+  // component list, that's a plain struct of the project's, which codegen
+  // doesn't register. The fix marks the struct in its header.
+  void checkComponentNames(TSNode call, std::string_view name, TSNode arguments)
+  {
+    const bool single = name == "addComponent" || name == "addTag" ||
+                        name == "getComponent" || name == "tryGetComponent" ||
+                        name == "hasComponent" || name == "removeComponent";
+    const bool list = name == "registerComponent" || name == "observe" ||
+                      name == "matches" || name == "getEntities" ||
+                      name == "childrenOf" || name == "descendants" ||
+                      (name == "query" && isRegistryCall(call));
+
+    if ((!single && !list) || !index->enabled())
+      return;
+
+    const uint32_t count = single ? 1 : namedCount(arguments);
+
+    for (uint32_t i = 0; i < count; ++i)
+    {
+      const TSNode argument = namedChild(arguments, i);
+      named.clear();
+
+      if (!termMembers(call, ownerAt(call), text(argument), named))
+        continue;
+
+      for (const lint::TermMember& member : named)
+        checkComponentName(argument, member.spelling, name == "addTag");
+    }
+  }
+
+  // Reports a component spelled `spelling` at `at` if it's a plain struct of
+  // the project's; `tag` when it's used as a tag (addTag).
+  void checkComponentName(TSNode at, std::string_view spelling, bool tag)
+  {
+    spelling = lint::trimmed(spelling);
+
+    if (spelling.starts_with("const "))
+      spelling = lint::trimmed(spelling.substr(6));
+
+    // The engine's own components are named through sfs::, never a
+    // project's struct of the same name.
+    if (spelling.find_first_of("<(") != std::string_view::npos ||
+        lint::spelledAs(spelling, {"sfs::"}, false) ||
+        lint::spelledAs(spelling, {"::sfs::"}, false))
+      return;
+
+    if (const std::size_t colons = spelling.rfind("::");
+        colons != std::string_view::npos)
+      spelling.remove_prefix(colons + 2);
+
+    const codegen::TypeDeclaration* plain = index->findPlainStruct(spelling);
+
+    if (!plain)
+      return;
+
+    const std::string marker =
+        tag || plain->empty ? "[[sfs::tag]]" : "[[sfs::component]]";
+    const std::string type(spelling);
+    const codegen::SourceRange& declared = plain->nameRange;
+    report(RuleId::UnmarkedComponentUse,
+           at,
+           type +
+               " is used as a component here, but it's a plain struct: it "
+               "isn't marked " +
+               marker + ", so it isn't registered. Mark it " + marker + " in " +
+               plain->header.filename().string() + ".",
+           "Mark " + type + " " + marker,
+           {{{declared.startRow,
+              declared.startColumn,
+              declared.startRow,
+              declared.startColumn},
+             marker + " ",
+             plain->header}});
   }
 
   // The edit that removes `node`: a term with one neighbouring comma, or a

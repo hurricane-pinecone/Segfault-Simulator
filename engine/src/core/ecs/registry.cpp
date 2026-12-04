@@ -20,9 +20,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <typeinfo>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -111,6 +114,12 @@ void Registry::cascadeDeletes()
     forEachDeleteSource(
         id, [&](Entity::EntityId source) { forEachInBranch(source, take); });
   }
+}
+
+void Registry::clearRelations(const Entity& entity, std::size_t relation)
+{
+  removeRelation(entity, relation);
+  clearSources(entity, relation);
 }
 
 void Registry::clearSceneData()
@@ -416,6 +425,20 @@ bool Registry::isPending(Entity::EntityId id) const
   return entitiesToBeAdded.contains(probe);
 }
 
+RelationTable& Registry::keepRelationTable(std::unique_ptr<RelationTable> made)
+{
+  RelationTable& table = *m_relations.emplace_back(std::move(made));
+  m_relationOf[table.relation] = &table;
+  m_relationOf[table.targeted] = &table;
+  m_relationBits.set(table.relation);
+  m_targetedBits.set(table.targeted);
+
+  if (table.onDeleteTarget == OnDeleteTarget::Delete)
+    m_deleteTargetedBits.set(table.targeted);
+
+  return table;
+}
+
 void Registry::lateUpdateSystem(System& system, double deltaTime)
 {
   detail::EventOwner& owner = detail::EventHost::owner(system);
@@ -476,11 +499,9 @@ Registry::Linked Registry::linkRelation(const Entity& source,
     return Linked::Refused;
   }
 
-  above = table.links.find(target.getId());
-  const bool first = !above || above->first == NO_LINK;
   links::link(table.links, id, target.getId());
   ++table.changes;
-  return first ? Linked::AddedFirst : Linked::Added;
+  return Linked::Added;
 }
 
 void Registry::listChangedInLoop(const detail::QueryList& list,
@@ -529,35 +550,6 @@ uint32_t Registry::listOf(const QuerySignature& signature)
   return index;
 }
 
-RelationTable& Registry::makeRelationTable(
-    std::size_t relation,
-    std::size_t targeted,
-    OnDeleteTarget onDeleteTarget,
-    bool oneToOne,
-    std::string_view typeKey,
-    void (*fillTargeted)(IPool&, Entity::EntityId, bool),
-    IPool& targetedPool)
-{
-  RelationTable& table =
-      *m_relations.emplace_back(std::make_unique<RelationTable>());
-  table.relation = static_cast<uint16_t>(relation);
-  table.targeted = static_cast<uint16_t>(targeted);
-  table.onDeleteTarget = onDeleteTarget;
-  table.oneToOne = oneToOne;
-  table.typeKey = typeKey;
-  table.fillTargeted = fillTargeted;
-  table.targetedPool = &targetedPool;
-  m_relationOf[relation] = &table;
-  m_relationOf[targeted] = &table;
-  m_relationBits.set(relation);
-  m_targetedBits.set(targeted);
-
-  if (onDeleteTarget == OnDeleteTarget::Delete)
-    m_deleteTargetedBits.set(targeted);
-
-  return table;
-}
-
 void Registry::markRemoving(Entity::EntityId id)
 {
   const Signature& components = entityComponentSignatures[id];
@@ -574,6 +566,43 @@ void Registry::markRemoving(Entity::EntityId id)
 
   m_removing[id] = 1;
   m_marked.push_back(id);
+}
+
+void Registry::misreadRelation(const RelationTable& table,
+                               Entity::EntityId id,
+                               Misread why,
+                               const char* call,
+                               const std::source_location& where)
+{
+  // Logged once per call site and type, as a read in a loop would repeat it
+  // every update. Only this error path allocates.
+  static std::mutex mutex;
+  static std::unordered_set<std::string> logged;
+  const std::string at =
+      std::string(where.file_name()) + ":" + std::to_string(where.line());
+
+  {
+    const std::lock_guard<std::mutex> lock(mutex);
+
+    if (!logged.insert(at + " " + std::string(table.typeKey)).second)
+      return;
+  }
+
+  const std::string type = detail::readableTypeName(table.typeKey);
+  std::string what =
+      std::string(call) + "<" + type + ">(): entity " + std::to_string(id);
+
+  if (why == Misread::ManySources)
+    what += " is a target of " + type +
+            ", which takes many sources: walk relations<" + type + ">()";
+  else if (table.oneToOne)
+    what += " is at both ends of " + type + ": read target<" + type +
+            ">() or source<" + type + ">()";
+  else
+    what += " is at both ends of " + type + ": read target<" + type +
+            ">(), or walk relations<" + type + ">() for its sources";
+
+  LOG_ERROR(what + "; giving an invalid view (" + at + ")");
 }
 
 const std::vector<HierarchyLinks::Placed>& Registry::preorder()
@@ -687,21 +716,20 @@ void Registry::relationsRemoved(Entity::EntityId id, const Signature& had)
   // As a source: it leaves its target's list, and a target left with none
   // stops being targeted. One being removed too keeps its tag for its own
   // removal, which takes it out of the lists naming it.
-  forEachBit(
-      had & m_relationBits,
-      [&](std::size_t relation)
-      {
-        RelationTable& table = *m_relationOf[relation];
-        const Entity::EntityId target = links::unlink(table.links, id);
+  forEachBit(had & m_relationBits,
+             [&](std::size_t relation)
+             {
+               RelationTable& table = *m_relationOf[relation];
+               const Entity::EntityId target = links::unlink(table.links, id);
 
-        if (target == NO_LINK)
-          return;
+               if (target == NO_LINK)
+                 return;
 
-        ++table.changes;
+               ++table.changes;
 
-        if (table.links.find(target)->first == NO_LINK && !removing(target))
-          setTargeted(target, table, false);
-      });
+               if (!removing(target))
+                 settleEnd(target, table);
+             });
 
   // As a target: each source left (a `remove` policy) loses the relationship
   // with its hooks, which read its data and an invalid target; one being
@@ -734,14 +762,8 @@ void Registry::relationsRemoved(Entity::EntityId id, const Signature& had)
                    continue;
                  }
 
-                 const Signature before = entityComponentSignatures[source];
-
-                 if (before.test(table.relation))
-                 {
-                   entityComponentSignatures[source].reset(table.relation);
-                   componentsChanged(getEntity(source), before, table.relation);
-                 }
-
+                 // Its hooks read its data while it's still linked.
+                 settleEnd(source, table, true);
                  links::unlink(table.links, source);
                  componentPools[table.relation]->remove(source);
                }
@@ -811,25 +833,84 @@ void Registry::sceneDataExists(std::string_view type)
             ">: the scene has one already; kept it, nothing added");
 }
 
-void Registry::setTargeted(Entity::EntityId target,
-                           RelationTable& table,
-                           bool on)
+bool Registry::settleEnd(Entity::EntityId id,
+                         RelationTable& table,
+                         bool leavingSource,
+                         bool leavingTarget)
 {
-  const Signature before = entityComponentSignatures[target];
+  const LinkNode* node = table.links.find(id);
+  const bool source = !leavingSource && node && node->to != NO_LINK;
+  const bool target = !leavingTarget && node && node->first != NO_LINK;
+  Signature& bits = entityComponentSignatures[id];
+  const bool sourceChanges = bits.test(table.relation) != source;
+  const bool targetChanges = bits.test(table.targeted) != target;
+  const bool endChanges = bits.test(table.inRelation) != (source || target);
 
-  if (before.test(table.targeted) == on)
-    return;
+  if (!sourceChanges && !targetChanges && !endChanges)
+    return false;
 
-  // Filled before its hooks when set; emptied after them when cleared, so a
-  // hook still finds it, as a removed component's hooks do.
-  if (on)
-    table.fillTargeted(*table.targetedPool, target, true);
+  // Each changed bit is counted, and the lists naming any of them synced
+  // once; none when no list does, or the entity is in no query yet (it joins
+  // them, as it is then, at the next flush).
+  const std::vector<uint32_t>* named[3] = {};
+  int namedCount = 0;
+  const auto changed = [&](bool changes, std::size_t bit)
+  {
+    if (!changes)
+      return;
 
-  entityComponentSignatures[target].set(table.targeted, on);
-  componentsChanged(getEntity(target), before, table.targeted);
+    ++m_componentChanges[bit];
 
-  if (!on)
-    table.fillTargeted(*table.targetedPool, target, false);
+    if (!m_queriesNaming[bit].empty())
+      named[namedCount++] = &m_queriesNaming[bit];
+  };
+  changed(sourceChanges, table.relation);
+  changed(targetChanges, table.targeted);
+  changed(endChanges, table.inRelation);
+
+  if (namedCount == 0 || isPending(id))
+  {
+    bits.set(table.relation, source);
+    bits.set(table.targeted, target);
+    bits.set(table.inRelation, source || target);
+    return false;
+  }
+
+  const Signature before = bits;
+  bits.set(table.relation, source);
+  bits.set(table.targeted, target);
+  bits.set(table.inRelation, source || target);
+  const Signature after = bits;
+
+  if (namedCount == 1)
+  {
+    syncQueries(id, before, true, after, true, named[0]);
+    return true;
+  }
+
+  // Several bits' lists, merged once each into this depth's scratch (a hook
+  // may settle an end again inside the sync).
+  struct Depth
+  {
+    explicit Depth(uint32_t& depth) : depth(depth) { ++depth; }
+    ~Depth() { --depth; }
+    uint32_t& depth;
+  };
+
+  if (m_bitsDepth == m_bitLists.size())
+    m_bitLists.emplace_back();
+
+  std::vector<uint32_t>& lists = m_bitLists[m_bitsDepth];
+  const Depth nested(m_bitsDepth);
+  lists.clear();
+
+  for (int i = 0; i < namedCount; ++i)
+    lists.insert(lists.end(), named[i]->begin(), named[i]->end());
+
+  std::sort(lists.begin(), lists.end());
+  lists.erase(std::unique(lists.begin(), lists.end()), lists.end());
+  syncQueries(id, before, true, after, true, &lists);
+  return true;
 }
 
 void Registry::syncQueries(Entity::EntityId id,
@@ -927,22 +1008,34 @@ void Registry::unlinkRemoved(Entity::EntityId id)
 void Registry::unrelate(const Entity& source, RelationTable& table)
 {
   const Entity::EntityId id = source.getId();
-  const Signature before = entityComponentSignatures[id];
 
-  if (!before.test(table.relation))
+  if (!entityComponentSignatures[id].test(table.relation))
     return;
 
-  // Its hooks read its data and its target, both still there.
-  entityComponentSignatures[id].reset(table.relation);
-  componentsChanged(source, before, table.relation);
+  // Each end's bits change while the data and the link are still there for
+  // its hooks: the source's first, so a hook can't give it R back as it
+  // goes (a linked source without R's bit is one losing it), then the
+  // target's, when this was its last source.
+  bool hooked = settleEnd(id, table, true);
+  const LinkNode* node = table.links.find(id);
+  const Entity::EntityId linkedTo = node ? node->to : NO_LINK;
+
+  if (linkedTo != NO_LINK && node->next == NO_LINK && alive(linkedTo) &&
+      table.links.find(linkedTo)->first == id)
+    hooked = settleEnd(linkedTo, table, false, true) || hooked;
 
   const Entity::EntityId target = links::unlink(table.links, id);
   ++table.changes;
   componentPools[table.relation]->remove(id);
 
-  if (target != NO_LINK && table.links.find(target)->first == NO_LINK &&
-      alive(target))
-    setTargeted(target, table, false);
+  // Hooks that ran may have joined either end to R again.
+  if (!hooked)
+    return;
+
+  settleEnd(id, table);
+
+  if (target != NO_LINK && alive(target))
+    settleEnd(target, table);
 }
 
 void Registry::updateSystem(System& system, double deltaTime)

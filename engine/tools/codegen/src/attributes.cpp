@@ -21,7 +21,7 @@ using enum AttributeId;
 constexpr AttributeTarget F = AttributeTarget::Field;
 constexpr AttributeTarget T = AttributeTarget::Type;
 
-constexpr std::array<AttributeInfo, 18> ATTRIBUTES = {{
+constexpr std::array<AttributeInfo, 20> ATTRIBUTES = {{
     {Range,
      "range",
      F,
@@ -82,7 +82,7 @@ constexpr std::array<AttributeInfo, 18> ATTRIBUTES = {{
      "materials",
      F,
      AttributeArgs::None,
-     {"StringList"},
+     {"List<String>"},
      "",
      "",
      "Edit as a material picker for each section of the component's mesh "
@@ -123,16 +123,17 @@ constexpr std::array<AttributeInfo, 18> ATTRIBUTES = {{
     {Part,
      "part",
      F,
-     AttributeArgs::String,
+     AttributeArgs::Part,
      {"Entity", "EntityList"},
-     "(\"node-name\")",
+     "(\"node-name\", Component)",
      "(\"${1:node-name}\")",
-     "The model node the editor fills it from, by name; on a list, a glob "
-     "pattern (`\"blade-*\"`) for every node it takes. In development, a "
-     "reference to a node not named so logs a warning. Never used at "
-     "runtime.",
+     "The model nodes the editor fills it from: by name (on a list, a glob "
+     "pattern such as `\"blade-*\"`), by a component they have, or both, in "
+     "either order. In development, a reference to a node not named so, or "
+     "lacking the component, logs a warning. Never used at runtime.",
      "[[sfs::part(\"deck\")]] sfs::Entity deck;\n"
-     "[[sfs::part(\"blade-*\")]] std::vector<sfs::Entity> blades;"},
+     "[[sfs::part(\"blade-*\")]] std::vector<sfs::Entity> blades;\n"
+     "[[sfs::part(GunComponent)]] std::vector<sfs::Entity> guns;"},
     {Component,
      "component",
      T,
@@ -140,8 +141,34 @@ constexpr std::array<AttributeInfo, 18> ATTRIBUTES = {{
      {},
      "",
      "",
-     "Register the type as a component besides the file's type.",
-     "struct [[sfs::component]] DoorPanel {};"},
+     "Register the type as a component: entity data the editor shows, "
+     "scene files save and queries find. Any number may share a header; "
+     "a type with no base and no marker is plain data, never registered.",
+     "struct [[sfs::component]] Health { float hp = 100.0f; };"},
+    {Tag,
+     "tag",
+     T,
+     AttributeArgs::None,
+     {},
+     "",
+     "",
+     "Register the type as a tag: a component with no data that marks an "
+     "entity, added with `addTag<T>()` and listed under the Inspector's Tags. "
+     "It has no data members at all.",
+     "struct [[sfs::tag]] Frozen {};"},
+    {Reflect,
+     "reflect",
+     T,
+     AttributeArgs::None,
+     {},
+     "",
+     "",
+     "Reflect a plain struct or an enum, so fields and lists can hold it: the "
+     "Inspector shows it (a foldout, a dropdown) and files save it (an "
+     "object, the value's name). A field of an unmarked struct or enum is an "
+     "error.",
+     "struct [[sfs::reflect]] Wave { float delay = 5.0f; };\n"
+     "enum class [[sfs::reflect]] Swing : uint8_t { Inward, Outward };"},
     {SceneData,
      "scene_data",
      T,
@@ -175,7 +202,7 @@ constexpr std::array<AttributeInfo, 18> ATTRIBUTES = {{
      "",
      "Mark the type as news, an event sent with `send(event)` and read by "
      "every consumer of it or of its news bases: never a component or "
-     "reflected, and it may be named after its header.",
+     "reflected.",
      "struct [[sfs::event_news]] EnemyDiedEvent { sfs::Entity enemy; };"},
     {EventEntityNews,
      "event_entity_news",
@@ -270,8 +297,22 @@ bool appliesTo(const AttributeInfo& info, std::string_view kind)
   if (info.kinds[0].empty())
     return true;
 
-  return std::find(info.kinds.begin(), info.kinds.end(), kind) !=
-         info.kinds.end();
+  if (std::find(info.kinds.begin(), info.kinds.end(), kind) != info.kinds.end())
+    return true;
+
+  // A list takes the attributes of its items, unless the attribute is for
+  // lists of its own.
+  constexpr std::string_view LIST = "List<";
+  const bool namesList = std::any_of(info.kinds.begin(),
+                                     info.kinds.end(),
+                                     [&](std::string_view named)
+                                     { return named.starts_with(LIST); });
+
+  if (namesList || !kind.starts_with(LIST) || !kind.ends_with('>'))
+    return false;
+
+  return appliesTo(
+      info, kind.substr(LIST.size(), kind.size() - LIST.size() - 1));
 }
 
 std::string attributeFieldTypes(const AttributeInfo& info,

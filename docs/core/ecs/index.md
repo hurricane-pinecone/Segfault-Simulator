@@ -27,12 +27,18 @@ own rendering), you can construct and use `Registry` directly without the runtim
 
 ## Components
 
-A component is any struct — define your own:
+A component is a plain data struct marked `[[sfs::component]]`, and one with
+no data at all (a marker on an entity) is a tag, marked `[[sfs::tag]]`:
 
 ```cpp
-struct Health   { int current = 100; int max = 100; };
-struct Velocity { glm::vec2 value{0.0f, 0.0f}; };
+struct [[sfs::component]] Health   { int current = 100; int max = 100; };
+struct [[sfs::component]] Velocity { glm::vec2 value{0.0f, 0.0f}; };
+struct [[sfs::tag]] Player {};
 ```
+
+The marker is what [reflection](../reflection/index.md) registers, so the
+editor, scene files and "Add Component" know the type: any number may share a
+header, and a struct without one is plain data, never registered.
 
 A component describes the entity it's on, and doesn't store that entity: the
 systems working on it are given it. A component that holds its own entity
@@ -64,8 +70,8 @@ e.removeComponent<Velocity>();
 scene.destroyEntity(e);
 ```
 
-`addTag<T>()` is `addComponent<T>()` read more naturally for empty marker
-components — e.g. `e.addTag<Player>()`.
+`addTag<T>()` is `addComponent<T>()` read more naturally for a tag — e.g.
+`e.addTag<Player>()`.
 
 Adding a component the entity already has replaces it in place: no list
 changes, so it doesn't leave or join anything and no hook or observer runs; a
@@ -131,7 +137,7 @@ struct [[sfs::relationship(one_to_one)]] Carrying
 };
 
 // Who carries `pickup`: one node read, no list searched.
-const sfs::EntityView carrier = sfs::relations::sourceOf<Carrying>(pickup);
+const sfs::EntityView carrier = pickup.relation<Carrying>();
 ```
 
 Where the code needs a component the scene's data should always give it (a

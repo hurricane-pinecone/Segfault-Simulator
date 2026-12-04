@@ -139,6 +139,23 @@ function(_sfs_allow_typeinfo_duplicate target)
     endif()
 endfunction()
 
+# Links a module so that a symbol it uses but nothing defines fails the link,
+# as it does on Windows. A Linux shared library otherwise leaves it for load
+# time, so a missing template body would build here and fail only there.
+# Clang (unlike GCC) doesn't link the sanitizer runtimes into a shared library,
+# leaving their symbols to the executable, so a sanitized Clang build is left
+# out.
+function(_sfs_refuse_undefined target)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        return()
+    endif()
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND
+       (ENGINE_SANITIZE OR CMAKE_CXX_FLAGS MATCHES "-fsanitize"))
+        return()
+    endif()
+    target_link_options(${target} PRIVATE "LINKER:--no-undefined")
+endfunction()
+
 # sfs_add_game_module: build a project's scripts into a game module -- the
 # shared library the editor loads (and reloads) to run them.
 #
@@ -175,6 +192,7 @@ function(sfs_add_game_module name)
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/module"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/module")
     _sfs_allow_typeinfo_duplicate(${name})
+    _sfs_refuse_undefined(${name})
 
     sfs_generate_reflection(${name}
         MODULE ${name}
@@ -232,6 +250,7 @@ function(sfs_add_game_module name)
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ui-preview"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ui-preview")
     _sfs_allow_typeinfo_duplicate(${preview})
+    _sfs_refuse_undefined(${preview})
 
     # clangd (and most editors) look for the compile database in the project:
     # link it at <project>/.sfs/compile_commands.json, which the project's

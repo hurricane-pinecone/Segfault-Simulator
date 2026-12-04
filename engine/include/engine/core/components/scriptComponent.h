@@ -19,7 +19,7 @@ namespace sfs
  *   ({ "speed": 2.5, ... }), applied before its onCreate; fields not listed
  *   keep the defaults from the class
  */
-struct ScriptComponent
+struct [[sfs::component]] ScriptComponent
 {
   ScriptComponent() = default;
   explicit ScriptComponent(std::string script) : script(std::move(script)) {}

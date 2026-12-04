@@ -126,7 +126,6 @@ struct Node
   std::filesystem::path file;
   unsigned line = 0;
   bool declared = false;
-  bool marked = false;
   // An event's role ("news", "entityNews", "request", "response"); empty
   // when it isn't known.
   std::string role;
@@ -190,19 +189,17 @@ struct FileWalk : lint::LintFile
 };
 
 // The SFS API calls the export reads, which are a site's "via".
-constexpr std::array<std::string_view, 39> API_NAMES = {"addComponent",
+constexpr std::array<std::string_view, 37> API_NAMES = {"addComponent",
                                                         "addRelation",
                                                         "addSceneData",
                                                         "addTag",
                                                         "broadcast",
                                                         "childrenOf",
-                                                        "clearSources",
+                                                        "clearRelations",
                                                         "consumer",
                                                         "descendants",
                                                         "fail",
                                                         "find",
-                                                        "findSource",
-                                                        "findSources",
                                                         "finder",
                                                         "getComponent",
                                                         "getEntities",
@@ -210,12 +207,13 @@ constexpr std::array<std::string_view, 39> API_NAMES = {"addComponent",
                                                         "hasComponent",
                                                         "hasRelation",
                                                         "hasSystem",
-                                                        "isTargeted",
                                                         "matches",
                                                         "observe",
                                                         "progress",
                                                         "query",
                                                         "registerComponent",
+                                                        "relation",
+                                                        "relations",
                                                         "removeComponent",
                                                         "removeRelation",
                                                         "removeSceneData",
@@ -224,8 +222,7 @@ constexpr std::array<std::string_view, 39> API_NAMES = {"addComponent",
                                                         "respond",
                                                         "sceneData",
                                                         "send",
-                                                        "sourceOf",
-                                                        "sourcesOf",
+                                                        "source",
                                                         "target",
                                                         "tryGetComponent",
                                                         "tryGetSystem"};
@@ -239,28 +236,6 @@ std::string_view apiName(std::string_view name)
       return known;
 
   return {};
-}
-
-// The R of a term spelled as SFS's `name<R>` (`sfs::Target<Ride>`, `const
-// Targeted<Ride>` where SFS's names are visible) written at `at`; empty for
-// any other term.
-std::string_view relationArgument(const FileWalk& walk,
-                                  TSNode at,
-                                  std::string_view spelled,
-                                  std::string_view name)
-{
-  spelled = lint::trimmed(spelled);
-
-  if (spelled.starts_with("const "))
-    spelled = lint::trimmed(spelled.substr(6));
-
-  const std::size_t open = spelled.find('<');
-
-  if (open == std::string_view::npos || !spelled.ends_with(">") ||
-      !walk.isSfsNameAt(at, lint::trimmed(spelled.substr(0, open)), name))
-    return {};
-
-  return lint::trimmed(spelled.substr(open + 1, spelled.size() - open - 2));
 }
 
 // A type as written without what doesn't name it: `const`, `volatile`,
@@ -485,17 +460,6 @@ void GraphBuilder::addRelationEdges(FileWalk& walk,
                                     std::string_view via)
 {
   addTypeEdge(walk, call, relation, NodeKind::Component, kind, via);
-
-  // The relation's target gains or loses the engine's Targeted<R> with it.
-  const BareType bare = bareType(relation);
-
-  if (!bare.name.empty())
-    addTypeEdge(walk,
-                call,
-                "sfs::Targeted<" + bare.name + ">",
-                NodeKind::Component,
-                kind,
-                via);
 }
 
 void GraphBuilder::addTermEdges(FileWalk& walk,
@@ -549,14 +513,12 @@ void GraphBuilder::addTermEdges(FileWalk& walk,
         continue;
     }
 
-    // A relationship's Target<R> term reads R's target; Targeted<R> is a
-    // tag the engine keeps, which rows only filter by.
-    const std::string_view targetOf =
-        relationArgument(walk, call, member.spelling, "Target");
-    const bool targeted =
-        !relationArgument(walk, call, member.spelling, "Targeted").empty();
-    const std::string_view spelling =
-        targetOf.empty() ? member.spelling : targetOf;
+    // A relationship R's term stands for both ends and binds nothing: rows
+    // only filter by it.
+    const IndexEntry* entry =
+        m_index.find(lastName(bareType(member.spelling).name));
+    const bool relation = entry && entry->relation;
+    const std::string_view spelling = member.spelling;
     bool isConst = false;
     const std::string to =
         typeNode(walk, call, spelling, NodeKind::Component, &isConst);
@@ -579,9 +541,9 @@ void GraphBuilder::addTermEdges(FileWalk& walk,
       kind = EdgeKind::Registers;
     else if (use == TermUse::Observes)
       kind = EdgeKind::Observes;
-    else if (use == TermUse::Rows && !targeted &&
+    else if (use == TermUse::Rows && !relation &&
              (member.group == Wrapper::None || member.group == Wrapper::Any))
-      kind = isConst || !targetOf.empty() ? EdgeKind::Reads : EdgeKind::Writes;
+      kind = isConst ? EdgeKind::Reads : EdgeKind::Writes;
 
     addEdge(from,
             to,
@@ -682,6 +644,7 @@ std::string GraphBuilder::declaredNode(const IndexEntry& entry)
     break;
   case codegen::TypeKind::ScriptableObject:
   case codegen::TypeKind::Derived:
+  case codegen::TypeKind::Struct:
     break;
   }
 
@@ -698,7 +661,6 @@ std::string GraphBuilder::declaredNode(const IndexEntry& entry)
     node.file = entry.header;
     node.line = entry.line;
     node.declared = true;
-    node.marked = entry.marked;
   }
 
   return id;
@@ -879,11 +841,7 @@ void GraphBuilder::parseAll(std::vector<ParsedFile>& files)
     {
       ParsedFile& file = files[i];
       file.source = codegen::readFile(file.path);
-      file.tree.reset(
-          ts_parser_parse_string(parser.get(),
-                                 nullptr,
-                                 file.source.data(),
-                                 static_cast<uint32_t>(file.source.size())));
+      file.tree.reset(codegen::parseCpp(parser.get(), file.source));
       const std::lock_guard lock(reporting);
       ++m_done;
       step("parse");
@@ -905,32 +863,23 @@ void GraphBuilder::readCall(FileWalk& walk, TSNode call)
   TSNode arguments;
   std::string_view name = walk.calleeName(call, arguments);
 
-  // A qualified call: `sfs::EventVerbs::consumer<E>()`, a typed hierarchy
-  // walk, `sfs::hierarchy::childrenOf<Terms>(e)`, or a relationship's
-  // `sfs::relations::sourcesOf<R>(t)`.
+  // A qualified call: `sfs::EventVerbs::consumer<E>()`, or a typed hierarchy
+  // walk, `sfs::hierarchy::childrenOf<Terms>(e)`.
   if (name.empty())
   {
     TSNode function = walk.field(call, "function");
-    std::string_view scope;
 
     while (walk.kind(function) == Kind::QualifiedIdentifier)
-    {
-      scope = walk.text(walk.field(function, "scope"));
       function = walk.field(function, "name");
-    }
 
     if (walk.kind(function) != Kind::TemplateFunction)
       return;
 
     name = walk.text(walk.field(function, "name"));
     arguments = walk.field(function, "arguments");
-    const bool relations = lastName(scope) == "relations" &&
-                           (name == "sourcesOf" || name == "sourceOf" ||
-                            name == "findSource" || name == "findSources" ||
-                            name == "isTargeted" || name == "clearSources");
 
     if (name != "consumer" && name != "requester" && name != "childrenOf" &&
-        name != "descendants" && !relations)
+        name != "descendants")
       return;
   }
 
@@ -1010,12 +959,12 @@ void GraphBuilder::readCall(FileWalk& walk, TSNode call)
     addTypeEdge(walk, call, first, NodeKind::Component, EdgeKind::Adds, name);
   else if (name == "addRelation")
     addRelationEdges(walk, call, first, EdgeKind::Adds, name);
-  else if (name == "removeRelation" || name == "clearSources")
+  else if (name == "removeRelation" || name == "clearRelations")
     addRelationEdges(walk, call, first, EdgeKind::Removes, name);
-  else if (name == "target" || name == "sourcesOf" || name == "sourceOf" ||
-           name == "findSource" || name == "findSources")
+  else if (name == "target" || name == "relation" || name == "relations" ||
+           name == "source")
     addTypeEdge(walk, call, first, NodeKind::Component, EdgeKind::Reads, name);
-  else if (name == "hasRelation" || name == "isTargeted")
+  else if (name == "hasRelation")
     addTypeEdge(
         walk, call, first, NodeKind::Component, EdgeKind::Filters, name);
   else if (name == "removeComponent")
@@ -1284,10 +1233,6 @@ Json GraphBuilder::toJson()
         item["responses"] = std::move(responses);
       }
     }
-
-    if (node.declared &&
-        (node.kind == NodeKind::Component || node.kind == NodeKind::SceneData))
-      item["marked"] = node.marked;
 
     if (node.kind == NodeKind::Utils)
     {

@@ -2,12 +2,15 @@
 #include "sfs/codegen/model.h"
 #include "sfs/codegen/parser.h"
 #include "sfs/codegen/rules.h"
+#include "sfs/codegen/suppressions.h"
+#include "sfs/codegen/valueTypes.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -149,6 +152,64 @@ bool scanEvents(const std::vector<std::filesystem::path>& files,
   return !failed;
 }
 
+// Looks up the types of the first `headers` results' pending fields among
+// every header's declarations, printing the problems (a header's sfs-ignore
+// comments hiding its warnings); false if one is an error.
+bool resolveTypes(std::vector<sfs::codegen::ParseResult>& results,
+                  std::size_t headers)
+{
+  sfs::codegen::TypeTable table;
+
+  for (std::size_t i = 0; i < headers; ++i)
+    table.add(results[i].declarations);
+
+  bool failed = false;
+
+  for (std::size_t i = 0; i < headers; ++i)
+  {
+    sfs::codegen::ParseResult& result = results[i];
+    std::vector<sfs::codegen::Diagnostic> found;
+
+    if (result.type)
+      sfs::codegen::resolveFields(*result.type, table, found);
+
+    for (sfs::codegen::TypeModel& type : result.components)
+      sfs::codegen::resolveFields(type, table, found);
+
+    for (sfs::codegen::TypeModel& type : result.valueStructs)
+      sfs::codegen::resolveFields(type, table, found);
+
+    sfs::codegen::applySuppressions(result.suppressions, found);
+
+    for (const sfs::codegen::Diagnostic& diagnostic : found)
+    {
+      print(diagnostic);
+      failed |= isError(diagnostic);
+    }
+  }
+
+  return !failed;
+}
+
+// Removes the run-wide checks' diagnostics (value struct cycles and depth,
+// duplicate names) that their header's sfs-ignore comments hide, as each
+// header's own are.
+void applyRunSuppressions(const std::vector<std::filesystem::path>& headers,
+                          const std::vector<sfs::codegen::ParseResult>& results,
+                          std::vector<sfs::codegen::Diagnostic>& diagnostics)
+{
+  std::erase_if(diagnostics,
+                [&](const sfs::codegen::Diagnostic& diagnostic)
+                {
+                  for (std::size_t i = 0; i < headers.size(); ++i)
+                    if (headers[i] == diagnostic.file)
+                      return sfs::codegen::isSuppressed(
+                          results[i].suppressions, diagnostic);
+
+                  return false;
+                });
+}
+
 // The script registration for `headers`, and their and `eventSources`'
 // event traits; false if one has an error.
 bool generateScripts(const std::vector<std::filesystem::path>& headers,
@@ -177,8 +238,14 @@ bool generateScripts(const std::vector<std::filesystem::path>& headers,
       (!scanEvents(eventSources, results) || !generateTraits(results, *traits)))
     failed = true;
 
-  // The headers' types, taken once the traits have read them.
+  if (!resolveTypes(results, headers.size()))
+    failed = true;
+
+  // The headers' types, taken once the traits have read them, then their
+  // value structs, and the enums fields may hold.
   std::vector<sfs::codegen::TypeModel> types;
+  std::vector<sfs::codegen::TypeModel> valueStructs;
+  std::vector<sfs::codegen::TypeDeclaration> enums;
 
   for (std::size_t i = 0; i < headers.size(); ++i)
   {
@@ -189,19 +256,44 @@ bool generateScripts(const std::vector<std::filesystem::path>& headers,
 
     for (sfs::codegen::TypeModel& type : result.components)
       types.push_back(std::move(type));
+
+    for (sfs::codegen::TypeModel& type : result.valueStructs)
+      valueStructs.push_back(std::move(type));
+
+    for (const sfs::codegen::TypeDeclaration& declaration : result.declarations)
+      if (declaration.kind == sfs::codegen::TypeDeclaration::Kind::Enum &&
+          declaration.marked)
+        enums.push_back(declaration);
   }
 
-  for (const sfs::codegen::Diagnostic& diagnostic :
-       sfs::codegen::checkNames(types))
+  std::vector<sfs::codegen::Diagnostic> structProblems;
+  sfs::codegen::checkValueStructs(valueStructs, structProblems);
+  applyRunSuppressions(headers, results, structProblems);
+
+  for (const sfs::codegen::Diagnostic& diagnostic : structProblems)
   {
     print(diagnostic);
-    failed = true;
+    failed |= isError(diagnostic);
+  }
+
+  types.insert(types.end(),
+               std::make_move_iterator(valueStructs.begin()),
+               std::make_move_iterator(valueStructs.end()));
+
+  std::vector<sfs::codegen::Diagnostic> nameProblems =
+      sfs::codegen::checkNames(types, enums);
+  applyRunSuppressions(headers, results, nameProblems);
+
+  for (const sfs::codegen::Diagnostic& diagnostic : nameProblems)
+  {
+    print(diagnostic);
+    failed |= isError(diagnostic);
   }
 
   if (failed)
     return false;
 
-  generated = sfs::codegen::generateRegistration(types, options);
+  generated = sfs::codegen::generateRegistration(types, enums, options);
   return true;
 }
 

@@ -123,6 +123,8 @@ int main()
   {
     const auto head = complete("struct [[sfs::|]] Thing\n{\n  int a;\n};\n");
     CHECK((head == std::vector<std::string>{"component",
+                                            "tag",
+                                            "reflect",
                                             "scene_data",
                                             "relationship",
                                             "event_news",

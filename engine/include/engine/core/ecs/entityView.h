@@ -11,6 +11,7 @@
 #include "engine/core/ecs/entityDeclaration.h"
 
 #include <cstdint>
+#include <source_location>
 #include <type_traits>
 
 namespace sfs
@@ -71,12 +72,21 @@ public:
   }
 
   /**
-   * Whether it has relationship R to exactly `target` (Entity::hasRelation()).
-   * @param target the target
+   * Whether it takes part in relationship R at either end
+   * (Entity::hasRelation()).
+   * @return false for a view that isn't valid
+   */
+  template <typename R>
+  bool hasRelation() const;
+
+  /**
+   * Whether it's linked by R to exactly `other`, at either end
+   * (Entity::hasRelation()).
+   * @param other the other entity
    * @return false when either isn't valid
    */
   template <typename R>
-  bool hasRelation(const EntityView& target) const;
+  bool hasRelation(const EntityView& other) const;
 
   /** Whether it refers to a living entity (Entity::isValid()). */
   bool isValid() const { return m_entity.isValid(); }
@@ -90,6 +100,33 @@ public:
 
   /** isValid(): whether it refers to a living entity. */
   explicit operator bool() const { return isValid(); }
+
+  /**
+   * The one entity at the other end of its relationship R
+   * (Entity::relation()).
+   * @param where the call site, for an ambiguous read's error (leave it out)
+   * @return it, or an invalid view when it has none or isn't one entity
+   */
+  template <typename R>
+  EntityView
+  relation(std::source_location where = std::source_location::current()) const;
+
+  /**
+   * Every entity at the other end of its relationship R
+   * (Entity::relations()).
+   * @return them, as a forward range of EntityView
+   */
+  template <typename R>
+  RelationRange relations() const;
+
+  /**
+   * Its one source of a `one_to_one` relationship R (Entity::source()).
+   * @param where the call site, for a many-to-one type's error (leave it out)
+   * @return it, or an invalid view when it has none
+   */
+  template <typename R>
+  EntityView
+  source(std::source_location where = std::source_location::current()) const;
 
   /**
    * The target of its relationship R (Entity::target()), as a view.

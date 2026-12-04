@@ -17,7 +17,7 @@ namespace sfs
  * @param std::string prefab - the prefab's name ("asset:<id>": a .prefab, or a
  *                             model, whose node tree is its content)
  */
-struct PrefabInstanceComponent
+struct [[sfs::component]] PrefabInstanceComponent
 {
   std::string prefab;
 };
@@ -41,7 +41,7 @@ inline constexpr uint32_t kAddedNodeIdBit = 0x40000000u;
  * nested instance's root carries its id in the prefab containing it. A model
  * node's is its stable id (kModelNodeIdBit set).
  */
-struct PrefabLinkComponent
+struct [[sfs::component]] PrefabLinkComponent
 {
   uint32_t id = 0;
 };
@@ -51,7 +51,7 @@ struct PrefabLinkComponent
  * prefab containing itself): its scene entry is kept here as read and written
  * back unchanged, so saving doesn't lose it.
  */
-struct MissingPrefabComponent
+struct [[sfs::component]] MissingPrefabComponent
 {
   nlohmann::json entry;
 };

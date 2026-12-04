@@ -8,6 +8,7 @@
 #include <bitset>
 #include <cstdint>
 #include <limits>
+#include <source_location>
 
 namespace sfs
 {
@@ -22,6 +23,7 @@ typedef std::bitset<MAX_COMPONENTS> Signature;
 class Registry;
 class Entity;
 class EntityView;
+class RelationRange;
 
 namespace detail
 {
@@ -39,6 +41,15 @@ struct EntityAccess
    * @return its handle
    */
   static Entity entity(const EntityView& view);
+
+  /**
+   * The living entity with this id in `registry` (Registry::getEntity()),
+   * for the engine's walks declared before the registry is.
+   * @param registry the registry
+   * @param id an entity id (an Entity::EntityId, not yet declared here)
+   * @return its handle, or an invalid one when no living entity has it
+   */
+  static Entity entityAt(Registry& registry, uint32_t id);
 
   /**
    * The registry an entity belongs to.
@@ -116,17 +127,29 @@ public:
 
   EntityId getId() const { return id; };
 
-  /** Whether it's a living entity with a TComponent. */
+  /**
+   * Whether it's a living entity with a TComponent. A relationship type
+   * doesn't compile here: ask hasRelation<R>().
+   */
   template <typename TComponent>
   bool hasComponent() const;
 
   /**
-   * Whether it has relationship R to exactly `target`.
-   * @param target the target
+   * Whether it takes part in relationship R at either end: as a source (it
+   * has a target) or as a target (it has a source). Two signature bits.
+   * @return false for a handle that isn't valid
+   */
+  template <typename R>
+  bool hasRelation() const;
+
+  /**
+   * Whether it's linked by relationship R to exactly `other`, at either end:
+   * R from it to `other`, or from `other` to it. Two link reads.
+   * @param other the other entity
    * @return false when either isn't valid
    */
   template <typename R>
-  bool hasRelation(const EntityView& target) const;
+  bool hasRelation(const EntityView& other) const;
 
   /**
    * Whether it refers to a living entity: false for a default-made handle,
@@ -178,6 +201,32 @@ public:
     return generation > other.generation;
   }
 
+  /**
+   * The one entity at the other end of its relationship R, read-only: its
+   * target when it's a source, its one source when it's the target of a
+   * `one_to_one` type. A link read, O(1). Where that isn't one entity it
+   * logs an error (once per call site) and gives an invalid view: the
+   * target of a many-to-one type (walk relations<R>()), and an entity at
+   * both ends (read target<R>() or source<R>()).
+   * @param where the call site, for the error (leave it out)
+   * @return the entity, or an invalid view when it has none (and in a
+   *         removal hook run because its target was destroyed)
+   */
+  template <typename R>
+  EntityView
+  relation(std::source_location where = std::source_location::current()) const;
+
+  /**
+   * Every entity at the other end of its relationship R, read-only: its
+   * target (when it's a source), then its sources in id order (when it's a
+   * target). A walk of the links as it goes, with no allocation: changing
+   * R's links while walking isn't safe (walk a copy). Main thread only.
+   * @return them, as a forward range of EntityView; empty for a handle that
+   *         isn't valid
+   */
+  template <typename R>
+  RelationRange relations() const;
+
   /** Takes its TComponent away; nothing happens if it has none. */
   template <typename TComponent>
   void removeComponent() const;
@@ -191,8 +240,20 @@ public:
   void removeRelation() const;
 
   /**
-   * The target of its relationship R, read-only: what it points at is
-   * reached, not handed to it.
+   * Its one source of relationship R, read-only, as a target: for a
+   * `one_to_one` type. For a many-to-one type it logs an error (once per call
+   * site) and gives an invalid view: walk relations<R>().
+   * @param where the call site, for the error (leave it out)
+   * @return the source, or an invalid view when it has none
+   */
+  template <typename R>
+  EntityView
+  source(std::source_location where = std::source_location::current()) const;
+
+  /**
+   * The target of its relationship R, read-only, as a source: what it points
+   * at is reached, not handed to it. For an entity at both ends of R, where
+   * relation<R>() can't tell which end is meant. A link read, O(1).
    * @return the target, or an invalid view when it has none (and in a removal
    *         hook run because the target was destroyed)
    */

@@ -4,23 +4,33 @@
 #include "engine/core/ecs/ecs.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/reflection/reflection.h"
+#include "engine/core/rendering/grass.h"
+#include "engine/core/rendering/mesh.h"
 #include "engine/core/util/atomicFile.h"
 #include "engine/core/util/jsonTokens.h"
 #include "engine/core/util/readFileText.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/assetStore/modelData.h"
+#include "engine/runtime/rendering/frame.h"
+#include "engine/runtime/rendering/iRenderer.h"
+#include "engine/runtime/rendering/meshLibrary.h"
+#include "engine/runtime/rendering/uiDraw.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/serialization/legacyComponentNames.h"
 #include "engine/runtime/serialization/prefabComponents.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
 #include "scene/parts.h"
 
+#include <glm/glm/ext/vector_int2.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -33,38 +43,89 @@ using json = nlohmann::json;
 
 namespace
 {
-// A value the fill changed, by its JSON pointer in the prefab's file.
+// A part value the fill changed.
 struct Change
 {
+  // Its JSON pointer in the prefab's file. A member the file lacks goes into
+  // the object holding it there.
   std::string pointer;
+  // Its JSON pointer in the editor's save of the prefab, which ends in its
+  // component's name and its field's.
+  std::string saved;
+  // What it becomes, as the editor saves it.
   const json* value = nullptr;
+  // The file has a value there to replace.
+  bool inFile = false;
 };
 
-// Every value of `after` that differs from `before`: members of objects both
-// have are looked into; any other difference is the whole value.
-void changesOf(const json& before,
-               const json& after,
-               const std::string& pointer,
-               std::vector<Change>& out)
+// The prefabs a run fills, or heals as they would be opened.
+enum class Mode
 {
-  if (!before.is_object() || !after.is_object())
-  {
-    if (before != after)
-      out.push_back({pointer, &after});
+  Fill,
+  Heal,
+};
 
-    return;
+// Draws nothing. The fill's meshes are all stand-ins that keep their names
+// (MeshLibrary::missing()), which never reach a renderer.
+class NoRenderer final : public sfs::IRenderer
+{
+public:
+  void beginFrame(const sfs::FrameParams& /*frame*/) override {}
+
+  sfs::GrassHandle createGrass(const sfs::GrassGround& /*ground*/) override
+  {
+    return {};
   }
 
-  for (const auto& [key, value] : after.items())
+  sfs::MaterialHandle
+  createMaterial(const sfs::MeshMaterial& /*material*/) override
   {
-    const std::string at = pointer + "/" + sfs::jsonPointerSegment(key);
-
-    if (const auto it = before.find(key); it != before.end())
-      changesOf(*it, value, at, out);
-    else
-      out.push_back({at, &value});
+    return {};
   }
-}
+
+  sfs::MeshHandle createMesh(const sfs::MeshData& /*mesh*/) override
+  {
+    return {};
+  }
+
+  void destroyGrass(sfs::GrassHandle /*grass*/) override {}
+
+  void destroyMaterial(sfs::MaterialHandle /*material*/) override {}
+
+  void destroyMesh(sfs::MeshHandle /*mesh*/) override {}
+
+  void drawGrass(const sfs::GrassBatch& /*batch*/) override {}
+
+  void drawMesh(const sfs::MeshBatch& /*batch*/) override {}
+
+  void drawUi(const sfs::UiDrawList& /*list*/) override {}
+
+  void endFrame() override {}
+
+  uint32_t shadowMapResolution() const override { return 0; }
+
+  void updateGrassGround(sfs::GrassHandle /*grass*/,
+                         const sfs::GrassGround& /*ground*/) override
+  {
+  }
+
+  void updateGrassMaps(sfs::GrassHandle /*grass*/,
+                       const sfs::GrassMapsImage& /*image*/) override
+  {
+  }
+
+  void updateGrassTrample(sfs::GrassHandle /*grass*/,
+                          const sfs::GrassTrampleImage& /*image*/) override
+  {
+  }
+
+  void updateMaterial(sfs::MaterialHandle /*handle*/,
+                      const sfs::MeshMaterial& /*material*/) override
+  {
+  }
+
+  glm::ivec2 viewportSize() const override { return {0, 0}; }
+};
 
 // How deep the value at a pointer sits (the document is 0).
 int depthOf(std::string_view pointer)
@@ -79,102 +140,297 @@ std::string parentOf(std::string_view pointer)
       pointer.substr(0, slash == std::string_view::npos ? 0 : slash));
 }
 
-std::string indent(int depth)
+// The indentation of the line a place in a text is on.
+std::string indentAt(std::string_view text, std::size_t at)
 {
-  return std::string(static_cast<std::size_t>(std::max(depth, 0)) * 2, ' ');
+  const std::size_t newline = text.rfind('\n', at);
+  const std::size_t start = newline == std::string_view::npos ? 0 : newline + 1;
+  std::size_t end = start;
+
+  while (end < text.size() && (text[end] == ' ' || text[end] == '\t'))
+    ++end;
+
+  return std::string(text.substr(start, end - start));
 }
 
-// The file's text with each changed value replaced, in the editor's style
-// (sfs::SceneSerializer::jsonText()), and every other byte as it was. A value
-// the file lacks is inserted into the nearest object it has, in key order, as
-// the editor writes keys. Nothing (logged) if that can't be done.
+// A list of entries, as "children" and "$added" are: a non-empty array of
+// objects.
+bool entryList(const json& value)
+{
+  return value.is_array() && !value.empty() &&
+         std::all_of(value.begin(),
+                     value.end(),
+                     [](const json& item) { return item.is_object(); });
+}
+
+// Where the entry matching a saved one is in a file's list of entries: the
+// one with its "$id", or else the one in its place, if that has no other id.
+std::optional<std::size_t>
+placeOf(const json& entries, const json& entry, std::size_t index)
+{
+  const json id = entry.value("$id", json());
+
+  if (!id.is_null())
+    for (std::size_t i = 0; i < entries.size(); ++i)
+      if (entries[i].is_object() && entries[i].value("$id", json()) == id)
+        return i;
+
+  if (index >= entries.size() || !entries[index].is_object() ||
+      (!id.is_null() && entries[index].contains("$id")))
+    return std::nullopt;
+
+  return index;
+}
+
+// Every value of `after` that differs from `before` (the editor's saves of a
+// prefab before and after a fill), with where it is in the prefab's file:
+// `file` is the file's value where `before` is in the save, null if it has
+// none. Objects are compared member by member and lists of entries entry by
+// entry, matched in the file by their "$id"s; any other value that differs
+// is a change. What's the same in both isn't looked into, so the file may
+// hold it however it does (its own key order, defaults left out, old
+// component names). False (logged) if a change has no place in the file: it
+// lacks an object or entry the save has around the change, or the fill would
+// take a member or entry away.
+bool changesOf(const json& before,
+               const json& after,
+               const json* file,
+               const std::string& pointer,
+               const std::string& saved,
+               const std::string& path,
+               std::vector<Change>& out)
+{
+  if (before == after)
+    return true;
+
+  const bool objects = before.is_object() && after.is_object();
+  const bool entries =
+      entryList(before) && entryList(after) && before.size() == after.size();
+
+  if (!objects && !entries)
+  {
+    out.push_back({pointer, saved, &after, file != nullptr});
+    return true;
+  }
+
+  if (!file || file->type() != after.type())
+  {
+    LOG_ERROR(path + ": the editor saves " + saved +
+              ", which its file has nothing like at " + pointer +
+              " (written another way, as with an old component name or "
+              "model node id?)");
+    return false;
+  }
+
+  if (entries)
+  {
+    for (std::size_t i = 0; i < after.size(); ++i)
+    {
+      const std::string at = saved + "/" + std::to_string(i);
+      const std::optional<std::size_t> place = placeOf(*file, after[i], i);
+
+      if (!place)
+      {
+        LOG_ERROR(path + ": its file has no entry matching the editor's " + at);
+        return false;
+      }
+
+      if (!changesOf(before[i],
+                     after[i],
+                     &(*file)[*place],
+                     pointer + "/" + std::to_string(*place),
+                     at,
+                     path,
+                     out))
+        return false;
+    }
+
+    return true;
+  }
+
+  for (const auto& [key, value] : before.items())
+    if (!after.contains(key))
+    {
+      LOG_ERROR(path + ": filling it would take away " + saved + "/" +
+                sfs::jsonPointerSegment(key));
+      return false;
+    }
+
+  for (const auto& [key, value] : after.items())
+  {
+    const std::string segment = "/" + sfs::jsonPointerSegment(key);
+    const auto was = before.find(key);
+    const auto there = file->find(key);
+    const json* inFile = there != file->end() ? &*there : nullptr;
+
+    if (was == before.end())
+      out.push_back(
+          {pointer + segment, saved + segment, &value, inFile != nullptr});
+    else if (!changesOf(*was,
+                        value,
+                        inFile,
+                        pointer + segment,
+                        saved + segment,
+                        path,
+                        out))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether every change is to a part field (parts::isPart()): its saved
+// pointer ends in a component's name and one of its part fields'. Each one
+// that isn't is logged.
+bool onlyParts(const std::vector<Change>& changes, const std::string& path)
+{
+  bool only = true;
+
+  for (const Change& change : changes)
+  {
+    const json::json_pointer at(change.saved);
+    const sfs::reflect::TypeInfo* type =
+        !at.empty() && !at.parent_pointer().empty()
+            ? sfs::reflect::types().find(at.parent_pointer().back())
+            : nullptr;
+    const bool part =
+        type && type->kind == sfs::reflect::TypeKind::Component &&
+        std::any_of(type->fields.begin(),
+                    type->fields.end(),
+                    [&](const sfs::reflect::FieldInfo& field) {
+                      return field.name == at.back() && parts::isPart(field);
+                    });
+
+    if (part)
+      continue;
+
+    LOG_ERROR(path + ": filling it would change " + change.saved +
+              ", which isn't a part field");
+    only = false;
+  }
+
+  return only;
+}
+
+// The file's text with each change made, in the editor's style
+// (sfs::SceneSerializer::jsonText()), and every other byte as it was: a value
+// the file has is replaced, and one it lacks goes into the object holding it,
+// among its members in key order (as the editor writes keys), indented as
+// they are. Nothing (logged) if that can't be done.
 std::optional<std::string> editInPlace(const std::string& text,
-                                       const json& after,
                                        const std::vector<Change>& changes,
                                        const std::string& path)
 {
-  const std::optional<std::vector<sfs::JsonToken>> tokens =
-      sfs::scanJsonTokens(text);
+  std::vector<sfs::TextEdit> edits;
+  // The members going into each object of the file, by its pointer.
+  std::map<std::string, std::vector<const Change*>> added;
 
-  if (!tokens)
+  for (const Change& change : changes)
+  {
+    if (!change.inFile)
+    {
+      added[parentOf(change.pointer)].push_back(&change);
+      continue;
+    }
+
+    const std::optional<sfs::JsonSpan> span =
+        sfs::findJsonValue(text, change.pointer);
+
+    if (!span)
+    {
+      LOG_ERROR(path + ": has no value at " + change.pointer);
+      return std::nullopt;
+    }
+
+    edits.push_back({span->begin,
+                     span->end,
+                     sfs::SceneSerializer::jsonText(
+                         *change.value, depthOf(change.pointer))});
+  }
+
+  const std::optional<std::vector<sfs::JsonToken>> tokens =
+      added.empty() ? std::optional<std::vector<sfs::JsonToken>>()
+                    : sfs::scanJsonTokens(text);
+
+  if (!added.empty() && !tokens)
   {
     LOG_ERROR(path + ": not valid JSON");
     return std::nullopt;
   }
 
-  std::vector<sfs::TextEdit> edits;
-  std::vector<std::string> whole; // pointers written whole: what's below is in
-  const auto within = [&](const std::string& pointer)
+  const auto memberText = [](const Change& change)
   {
-    return std::any_of(whole.begin(),
-                       whole.end(),
-                       [&](const std::string& done)
-                       { return pointer.starts_with(done + "/"); });
+    const std::string key = json::json_pointer(change.pointer).back();
+    return json(key).dump() + ": " +
+           sfs::SceneSerializer::jsonText(
+               *change.value, depthOf(change.pointer));
   };
 
-  for (const Change& change : changes)
+  for (const auto& [into, members] : added)
   {
-    if (within(change.pointer))
-      continue;
+    const std::optional<sfs::JsonSpan> object = sfs::findJsonValue(text, into);
 
-    if (const std::optional<sfs::JsonSpan> span =
-            sfs::findJsonValue(text, change.pointer))
+    if (!object || text[object->begin] != '{')
     {
-      edits.push_back({span->begin,
-                       span->end,
-                       sfs::SceneSerializer::jsonText(
-                           *change.value, depthOf(change.pointer))});
-      continue;
-    }
-
-    // Not in the file: the member under the nearest object it has goes in.
-    std::string at = change.pointer;
-    std::optional<sfs::JsonSpan> parent;
-
-    while (!at.empty() && !(parent = sfs::findJsonValue(text, parentOf(at))))
-      at = parentOf(at);
-
-    const std::string into = parentOf(at);
-
-    if (at.empty() || !parent || text[parent->begin] != '{')
-    {
-      LOG_ERROR(path + ": has no place for " + change.pointer);
+      LOG_ERROR(path + ": has no object at " + into + " to add to");
       return std::nullopt;
     }
 
-    whole.push_back(at);
-    const int depth = depthOf(at);
-    const std::string key = json::json_pointer(at).back();
-    const std::string member =
-        json(key).dump() + ": " +
-        sfs::SceneSerializer::jsonText(after.at(json::json_pointer(at)), depth);
-
-    // Its place among the object's members: before the first that sorts
-    // after it, else after the last.
-    const sfs::JsonToken* before = nullptr;
-    const sfs::JsonToken* last = nullptr;
+    std::vector<const sfs::JsonToken*> keys;
 
     for (const sfs::JsonToken& token : *tokens)
       if (token.kind == sfs::JsonToken::Kind::Key &&
           parentOf(token.pointer) == into)
-      {
-        last = &token;
+        keys.push_back(&token);
 
-        if (!before && token.text > key)
-          before = &token;
+    // An empty object opens onto lines of its own.
+    if (keys.empty())
+    {
+      const std::string indent = indentAt(text, object->begin);
+      std::string inside;
+
+      for (const Change* member : members)
+        inside += (inside.empty() ? "\n" : ",\n") + indent + "  " +
+                  memberText(*member);
+
+      edits.push_back(
+          {object->begin, object->end, "{" + inside + "\n" + indent + "}"});
+      continue;
+    }
+
+    // Each goes in before the first member whose key sorts after its own,
+    // else after the last.
+    for (const Change* member : members)
+    {
+      const std::string key = json::json_pointer(member->pointer).back();
+      const auto next = std::find_if(keys.begin(),
+                                     keys.end(),
+                                     [&](const sfs::JsonToken* token)
+                                     { return token->text > key; });
+
+      if (next != keys.end())
+      {
+        edits.push_back(
+            {(*next)->begin,
+             (*next)->begin,
+             memberText(*member) + ",\n" + indentAt(text, (*next)->begin)});
+        continue;
       }
 
-    if (!last)
+      const std::optional<sfs::JsonSpan> last =
+          sfs::findJsonValue(text, keys.back()->pointer);
+
+      if (!last)
+      {
+        LOG_ERROR(path + ": has no value at " + keys.back()->pointer);
+        return std::nullopt;
+      }
+
       edits.push_back(
-          {parent->begin,
-           parent->end,
-           "{\n" + indent(depth) + member + "\n" + indent(depth - 1) + "}"});
-    else if (before)
-      edits.push_back(
-          {before->begin, before->begin, member + ",\n" + indent(depth)});
-    else if (const std::optional<sfs::JsonSpan> value =
-                 sfs::findJsonValue(text, last->pointer))
-      edits.push_back({value->end, value->end, ",\n" + indent(depth) + member});
+          {last->end,
+           last->end,
+           ",\n" + indentAt(text, keys.back()->begin) + memberText(*member)});
+    }
   }
 
   // Members going in at one place go in in key order, as one edit.
@@ -195,30 +451,29 @@ std::optional<std::string> editInPlace(const std::string& text,
   return edited;
 }
 
-FillPartsReport
-fill(const fs::path& project, std::string_view which, bool write)
+// Fill or heal some of a catalogue's prefabs (those whose file text `wanted`
+// takes, when given), each edited in place and checked, and handed to
+// `write` (when given; else a dry run).
+FillPartsReport run(const sfs::AssetDatabase& database,
+                    std::vector<const sfs::AssetRecord*> prefabs,
+                    Mode mode,
+                    const std::function<bool(const std::string&)>& wanted,
+                    const PrefabWriter& write)
 {
   FillPartsReport report;
-  std::error_code error;
-
-  if (!fs::is_directory(project, error))
-  {
-    LOG_ERROR("No project folder at " + project.string());
-    return report;
-  }
-
-  const sfs::AssetDatabase database(project,
-                                    sfs::AssetDatabase::Mode::ReadOnly,
-                                    sfs::AssetDatabase::projectFolders());
   sfs::AssetStore store;
   store.setDatabase(&database);
   sfs::Scene scene{0, sfs::SceneBackends{.assetStore = store}};
   // A prefab is read from its edited text while that's checked.
   std::string checking;
   std::optional<json> edited;
-  // No mesh library: mesh fields load empty, which the part values, taken
-  // from the save, never involve (and the file is only edited, not saved).
-  sfs::SceneSerializer serializer(sfs::reflect::types(), nullptr);
+  // Meshes aren't loaded: each is a stand-in that keeps its name, so a mesh
+  // field loads and saves as what it names, and a model's node doesn't look
+  // overridden by an empty mesh.
+  NoRenderer renderer;
+  sfs::MeshLibrary meshes(renderer);
+  meshes.setMissingExpected(true);
+  sfs::SceneSerializer serializer(sfs::reflect::types(), &meshes);
   serializer.setPrefabSource(
       [&](std::string_view name) -> std::optional<json>
       {
@@ -268,36 +523,23 @@ fill(const fs::path& project, std::string_view which, bool write)
     return record && record->kind == sfs::AssetKind::Prefab;
   };
 
-  std::vector<const sfs::AssetRecord*> prefabs;
-
-  for (const sfs::AssetRecord& record : database.records())
-    if (record.kind == sfs::AssetKind::Prefab &&
-        (which == "all" ||
-         record.path.generic_string() ==
-             fs::path(which).lexically_normal().generic_string()))
-      prefabs.push_back(&record);
-
   std::sort(prefabs.begin(),
             prefabs.end(),
             [](const sfs::AssetRecord* a, const sfs::AssetRecord* b)
             { return a->path < b->path; });
-
-  if (prefabs.empty())
-  {
-    LOG_ERROR(which == "all" ? std::string("The project has no prefabs")
-                             : "No prefab at " + std::string(which));
-    return report;
-  }
-
   bool ok = true;
 
   for (const sfs::AssetRecord* record : prefabs)
   {
-    ++report.prefabs;
     const std::string path = record->path.generic_string();
-    const std::string name = "asset:" + record->id.toString();
     const fs::path file = database.absolutePath(*record);
     const std::optional<std::string> text = sfs::readFileText(file);
+
+    if (text && wanted && !wanted(*text))
+      continue;
+
+    ++report.prefabs;
+    const std::string name = "asset:" + record->id.toString();
     const json read = text ? json::parse(*text, nullptr, false) : json();
     const sfs::Entity root = open(name);
 
@@ -309,44 +551,67 @@ fill(const fs::path& project, std::string_view which, bool write)
     }
 
     const json before = serializer.savePrefab(root, true);
-    const std::size_t fields = parts::fillAll(root, nestedPrefab);
+    const parts::Filled filled = mode == Mode::Fill
+                                     ? parts::fillAll(root, nestedPrefab)
+                                     : parts::heal(root, path, nestedPrefab);
+    report.lost += filled.lost;
 
-    if (fields == 0)
+    if (filled.changed == 0)
       continue;
 
     const json after = serializer.savePrefab(root, true);
-    report.changed.push_back({path, fields});
+    report.changed.push_back({path, filled.changed});
 
-    // Edited in place: only the changed values' text. A file with old
-    // component names would get the new ones beside them.
-    json upgraded = read;
-    sfs::upgradeComponentNames(upgraded);
+    // Only the part values that changed are edited, where the file has them.
+    std::vector<Change> changes;
 
-    if (upgraded != read)
+    if (!changesOf(before, after, &read, "", "", path, changes) ||
+        !onlyParts(changes, path))
     {
-      LOG_ERROR(path + ": uses old component names, so it can't be edited in "
-                       "place: open and apply it in the editor first");
+      LOG_ERROR(path + ": it's left as it was");
       ok = false;
       continue;
     }
 
-    std::vector<Change> changes;
-    changesOf(before, after, "", changes);
-    const std::optional<std::string> result =
-        editInPlace(*text, after, changes, path);
-    // Checked: the edited file opens to what was filled.
-    edited = result ? json::parse(*result, nullptr, false) : json();
+    const std::optional<std::string> result = editInPlace(*text, changes, path);
+
+    if (!result)
+    {
+      LOG_ERROR(path + ": it's left as it was");
+      ok = false;
+      continue;
+    }
+
+    // Checked twice: the edited file reads as the file did with just those
+    // values changed, and it opens to what was filled.
+    json expected = read;
+
+    for (const Change& change : changes)
+      expected[json::json_pointer(change.pointer)] = *change.value;
+
+    json reread = json::parse(*result, nullptr, false);
+
+    if (reread != expected)
+    {
+      LOG_ERROR(path + ": editing it in place would change more than its part "
+                       "values; it's left as it was");
+      ok = false;
+      continue;
+    }
+
+    // Read as the asset store reads a prefab's file.
+    sfs::upgradeComponentNames(reread);
+    edited = std::move(reread);
     checking = name;
-    const sfs::Entity again =
-        result && !edited->is_discarded() ? open(name) : sfs::Entity();
+    const sfs::Entity again = open(name);
     const bool same =
         again.isValid() && serializer.savePrefab(again, true) == after;
     edited.reset();
 
     if (!same)
     {
-      LOG_ERROR(path + ": editing it in place doesn't give what was filled; "
-                       "it's left as it was");
+      LOG_ERROR(path + ": editing it in place doesn't open to what was "
+                       "filled; it's left as it was");
       ok = false;
       continue;
     }
@@ -354,7 +619,7 @@ fill(const fs::path& project, std::string_view which, bool write)
     if (!write)
       continue;
 
-    if (!sfs::writeFileAtomically(file, *result))
+    if (!write(*record, *result))
     {
       LOG_ERROR(path + ": can't be written");
       ok = false;
@@ -368,19 +633,108 @@ fill(const fs::path& project, std::string_view which, bool write)
   report.ok = ok;
   return report;
 }
-} // namespace
 
 FillPartsReport
-fillProjectParts(const fs::path& project, std::string_view which, bool write)
+fill(const fs::path& project, std::string_view which, bool write, bool heal)
+{
+  std::error_code error;
+
+  if (!fs::is_directory(project, error))
+  {
+    LOG_ERROR("No project folder at " + project.string());
+    return {};
+  }
+
+  const sfs::AssetDatabase database(project,
+                                    sfs::AssetDatabase::Mode::ReadOnly,
+                                    sfs::AssetDatabase::projectFolders());
+  const std::string wantedPath =
+      fs::path(which).lexically_normal().generic_string();
+  std::vector<const sfs::AssetRecord*> prefabs;
+
+  for (const sfs::AssetRecord& record : database.records())
+    if (record.kind == sfs::AssetKind::Prefab &&
+        (which == "all" || record.path.generic_string() == wantedPath))
+      prefabs.push_back(&record);
+
+  if (prefabs.empty())
+  {
+    LOG_ERROR(which == "all" ? std::string("The project has no prefabs")
+                             : "No prefab at " + std::string(which));
+    return {};
+  }
+
+  PrefabWriter writer;
+
+  if (write)
+    writer = [&](const sfs::AssetRecord& record, const std::string& text)
+    { return sfs::writeFileAtomically(database.absolutePath(record), text); };
+
+  return run(
+      database, std::move(prefabs), heal ? Mode::Heal : Mode::Fill, {}, writer);
+}
+} // namespace
+
+FillPartsReport fillProjectParts(const fs::path& project,
+                                 std::string_view which,
+                                 bool write,
+                                 bool heal)
 {
   // Nothing in a malformed file may end the tool: it reports and stops.
   try
   {
-    return fill(project, which, write);
+    return fill(project, which, write, heal);
   }
   catch (const std::exception& error)
   {
     LOG_ERROR(std::string("Filling parts stopped (") + error.what() + ")");
+    return {};
+  }
+}
+
+int fillPartsExitCode(const FillPartsReport& report, bool dryRun)
+{
+  if (!report.ok)
+    return 1;
+
+  return dryRun && (!report.changed.empty() || report.lost > 0) ? 2 : 0;
+}
+
+FillPartsReport healModelPrefabs(const sfs::AssetDatabase& database,
+                                 const std::vector<sfs::AssetId>& models,
+                                 const PrefabWriter& write)
+{
+  if (models.empty())
+    return {.ok = true};
+
+  std::vector<std::string> names;
+  names.reserve(models.size());
+
+  for (const sfs::AssetId& model : models)
+    names.push_back("\"asset:" + model.toString() + "\"");
+
+  std::vector<const sfs::AssetRecord*> prefabs;
+
+  for (const sfs::AssetRecord& record : database.records())
+    if (record.kind == sfs::AssetKind::Prefab)
+      prefabs.push_back(&record);
+
+  const auto places = [&](const std::string& text)
+  {
+    return std::any_of(names.begin(),
+                       names.end(),
+                       [&](const std::string& name)
+                       { return text.find(name) != std::string::npos; });
+  };
+
+  // Nothing in a malformed file may stop the editor: it reports and stops.
+  try
+  {
+    return run(database, std::move(prefabs), Mode::Heal, places, write);
+  }
+  catch (const std::exception& error)
+  {
+    LOG_ERROR(std::string("Healing parts stopped (") + error.what() + ")");
     return {};
   }
 }

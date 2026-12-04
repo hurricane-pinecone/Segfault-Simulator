@@ -5,16 +5,20 @@
 #include "engine/core/ecs/registry.h"
 #include "engine/core/rendering/camera.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
+#include "engine/runtime/systems/overlapFilter3D.h"
 #include "engine/runtime/systems/physicsSystem3D.h"
 #include "engine/runtime/systems/raycastHit3D.h"
 
+#include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 
 namespace sfs::facility
 {
@@ -68,6 +72,25 @@ Physics3D Physics3D::in(Registry* registry)
 {
   return Physics3D(registry ? registry->tryGetSystem<PhysicsSystem3D>()
                             : nullptr);
+}
+
+std::size_t Physics3D::overlap(const CollisionShape3D& shape,
+                               const glm::vec3& position,
+                               const glm::quat& rotation,
+                               std::span<EntityView> out,
+                               const OverlapFilter3D& filter) const
+{
+  const PhysicsSystem3D* physics = backend();
+  return physics ? physics->overlap(shape, position, rotation, filter, out) : 0;
+}
+
+bool Physics3D::overlaps(const CollisionShape3D& shape,
+                         const glm::vec3& position,
+                         const glm::quat& rotation,
+                         const OverlapFilter3D& filter) const
+{
+  EntityView first;
+  return overlap(shape, position, rotation, std::span(&first, 1), filter) > 0;
 }
 
 std::optional<RaycastHit3D> Physics3D::raycast(const Ray& ray,

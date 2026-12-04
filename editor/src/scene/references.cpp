@@ -11,6 +11,7 @@
 #include "engine/runtime/serialization/sceneSerializer.h"
 #include "engine/runtime/serialization/unresolvedComponents.h"
 #include "scene/entityLabel.h"
+#include "scene/fieldEdits.h"
 
 #include <nlohmann/json.hpp>
 
@@ -108,15 +109,23 @@ void forgetKept(const sfs::Entity& entity,
     (*kept)[item] = nullptr;
 }
 
-void eraseKeptItem(const sfs::Entity& entity,
+void editKeptItems(const sfs::Entity& entity,
                    const TypeInfo& type,
                    const FieldInfo& field,
-                   std::size_t item)
+                   const fieldEdits::ListEdit& edit,
+                   std::size_t count)
 {
   nlohmann::json* kept = SceneSerializer::keptReferences(entity, type, field);
 
-  if (kept && kept->is_array() && item < kept->size())
-    kept->erase(kept->begin() + static_cast<std::ptrdiff_t>(item));
+  if (!kept || !kept->is_array())
+    return;
+
+  // Kept values may stop short of the list's end: the items after them
+  // resolved.
+  while (kept->size() < count)
+    kept->push_back(nullptr);
+
+  fieldEdits::applyListEdit(*kept, edit);
 }
 
 std::string refusal(sfs::Scene& scene,
@@ -367,7 +376,7 @@ std::vector<Inbound> inboundTo(sfs::Scene& scene, const sfs::Entity& root)
 
     for (const sfs::Entity& target : branch)
     {
-      if (!type.relationOps.targeted(target))
+      if (!type.relationOps.hasSources(target))
         continue;
 
       type.relationOps.sources(target, sources);

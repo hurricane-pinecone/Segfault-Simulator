@@ -136,8 +136,8 @@ namespace detail
 {
 
 /**
- * Whether T is a filter group (Any, With or Excluding), a term list (Query) or
- * a relationship's Target<R> rather than a component.
+ * Whether T is a filter group (Any, With or Excluding) or a term list (Query)
+ * rather than a component.
  */
 template <typename T>
 inline constexpr bool isQueryFilter = false;
@@ -149,8 +149,34 @@ template <typename... Ts>
 inline constexpr bool isQueryFilter<Excluding<Ts...>> = true;
 template <typename... Ts>
 inline constexpr bool isQueryFilter<Query<Ts...>> = true;
+
+/**
+ * The signature bit a term's component stands for: its own id; for a
+ * relationship R, the engine's InRelation<R> tag, so the term means R at
+ * either end; for the engine's SourceEnd<R>, R's own bit (its sources).
+ */
+template <typename T>
+struct TermBit
+{
+  static int id()
+  {
+    using Bare = std::remove_cv_t<T>;
+
+    if constexpr (IS_RELATION<Bare>)
+      return Component<InRelation<Bare>>::getId();
+    else
+      return Component<T>::getId();
+  }
+};
 template <typename R>
-inline constexpr bool isQueryFilter<Target<R>> = true;
+struct TermBit<SourceEnd<R>>
+{
+  static int id() { return Component<std::remove_cv_t<R>>::getId(); }
+};
+template <typename R>
+struct TermBit<const SourceEnd<R>> : TermBit<SourceEnd<R>>
+{
+};
 
 /** Whether T is a term list (Query<...>). */
 template <typename T>
@@ -178,7 +204,9 @@ struct QueryList
  * component, which the entity must have; the specialisations below, for Any,
  * With and Excluding groups and Query lists, have the same two members. A
  * component may be written const (`const Health`): it is the same component,
- * and a query's rows bind it as const.
+ * and a query's rows bind it as const. A relationship type R stands for the
+ * entities at either end of R, anywhere a component may be written, and binds
+ * nothing.
  */
 template <typename TComponent>
 struct QueryTerm
@@ -194,7 +222,7 @@ struct QueryTerm
    */
   static void addTo(QuerySignature& signature)
   {
-    signature.all.set(Component<TComponent>::getId());
+    signature.all.set(TermBit<TComponent>::id());
   }
 
   /** How many Any<...> groups the term holds (a query takes one at most). */
@@ -212,7 +240,7 @@ struct QueryTerm<Any<TComponents...>>
 
   static void addTo(QuerySignature& signature)
   {
-    (signature.any.set(Component<TComponents>::getId()), ...);
+    (signature.any.set(TermBit<TComponents>::id()), ...);
   }
 
   static constexpr int anyGroups = 1;
@@ -229,7 +257,7 @@ struct QueryTerm<With<TComponents...>>
 
   static void addTo(QuerySignature& signature)
   {
-    (signature.all.set(Component<TComponents>::getId()), ...);
+    (signature.all.set(TermBit<TComponents>::id()), ...);
   }
 
   static constexpr int anyGroups = 0;
@@ -246,19 +274,7 @@ struct QueryTerm<Excluding<TComponents...>>
 
   static void addTo(QuerySignature& signature)
   {
-    (signature.excluding.set(Component<TComponents>::getId()), ...);
-  }
-
-  static constexpr int anyGroups = 0;
-};
-
-// Target<R> lists what R does: R's sources, whatever their target.
-template <typename R>
-struct QueryTerm<Target<R>>
-{
-  static void addTo(QuerySignature& signature)
-  {
-    signature.all.set(Component<R>::getId());
+    (signature.excluding.set(TermBit<TComponents>::id()), ...);
   }
 
   static constexpr int anyGroups = 0;

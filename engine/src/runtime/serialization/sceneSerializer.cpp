@@ -1,5 +1,7 @@
 #include "engine/runtime/serialization/sceneSerializer.h"
 
+#include "engine/core/assets/assetId.h"
+#include "engine/core/assets/prefabRef.h"
 #include "engine/core/assets/scriptableObject.h"
 #include "engine/core/components/sceneIdComponent.h"
 #include "engine/core/ecs/entity.h"
@@ -7,6 +9,7 @@
 #include "engine/core/ecs/registry.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
+#include "engine/core/reflection/enumSet.h"
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/rendering/ambientOcclusion.h"
 #include "engine/core/rendering/camera.h"
@@ -51,6 +54,7 @@
 #include <fstream>
 #include <functional>
 #include <ios>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -151,7 +155,122 @@ T valueOr(const json& object, const char* key, T fallback)
 
 json fieldToJson(const reflect::FieldInfo& field,
                  void* object,
-                 const MeshLibrary* meshes)
+                 const MeshLibrary* meshes,
+                 std::string_view owner);
+
+bool fieldFromJson(const reflect::FieldInfo& field,
+                   void* object,
+                   const json& value,
+                   MeshLibrary* meshes,
+                   std::string_view owner);
+
+// Logs a problem once per key (a type, field and value), however often the
+// file holding it loads: a prefab spawned a hundred times says it once.
+void logOnce(const std::string& key, const std::string& message)
+{
+  static std::mutex mutex;
+  static std::set<std::string, std::less<>> logged;
+  const std::lock_guard lock(mutex);
+
+  if (logged.insert(key).second)
+    LOG_WARN(message);
+}
+
+// Logs that a saved field's value isn't the field's kind, which keeps its
+// default.
+void logWrongType(std::string_view owner, std::string_view field)
+{
+  LOG_ERROR("Loading " + std::string(owner) + "." + std::string(field) +
+            ": the saved value has the wrong type; kept the default");
+}
+
+// The asset a saved reference names: "asset:<id>", or "" for none. Anything
+// else is logged once per type, field and text, and loads as none.
+AssetId assetOf(const json& value,
+                std::string_view owner,
+                const reflect::FieldInfo& field)
+{
+  const std::string& text = value.get_ref<const std::string&>();
+
+  if (text.empty())
+    return {};
+
+  if (const std::optional<AssetId> asset = AssetId::parseReference(text))
+    return *asset;
+
+  const std::string where = std::string(owner) + "." + field.name;
+  logOnce("asset-ref:" + where + ":" + text,
+          "Loading " + where + ": '" + text +
+              "' isn't an asset reference (asset:<id>); it's left unset");
+  return {};
+}
+
+// A value struct's fields, as an object (as a component's are saved).
+json structToJson(const reflect::TypeInfo& type,
+                  void* object,
+                  const MeshLibrary* meshes)
+{
+  json fields = json::object();
+
+  for (const reflect::FieldInfo& field : type.fields)
+    fields[field.name] = fieldToJson(field, object, meshes, type.name);
+
+  return fields;
+}
+
+// An enum's value, by its name; a value with none (a cast or a combination
+// set in code) by its number, with one warning per type and field.
+json enumToJson(const reflect::FieldInfo& field,
+                void* object,
+                std::string_view owner)
+{
+  const reflect::EnumInfo& info = *field.enumType;
+  const int64_t value = info.read(field.address(object));
+
+  if (const reflect::EnumValue* named = info.byValue(value))
+    return named->name;
+
+  const std::string where = std::string(owner) + "." + field.name;
+  logOnce("enum-number:" + where,
+          "Saving " + where + ": " + std::to_string(value) + " is none of " +
+              info.name + "'s values, so it's saved as a number");
+  return value;
+}
+
+// A set of an enum's values, as their names in declaration order; a held
+// value with no name, by its number.
+json enumSetToJson(const reflect::FieldInfo& field, void* object)
+{
+  const reflect::EnumInfo& info = *field.enumType;
+  uint64_t left = field.in<EnumSetBase>(object).bits;
+  json names = json::array();
+
+  for (const reflect::EnumValue& value : info.values)
+  {
+    if (value.value < 0 || value.value > 63)
+      continue;
+
+    const uint64_t bit = uint64_t{1} << value.value;
+
+    // An alias's bit is its first name's, already written.
+    if ((left & bit) == 0)
+      continue;
+
+    names.push_back(value.name);
+    left &= ~bit;
+  }
+
+  for (int64_t index = 0; left != 0; ++index, left >>= 1)
+    if ((left & 1) != 0)
+      names.push_back(index);
+
+  return names;
+}
+
+json fieldToJson(const reflect::FieldInfo& field,
+                 void* object,
+                 const MeshLibrary* meshes,
+                 std::string_view owner)
 {
   using Kind = reflect::FieldKind;
 
@@ -182,12 +301,19 @@ json fieldToJson(const reflect::FieldInfo& field,
   }
   case Kind::Json:
     return field.in<json>(object);
-  case Kind::StringList:
-    return field.in<std::vector<std::string>>(object);
   case Kind::AssetRef:
-    return field.in<AssetRefBase>(object).asset;
+    return field.in<AssetRefBase>(object).asset().reference();
   case Kind::AssetRefList:
-    return field.in<AssetRefListBase>(object).assets;
+  {
+    json assets = json::array();
+
+    for (const AssetRefBase& asset : field.in<AssetRefListBase>(object).assets)
+      assets.push_back(asset.asset().reference());
+
+    return assets;
+  }
+  case Kind::Prefab:
+    return field.in<PrefabRef>(object).asset().reference();
   case Kind::Mesh:
   {
     const MeshHandle mesh = field.in<MeshHandle>(object);
@@ -200,16 +326,23 @@ json fieldToJson(const reflect::FieldInfo& field,
 
     return std::string(name);
   }
-  case Kind::ShaderParameters:
+  case Kind::Enum:
+    return enumToJson(field, object, owner);
+  case Kind::EnumSet:
+    return enumSetToJson(field, object);
+  case Kind::Struct:
+    return structToJson(*field.structType, field.address(object), meshes);
+  case Kind::List:
   {
-    json parameters = json::array();
+    void* list = field.address(object);
+    const std::size_t count = field.list->size(list);
+    json items = json::array();
 
-    for (const ShaderParameter& parameter :
-         field.in<std::vector<ShaderParameter>>(object))
-      parameters.push_back({{"name", parameter.name},
-                            {"value", vecToJson<4>(&parameter.value.x)}});
+    for (std::size_t i = 0; i < count; ++i)
+      items.push_back(fieldToJson(
+          *field.element, field.list->item(list, i), meshes, owner));
 
-    return parameters;
+    return items;
   }
   case Kind::Entity:
   case Kind::EntityList:
@@ -219,11 +352,89 @@ json fieldToJson(const reflect::FieldInfo& field,
   return nullptr;
 }
 
-// Assign `value` to the field; false if it has the wrong shape.
+// Loads a value struct's fields from an object: a missing key keeps its
+// field's default, an unknown one is ignored, and one of the wrong type is
+// logged and keeps the default, as for a component.
+void structFromJson(const reflect::TypeInfo& type,
+                    void* object,
+                    const json& fields,
+                    MeshLibrary* meshes)
+{
+  for (const reflect::FieldInfo& field : type.fields)
+  {
+    const auto it = fields.find(field.name);
+
+    if (it != fields.end() &&
+        !fieldFromJson(field, object, *it, meshes, type.name))
+      logWrongType(type.name, field.name);
+  }
+}
+
+// The enum value a saved name stands for, logging an unknown name once per
+// type, field and name; null for one it doesn't know.
+const reflect::EnumValue* namedValue(const reflect::FieldInfo& field,
+                                     std::string_view name,
+                                     std::string_view owner)
+{
+  if (const reflect::EnumValue* value = field.enumType->byName(name))
+    return value;
+
+  const std::string where = std::string(owner) + "." + field.name;
+  logOnce("enum-name:" + where + ":" + std::string(name),
+          "Loading " + where + ": " + field.enumType->name +
+              " has no value named '" + std::string(name) +
+              "'; it's left out (a set) or kept at its default");
+  return nullptr;
+}
+
+// Reads a std::array's items in place, from a JSON array (checked by the
+// caller). An item the file doesn't have, or has with the wrong type, keeps
+// its value: the field's default, as the object was made. Items past the
+// array's length are ignored. A length that isn't the array's is logged once
+// per field.
+bool arrayFromJson(const reflect::FieldInfo& field,
+                   void* list,
+                   const json& value,
+                   MeshLibrary* meshes,
+                   std::string_view owner)
+{
+  const reflect::ListOps& ops = *field.list;
+  const std::size_t count = std::min(ops.fixedSize, value.size());
+
+  if (value.size() != ops.fixedSize)
+  {
+    const std::string where = std::string(owner) + "." + field.name;
+    logOnce(
+        "array-length:" + where,
+        "Loading " + where + ": saved with a length of " +
+            std::to_string(value.size()) + ", not " +
+            std::to_string(ops.fixedSize) +
+            (value.size() < ops.fixedSize ? "; the rest keep their defaults"
+                                          : "; the extra ones are ignored"));
+  }
+
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    if (fieldFromJson(
+            *field.element, ops.item(list, i), value[i], meshes, owner))
+      continue;
+
+    const std::string where = std::string(owner) + "." + field.name;
+    logOnce("list-item:" + where,
+            "Loading " + where + "[" + std::to_string(i) +
+                "]: the saved item has the wrong type; it keeps its default");
+  }
+
+  return true;
+}
+
+// Assign `value` to the field; false if it has the wrong shape. `owner`
+// names the type holding the field, for what's logged.
 bool fieldFromJson(const reflect::FieldInfo& field,
                    void* object,
                    const json& value,
-                   MeshLibrary* meshes)
+                   MeshLibrary* meshes,
+                   std::string_view owner)
 {
   using Kind = reflect::FieldKind;
 
@@ -279,34 +490,37 @@ bool fieldFromJson(const reflect::FieldInfo& field,
     field.in<json>(object) = value;
     return true;
   case Kind::AssetRef:
+  {
     if (!value.is_string())
       return false;
 
-    field.in<AssetRefBase>(object).asset = value.get<std::string>();
+    field.in<AssetRefBase>(object).setAsset(assetOf(value, owner, field));
     return true;
-  case Kind::StringList:
+  }
   case Kind::AssetRefList:
   {
     if (!value.is_array())
       return false;
 
-    std::vector<std::string> strings;
-
     for (const json& item : value)
-    {
       if (!item.is_string())
         return false;
 
-      strings.push_back(item.get<std::string>());
-    }
+    std::vector<AssetRefBase> assets;
+    assets.reserve(value.size());
 
-    if (field.kind == Kind::AssetRefList)
-      field.in<AssetRefListBase>(object).assets = std::move(strings);
-    else
-      field.in<std::vector<std::string>>(object) = std::move(strings);
+    for (const json& item : value)
+      assets.emplace_back(assetOf(item, owner, field));
 
+    field.in<AssetRefListBase>(object).assets = std::move(assets);
     return true;
   }
+  case Kind::Prefab:
+    if (!value.is_string())
+      return false;
+
+    field.in<PrefabRef>(object).setAsset(assetOf(value, owner, field));
+    return true;
   case Kind::Mesh:
   {
     if (!value.is_string())
@@ -335,28 +549,102 @@ bool fieldFromJson(const reflect::FieldInfo& field,
     field.in<MeshHandle>(object) = mesh;
     return true;
   }
-  case Kind::ShaderParameters:
+  case Kind::Enum:
+  {
+    void* at = field.address(object);
+
+    if (value.is_number_integer())
+    {
+      // A number its type can't hold isn't written (EnumInfo::write), so the
+      // field keeps its default.
+      const int64_t number = value.get<int64_t>();
+      field.enumType->write(at, number);
+
+      if (field.enumType->read(at) != number)
+      {
+        const std::string where = std::string(owner) + "." + field.name;
+        logOnce("enum-range:" + where + ":" + std::to_string(number),
+                "Loading " + where + ": " + std::to_string(number) +
+                    " doesn't fit in " + field.enumType->name +
+                    ", so it keeps its default");
+      }
+
+      return true;
+    }
+
+    if (!value.is_string())
+      return false;
+
+    // An unknown name keeps the default: the file isn't wrong, only older or
+    // newer than the enum.
+    if (const reflect::EnumValue* named =
+            namedValue(field, value.get<std::string>(), owner))
+      field.enumType->write(at, named->value);
+
+    return true;
+  }
+  case Kind::EnumSet:
   {
     if (!value.is_array())
       return false;
 
-    std::vector<ShaderParameter> parameters;
-    parameters.reserve(value.size());
+    uint64_t bits = 0;
 
     for (const json& item : value)
     {
-      ShaderParameter parameter;
+      int64_t index = -1;
 
-      if (!item.is_object() || !item.contains("name") ||
-          !item["name"].is_string() || !item.contains("value") ||
-          !vecFromJson<4>(item["value"], &parameter.value.x))
+      if (item.is_number_integer())
+        index = item.get<int64_t>();
+      else if (!item.is_string())
         return false;
+      else if (const reflect::EnumValue* named =
+                   namedValue(field, item.get<std::string>(), owner))
+        index = named->value;
 
-      parameter.name = item["name"].get<std::string>();
-      parameters.push_back(std::move(parameter));
+      if (index >= 0 && index <= 63)
+        bits |= uint64_t{1} << index;
     }
 
-    field.in<std::vector<ShaderParameter>>(object) = std::move(parameters);
+    field.in<EnumSetBase>(object).bits = bits;
+    return true;
+  }
+  case Kind::Struct:
+    if (!value.is_object())
+      return false;
+
+    structFromJson(*field.structType, field.address(object), value, meshes);
+    return true;
+  case Kind::List:
+  {
+    if (!value.is_array())
+      return false;
+
+    void* list = field.address(object);
+    const reflect::ListOps& ops = *field.list;
+
+    if (ops.fixedSize != 0)
+      return arrayFromJson(field, list, value, meshes, owner);
+
+    // Made afresh: every item default-made, then read.
+    ops.resize(list, 0);
+    ops.resize(list, value.size());
+
+    for (std::size_t i = 0; i < value.size(); ++i)
+    {
+      if (fieldFromJson(
+              *field.element, ops.item(list, i), value[i], meshes, owner))
+        continue;
+
+      // A prefab spawned many times would say it each time: once is enough.
+      const std::string where = std::string(owner) + "." + field.name;
+      logOnce("list-item:" + where,
+              "Loading " + where + "[" + std::to_string(i) +
+                  "]: the saved item has the wrong type; made a default one");
+      ops.erase(list, i);
+      ops.insert(list, i);
+    }
+
     return true;
   }
   case Kind::Entity:
@@ -959,10 +1247,7 @@ void SceneSerializer::loadFields(const reflect::TypeInfo& type,
     return;
 
   const auto wrongType = [&](const reflect::FieldInfo& field)
-  {
-    LOG_ERROR("Loading " + type.name + "." + field.name +
-              ": the saved value has the wrong type; kept the default");
-  };
+  { logWrongType(type.name, field.name); };
   // A saved reference becomes pending, resolved once its target is made.
   const auto refer =
       [&](const reflect::FieldInfo& field, uint32_t item, const json& value)
@@ -994,7 +1279,7 @@ void SceneSerializer::loadFields(const reflect::TypeInfo& type,
 
     if (!reflect::isEntityField(field))
     {
-      if (!fieldFromJson(field, object, value, m_meshes))
+      if (!fieldFromJson(field, object, value, m_meshes, type.name))
         wrongType(field);
 
       continue;
@@ -1352,7 +1637,7 @@ json SceneSerializer::saveFields(const reflect::TypeInfo& type,
       fields[field.name] = std::move(list);
     }
     else
-      fields[field.name] = fieldToJson(field, object, m_meshes);
+      fields[field.name] = fieldToJson(field, object, m_meshes, type.name);
   }
 
   return fields;

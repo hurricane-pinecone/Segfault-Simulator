@@ -10,12 +10,14 @@
 #include "sfs/codegen/parser.h"
 #include "sfs/codegen/rules.h"
 #include "sfs/codegen/suppressions.h"
+#include "sfs/codegen/valueTypes.h"
 
 #include <tree_sitter/api.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -52,6 +54,35 @@ bool isCodegenHeader(const Document& document, const ProjectIndex& index)
   return false;
 }
 
+namespace
+{
+
+// Looks up the types of a codegen header's pending fields among the
+// project's declarations and its own as typed, as the build does, adding
+// what's wrong to its diagnostics.
+void resolveTypes(codegen::ParseResult& result,
+                  const std::filesystem::path& path,
+                  const ProjectIndex& index)
+{
+  codegen::TypeTable table;
+  index.addTypes(table, path);
+  table.add(result.declarations);
+
+  if (result.type)
+    codegen::resolveFields(*result.type, table, result.diagnostics);
+
+  for (codegen::TypeModel& type : result.components)
+    codegen::resolveFields(type, table, result.diagnostics);
+
+  for (codegen::TypeModel& type : result.valueStructs)
+    codegen::resolveFields(type, table, result.diagnostics);
+
+  // Its own structs' cycles and depth; the build sees those across headers.
+  codegen::checkValueStructs(result.valueStructs, result.diagnostics);
+}
+
+} // namespace
+
 void analyse(Document& document,
              TSParser* parser,
              Linter& linter,
@@ -78,6 +109,7 @@ void analyse(Document& document,
   {
     result =
         codegen::parseHeader(document.text, document.path, document.tree.get());
+    resolveTypes(result, document.path, index);
 
     // The build checks the event declarations across a target's headers;
     // the header's own are checked here as it's typed.

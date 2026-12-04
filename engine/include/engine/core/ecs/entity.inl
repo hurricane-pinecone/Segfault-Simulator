@@ -2,10 +2,21 @@
 
 #include "engine/core/ecs/entityDeclaration.h"
 #include "engine/core/ecs/entityView.h"
+#include "engine/core/ecs/relationRange.h"
 #include "registry.h"
+
+#include <source_location>
 
 namespace sfs
 {
+
+namespace detail
+{
+inline Entity EntityAccess::entityAt(Registry& registry, Entity::EntityId id)
+{
+  return registry.getEntity(id);
+}
+} // namespace detail
 
 inline bool Entity::isValid() const
 {
@@ -64,21 +75,78 @@ void Entity::removeRelation() const
 }
 
 template <typename R>
+EntityView Entity::relation(std::source_location where) const
+{
+  return registry ? EntityView(registry->relationEnd<R>(
+                        *this, Registry::RelationRead::Other, where))
+                  : EntityView();
+}
+
+template <typename R>
+RelationRange Entity::relations() const
+{
+  return registry ? registry->relationRange<R>(*this) : RelationRange();
+}
+
+template <typename R>
+EntityView Entity::source(std::source_location where) const
+{
+  return registry ? EntityView(registry->relationEnd<R>(
+                        *this, Registry::RelationRead::Source, where))
+                  : EntityView();
+}
+
+template <typename R>
 EntityView Entity::target() const
 {
-  return registry ? EntityView(registry->target<R>(*this)) : EntityView();
+  return registry ? EntityView(registry->relationEnd<R>(
+                        *this,
+                        Registry::RelationRead::Target,
+                        std::source_location::current()))
+                  : EntityView();
 }
 
 template <typename R>
-bool Entity::hasRelation(const EntityView& target) const
+bool Entity::hasRelation() const
 {
-  return target.isValid() && this->target<R>() == target;
+  return registry && registry->inRelation<R>(*this);
 }
 
 template <typename R>
-bool EntityView::hasRelation(const EntityView& target) const
+bool Entity::hasRelation(const EntityView& other) const
 {
-  return m_entity.hasRelation<R>(target);
+  return other.isValid() &&
+         (target<R>() == other || other.target<R>() == EntityView(*this));
+}
+
+template <typename R>
+bool EntityView::hasRelation() const
+{
+  return m_entity.hasRelation<R>();
+}
+
+template <typename R>
+bool EntityView::hasRelation(const EntityView& other) const
+{
+  return m_entity.hasRelation<R>(other);
+}
+
+template <typename R>
+EntityView EntityView::relation(std::source_location where) const
+{
+  return m_entity.relation<R>(where);
+}
+
+template <typename R>
+RelationRange EntityView::relations() const
+{
+  return m_entity.relations<R>();
+}
+
+template <typename R>
+EntityView EntityView::source(std::source_location where) const
+{
+  return m_entity.source<R>(where);
 }
 
 template <typename R>

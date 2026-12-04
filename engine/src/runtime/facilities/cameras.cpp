@@ -8,8 +8,10 @@
 #include "engine/runtime/systems/cameraSystem.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 
 #include <atomic>
+#include <optional>
 
 namespace sfs::facility
 {
@@ -62,6 +64,12 @@ Ray Cameras::screenRay(const glm::vec2& pixel) const
 {
   const RenderSystem* render = renderBackend();
   return render ? render->screenRay(pixel) : Ray{};
+}
+
+std::optional<glm::vec2> Cameras::worldToScreen(const glm::vec3& point) const
+{
+  const RenderSystem* render = renderBackend();
+  return render ? render->worldToScreen(point) : std::nullopt;
 }
 
 } // namespace sfs::facility

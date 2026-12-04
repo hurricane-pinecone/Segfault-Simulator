@@ -6,6 +6,7 @@
 #include "engine/core/ecs/links.h"
 #include "engine/core/ecs/pool.h"
 #include "engine/core/ecs/registry.h"
+#include "engine/core/ecs/relationRange.h"
 #include "engine/core/ecs/relationTraits.h"
 #include "engine/core/ecs/sceneData.h"
 #include "engine/core/ecs/service.h"
@@ -20,9 +21,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <source_location>
 #include <string>
 #include <type_traits>
 #include <typeinfo>
+#include <utility>
 
 namespace sfs
 {
@@ -59,7 +62,7 @@ void Registry::add(const char* action, const Entity& entity, TArgs&&... args)
                 "add the component itself, not a const one: const is for "
                 "reading it (getComponent<const T>, a const query term)");
   (void)sizeof(detail::NotARelation<TComponent>);
-  (void)sizeof(detail::NotTargeted<TComponent>);
+  (void)sizeof(detail::NotARelationTag<TComponent>);
 
   if (!isValid(entity))
   {
@@ -108,15 +111,26 @@ bool Registry::addRelation(const Entity& source,
     return true;
   }
 
-  put<R>(source, std::forward<TArgs>(args)...);
+  // The data first, then each end's bits, each end in one change: its
+  // lists' hooks read the data and the link.
+  ensurePool<R>().set(source.getId(), std::forward<TArgs>(args)...);
+  settleEnd(source.getId(), table);
 
-  // A hook of R's may have taken it away again.
-  const LinkNode* above = table.links.find(target.getId());
-
-  if (linked == Linked::AddedFirst && above && above->first != NO_LINK)
-    setTargeted(target.getId(), table, true);
+  // A hook may have taken it away again.
+  if (const LinkNode* above = table.links.find(target.getId());
+      above && above->first != NO_LINK)
+    settleEnd(target.getId(), table);
 
   return true;
+}
+
+template <typename R>
+void Registry::clearRelations(const Entity& entity)
+{
+  (void)sizeof(detail::RequireRelation<R>);
+  clearRelations(
+      entity,
+      static_cast<std::size_t>(Component<std::remove_cv_t<R>>::getId()));
 }
 
 template <typename R>
@@ -129,17 +143,79 @@ void Registry::removeRelation(const Entity& source)
 }
 
 template <typename R>
-Entity Registry::target(const EntityView& source)
+Entity Registry::relationEnd(const Entity& entity,
+                             RelationRead read,
+                             const std::source_location& where)
 {
   (void)sizeof(detail::RequireRelation<R>);
   const RelationTable* table = m_relationOf[static_cast<std::size_t>(
       Component<std::remove_cv_t<R>>::getId())];
 
-  if (!table || !source.isValid())
+  if (!table || !isValid(entity))
     return {};
 
-  const LinkNode* node = table->links.find(source.getId());
-  return node && node->to != NO_LINK ? getEntity(node->to) : Entity();
+  const LinkNode* node = table->links.find(entity.getId());
+
+  if (!node)
+    return {};
+
+  const bool isSource = node->to != NO_LINK;
+  const bool isTarget = node->first != NO_LINK;
+  const char* call = read == RelationRead::Other ? "relation" : "source";
+
+  if (read == RelationRead::Other && isSource && isTarget)
+  {
+    misreadRelation(*table, entity.getId(), Misread::BothEnds, call, where);
+    return {};
+  }
+
+  if (read != RelationRead::Source && isSource)
+    return getEntity(node->to);
+
+  if (read == RelationRead::Target || !isTarget)
+    return {};
+
+  if (!table->oneToOne)
+  {
+    misreadRelation(*table, entity.getId(), Misread::ManySources, call, where);
+    return {};
+  }
+
+  return getEntity(node->first);
+}
+
+template <typename R>
+bool Registry::inRelation(const Entity& entity) const
+{
+  (void)sizeof(detail::RequireRelation<R>);
+  using Relation = std::remove_cv_t<R>;
+
+  if (!isValid(entity))
+    return false;
+
+  return entityComponentSignatures[entity.getId()].test(
+      Component<detail::InRelation<Relation>>::getId());
+}
+
+template <typename R>
+RelationRange Registry::relationRange(const Entity& entity)
+{
+  (void)sizeof(detail::RequireRelation<R>);
+  const RelationTable* table = m_relationOf[static_cast<std::size_t>(
+      Component<std::remove_cv_t<R>>::getId())];
+
+  if (!table || !isValid(entity))
+    return {};
+
+  const LinkNode* node = table->links.find(entity.getId());
+
+  if (!node)
+    return {};
+
+  // A target destroyed in this flush is no longer at the other end.
+  const Entity::EntityId target =
+      node->to != NO_LINK && alive(node->to) ? node->to : NO_LINK;
+  return RelationRange(this, &table->links, target, node->first);
 }
 
 template <typename R>
@@ -160,22 +236,20 @@ RelationTable& Registry::relationTableOf()
     return *table;
 
   using Traits = detail::RelationTraits<R>;
-  return makeRelationTable(
-      relation,
-      static_cast<std::size_t>(Component<Targeted<R>>::getId()),
-      Traits::ON_DELETE_TARGET,
-      Traits::ONE_TO_ONE,
-      detail::componentTypeKey<R>(),
-      [](IPool& pool, Entity::EntityId id, bool on)
-      {
-        auto& targeted = static_cast<Pool<Targeted<R>>&>(pool);
-
-        if (on)
-          targeted.set(id);
-        else
-          targeted.remove(static_cast<std::size_t>(id));
-      },
-      ensurePool<Targeted<R>>());
+  auto table = std::make_unique<RelationTable>();
+  table->relation = static_cast<uint16_t>(relation);
+  table->targeted =
+      static_cast<uint16_t>(Component<detail::Targeted<R>>::getId());
+  table->inRelation =
+      static_cast<uint16_t>(Component<detail::InRelation<R>>::getId());
+  table->onDeleteTarget = Traits::ON_DELETE_TARGET;
+  table->oneToOne = Traits::ONE_TO_ONE;
+  table->typeKey = detail::componentTypeKey<R>();
+  // The tags are signature bits alone: nothing reads a slot of theirs, and
+  // their pools stay empty, there for the flush's removals.
+  ensurePool<detail::Targeted<R>>();
+  ensurePool<detail::InRelation<R>>();
+  return keepRelationTable(std::move(table));
 }
 
 template <typename Fn>
@@ -204,7 +278,7 @@ void Registry::removeComponent(const Entity& entity)
                 "remove the component itself, not a const one: const is for "
                 "reading it (getComponent<const T>, a const query term)");
   (void)sizeof(detail::NotARelation<TComponent>);
-  (void)sizeof(detail::NotTargeted<TComponent>);
+  (void)sizeof(detail::NotARelationTag<TComponent>);
   const int componentId = Component<TComponent>::getId();
 
   if (!isValid(entity))
@@ -290,6 +364,7 @@ uint64_t Registry::componentChanges() const
 template <typename TComponent>
 bool Registry::hasComponent(const Entity& entity) const
 {
+  (void)sizeof(detail::NotARelationHas<TComponent>);
   const int componentId = Component<TComponent>::getId();
   return isValid(entity) &&
          entityComponentSignatures[entity.getId()].test(componentId);

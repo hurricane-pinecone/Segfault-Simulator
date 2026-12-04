@@ -320,6 +320,22 @@ int main()
     CHECK(notes.empty());
   }
 
+  TEST("an enum with an attribute after its key should keep its place")
+  {
+    if (identity().empty())
+      break;
+
+    // Read whole (codegen::parseCpp()), the enum is a type the struct after
+    // it uses, not a field to sort.
+    const std::string text = "#pragma once\n\nstruct Door\n{\n"
+                             "  enum class [[sfs::reflect]] Side : int\n"
+                             "  {\n    Left,\n    Right,\n  };\n\n"
+                             "  struct Hinge\n  {\n"
+                             "    Side side = Side::Left;\n  };\n\n"
+                             "  Hinge hinge;\n};\n";
+    CHECK(formatted(house / "Door.h", text).text == text);
+  }
+
   TEST("a class with a macro or a preprocessor line should keep its order")
   {
     for (const std::string text : {"class Pickup\n"
@@ -730,6 +746,230 @@ int main()
       CHECK(!once.refused);
       CHECK(twice.text == once.text);
     }
+  }
+
+  TEST(".sfs-format's break-ternaries should be read, off by default")
+  {
+    CHECK(!parseHouseStyle("sort-fields: false\n").breakTernaries);
+    CHECK(parseHouseStyle("break-ternaries: true\n").breakTernaries);
+    CHECK(!parseHouseStyle("break-ternaries: false\n").breakTernaries);
+    const HouseStyle odd = parseHouseStyle("break-ternaries: yes\n");
+    CHECK(odd.problems.size() == 1u);
+    CHECK(!odd.breakTernaries);
+  }
+
+  // The ternary pass needs a real clang-format: it reads its settings and
+  // asks it how tokens are spaced.
+  const std::string realClangFormat = findClangFormat("");
+  const std::filesystem::path ternaries = scratch() / "ternaries";
+  lspTest::writeFile(ternaries / ".clang-format",
+                     "BasedOnStyle: LLVM\n"
+                     "BreakBeforeBraces: Allman\n"
+                     "ColumnLimit: 80\n");
+  lspTest::writeFile(
+      ternaries / "on" / ".sfs-format", "break-ternaries: true\n");
+  lspTest::writeFile(ternaries / "off" / ".sfs-format", "sort-fields: false\n");
+  const auto withClangFormat =
+      [&](const std::string& folder, std::string_view text)
+  {
+    FormatRequest request;
+    request.text = text;
+    request.path = ternaries / folder / "door.cpp";
+    request.clangFormat = realClangFormat;
+    return formatSource(request, lspTest::parser());
+  };
+  // Wraps a function body's lines in a function, so each case reads alone.
+  const auto inFunction = [](std::string_view body) {
+    return "void open(bool ready, int count)\n{\n" + std::string(body) + "}\n";
+  };
+
+  TEST("a long ternary should break before ? and :, two spaces in, wherever "
+       "it's a statement's whole value")
+  {
+    if (realClangFormat.empty())
+      break;
+
+    const std::string input = inFunction(
+        "  const char* label = ready ? \"the player is ready to go\" : \"still "
+        "waiting for the player\";\n"
+        "  label = count > 3 ? \"more enemies than the door can hold\" : \"few "
+        "enough enemies\";\n"
+        "  count += ready ? spawnEnemiesAtTheDoor(count, count) : "
+        "closeTheDoorBehindThem(count);\n"
+        "  return ready ? openTheDoorFor(count, \"with a fairly long "
+        "message\") "
+        ": closeTheDoor(count);\n");
+    const FormatResult got = withClangFormat("on", input);
+    const std::string expected = inFunction(
+        "  const char *label = ready\n"
+        "    ? \"the player is ready to go\"\n"
+        "    : \"still waiting for the player\";\n"
+        "  label = count > 3\n"
+        "    ? \"more enemies than the door can hold\"\n"
+        "    : \"few enough enemies\";\n"
+        "  count += ready\n"
+        "    ? spawnEnemiesAtTheDoor(count, count)\n"
+        "    : closeTheDoorBehindThem(count);\n"
+        "  return ready\n"
+        "    ? openTheDoorFor(count, \"with a fairly long message\")\n"
+        "    : closeTheDoor(count);\n");
+    CHECK(got.text == expected);
+    showIfDifferent(got.text, expected);
+    CHECK(got.notes.empty());
+  }
+
+  TEST("a member's initial value should break the same way")
+  {
+    if (realClangFormat.empty())
+      break;
+
+    const FormatResult got = withClangFormat(
+        "on",
+        "struct Door\n"
+        "{\n"
+        "  float speed = openingQuicklyForThePlayer ? openingSpeedFor(width) : "
+        "closingSpeedFor(width);\n"
+        "};\n");
+    const std::string expected = "struct Door\n"
+                                 "{\n"
+                                 "  float speed = openingQuicklyForThePlayer\n"
+                                 "    ? openingSpeedFor(width)\n"
+                                 "    : closingSpeedFor(width);\n"
+                                 "};\n";
+    CHECK(got.text == expected);
+    showIfDifferent(got.text, expected);
+  }
+
+  TEST("a ternary that fits should stay on one line")
+  {
+    if (realClangFormat.empty())
+      break;
+
+    const std::string input = inFunction("  const int small = ready ? 1 : 2;\n"
+                                         "  return ready ? count : 0;\n");
+    CHECK(withClangFormat("on", input).text == input);
+  }
+
+  TEST("a branch too long for its line should keep clang-format's wrapping")
+  {
+    if (realClangFormat.empty())
+      break;
+
+    const FormatResult got = withClangFormat(
+        "on",
+        inFunction(
+            "  const int wide = ready ? spawnEnemiesAtTheDoor("
+            "firstArgumentValue, secondArgumentValue, thirdArgumentValue) "
+            ": 0;\n"));
+    const std::string expected =
+        inFunction("  const int wide = ready\n"
+                   "    ? spawnEnemiesAtTheDoor(firstArgumentValue, "
+                   "secondArgumentValue,\n"
+                   "                            thirdArgumentValue)\n"
+                   "    : 0;\n");
+    CHECK(got.text == expected);
+    showIfDifferent(got.text, expected);
+
+    for (std::size_t at = 0; at < got.text.size();)
+    {
+      const std::size_t end = got.text.find('\n', at);
+      CHECK(end - at <= 80u);
+      at = end + 1;
+    }
+  }
+
+  TEST("? and : in strings should be text, and a comment should leave the "
+       "ternary to clang-format")
+  {
+    if (realClangFormat.empty())
+      break;
+
+    const FormatResult strings = withClangFormat(
+        "on",
+        inFunction("  const char* odd = ready ? \"a ? and a : in a string\" : "
+                   "\"another: with ? too, and more\";\n"));
+    const std::string expected =
+        inFunction("  const char *odd = ready\n"
+                   "    ? \"a ? and a : in a string\"\n"
+                   "    : \"another: with ? too, and more\";\n");
+    CHECK(strings.text == expected);
+    showIfDifferent(strings.text, expected);
+
+    const std::string commented = inFunction(
+        "  const int inside = ready ? spawnEnemiesAtTheDoor(first, second) /* "
+        "a ? b : c */ : 0;\n"
+        "  const int after = ready ? spawnEnemiesAtTheDoor(first, second) : "
+        "count + 100; // a ? b : c\n");
+    CHECK(withClangFormat("on", commented).text ==
+          withClangFormat("off", commented).text);
+  }
+
+  TEST("ternaries in arguments, nested ones and those inside expressions "
+       "should be left to clang-format")
+  {
+    if (realClangFormat.empty())
+      break;
+
+    const std::string input = inFunction(
+        "  spawn(ready ? \"a long argument for the call to take\" : \"another "
+        "long one here\", 2);\n"
+        "  const int nested = ready ? (count > 2 ? count * 2 + 100 : count * 3 "
+        "+ 200) : 1;\n"
+        "  const int sum = count + (ready ? spawnEnemiesAtTheDoor(count, "
+        "count) "
+        ": 100);\n");
+    const FormatResult on = withClangFormat("on", input);
+    CHECK(on.text == withClangFormat("off", input).text);
+    CHECK(on.text.find("\n    ?") == std::string::npos);
+  }
+
+  TEST("break-ternaries should be off without the key, and formatting with it "
+       "twice should change nothing")
+  {
+    if (realClangFormat.empty())
+      break;
+
+    const std::string input = inFunction(
+        "  const char* label = ready ? \"the player is ready to go\" : \"still "
+        "waiting for the player\";\n"
+        "  const int wide = ready ? spawnEnemiesAtTheDoor(firstValue, "
+        "secondArgumentValue, thirdArgumentValue) : 0;\n"
+        "  return ready ? openTheDoorFor(count, \"with a fairly long "
+        "message\") "
+        ": closeTheDoor(count);\n");
+    const FormatResult off = withClangFormat("off", input);
+    CHECK(off.text.find("\n    ?") == std::string::npos);
+    CHECK(off.text.find("label =\n") != std::string::npos);
+
+    const FormatResult once = withClangFormat("on", input);
+    const FormatResult twice = withClangFormat("on", once.text);
+    CHECK(once.text != off.text);
+    CHECK(once.text.find("\n    ? ") != std::string::npos);
+    CHECK(twice.text == once.text);
+    showIfDifferent(twice.text, once.text);
+  }
+
+  TEST("range formatting should break ternaries only in the range")
+  {
+    if (realClangFormat.empty())
+      break;
+
+    const std::string input = inFunction(
+        "  const char* first = ready ? \"the player is ready to go\" : \"still "
+        "waiting for the player\";\n"
+        "  const char* second = ready ? \"the player is ready to go\" : "
+        "\"still "
+        "waiting for the player\";\n");
+    FormatRequest request;
+    request.text = input;
+    request.path = ternaries / "on" / "door.cpp";
+    request.clangFormat = realClangFormat;
+    request.firstLine = 4;
+    request.lastLine = 4;
+    const FormatResult got = formatSource(request, lspTest::parser());
+    CHECK(got.text.find("first = ready ? \"the player") != std::string::npos);
+    CHECK(got.text.find("second = ready\n    ? \"the player") !=
+          std::string::npos);
   }
 
   std::error_code error;

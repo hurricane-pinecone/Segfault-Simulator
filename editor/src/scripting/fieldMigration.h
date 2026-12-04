@@ -4,6 +4,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
+#include <initializer_list>
 #include <map>
 #include <set>
 #include <string>
@@ -23,13 +25,28 @@
 // same way: a script, component or system that's gone while a new one of the
 // same kind appeared with the same fields (or the only such pair) was
 // renamed, and its saved data follows it (with any field changes too).
+//
+// Value types are followed wherever they're saved: a value struct's fields
+// renamed and removed in every struct of it (a field, a list's items, nested
+// in other structs), and an enumerator renamed in place (gone while a new
+// one with its value appeared, or at its position) in every saved name of it.
 namespace fieldMigration
 {
 
+/** One field of a layout. */
 struct Field
 {
+  /** Its name. */
   std::string name;
+  /** What it holds. */
   sfs::reflect::FieldKind kind;
+  /** A List's items' kind (else unused). */
+  sfs::reflect::FieldKind element = sfs::reflect::FieldKind::Bool;
+  /**
+   * The value struct or enum it holds (a Struct, Enum or EnumSet field, or a
+   * list of them), by its registered name; else empty.
+   */
+  std::string valueType;
 };
 
 // A type's fields, in declaration order.
@@ -40,10 +57,42 @@ struct Layout
   std::vector<Field> fields;
 };
 
-/** The layouts of the types a module registered (copied: they outlive its
- * unloading). */
-std::vector<Layout> layoutsOf(const sfs::reflect::TypeRegistry& registry,
-                              std::string_view module);
+/** One enumerator of an enum layout. */
+struct Enumerator
+{
+  /** Its name. */
+  std::string name;
+  /** Its value. */
+  int64_t value = 0;
+};
+
+/** A reflected enum's enumerators, in declaration order (aliases included). */
+struct EnumLayout
+{
+  /** The enum's name (EnumInfo::name). */
+  std::string name;
+  /** Its enumerators. */
+  std::vector<Enumerator> values;
+};
+
+/** A module's types' layouts, and the enums their fields hold. */
+struct Layouts
+{
+  Layouts() = default;
+
+  /** Just types, written as a list of them. */
+  Layouts(std::initializer_list<Layout> types) : types(types) {}
+
+  /** Its types, value structs included. */
+  std::vector<Layout> types;
+  /** The enums their fields (at any depth) hold. */
+  std::vector<EnumLayout> enums;
+};
+
+/** The layouts of the types a module registered, and of the enums their
+ * fields hold (copied: they outlive its unloading). */
+Layouts layoutsOf(const sfs::reflect::TypeRegistry& registry,
+                  std::string_view module);
 
 struct TypeChanges
 {
@@ -60,7 +109,8 @@ struct Changes
   {
     return components.empty() && scripts.empty() && renamedComponents.empty() &&
            renamedScripts.empty() && renamedSceneScripts.empty() &&
-           scriptableObjects.empty() && renamedScriptableObjects.empty();
+           scriptableObjects.empty() && renamedScriptableObjects.empty() &&
+           structs.empty() && enums.empty();
   }
 
   // Types renamed (old name -> new), by what they are. Components and scene
@@ -76,14 +126,27 @@ struct Changes
   std::map<std::string, TypeChanges> scripts; // by game object script
   std::map<std::string, TypeChanges>
       scriptableObjects; // by scriptable object type
+  /** Field changes by value struct (its new name), wherever one is saved. */
+  std::map<std::string, TypeChanges> structs;
+  /** Enumerators renamed (old name -> new), by enum. */
+  std::map<std::string, std::map<std::string, std::string>> enums;
+  /**
+   * Where saved data holds a changed value struct or enum: for each type and
+   * value struct (by its new name), its fields that hold one, at any depth.
+   * Types are by kind, as their saved data is found: components and scene
+   * data, scripts, scriptable objects and value structs.
+   */
+  std::map<std::string, std::vector<Field>> componentValues;
+  std::map<std::string, std::vector<Field>> scriptValues;
+  std::map<std::string, std::vector<Field>> scriptableObjectValues;
+  std::map<std::string, std::vector<Field>> structValues;
   // Field names still in use by some script after the change (so a saved
   // value that names no script isn't dropped when another script has it).
   std::set<std::string> scriptFieldsNow;
 };
 
 /** What changed between two builds of a module's types. */
-Changes diff(const std::vector<Layout>& before,
-             const std::vector<Layout>& after);
+Changes diff(const Layouts& before, const Layouts& after);
 
 /**
  * Rename and drop fields in saved data: a scene, a prefab file or a snapshot,

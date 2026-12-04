@@ -24,7 +24,7 @@ namespace sfs
  * @param glm::vec3 offset - its centre relative to where it'd be (the mesh's
  *                           middle, or the entity's origin)
  */
-struct GrassBenderComponent
+struct [[sfs::component]] GrassBenderComponent
 {
   bool fitColliders = false;
   [[sfs::showIf(!fitColliders)]] bool fitMesh = true;

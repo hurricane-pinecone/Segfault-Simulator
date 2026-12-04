@@ -21,6 +21,7 @@
 namespace sfs
 {
 
+class ScriptableObjects;
 class StandardScene;
 
 const double TARGET_FPS = 165.0;
@@ -202,6 +203,15 @@ protected:
    * needs; a host with its own (the editor's read-write one) sets it here.
    */
   void setAssetDatabase(const AssetDatabase* database);
+
+  /**
+   * The process's scriptable objects, for the host that runs the game (the
+   * editor, the player): where they're found and the meshes their fields name,
+   * an edited asset to read again, and clearing them before a game module is
+   * unloaded. Game code reads them through the `assets()` facility instead.
+   * @return them
+   */
+  static ScriptableObjects& scriptableObjects();
 
   /**
    * Destroy the current scene and create the new, current one a scene file is

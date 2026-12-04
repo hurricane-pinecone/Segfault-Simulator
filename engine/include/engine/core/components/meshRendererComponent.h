@@ -44,7 +44,7 @@ namespace sfs
  * systems that need the mesh's size or a world box around it
  * (`bounds.transformed(hierarchy::worldMatrix(entity))`).
  */
-struct MeshRendererComponent
+struct [[sfs::component]] MeshRendererComponent
 {
   MeshRendererComponent() = default;
 

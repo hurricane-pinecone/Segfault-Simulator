@@ -45,7 +45,7 @@ namespace sfs
  *                                is sharp; the sharp part deepens toward it
  *                                as the focus moves off (0: only focusRange)
  */
-struct CameraComponent
+struct [[sfs::component]] CameraComponent
 {
   bool active = true;
   bool orthographic = false;

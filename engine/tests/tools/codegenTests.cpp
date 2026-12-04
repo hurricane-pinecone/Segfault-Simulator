@@ -4,6 +4,7 @@
 #include "sfs/codegen/model.h"
 #include "sfs/codegen/parser.h"
 #include "sfs/codegen/rules.h"
+#include "sfs/codegen/valueTypes.h"
 
 #include <algorithm>
 #include <array>
@@ -28,7 +29,7 @@ constexpr std::string_view SHIELD = R"(
 #pragma once
 namespace game {
 struct Helper { float notMe = 0.0f; };
-struct Shield
+struct [[sfs::component]] Shield
 {
   [[sfs::range(0, 1)]] float strength = 0.5f;
   [[sfs::color]] glm::vec3 tint{1.0f};
@@ -78,6 +79,28 @@ bool hasDiagnostic(const ParseResult& result,
                        return severityOf(d) == severity &&
                               d.message.find(text) != std::string::npos;
                      });
+}
+
+// A header's types as a codegen run of it alone gives them: parsed, their
+// pending fields looked up among its own declarations, and its value structs
+// checked.
+ParseResult parseRun(std::string_view source, const std::filesystem::path& path)
+{
+  ParseResult result = parseHeader(source, path);
+  TypeTable table;
+  table.add(result.declarations);
+
+  if (result.type)
+    resolveFields(*result.type, table, result.diagnostics);
+
+  for (TypeModel& type : result.components)
+    resolveFields(type, table, result.diagnostics);
+
+  for (TypeModel& type : result.valueStructs)
+    resolveFields(type, table, result.diagnostics);
+
+  checkValueStructs(result.valueStructs, result.diagnostics);
+  return result;
 }
 
 // The diagnostics of `rule`.
@@ -208,29 +231,165 @@ int main()
     CHECK(findField(*result.type, "speed") != nullptr);
   }
 
-  TEST("a plain class with nothing to edit should be a helper, not a component")
+  TEST("a type with no base is a component only when marked")
   {
+    // A class named after its file with no base is the helper the header is
+    // for: not registered, and nothing to warn about.
     const ParseResult helper = parseHeader(R"(
       class TileMap
       {
       public:
-        int width() const { return m_width; }
-      private:
-        int m_width = 0;
+        int width = 0;
       };
     )",
                                            "TileMap.h");
     CHECK(!helper.type.has_value());
-    CHECK(helper.diagnostics.empty()); // and no "no class named after the file"
+    CHECK(helper.diagnostics.empty());
 
-    // A struct is a component even with nothing in it (a tag)...
-    const ParseResult tag = parseHeader("struct Pickable {};", "Pickable.h");
+    // An unmarked struct is plain data, not registered, even named after the
+    // file; its fields aren't read.
+    const ParseResult plain =
+        parseHeader("struct Health { Thing* hp; };", "Health.h");
+    CHECK(!plain.type.has_value() && plain.components.empty());
+    CHECK(ofRule(plain, RuleId::FieldType).empty());
+
+    // Marked, a struct is a component, and an empty one a tag...
+    const ParseResult tag =
+        parseHeader("struct [[sfs::tag]] Pickable {};", "Pickable.h");
     CHECK(tag.type.has_value() && tag.type->kind == TypeKind::Component);
-    // ...and so is a class with public fields.
-    const ParseResult withFields =
-        parseHeader("class Health { public: int hp = 3; };", "Health.h");
+    CHECK(tag.diagnostics.empty());
+    // ...and so is a marked class.
+    const ParseResult withFields = parseHeader(
+        "class [[sfs::component]] Health { public: int hp = 3; };", "Health.h");
     CHECK(withFields.type.has_value() &&
           withFields.type->kind == TypeKind::Component);
+  }
+
+  TEST("an unmarked type in a components folder should warn, with a fix "
+       "marking it")
+  {
+    const std::string source = "struct Health { int hp = 3; };\n"
+                               "struct Frozen {};\n"
+                               "struct Spec : sfs::ScriptableObject {};\n";
+    const ParseResult result =
+        parseHeader(source, "/game/scripts/components/Health.h");
+    const auto unmarked = ofRule(result, RuleId::UnmarkedComponent);
+    CHECK(unmarked.size() == 2u);
+    CHECK(ofRule(result, RuleId::NoScriptType).empty());
+
+    if (unmarked.size() == 2u)
+    {
+      CHECK(unmarked[0]->fixTitle == "Mark Health [[sfs::component]]");
+      CHECK(applyFix(source, *unmarked[0])
+                .starts_with("struct [[sfs::component]] Health {"));
+      // One with no data members is a tag.
+      CHECK(unmarked[1]->fixTitle == "Mark Frozen [[sfs::tag]]");
+      CHECK(applyFix(source, *unmarked[1])
+                .find("struct [[sfs::tag]] Frozen {};") != std::string::npos);
+    }
+
+    // A header that registers anything is left alone, as is one elsewhere.
+    CHECK(ofRule(parseHeader("struct [[sfs::component]] Health { int hp; };\n"
+                             "struct Note { int a; };\n",
+                             "/game/scripts/components/Health.h"),
+                 RuleId::UnmarkedComponent)
+              .empty());
+    CHECK(ofRule(parseHeader(source, "/game/scripts/utils/Health.h"),
+                 RuleId::UnmarkedComponent)
+              .empty());
+    CHECK(
+        ofRule(parseHeader("// sfs-ignore-file(unmarked-component)\n" + source,
+                           "/game/scripts/components/Health.h"),
+               RuleId::UnmarkedComponent)
+            .empty());
+  }
+
+  TEST("no-script-type should offer to mark the struct named after the file")
+  {
+    const std::string source = "#pragma once\nstruct Health { int hp = 3; };\n";
+    const ParseResult result = parseHeader(source, "Health.h");
+    const auto missing = ofRule(result, RuleId::NoScriptType);
+    CHECK(missing.size() == 1u);
+
+    if (missing.size() == 1u)
+    {
+      CHECK(missing[0]->range.startRow == 1u);
+      CHECK(missing[0]->message.starts_with(
+          "Health is named after its header but isn't marked"));
+      CHECK(applyFix(source, *missing[0])
+                .find("struct [[sfs::component]] Health {") !=
+            std::string::npos);
+    }
+
+    // Nothing named after the file: the warning names no fix.
+    const auto plain =
+        ofRule(parseHeader("struct Note { int a; };\n", "Health.h"),
+               RuleId::NoScriptType);
+    CHECK(plain.size() == 1u && plain[0]->fix.empty());
+  }
+
+  TEST("[[sfs::tag]] should register an empty component, and refuse data, a "
+       "base or a second marker")
+  {
+    const ParseResult tag = parseHeader(
+        "struct [[sfs::tag]] Frozen { static constexpr int MAX = 2; void "
+        "thaw(); };",
+        "Frozen.h");
+    CHECK(tag.diagnostics.empty());
+    CHECK(tag.type && tag.type->kind == TypeKind::Component &&
+          tag.type->fields.empty());
+
+    const std::string withData =
+        "struct [[sfs::tag]] Frozen { [[sfs::hide]] int since = 0; };";
+    const ParseResult data = parseHeader(withData, "Frozen.h");
+    const auto refused = ofRule(data, RuleId::TagDeclaration);
+    CHECK(refused.size() == 1u && !data.type);
+    CHECK(refused.size() == 1u &&
+          applyFix(withData, *refused[0])
+              .starts_with("struct [[sfs::component]] Frozen {"));
+
+    const auto refuses = [](std::string_view source, std::string_view text)
+    {
+      const ParseResult result = parseHeader(source, "Frozen.h");
+      return hasRule(result, RuleId::TagDeclaration, text) && !result.type &&
+             result.components.empty();
+    };
+    CHECK(refuses("struct [[sfs::tag]] Frozen : Other {};",
+                  "A tag has no base, but Frozen derives from Other."));
+    CHECK(refuses("struct [[sfs::tag, sfs::component]] Frozen {};",
+                  "both [[sfs::tag]] and [[sfs::component]]"));
+    CHECK(refuses("struct [[sfs::tag, sfs::relationship]] Frozen {};",
+                  "both [[sfs::tag]] and [[sfs::relationship]]"));
+    CHECK(refuses("struct [[sfs::tag, sfs::scene_data]] Frozen {};",
+                  "both [[sfs::tag]] and [[sfs::scene_data]]"));
+    CHECK(hasRule(parseHeader("struct [[sfs::tag, sfs::event_news]] Frozen {};",
+                              "Frozen.h"),
+                  RuleId::EventAndComponent,
+                  "Remove [[sfs::tag]] or the event attribute."));
+    CHECK(hasRule(
+        parseHeader("struct [[sfs::tag, sfs::reflect]] Frozen {};", "Frozen.h"),
+        RuleId::ValueTypeDeclaration,
+        "can't be both [[sfs::reflect]] and a component"));
+  }
+
+  TEST("an empty [[sfs::component]] should warn, with a fix making it a tag")
+  {
+    const std::string source = "struct [[sfs::component]] Frozen {};";
+    const ParseResult result = parseHeader(source, "Frozen.h");
+    const auto empty = ofRule(result, RuleId::EmptyComponent);
+    CHECK(empty.size() == 1u);
+    CHECK(result.type.has_value()); // still registered
+    CHECK(empty.size() == 1u &&
+          applyFix(source, *empty[0]) == "struct [[sfs::tag]] Frozen {};");
+
+    // Hidden data isn't empty, and a relationship's target is its point.
+    CHECK(parseHeader("struct [[sfs::component]] Cache { [[sfs::hide]] int "
+                      "hits = 0; };",
+                      "Cache.h")
+              .diagnostics.empty());
+    CHECK(
+        parseHeader("struct [[sfs::relationship]] MountedOn {};", "MountedOn.h")
+            .diagnostics.empty());
   }
 
   TEST("methods returning pointers or references should be skipped quietly")
@@ -251,11 +410,23 @@ int main()
 
   TEST("unsupported field types should warn and be skipped")
   {
-    const ParseResult result = parseHeader(PLAYER, "Player.h");
+    const ParseResult result = parseRun(PLAYER, "Player.h");
     CHECK(findField(*result.type, "target") == nullptr);
-    CHECK(findField(*result.type, "items") == nullptr);
     CHECK(hasDiagnostic(result, Severity::Warning, "pointer"));
-    CHECK(hasDiagnostic(result, Severity::Warning, "std::vector<int>"));
+    // A list of a plain value is a list.
+    CHECK(findField(*result.type, "items")->kind == "List");
+    CHECK(findField(*result.type, "items")->element == "Int");
+
+    const ParseResult unknown = parseRun(
+        "struct [[sfs::component]] Bag { Thing thing; std::map<int, int> "
+        "table; };",
+        "Bag.h");
+    CHECK(unknown.type->fields.empty());
+    CHECK(hasRule(unknown,
+                  RuleId::FieldType,
+                  "The editor can't edit fields of type Thing yet, so the "
+                  "field thing is skipped."));
+    CHECK(hasRule(unknown, RuleId::FieldType, "std::map<int, int>"));
   }
 
   TEST("file names should match case-insensitively")
@@ -400,14 +571,16 @@ int main()
           upgrade->assetType == "ItemDef");
 
     // Spelled without sfs:: too, as a component's field.
-    const ParseResult chest =
-        parseHeader("struct Chest { AssetRef< ItemDef > loot; };", "Chest.h");
+    const ParseResult chest = parseHeader(
+        "struct [[sfs::component]] Chest { AssetRef< ItemDef > loot; };",
+        "Chest.h");
     const FieldModel* loot = findField(*chest.type, "loot");
     CHECK(loot && loot->kind == "AssetRef" && loot->assetType == "ItemDef");
 
     // A list of them.
     const ParseResult bag = parseHeader(
-        "struct Bag { sfs::AssetRefList<ItemDef> items; };", "Bag.h");
+        "struct [[sfs::component]] Bag { sfs::AssetRefList<ItemDef> items; };",
+        "Bag.h");
     const FieldModel* items = findField(*bag.type, "items");
     CHECK(items && items->kind == "AssetRefList" &&
           items->assetType == "ItemDef");
@@ -464,16 +637,20 @@ int main()
 
   TEST("[[sfs::script]] should mark a field as a script reference")
   {
-    const ParseResult result = parseHeader(
-        "struct Holder { [[sfs::script]] std::string script; };", "Holder.h");
+    const ParseResult result =
+        parseHeader("struct [[sfs::component]] Holder { [[sfs::script]] "
+                    "std::string script; };",
+                    "Holder.h");
     CHECK(result.type->fields.size() == 1u);
     CHECK(result.type->fields[0].script);
   }
 
   TEST("[[sfs::material]] should mark a field as a material reference")
   {
-    const ParseResult result = parseHeader(
-        "struct Lawn { [[sfs::material]] std::string look; };", "Lawn.h");
+    const ParseResult result =
+        parseHeader("struct [[sfs::component]] Lawn { [[sfs::material]] "
+                    "std::string look; };",
+                    "Lawn.h");
     CHECK(result.type->fields.size() == 1u);
     CHECK(result.type->fields[0].material);
     CHECK(!result.type->fields[0].materials);
@@ -483,7 +660,8 @@ int main()
       "[[sfs::emissionLight]] should mark a field as an emission light setting")
   {
     const ParseResult result =
-        parseHeader("struct Lamp { [[sfs::emissionLight]] float lightRange = "
+        parseHeader("struct [[sfs::component]] Lamp { [[sfs::emissionLight]] "
+                    "float lightRange = "
                     "1.0f; float other; };",
                     "Lamp.h");
     CHECK(result.type->fields.size() == 2u);
@@ -500,7 +678,8 @@ int main()
   TEST("[[sfs::showIf(field)]] should name the bool field a field shows with")
   {
     const ParseResult result =
-        parseHeader("struct Lens { bool blur = false; [[sfs::showIf(blur)]] "
+        parseHeader("struct [[sfs::component]] Lens { bool blur = false; "
+                    "[[sfs::showIf(blur)]] "
                     "float amount = 1.0f; [[sfs::showIf]] float broken; "
                     "[[sfs::showIf(!blur)]] float sharpness = 1.0f; };",
                     "Lens.h");
@@ -530,8 +709,8 @@ int main()
     CHECK(plain.type && !plain.type->uiLayer);
   }
 
-  TEST("a UI header (*.ui.h) should be skipped; a plain header's struct with "
-       "a body() is still a component")
+  TEST("a UI header (*.ui.h) should be skipped; a plain header's marked struct "
+       "with a body() is still a component")
   {
     const ParseResult view =
         parseHeader("struct Badge { std::string text; std::function<void()> "
@@ -539,7 +718,9 @@ int main()
                     "Badge.ui.h");
     CHECK(!view.type && view.diagnostics.empty());
     const ParseResult plain = parseHeader(
-        "struct Badge { float mass = 1.0f; int body() const; };", "Badge.h");
+        "struct [[sfs::component]] Badge { float mass = 1.0f; int body() "
+        "const; };",
+        "Badge.h");
     CHECK(plain.type && plain.type->kind == TypeKind::Component &&
           plain.type->fields.size() == 1u);
   }
@@ -658,8 +839,10 @@ sfs::ui::View look(sfs::ui::View view);
 
   TEST("an AssetRef to a namespaced type should name it as registered")
   {
-    const ParseResult car = parseHeader(
-        "struct Car { sfs::AssetRef<sfs::VehicleSpec> spec; };", "Car.h");
+    const ParseResult car =
+        parseHeader("struct [[sfs::component]] Car { "
+                    "sfs::AssetRef<sfs::VehicleSpec> spec; };",
+                    "Car.h");
     const FieldModel* spec = findField(*car.type, "spec");
     CHECK(spec && spec->kind == "AssetRef" &&
           spec->assetType == "sfs::VehicleSpec");
@@ -676,8 +859,8 @@ sfs::ui::View look(sfs::ui::View view);
   {
     const ParseResult result = parseHeader(R"(
       namespace game::parts {
-      struct Tipper { float angle = 0.0f; };
-      struct [[sfs::component]] TipBody {};
+      struct [[sfs::component]] Tipper { float angle = 0.0f; };
+      struct [[sfs::tag]] TipBody {};
       struct NotMarked { int a = 0; };
       class [[sfs::component]] TipPivot { public: float lift = 1.0f; };
       }
@@ -697,8 +880,8 @@ sfs::ui::View look(sfs::ui::View view);
   {
     const ParseResult result = parseHeader(R"(
       namespace game { inline namespace v1 {
-      struct [[sfs::component]] Body {};
-      class [[sfs::component]] Pivot {};
+      struct [[sfs::tag]] Body {};
+      class [[sfs::tag]] Pivot {};
       } }
     )",
                                            "TipParts.h");
@@ -706,14 +889,14 @@ sfs::ui::View look(sfs::ui::View view);
     CHECK(!result.type.has_value());
     CHECK(result.components.size() == 2);
     CHECK(result.components[0].qualifiedName == "game::v1::Body");
-    // A marked class is a component even with nothing in it.
+    // A class may be a tag too.
     CHECK(result.components[1].name == "Pivot");
   }
 
-  TEST("the file's type may be marked too, and stays the file's type")
+  TEST("a marked type named after the file should be the file's type")
   {
     const ParseResult result =
-        parseHeader("struct [[sfs::component]] Body {};", "Body.h");
+        parseHeader("struct [[sfs::component]] Body { int a = 0; };", "Body.h");
     CHECK(result.diagnostics.empty());
     CHECK(result.type && result.type->name == "Body");
     CHECK(result.components.empty());
@@ -733,7 +916,7 @@ sfs::ui::View look(sfs::ui::View view);
     CHECK(named.components.empty());
 
     const ParseResult beside = parseHeader(R"(
-      struct Shield { float strength = 0.0f; };
+      struct [[sfs::component]] Shield { float strength = 0.0f; };
       struct [[sfs::event_entity_news]] ShieldBroken { int amount = 0; };
       struct [[sfs::event_response]] ShieldRestored { int amount = 0; };
     )",
@@ -893,7 +1076,7 @@ sfs::ui::View look(sfs::ui::View view);
        "field-type warning")
   {
     // Unqualified where SFS's names are visible, and through an alias.
-    const ParseResult open = parseHeader(R"(
+    const ParseResult open = parseRun(R"(
       using namespace sfs;
       using Moves = EventConsumer<Moved>;
       class Mover : public System
@@ -905,13 +1088,13 @@ sfs::ui::View look(sfs::ui::View view);
         MyResponder<Thing> other;
       };
     )",
-                                         "Mover.h");
+                                      "Mover.h");
     CHECK(open.type && open.type->fields.empty());
     CHECK(ofRule(open, RuleId::FieldType).size() == 1u);
     CHECK(hasRule(open, RuleId::FieldType, "MyResponder"));
     // A typedef, and a name brought in with `using sfs::X;`; without either,
     // an unqualified Responder may be anyone's, so it's warned about.
-    const ParseResult named = parseHeader(R"(
+    const ParseResult named = parseRun(R"(
       typedef sfs::EventConsumer<Moved> Moves;
       using sfs::EventRequester;
       class Mover : public sfs::System
@@ -922,10 +1105,10 @@ sfs::ui::View look(sfs::ui::View view);
         Responder<PathRequest> notSfs;
       };
     )",
-                                          "Mover.h");
+                                       "Mover.h");
     CHECK(ofRule(named, RuleId::FieldType).size() == 1u);
     CHECK(hasRule(named, RuleId::FieldType, "Responder<PathRequest>"));
-    const ParseResult result = parseHeader(R"(
+    const ParseResult result = parseRun(R"(
       class Mover : public sfs::System
       {
       public:
@@ -936,7 +1119,7 @@ sfs::ui::View look(sfs::ui::View view);
         Thing other;
       };
     )",
-                                           "Mover.h");
+                                        "Mover.h");
     CHECK(result.type && result.type->fields.empty());
     CHECK(ofRule(result, RuleId::FieldType).size() == 1u);
     CHECK(hasRule(result, RuleId::FieldType, "Thing"));
@@ -1386,7 +1569,11 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
   TEST("nested and template [[sfs::component]] types should warn, not register")
   {
     const ParseResult result = parseHeader(R"(
-      struct Outer { struct [[sfs::component]] Inner {}; int a = 0; };
+      struct [[sfs::component]] Outer
+      {
+        struct [[sfs::component]] Inner {};
+        int a = 0;
+      };
       template <typename T> struct [[sfs::component]] Box { T value; };
       void make() { struct [[sfs::component]] Local {}; }
     )",
@@ -1421,7 +1608,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
       struct [[sfs::scene_data]] Scoreboard { int home = 0; };
       class [[sfs::scene_data]] Rules { public: float speed = 1.0f; };
       struct [[sfs::scene_data]] Ready {};
-      struct [[sfs::component]] Player {};
+      struct [[sfs::tag]] Player {};
       }
     )",
                                            "Scoreboard.h");
@@ -1500,8 +1687,10 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
                         Severity::Error,
                         "An unnamed type can't be [[sfs::scene_data]]"));
 
-    const ParseResult onField = parseHeader(
-        "struct Score { [[sfs::scene_data]] int points = 0; };", "Score.h");
+    const ParseResult onField =
+        parseHeader("struct [[sfs::component]] Score { [[sfs::scene_data]] int "
+                    "points = 0; };",
+                    "Score.h");
     CHECK(hasDiagnostic(onField, Severity::Warning, "sfs::scene_data"));
 
     const ParseResult withArguments =
@@ -1515,7 +1704,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
       namespace game {
       struct [[sfs::scene_data]] Scoreboard { int home = 0; };
       class [[sfs::scene_data]] Rules { public: float speed = 1.0f; };
-      struct [[sfs::component]] Player {};
+      struct [[sfs::tag]] Player {};
       }
       namespace { struct [[sfs::scene_data]] Local {}; }
     )",
@@ -1621,7 +1810,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
       struct [[sfs::relationship(one_to_one, on_delete_target = delete)]]
       MountedOn {};
       struct [[sfs::relationship(hidden)]] MemberOf { int rank = 0; };
-      struct [[sfs::component]] Player {};
+      struct [[sfs::tag]] Player {};
       }
     )",
                                            "MountedOn.h");
@@ -1679,7 +1868,8 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
     CHECK(hasDiagnostic(
         inOne, Severity::Error, "More than one type is named Body"));
 
-    const ParseResult first = parseHeader("struct Body {};", "/p/Body.h");
+    const ParseResult first =
+        parseHeader("struct [[sfs::tag]] Body {};", "/p/Body.h");
     const ParseResult second =
         parseHeader("struct [[sfs::component]] Body {};", "/p/Parts.h");
     const std::vector<Diagnostic> clash =
@@ -1695,7 +1885,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
   {
     const ParseResult result = parseHeader(R"(
       struct [[sfs::component]] TipBody {};
-      struct Tipper { float angle = 0.0f; };
+      struct [[sfs::component]] Tipper { float angle = 0.0f; };
     )",
                                            "/project/scripts/Tipper.h");
     std::vector<TypeModel> types{*result.type};
@@ -1718,8 +1908,8 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
 
   TEST("a single-type header's generated code should be unchanged")
   {
-    const ParseResult result =
-        parseHeader("struct Health { int hp = 3; };", "/s/Health.h");
+    const ParseResult result = parseHeader(
+        "struct [[sfs::component]] Health { int hp = 3; };", "/s/Health.h");
     GeneratorOptions options;
     options.module = "game";
     options.function = "registerTypes";
@@ -1737,8 +1927,8 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
 
   TEST("entity fields should be the Entity and EntityList kinds")
   {
-    const ParseResult result = parseHeader(
-        "namespace game { struct Rig { sfs::Entity arm; "
+    const ParseResult result = parseRun(
+        "namespace game { struct [[sfs::component]] Rig { sfs::Entity arm; "
         "std::vector<sfs::Entity> blades; Entity bare; "
         "std::vector<Entity> bareList; std::array<sfs::Entity, 2> pair; "
         "[[sfs::hide]] sfs::Entity hidden; }; }",
@@ -1750,12 +1940,14 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
     CHECK(findField(*result.type, "bare") == nullptr);
     CHECK(findField(*result.type, "bareList") == nullptr);
     CHECK(findField(*result.type, "pair") == nullptr);
-    CHECK(hasDiagnostic(result, Severity::Warning, "field pair is skipped"));
+    CHECK(hasDiagnostic(result,
+                        Severity::Warning,
+                        "The field pair is an array of entity references"));
 
-    const ParseResult engine =
-        parseHeader("namespace sfs { struct Follow { Entity target; "
-                    "std::vector<Entity> also; }; }",
-                    "Follow.h");
+    const ParseResult engine = parseHeader(
+        "namespace sfs { struct [[sfs::component]] Follow { Entity target; "
+        "std::vector<Entity> also; }; }",
+        "Follow.h");
     CHECK(engine.type->fields.size() == 2u);
     CHECK(engine.type->fields[0].kind == "Entity");
     CHECK(engine.type->fields[1].kind == "EntityList");
@@ -1774,37 +1966,51 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
           std::string::npos);
   }
 
-  TEST("a list of shader parameters should be the ShaderParameters kind, "
-       "unqualified only inside namespace sfs")
+  TEST("a list of shader parameters should be a list of the reflected "
+       "struct, unqualified only inside namespace sfs")
   {
-    const ParseResult result =
-        parseHeader("namespace game { struct [[sfs::scene_data]] Look { "
-                    "std::vector<sfs::ShaderParameter> values; "
-                    "std::vector<ShaderParameter> bare; }; }",
-                    "Look.h");
-    CHECK(findField(*result.type, "values")->kind == "ShaderParameters");
-    CHECK(findField(*result.type, "bare") == nullptr);
+    const std::string declared =
+        "namespace sfs { struct [[sfs::reflect]] ShaderParameter { "
+        "std::string name; glm::vec4 value; }; }\n";
     const ParseResult engine =
-        parseHeader("namespace sfs { struct [[sfs::scene_data]] Look { "
-                    "std::vector<ShaderParameter> values; }; }",
-                    "Look.h");
-    CHECK(engine.type->fields.size() == 1u);
-    CHECK(engine.type->fields[0].kind == "ShaderParameters");
+        parseRun(declared + "namespace sfs { struct [[sfs::scene_data]] Look { "
+                            "std::vector<sfs::ShaderParameter> values; "
+                            "std::vector<ShaderParameter> bare; }; }",
+                 "Look.h");
+    CHECK(engine.diagnostics.empty());
+    const FieldModel* values = findField(*engine.type, "values");
+    CHECK(values->kind == "List" && values->element == "Struct");
+    CHECK(values->valueType == "ShaderParameter");
+    CHECK(values->valueCppType == "sfs::ShaderParameter");
+    CHECK(findField(*engine.type, "bare")->valueType == "ShaderParameter");
+
+    // A game doesn't read the engine's headers, nor find its unqualified.
+    const ParseResult game =
+        parseRun("namespace game { struct [[sfs::scene_data]] Look { "
+                 "std::vector<ShaderParameter> bare; }; }",
+                 "Look.h");
+    CHECK(game.type->fields.empty());
+    CHECK(ofRule(game, RuleId::FieldType).size() == 1u);
 
     GeneratorOptions options;
-    options.module = "game";
+    options.module = "engine";
     options.function = "registerTypes";
-    const std::string code = generateRegistration({*result.type}, options);
-    CHECK(code.find("decltype(std::declval<game::Look&>().values)>, "
+    std::vector<TypeModel> types = {*engine.type, engine.valueStructs[0]};
+    const std::string code = generateRegistration(types, options);
+    CHECK(code.find("decltype(std::declval<sfs::Look&>().values)>, "
                     "std::vector<sfs::ShaderParameter>>") != std::string::npos);
-    CHECK(code.find("field.kind = FieldKind::ShaderParameters;") !=
+    CHECK(code.find("field.kind = FieldKind::List;") != std::string::npos);
+    CHECK(code.find("item.structType = &struct_sfs_ShaderParameter();") !=
+          std::string::npos);
+    CHECK(code.find("registry.add(struct_sfs_ShaderParameter());") !=
           std::string::npos);
   }
 
   TEST("[[sfs::part]] should name an entity field's node; bad ones warn")
   {
     const ParseResult result = parseHeader(
-        "struct Deck { [[sfs::part(\"deck\")]] sfs::Entity deck; "
+        "struct [[sfs::component]] Deck { [[sfs::part(\"deck\")]] sfs::Entity "
+        "deck; "
         "[[sfs::part(\"blade-*\")]] std::vector<sfs::Entity> blades; "
         "[[sfs::part]] sfs::Entity none; "
         "[[sfs::part(\"a\", \"b\")]] sfs::Entity two; "
@@ -1862,6 +2068,756 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
     }
   }
 
+  TEST("an attribute after an enum's key should be read, the tree staying "
+       "whole")
+  {
+    const std::string source = R"(#pragma once
+// enum class [[sfs::reflect]] InAComment {};
+const char* text = "enum class [[sfs::reflect]] InAString {}";
+namespace game
+{
+enum class [[sfs::reflect]] Swing : uint8_t
+{
+  Inward,
+  Outward,
+  Open = Outward,
+};
+enum [[nodiscard, sfs::reflect]] Plain { A, B };
+enum class [[
+    sfs::reflect]] Split { One };
+struct [[sfs::component]] Door
+{
+  enum class [[sfs::reflect]] Hinge : int { Left, Right };
+  enum class Unmarked { X };
+  Swing swing = Swing::Inward;
+  float width = 1.0f;
+};
+} // namespace game
+)";
+    const auto masks = enumAttributeRanges(source);
+    CHECK(masks.size() == 4u);
+    CHECK(source.substr(masks[0].first, masks[0].second - masks[0].first) ==
+          "[[sfs::reflect]]");
+
+    const ParseResult result = parseHeader(source, "Door.h");
+    CHECK(result.diagnostics.empty());
+    std::vector<std::string> marked;
+
+    for (const TypeDeclaration& declaration : result.declarations)
+      if (declaration.kind == TypeDeclaration::Kind::Enum && declaration.marked)
+        marked.push_back(declaration.name);
+
+    CHECK(marked ==
+          std::vector<std::string>{"Swing", "Plain", "Split", "Door::Hinge"});
+    const auto swing = std::find_if(result.declarations.begin(),
+                                    result.declarations.end(),
+                                    [](const TypeDeclaration& d)
+                                    { return d.name == "Swing"; });
+    CHECK(swing->qualifiedName == "game::Swing");
+    CHECK(swing->enumerators ==
+          std::vector<std::string>{"Inward", "Outward", "Open"});
+    // The struct after the enums is read as ever, rows kept.
+    CHECK(result.type && result.type->fields.size() == 2u);
+    CHECK(findField(*result.type, "width")->nameRange.startRow == 19u);
+    CHECK(findField(*result.type, "swing")->pending);
+  }
+
+  TEST("an sfs attribute other than reflect on an enum should be refused")
+  {
+    const std::string source = "enum class [[sfs::component]] A { X };\n"
+                               "enum class [[sfs::event_news]] B { X };\n"
+                               "enum class [[sfs::reflct]] C { X };\n"
+                               "enum class [[sfs::reflect(1)]] D { X };\n"
+                               "enum [[sfs::reflect]] { Unnamed };\n"
+                               "struct [[sfs::component]] Holder { int a; };\n";
+    const ParseResult result = parseHeader(source, "Holder.h");
+    CHECK(hasRule(result,
+                  RuleId::AttributeTarget,
+                  "[[sfs::component]] goes on a struct, not an enum"));
+    CHECK(hasRule(result,
+                  RuleId::EventDeclaration,
+                  "An event attribute goes on a struct, not an enum."));
+    CHECK(hasRule(result, RuleId::UnknownSfsAttribute, "[[sfs::reflect]]"));
+    CHECK(hasRule(result,
+                  RuleId::AttributeArguments,
+                  "[[sfs::reflect]] takes no arguments"));
+    CHECK(hasRule(result, RuleId::ValueTypeDeclaration, "An unnamed enum"));
+    const auto typo = ofRule(result, RuleId::UnknownSfsAttribute);
+    CHECK(!typo.empty() &&
+          applyFix(source, *typo[0]).find("enum class [[sfs::reflect]] C") !=
+              std::string::npos);
+  }
+
+  TEST("enum fields should resolve: nested, at namespace scope, qualified, "
+       "through aliases")
+  {
+    const ParseResult result = parseRun(R"(
+namespace game
+{
+enum class [[sfs::reflect]] Swing { Inward, Outward };
+namespace terrain
+{
+enum class [[sfs::reflect]] Surface { Grass, Sand };
+}
+using Way = Swing;
+struct [[sfs::component]] Door
+{
+  enum class [[sfs::reflect]] Hinge { Left, Right };
+  using Speed = float;
+  Swing swing;
+  Hinge hinge;
+  terrain::Surface surface;
+  ::game::terrain::Surface rooted;
+  Way way;
+  Speed speed = 1;
+  std::vector<Hinge> hinges;
+  sfs::EnumSet<terrain::Surface> surfaces;
+};
+}
+)",
+                                        "Door.h");
+    CHECK(result.diagnostics.empty());
+    const TypeModel& door = *result.type;
+    CHECK(findField(door, "swing")->kind == "Enum");
+    CHECK(findField(door, "swing")->valueType == "Swing");
+    CHECK(findField(door, "swing")->valueCppType == "game::Swing");
+    CHECK(findField(door, "hinge")->valueType == "Door::Hinge");
+    CHECK(findField(door, "hinge")->valueCppType == "game::Door::Hinge");
+    CHECK(findField(door, "surface")->valueCppType == "game::terrain::Surface");
+    CHECK(findField(door, "rooted")->valueCppType == "game::terrain::Surface");
+    CHECK(findField(door, "way")->valueCppType == "game::Swing");
+    CHECK(findField(door, "speed")->kind == "Float");
+    CHECK(findField(door, "hinges")->kind == "List");
+    CHECK(findField(door, "hinges")->element == "Enum");
+    CHECK(findField(door, "surfaces")->kind == "EnumSet");
+    CHECK(findField(door, "surfaces")->valueType == "Surface");
+    CHECK(!findField(door, "surfaces")->pending);
+
+    std::vector<TypeDeclaration> enums;
+
+    for (const TypeDeclaration& declaration : result.declarations)
+      if (declaration.kind == TypeDeclaration::Kind::Enum)
+        enums.push_back(declaration);
+
+    GeneratorOptions options;
+    options.module = "game";
+    options.function = "registerTypes";
+    const std::string code = generateRegistration({door}, enums, options);
+    CHECK(code.find("field.enumType = &enum_game_Swing();") !=
+          std::string::npos);
+    CHECK(code.find("enumInfo<game::Door::Hinge>(\n      \"Door::Hinge\"") !=
+          std::string::npos);
+    CHECK(code.find("{\"Left\", \"Left\", game::Door::Hinge::Left}") !=
+          std::string::npos);
+    // Only an enum a set holds is checked to fit in one.
+    CHECK(code.find("game::terrain::Surface::Sand) <= 63") !=
+          std::string::npos);
+    CHECK(code.find("game::Swing::Inward) <= 63") == std::string::npos);
+    CHECK(code.find("\"engine/core/reflection/enumSet.h\"") !=
+          std::string::npos);
+  }
+
+  TEST("duplicate-valued enumerators should all be listed, in order")
+  {
+    const ParseResult result = parseRun(
+        "enum class [[sfs::reflect]] Swing { Inward, Outward, Open = Outward "
+        "};\nstruct [[sfs::component]] Door { Swing swing; };",
+        "Door.h");
+    std::vector<TypeDeclaration> enums = {result.declarations[0]};
+    GeneratorOptions options;
+    options.module = "game";
+    options.function = "registerTypes";
+    const std::string code =
+        generateRegistration({*result.type}, enums, options);
+    CHECK(code.find("{\"Outward\", \"Outward\", Swing::Outward},\n       "
+                    "{\"Open\", \"Open\", Swing::Open}") != std::string::npos);
+  }
+
+  TEST("an unmarked enum or struct a field holds should be an error, with a "
+       "fix marking it")
+  {
+    const std::string source =
+        "enum class Swing { In };\nstruct Wave { float delay; };\n"
+        "struct [[sfs::component]] Door { Swing swing; std::vector<Wave> "
+        "waves; };";
+    const ParseResult result = parseRun(source, "Door.h");
+    const auto unmarked = ofRule(result, RuleId::UnmarkedValueType);
+    CHECK(unmarked.size() == 2u);
+    CHECK(result.type->fields.empty());
+    CHECK(hasRule(result,
+                  RuleId::UnmarkedValueType,
+                  "The field swing holds Swing, which isn't marked "
+                  "[[sfs::reflect]]"));
+    CHECK(unmarked.size() == 2u &&
+          applyFix(source, *unmarked[0])
+              .starts_with("enum class [[sfs::reflect]] Swing { In };"));
+    CHECK(unmarked.size() == 2u &&
+          applyFix(source, *unmarked[1]).find("struct [[sfs::reflect]] Wave") !=
+              std::string::npos);
+    CHECK(severityOf(*unmarked[0]) == Severity::Error);
+
+    // Declared in another header, the fix names that file.
+    ParseResult wave = parseHeader(
+        "// sfs-ignore-file(no-script-type)\nstruct Wave {};", "Types.h");
+    ParseResult spawner = parseHeader(
+        "struct [[sfs::component]] Spawner { Wave wave; };", "Spawner.h");
+    TypeTable table;
+    table.add(wave.declarations);
+    table.add(spawner.declarations);
+    std::vector<Diagnostic> found;
+    resolveFields(*spawner.type, table, found);
+    CHECK(found.size() == 1u && found[0].fix.size() == 1u &&
+          found[0].fix[0].file == "Types.h" && found[0].file == "Spawner.h");
+  }
+
+  TEST("a type declared twice where it's looked up should be ambiguous")
+  {
+    ParseResult first = parseHeader("// sfs-ignore-file(no-script-type)\n"
+                                    "enum class [[sfs::reflect]] Kind { A };",
+                                    "First.h");
+    ParseResult second = parseHeader("// sfs-ignore-file(no-script-type)\n"
+                                     "enum class [[sfs::reflect]] Kind { B };",
+                                     "Second.h");
+    ParseResult user = parseHeader(
+        "namespace game { enum class [[sfs::reflect]] Kind { C }; }\n"
+        "struct [[sfs::component]] User { Kind kind; };",
+        "User.h");
+    TypeTable table;
+    table.add(first.declarations);
+    table.add(second.declarations);
+    table.add(user.declarations);
+    std::vector<Diagnostic> found;
+    resolveFields(*user.type, table, found);
+    CHECK(found.size() == 1u && found[0].rule == RuleId::AmbiguousType);
+    CHECK(found.size() == 1u &&
+          found[0].message.find("First.h:2, Second.h:2") != std::string::npos);
+
+    // An alias of the type beside it is the same type.
+    const ParseResult same = parseRun(
+        "struct [[sfs::reflect]] Wave { int a; };\n"
+        "typedef Wave Wave;\nstruct [[sfs::component]] Holder { Wave wave; };",
+        "Holder.h");
+    CHECK(same.diagnostics.empty());
+    CHECK(findField(*same.type, "wave")->kind == "Struct");
+
+    // The nearer scope's wins.
+    TypeModel inner = *parseHeader("namespace game { struct [[sfs::component]] "
+                                   "Inner { Kind kind; }; }",
+                                   "Inner.h")
+                           .type;
+    found.clear();
+    resolveFields(inner, table, found);
+    CHECK(found.empty());
+    CHECK(inner.fields.size() == 1u &&
+          inner.fields[0].valueCppType == "game::Kind");
+  }
+
+  TEST("a value struct should be reflected with its fields, under its "
+       "class-qualified name")
+  {
+    const ParseResult result = parseRun(R"(
+namespace game
+{
+struct [[sfs::reflect]] Wave
+{
+  std::string name;
+  [[sfs::range(0, 60)]] float delay = 5.0f;
+  std::vector<glm::vec3> points;
+  sfs::AssetRefList<EnemyDef> enemies;
+private:
+  [[sfs::show]] int secret = 0;
+};
+struct [[sfs::component]] Spawner
+{
+  struct [[sfs::reflect]] Gate { bool open = false; };
+  std::vector<Wave> waves;
+  Gate gate;
+};
+}
+)",
+                                        "Spawner.h");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.valueStructs.size() == 2u);
+    const TypeModel& wave = result.valueStructs[0];
+    CHECK(wave.kind == TypeKind::Struct);
+    CHECK(registeredName(wave) == "Wave");
+    CHECK(wave.fields.size() == 5u);
+    CHECK(findField(wave, "delay")->range.has_value());
+    CHECK(findField(wave, "enemies")->assetType == "EnemyDef");
+    CHECK(registeredName(result.valueStructs[1]) == "Spawner::Gate");
+    CHECK(findField(*result.type, "waves")->valueType == "Wave");
+    CHECK(findField(*result.type, "gate")->kind == "Struct");
+
+    std::vector<TypeModel> types = {*result.type};
+    types.insert(
+        types.end(), result.valueStructs.begin(), result.valueStructs.end());
+    GeneratorOptions options;
+    options.module = "game";
+    options.function = "registerTypes";
+    const std::string code = generateRegistration(types, options);
+    CHECK(code.find("structType<game::Spawner::Gate>(\"Spawner::Gate\", "
+                    "\"Gate\", \"game\")") != std::string::npos);
+    CHECK(code.find("field.list = &listOps<std::vector<game::Wave>>();") !=
+          std::string::npos);
+    CHECK(code.find("registry.add(struct_game_Wave());") != std::string::npos);
+    CHECK(code.find("template struct MemberAccess<Access_game_Wave_secret, "
+                    "&game::Wave::secret>;") != std::string::npos);
+    // Declared before any is defined, as they hold one another.
+    CHECK(code.find("const TypeInfo& struct_game_Spawner_Gate();\n") <
+          code.find("// game::Wave"));
+  }
+
+  TEST("a header of only reflected types should need no script type, and a "
+       "marked file type is a value struct")
+  {
+    const ParseResult values =
+        parseRun("struct [[sfs::reflect]] Wave { float delay; };", "Wave.h");
+    CHECK(values.diagnostics.empty());
+    CHECK(!values.type.has_value());
+    CHECK(values.valueStructs.size() == 1u);
+    const ParseResult enums =
+        parseRun("enum class [[sfs::reflect]] Swing { In };", "Kinds.h");
+    CHECK(enums.diagnostics.empty());
+  }
+
+  TEST("[[sfs::reflect]] should mark only a named plain struct")
+  {
+    const ParseResult result = parseHeader(R"(
+struct [[sfs::reflect]] Based : Other { int a; };
+template <typename T> struct [[sfs::reflect]] Boxed { T value; };
+struct [[sfs::reflect, sfs::component]] Both { int a; };
+struct [[sfs::reflect, sfs::event_news]] Told { int a; };
+struct [[sfs::component]] Holder { int a; };
+)",
+                                           "Holder.h");
+    CHECK(ofRule(result, RuleId::ValueTypeDeclaration).size() == 4u);
+    CHECK(result.valueStructs.empty());
+    CHECK(hasRule(result, RuleId::ValueTypeDeclaration, "derives from Other"));
+    CHECK(hasRule(result, RuleId::ValueTypeDeclaration, "a template"));
+  }
+
+  TEST("[[sfs::reflect]] value types nested out of public view should be an "
+       "error")
+  {
+    const ParseResult result = parseHeader(R"(
+class [[sfs::component]] Gate
+{
+  enum class [[sfs::reflect]] Hidden { A };
+  struct [[sfs::reflect]] Secret { int a; };
+public:
+  enum class [[sfs::reflect]] Shown { A };
+  struct [[sfs::reflect]] Open { int a; };
+protected:
+  enum class [[sfs::reflect]] Kept { A };
+  int a = 0;
+};
+struct [[sfs::component]] Lock
+{
+  enum class [[sfs::reflect]] Visible { A };
+private:
+  struct Inner { struct [[sfs::reflect]] Deep { int a; }; };
+  enum class Plain { A };
+};
+)",
+                                           "Gate.h");
+    const auto refused = ofRule(result, RuleId::ValueTypeDeclaration);
+    CHECK(refused.size() == 4u);
+    CHECK(hasRule(result,
+                  RuleId::ValueTypeDeclaration,
+                  "The enum Hidden is declared in a private or protected "
+                  "section of its class"));
+    CHECK(hasRule(result, RuleId::ValueTypeDeclaration, "The struct Secret"));
+    CHECK(hasRule(result, RuleId::ValueTypeDeclaration, "The enum Kept"));
+    CHECK(hasRule(result, RuleId::ValueTypeDeclaration, "The struct Deep"));
+    CHECK(result.valueStructs.size() == 1u);
+    std::size_t marked = 0;
+
+    for (const TypeDeclaration& declaration : result.declarations)
+      if (declaration.kind == TypeDeclaration::Kind::Enum && declaration.marked)
+        ++marked;
+
+    CHECK(marked == 2u); // Shown and Visible
+  }
+
+  TEST("a struct holding itself, or nesting past 8, should be an error")
+  {
+    const ParseResult cycle = parseRun(R"(
+struct [[sfs::reflect]] Node { std::vector<Branch> branches; };
+struct [[sfs::reflect]] Branch { Node node; };
+struct [[sfs::component]] Tree { Node root; };
+)",
+                                       "Tree.h");
+    CHECK(ofRule(cycle, RuleId::ValueStructCycle).size() == 1u);
+    CHECK(hasRule(cycle, RuleId::ValueStructCycle, "leads back to"));
+
+    std::string chain = "struct [[sfs::reflect]] S0 { int a; };\n";
+
+    for (int i = 1; i <= 9; ++i)
+      chain += "struct [[sfs::reflect]] S" + std::to_string(i) + " { S" +
+               std::to_string(i - 1) + " inner; };\n";
+
+    const ParseResult deep =
+        parseRun(chain + "struct [[sfs::component]] Top { S9 s; };", "Top.h");
+    const auto depth = ofRule(deep, RuleId::ValueStructDepth);
+    CHECK(depth.size() == 1u);
+    CHECK(hasRule(deep,
+                  RuleId::ValueStructDepth,
+                  "S8 holds reflected structs 9 "
+                  "deep"));
+    CHECK(severityOf(*depth[0]) == Severity::Error);
+  }
+
+  TEST("entity fields in a struct should be skipped with entity-in-struct")
+  {
+    const ParseResult result = parseRun(
+        "struct [[sfs::reflect]] Point { sfs::Entity at; float weight; "
+        "std::vector<sfs::Entity> others; };\nstruct [[sfs::component]] Path { "
+        "std::vector<Point> "
+        "points; };",
+        "Path.h");
+    CHECK(ofRule(result, RuleId::EntityInStruct).size() == 2u);
+    CHECK(result.valueStructs[0].fields.size() == 1u);
+    CHECK(severityOf(*ofRule(result, RuleId::EntityInStruct)[0]) ==
+          Severity::Warning);
+  }
+
+  TEST("a list of lists, of bools or of asset references should be refused")
+  {
+    const ParseResult result = parseRun(R"(
+using Row = std::vector<int>;
+struct [[sfs::component]] Grid
+{
+  std::vector<std::vector<int>> cells;
+  std::vector<Row> rows;
+  std::vector<bool> flags;
+  std::vector<sfs::AssetRef<Item>> items;
+  std::vector<nlohmann::json> blobs;
+};
+)",
+                                        "Grid.h");
+    CHECK(result.type->fields.empty());
+    CHECK(ofRule(result, RuleId::ListOfList).size() == 2u);
+    CHECK(severityOf(*ofRule(result, RuleId::ListOfList)[0]) ==
+          Severity::Error);
+    CHECK(hasRule(result, RuleId::FieldType, "std::vector<bool>"));
+    CHECK(hasRule(result, RuleId::FieldType, "sfs::AssetRefList<Item>"));
+    CHECK(hasRule(result, RuleId::FieldType, "lists of nlohmann::json"));
+  }
+
+  TEST("a std::array should be a fixed List of its item kind, bools "
+       "included, through an alias too; its length kept as written")
+  {
+    const ParseResult result = parseRun(R"(
+namespace game
+{
+inline constexpr int STRIPES = 3;
+enum class [[sfs::reflect]] Side { Left, Right };
+struct [[sfs::reflect]] Hinge { float angle = 90.0f; };
+using Stripes = std::array<glm::vec3, STRIPES>;
+struct [[sfs::component]] Banner
+{
+  [[sfs::color]] std::array<glm::vec3, 3> colours;
+  [[sfs::color]] Stripes stripes;
+  std::array<bool, 4> pinned;
+  std::array<Side, 2u> sides;
+  std::array<Hinge, 2> hinges;
+  std::array<std::string,2> names;
+  std::array<sfs::PrefabRef, 2> props;
+private:
+  [[sfs::show]] std::array<float, 2> sway;
+  [[sfs::show]] std::array<float, STRIPES> hidden;
+};
+}
+)",
+                                        "Banner.h");
+    const FieldModel* colours = findField(*result.type, "colours");
+    CHECK(colours && colours->kind == "List" && colours->element == "Vec3" &&
+          colours->arraySize == "3" && colours->color);
+    const FieldModel* stripes = findField(*result.type, "stripes");
+    CHECK(stripes && stripes->element == "Vec3" &&
+          stripes->arraySize == "STRIPES" && stripes->color);
+    CHECK(findField(*result.type, "pinned")->element == "Bool");
+    const FieldModel* sides = findField(*result.type, "sides");
+    CHECK(sides->element == "Enum" && sides->arraySize == "2u" &&
+          sides->valueCppType == "game::Side");
+    CHECK(findField(*result.type, "hinges")->element == "Struct");
+    CHECK(findField(*result.type, "names")->element == "String");
+    CHECK(findField(*result.type, "props")->element == "Prefab");
+    CHECK(findField(*result.type, "sway")->arraySize == "2");
+    // A private field's type is spelled out in full, where a constant's name
+    // may not resolve.
+    CHECK(findField(*result.type, "hidden") == nullptr);
+    CHECK(hasRule(result,
+                  RuleId::FieldType,
+                  "The private field hidden's array length, STRIPES, isn't a "
+                  "number"));
+    CHECK(result.diagnostics.size() == 1u);
+
+    GeneratorOptions options;
+    options.module = "game";
+    options.function = "registerTypes";
+    std::vector<TypeModel> types = {*result.type, result.valueStructs[0]};
+    const std::string code =
+        generateRegistration(types, result.declarations, options);
+    CHECK(code.find("#include <array>") != std::string::npos);
+    CHECK(code.find("decltype(std::declval<game::Banner&>().colours)>, "
+                    "std::array<glm::vec3, 3>>") != std::string::npos);
+    CHECK(code.find("std::array<glm::vec3, std::tuple_size_v<std::remove_"
+                    "cvref_t<decltype(std::declval<game::Banner&>().stripes)"
+                    ">>>") != std::string::npos);
+    CHECK(code.find("listOps<std::array<bool, 4>>()") != std::string::npos);
+    CHECK(code.find("std::array<sfs::PrefabRef, 2>") != std::string::npos);
+    CHECK(code.find("using type = std::array<float, 2> game::Banner::*;") !=
+          std::string::npos);
+  }
+
+  TEST("an array of lists, entities or asset references should be refused")
+  {
+    const ParseResult result = parseRun(R"(
+struct [[sfs::component]] Grid
+{
+  std::array<std::vector<int>, 2> cells;
+  std::array<std::array<int, 2>, 2> square;
+  std::array<sfs::Entity, 2> doors;
+  std::array<sfs::AssetRef<Item>, 2> items;
+  std::array<nlohmann::json, 2> blobs;
+  std::vector<std::array<int, 2>> pairs;
+};
+)",
+                                        "Grid.h");
+    CHECK(result.type->fields.empty());
+    CHECK(ofRule(result, RuleId::ListOfList).size() == 3u);
+    CHECK(hasRule(result, RuleId::FieldType, "array of entity references"));
+    CHECK(hasRule(result, RuleId::FieldType, "sfs::AssetRefList<Item>"));
+    CHECK(hasRule(result, RuleId::FieldType, "arrays of nlohmann::json"));
+  }
+
+  TEST("a PrefabRef should be the Prefab kind, alone, in a list and in a "
+       "struct, unqualified only inside namespace sfs")
+  {
+    const ParseResult result = parseRun(R"(
+namespace game
+{
+struct [[sfs::reflect]] Charm { sfs::PrefabRef prefab; };
+struct [[sfs::component]] Spawner
+{
+  sfs::PrefabRef enemy;
+  std::vector<sfs::PrefabRef> extras;
+  std::vector<Charm> charms;
+};
+}
+)",
+                                        "Spawner.h");
+    CHECK(result.diagnostics.empty());
+    CHECK(findField(*result.type, "enemy")->kind == "Prefab");
+    CHECK(findField(*result.type, "extras")->kind == "List" &&
+          findField(*result.type, "extras")->element == "Prefab");
+    CHECK(result.valueStructs.size() == 1u &&
+          result.valueStructs[0].fields[0].kind == "Prefab");
+    CHECK(fieldKindOf("sfs::PrefabRef", false) == "Prefab");
+    CHECK(fieldKindOf("PrefabRef", true) == "Prefab");
+    CHECK(fieldKindOf("PrefabRef", false).empty());
+    CHECK(fieldKindOf("std::vector<sfs::PrefabRef>", false) == "List<Prefab>");
+
+    GeneratorOptions options;
+    options.module = "game";
+    options.function = "registerTypes";
+    std::vector<TypeModel> types = {*result.type};
+    const std::string code = generateRegistration(types, options);
+    CHECK(code.find("decltype(std::declval<game::Spawner&>().enemy)>, "
+                    "sfs::PrefabRef>") != std::string::npos);
+    CHECK(code.find("field.kind = FieldKind::Prefab;") != std::string::npos);
+    CHECK(code.find("std::vector<sfs::PrefabRef>") != std::string::npos);
+    CHECK(code.find("#include <array>") == std::string::npos);
+  }
+
+  TEST("a script type or event held by value should be component-as-value")
+  {
+    const ParseResult result = parseRun(R"(
+struct [[sfs::component]] Health { int hp; };
+struct [[sfs::event_news]] HurtEvent { int amount; };
+struct ItemDef : sfs::ScriptableObject { int value; };
+struct [[sfs::component]] Holder
+{
+  Health health;
+  HurtEvent hurt;
+  ItemDef item;
+  std::vector<Health> many;
+};
+)",
+                                        "Holder.h");
+    const auto held = ofRule(result, RuleId::ComponentAsValue);
+    CHECK(held.size() == 4u);
+    CHECK(hasRule(result,
+                  RuleId::ComponentAsValue,
+                  "The field health holds Health, which is a component"));
+    CHECK(hasRule(result,
+                  RuleId::ComponentAsValue,
+                  "Hold an sfs::AssetRef<ItemDef> to one."));
+    CHECK(hasRule(result, RuleId::ComponentAsValue, "Events are sent"));
+    CHECK(findField(*result.type, "health") == nullptr);
+  }
+
+  TEST("a pending field's attributes should apply once its kind is known")
+  {
+    const ParseResult result = parseRun(R"(
+enum class [[sfs::reflect]] Swing { In };
+struct [[sfs::component]] Door
+{
+  bool on = false;
+  [[sfs::range(0, 1)]] Swing swing;
+  [[sfs::showIf(on)]] Swing shown;
+  [[sfs::range(0, 1)]] std::vector<float> shares;
+  [[sfs::materials]] std::vector<std::string> materials;
+  [[sfs::color]] std::vector<glm::vec3> tints;
+  [[sfs::materials]] std::vector<int> wrong;
+};
+)",
+                                        "Door.h");
+    CHECK(hasRule(result,
+                  RuleId::AttributeFieldType,
+                  "[[sfs::range]] is for std::int32_t, std::uint32_t and "
+                  "float fields"));
+    CHECK(!findField(*result.type, "swing")->range.has_value());
+    CHECK(findField(*result.type, "shown")->showIf == "on");
+    CHECK(findField(*result.type, "shares")->range.has_value());
+    CHECK(findField(*result.type, "materials")->materials);
+    CHECK(findField(*result.type, "tints")->color);
+    CHECK(!findField(*result.type, "wrong")->materials);
+    CHECK(ofRule(result, RuleId::AttributeFieldType).size() == 2u);
+  }
+
+  TEST("[[sfs::part]] should take a component type, alone or with a name")
+  {
+    const ParseResult result = parseRun(R"(
+struct [[sfs::component]] Turret
+{
+  [[sfs::part(GunComponent)]] std::vector<sfs::Entity> guns;
+  [[sfs::part("barrel-*", sfs::PointLightComponent)]] std::vector<sfs::Entity> barrels;
+  [[sfs::part(Feed, "cam")]] sfs::Entity camera;
+  [[sfs::part(A, B)]] sfs::Entity two;
+};
+)",
+                                        "Turret.h");
+    CHECK(findField(*result.type, "guns")->partType == "GunComponent");
+    CHECK(findField(*result.type, "guns")->part.empty());
+    CHECK(findField(*result.type, "barrels")->part == "barrel-*");
+    CHECK(findField(*result.type, "barrels")->partType ==
+          "sfs::PointLightComponent");
+    CHECK(findField(*result.type, "camera")->part == "cam");
+    CHECK(findField(*result.type, "camera")->partType == "Feed");
+    CHECK(findField(*result.type, "two")->partType.empty());
+    CHECK(ofRule(result, RuleId::AttributeArguments).size() == 1u);
+
+    GeneratorOptions options;
+    options.module = "game";
+    options.function = "registerTypes";
+    const std::string code = generateRegistration({*result.type}, options);
+    CHECK(code.find("field.attributes.partType = \"PointLightComponent\";") !=
+          std::string::npos);
+    CHECK(code.find("field.attributes.partType = \"GunComponent\";") !=
+          std::string::npos);
+  }
+
+  TEST("two value types of one registered name should be an error")
+  {
+    std::vector<TypeModel> types;
+    ParseResult a = parseRun("struct [[sfs::reflect]] Wave { int a; };", "A.h");
+    ParseResult b =
+        parseRun("struct [[sfs::component]] Wave { int a; };", "Wave.h");
+    types.push_back(a.valueStructs[0]);
+    types.push_back(*b.type);
+    CHECK(checkNames(types).size() == 1u);
+  }
+
+  TEST("two marked enums of one registered name should be an error")
+  {
+    const ParseResult door = parseRun(
+        "namespace game::door { enum class [[sfs::reflect]] Mode { Open, "
+        "Shut }; }",
+        "/p/Door.h");
+    const ParseResult lamp = parseRun(
+        "namespace game::lamp { enum class [[sfs::reflect]] Mode { On, Off "
+        "}; }\n"
+        "struct Lamp { enum class [[sfs::reflect]] Mode { Dim, Bright }; };",
+        "/p/Lamp.h");
+    std::vector<TypeDeclaration> enums;
+
+    for (const ParseResult* result : {&door, &lamp})
+      for (const TypeDeclaration& declaration : result->declarations)
+        if (declaration.kind == TypeDeclaration::Kind::Enum &&
+            declaration.marked)
+          enums.push_back(declaration);
+
+    CHECK(enums.size() == 3u);
+    const std::vector<Diagnostic> clash = checkNames({}, enums);
+    CHECK(clash.size() == 1u);
+    CHECK(clash[0].rule == RuleId::DuplicateType);
+    CHECK(severityOf(clash[0]) == Severity::Error);
+    CHECK(clash[0].file == std::filesystem::path("/p/Lamp.h"));
+    CHECK(clash[0].message.find("More than one enum is named Mode") !=
+          std::string::npos);
+    CHECK(clash[0].message.find("/p/Door.h") != std::string::npos);
+    CHECK(clash[0].message.find("game::lamp::Mode") != std::string::npos);
+    // Lamp::Mode registers as "Lamp::Mode", so it clashes with neither.
+    CHECK(checkNames({}, {enums[0], enums[2]}).empty());
+
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() / "sfsCodegenEnumNameTest";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "DoorMode.h")
+        << "#pragma once\n// sfs-ignore-file(no-script-type)\n"
+           "namespace door { enum class [[sfs::reflect]] Mode { Open }; }\n";
+    std::ofstream(dir / "LampMode.h")
+        << "#pragma once\n// sfs-ignore-file(no-script-type)\n"
+           "namespace lamp { enum class [[sfs::reflect]] Mode { On }; }\n";
+    const std::string command =
+        "\"" SFS_CODEGEN_PATH "\" --module m --function f --output \"" +
+        (dir / "out.cpp").string() + "\" \"" + (dir / "DoorMode.h").string() +
+        "\" \"" + (dir / "LampMode.h").string() + "\" 2> \"" +
+        (dir / "err.txt").string() + "\"";
+    CHECK(testing::runCommand(command) != 0);
+    const std::string errors = readText(dir / "err.txt");
+    CHECK(errors.find("[duplicate-type]") != std::string::npos);
+    CHECK(errors.find("More than one enum is named Mode") != std::string::npos);
+    std::filesystem::remove_all(dir);
+  }
+
+  TEST("sfs-codegen should fail on an unmarked struct a field holds, across "
+       "headers")
+  {
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() / "sfsCodegenValueTest";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "Types.h")
+        << "#pragma once\n// sfs-ignore-file(no-script-type)\n"
+           "struct Wave { float delay; };\n";
+    std::ofstream(dir / "Spawner.h")
+        << "#pragma once\n#include \"Types.h\"\n#include <vector>\n"
+           "struct [[sfs::component]] Spawner { std::vector<Wave> waves; };\n";
+    const auto run = [&]
+    {
+      const std::string command =
+          "\"" SFS_CODEGEN_PATH "\" --module m --function f --output \"" +
+          (dir / "out.cpp").string() + "\" \"" + (dir / "Types.h").string() +
+          "\" \"" + (dir / "Spawner.h").string() + "\" 2> \"" +
+          (dir / "err.txt").string() + "\"";
+      return testing::runCommand(command);
+    };
+    CHECK(run() != 0);
+    CHECK(readText(dir / "err.txt").find("[unmarked-value-type]") !=
+          std::string::npos);
+
+    std::ofstream(dir / "Types.h")
+        << "#pragma once\nstruct [[sfs::reflect]] Wave { float delay; };\n";
+    CHECK(run() == 0);
+    const std::string code = readText(dir / "out.cpp");
+    CHECK(code.find("registry.add(struct_Wave());") != std::string::npos);
+    std::filesystem::remove_all(dir);
+  }
+
   TEST("the attribute table should be complete and consistent")
   {
     std::set<std::string_view> names;
@@ -1904,7 +2860,8 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
       const bool type = info.target == AttributeTarget::Type;
       const std::string source =
           type ? std::string(info.example)
-               : "struct Example\n{\n" + std::string(info.example) + "\n};\n";
+               : "struct [[sfs::component]] Example\n{\n" +
+                     std::string(info.example) + "\n};\n";
       const ParseResult result = parseHeader(source, "Example.h");
       CHECK(result.diagnostics.empty());
 
@@ -1914,12 +2871,17 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
                      std::string(info.name).c_str(),
                      result.diagnostics[0].message.c_str());
 
-      // An event registers nothing; the other type attributes a component.
+      // An event registers nothing, [[sfs::reflect]] a value struct (and
+      // marks an enum); the other type attributes a component.
       if (info.id == AttributeId::EventNews ||
           info.id == AttributeId::EventEntityNews ||
           info.id == AttributeId::EventRequest ||
           info.id == AttributeId::EventResponse)
         CHECK(result.components.empty() && !result.type.has_value());
+      else if (info.id == AttributeId::Reflect)
+        CHECK(result.valueStructs.size() == 1u &&
+              result.declarations.size() == 2u &&
+              result.declarations[1].marked);
       else
         CHECK(
             (type ? result.components.size() == 1u : result.type.has_value()));
@@ -1942,6 +2904,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
         [[sfs::emissionLight]] float e = 0;
         [[sfs::showIf(on)]] float shown = 0;
         [[sfs::part("p")]] sfs::Entity p;
+        [[sfs::part("q", GunComponent)]] std::vector<sfs::Entity> q;
       private:
         [[sfs::show]] int secret = 0;
       };
@@ -1959,6 +2922,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
     CHECK(findField(type, "e")->emissionLight);
     CHECK(findField(type, "shown")->showIf == "on");
     CHECK(findField(type, "p")->part == "p");
+    CHECK(findField(type, "q")->partType == "GunComponent");
     CHECK(findField(type, "secret") != nullptr);
     CHECK(type.kind == TypeKind::Component);
   }
@@ -1998,7 +2962,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
        "and ignorable")
   {
     // After stale-saved-name, in this order, before bad-ignore.
-    const std::array<std::string_view, 19> names = {
+    const std::array<std::string_view, 20> names = {
         "has-then-get",
         "is-alive",
         "row-lookup",
@@ -2017,7 +2981,8 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
         "engine-internal",
         "system-lookup",
         "keeps-facility",
-        "reverse-scan"};
+        "reverse-scan",
+        "unmarked-component-use"};
     std::size_t at = static_cast<std::size_t>(RuleId::StaleSavedName);
 
     for (const std::string_view name : names)
@@ -2053,33 +3018,34 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
     };
     const Case cases[] = {
         {"struct Other {};", "Mine.h", RuleId::NoScriptType},
-        {"struct A {}; namespace b { struct A {}; }",
+        {"struct [[sfs::tag]] A {}; namespace b { struct [[sfs::tag]] A {}; }",
          "A.h",
          RuleId::DuplicateType},
         {"struct S : sfs::System, Other {};", "S.h", RuleId::ScriptBase},
-        {"struct C {}; struct [[sfs::component]] D : Other {};",
+        {"struct [[sfs::tag]] C {}; struct [[sfs::component]] D : Other {};",
          "C.h",
          RuleId::ComponentBase},
-        {"struct S { struct [[sfs::component]] N {}; int a; };",
+        {"struct [[sfs::component]] S { struct [[sfs::component]] N {}; int a; "
+         "};",
          "S.h",
          RuleId::ComponentNotRegistered},
-        {"struct S { int* p; };", "S.h", RuleId::FieldType},
+        {"struct [[sfs::component]] S { int* p; };", "S.h", RuleId::FieldType},
         {"struct S : sfs::System { sfs::Entity e; };",
          "S.h",
          RuleId::EntityField},
-        {"struct S { [[sfs::hdie]] int a; };",
+        {"struct [[sfs::component]] S { [[sfs::hdie]] int a; };",
          "S.h",
          RuleId::UnknownSfsAttribute},
-        {"struct S { [[sfs::component]] int a; };",
+        {"struct [[sfs::component]] S { [[sfs::component]] int a; };",
          "S.h",
          RuleId::AttributeTarget},
-        {"struct S { [[sfs::range(1)]] int a; };",
+        {"struct [[sfs::component]] S { [[sfs::range(1)]] int a; };",
          "S.h",
          RuleId::AttributeArguments},
-        {"struct S { [[sfs::color]] float a; };",
+        {"struct [[sfs::component]] S { [[sfs::color]] float a; };",
          "S.h",
          RuleId::AttributeFieldType},
-        {"struct S { [[sfs::showIf(nope)]] float a; };",
+        {"struct [[sfs::component]] S { [[sfs::showIf(nope)]] float a; };",
          "S.h",
          RuleId::ShowIfTarget},
         {"struct [[sfs::component, sfs::event_news]] S {};",
@@ -2088,7 +3054,12 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
         {"struct [[sfs::event_news, sfs::event_response]] S {};",
          "S.h",
          RuleId::EventDeclaration},
-        {"// sfs-ignore-file(nope)\nstruct S {};", "S.h", RuleId::BadIgnore},
+        {"// sfs-ignore-file(nope)\nstruct [[sfs::tag]] S {};",
+         "S.h",
+         RuleId::BadIgnore},
+        {"struct S { int a; };", "components/S.h", RuleId::UnmarkedComponent},
+        {"struct [[sfs::tag]] S { int a; };", "S.h", RuleId::TagDeclaration},
+        {"struct [[sfs::component]] S {};", "S.h", RuleId::EmptyComponent},
     };
 
     for (const Case& c : cases)
@@ -2102,9 +3073,10 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
 
   TEST("an unknown attribute should suggest the closest, with a fix")
   {
-    const std::string source = "struct S {\n  [[sfs::hdie]] int a;\n  "
-                               "[[sfs::Range(0, 1)]] float b;\n  "
-                               "[[sfs::frobnicate]] int c; };";
+    const std::string source =
+        "struct [[sfs::component]] S {\n  [[sfs::hdie]] int a;\n  "
+        "[[sfs::Range(0, 1)]] float b;\n  "
+        "[[sfs::frobnicate]] int c; };";
     const ParseResult result = parseHeader(source, "S.h");
     const auto unknown = ofRule(result, RuleId::UnknownSfsAttribute);
     CHECK(unknown.size() == 3u);
@@ -2126,8 +3098,8 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
 
   TEST("an attribute on the wrong target should warn and be ignored")
   {
-    const ParseResult onField =
-        parseHeader("struct S { [[sfs::component]] int a; };", "S.h");
+    const ParseResult onField = parseHeader(
+        "struct [[sfs::component]] S { [[sfs::component]] int a; };", "S.h");
     CHECK(hasRule(
         onField,
         RuleId::AttributeTarget,
@@ -2135,8 +3107,8 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
         "here. Move it to the type."));
     CHECK(findField(*onField.type, "a") != nullptr);
 
-    const ParseResult onType =
-        parseHeader("struct [[sfs::hide]] Thing { int a; };", "Thing.h");
+    const ParseResult onType = parseHeader(
+        "struct [[sfs::hide, sfs::component]] Thing { int a; };", "Thing.h");
     CHECK(hasRule(
         onType,
         RuleId::AttributeTarget,
@@ -2148,7 +3120,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
   TEST("each argument shape should be checked")
   {
     const ParseResult result = parseHeader(R"(
-      struct S
+      struct [[sfs::component]] S
       {
         bool on = false;
         [[sfs::range(0)]] float a = 0;
@@ -2179,16 +3151,17 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
                   RuleId::AttributeArguments,
                   "[[sfs::color]] takes no arguments"));
     CHECK(findField(*result.type, "g")->color);
-    CHECK(hasRule(
-        result,
-        RuleId::AttributeArguments,
-        "[[sfs::part]] needs one non-empty string. Write (\"node-name\")."));
+    CHECK(hasRule(result,
+                  RuleId::AttributeArguments,
+                  "[[sfs::part]] takes a node name, a component type or "
+                  "both."));
   }
 
   TEST("an attribute on a field kind it doesn't apply to should be ignored")
   {
     const ParseResult result = parseHeader(
-        "struct S { [[sfs::color]] float a = 0; [[sfs::part(\"x\")]] int b = "
+        "struct [[sfs::component]] S { [[sfs::color]] float a = 0; "
+        "[[sfs::part(\"x\")]] int b = "
         "0; [[sfs::range(0, 1)]] glm::vec3 c; [[sfs::texture]] float d = 0; "
         "[[sfs::color]] glm::vec4 ok; };",
         "S.h");
@@ -2213,7 +3186,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
   TEST("showIf should name a reflected bool field of the same type")
   {
     const ParseResult result = parseHeader(R"(
-      struct S
+      struct [[sfs::component]] S
       {
         bool on = false;
         float level = 0;
@@ -2244,8 +3217,8 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
   TEST("diagnostics should carry the node's range; no-script-type the first "
        "line")
   {
-    const ParseResult result =
-        parseHeader("#pragma once\nstruct S {\n  int*   p;\n};", "S.h");
+    const ParseResult result = parseHeader(
+        "#pragma once\nstruct [[sfs::component]] S {\n  int*   p;\n};", "S.h");
     const auto field = ofRule(result, RuleId::FieldType);
     CHECK(field.size() == 1u);
     CHECK(field[0]->range.startRow == 2u);
@@ -2264,7 +3237,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
   {
     const std::string source =
         "#pragma once\n"
-        "struct S\n"
+        "struct [[sfs::component]] S\n"
         "{\n"
         "  int* a; // sfs-ignore(field-type)\n"
         "  int* b;\n"
@@ -2320,7 +3293,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
 
   TEST("each bad sfs-ignore should warn, with fixes where one is clear")
   {
-    const std::string source = "struct S {};\n"
+    const std::string source = "struct [[sfs::tag]] S {};\n"
                                "// sfs-ignore-file(own-entiy)\n"
                                "// sfs-ignore-file()\n"
                                "// sfs-ignore-next-line: no list\n"
@@ -2363,7 +3336,7 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
 
     // A misspelt directive name hides nothing, and gets a did-you-mean.
     const std::string misspelt =
-        "struct S {};\n// sfs-ignore-nextline(field-type)\n"
+        "struct [[sfs::tag]] S {};\n// sfs-ignore-nextline(field-type)\n"
         "// sfs-ignore-all(field-type)\n";
     const ParseResult names = parseHeader(misspelt, "S.h");
     const auto namesBad = ofRule(names, RuleId::BadIgnore);
@@ -2385,7 +3358,8 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
 
     // bad-ignore can't hide itself.
     const ParseResult self = parseHeader(
-        "struct S {};\n// sfs-ignore-file(bad-ignore, nope)\n", "S.h");
+        "struct [[sfs::tag]] S {};\n// sfs-ignore-file(bad-ignore, nope)\n",
+        "S.h");
     CHECK(ofRule(self, RuleId::BadIgnore).size() == 2u);
   }
 
@@ -2412,8 +3386,8 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
               (dir / "Loud.h").string() + "\"") == 0);
     const std::string printed = readText(dir / "err.txt");
     CHECK(printed.find("Quiet.h") == std::string::npos);
-    CHECK(printed.find("Loud.h:1: warning: No class or struct in this header "
-                       "is named after the file, Loud.") != std::string::npos);
+    CHECK(printed.find("Loud.h:1: warning: Nothing in this header is "
+                       "registered") != std::string::npos);
 
     std::ofstream(dir / "Bad.h") << "// sfs-ignore-file(script-base)\n"
                                     "struct Bad : sfs::System, Other {};\n";

@@ -17,6 +17,7 @@
 #include "engine/runtime/scripting/scriptRegistry.h"
 #include "engine/runtime/systems/collision3D.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
+#include "engine/runtime/systems/overlapFilter3D.h"
 #include "engine/runtime/systems/physicsSystem3D.h"
 
 #include <glm/glm/ext/vector_float3.hpp>
@@ -623,6 +624,121 @@ int main()
       thread.join();
 
     CHECK(wrong.load() == 0);
+  }
+
+  TEST("an overlap query should find each live body a shape touches once, "
+       "by kind")
+  {
+    World world;
+    world.ground();
+    Entity post = world.box({0.0f, 0.0f, 0.6f}, {0.2f, 0.2f, 1.2f}, false);
+    // Two colliders, both in the shape's way: still one entity.
+    post.addComponent<SphereCollider3DComponent>(
+        SphereCollider3DComponent{0.3f, glm::vec3(0.0f)});
+    Entity cart = world.cart({3.0f, 0.0f, 0.5f});
+    Entity crate = world.box({6.0f, 0.0f, 0.5f}, {1.0f, 1.0f, 1.0f}, true);
+    world.run(FRAME);
+    const facility::Physics3D physics = world.scene.physics();
+    // A slab above the ground, across all three.
+    const CollisionShape3D slab{
+        CollisionShape3D::Kind::Box, {10.0f, 2.0f, 0.5f}};
+    const glm::vec3 at{3.0f, 0.0f, 0.75f};
+    EntityView found[8];
+    const auto ask = [&](const OverlapFilter3D& filter)
+    {
+      const std::size_t count =
+          physics.overlap(slab, at, yawRotation(0.0f), found, filter);
+      return std::vector<EntityView>(found, found + count);
+    };
+    const auto has = [](const std::vector<EntityView>& list, const Entity& e) {
+      return std::find(list.begin(), list.end(), EntityView(e)) != list.end();
+    };
+
+    const std::vector<EntityView> all = ask({});
+    CHECK(all.size() == 3);
+    CHECK(has(all, post) && has(all, cart) && has(all, crate));
+
+    const std::vector<EntityView> still = ask({.dynamicBodies = false});
+    CHECK(still.size() == 2 && has(still, post) && has(still, cart));
+
+    const std::vector<EntityView> fixed =
+        ask({.kinematicBodies = false, .dynamicBodies = false});
+    CHECK(fixed.size() == 1 && has(fixed, post));
+
+    const std::vector<EntityView> moving = ask({.staticBodies = false});
+    CHECK(moving.size() == 2 && has(moving, cart) && has(moving, crate));
+
+    // A full buffer stops it.
+    CHECK(physics.overlap(slab, at, yawRotation(0.0f), std::span(found, 1)) ==
+          1);
+    CHECK(physics.overlap(slab, at, yawRotation(0.0f), {}) == 0);
+  }
+
+  TEST("an overlap query should be exact, turned, and leave out triggers, "
+       "other layers and ignored entities unless told otherwise")
+  {
+    World world;
+    world.box({0.0f, 0.0f, 0.6f}, {0.2f, 0.2f, 1.2f}, false);
+    Entity wall = world.box({5.0f, 0.0f, 1.0f}, {0.2f, 4.0f, 2.0f}, false);
+    wall.getComponent<BoxCollider3DComponent>()->layer = 3;
+    world.box({-5.0f, 0.0f, 0.5f}, {1.0f, 1.0f, 1.0f}, false, true);
+    world.run(FRAME);
+    const facility::Physics3D physics = world.scene.physics();
+    // A 2 x 1 x 1 box standing on the ground.
+    const CollisionShape3D box{
+        CollisionShape3D::Kind::Box, {2.0f, 1.0f, 1.0f}, {0.0f, 0.0f, 0.5f}};
+    // Its side 1 cm off the post's side, then 1 cm into it.
+    CHECK(!physics.overlaps(box, {1.12f, 0.0f, 0.0f}, yawRotation(0.0f)));
+    CHECK(physics.overlaps(box, {1.09f, 0.0f, 0.0f}, yawRotation(0.0f)));
+    // Turned square, its end is only half a metre from its middle.
+    CHECK(!physics.overlaps(box, {0.62f, 0.0f, 0.0f}, yawRotation(1.5707963f)));
+    // Over the post's top (1.2 m): clear.
+    CHECK(!physics.overlaps(box, {0.0f, 0.0f, 1.25f}, yawRotation(0.0f)));
+
+    // The trigger counts only when asked for.
+    const CollisionShape3D ball{
+        CollisionShape3D::Kind::Sphere, {0.3f, 0.0f, 0.0f}};
+    CHECK(!physics.overlaps(ball, {-5.0f, 0.0f, 0.5f}, yawRotation(0.0f)));
+    CHECK(physics.overlaps(
+        ball, {-5.0f, 0.0f, 0.5f}, yawRotation(0.0f), {.triggers = true}));
+
+    // The wall is on layer 3, and can be ignored.
+    CHECK(physics.overlaps(box, {4.5f, 0.0f, 0.0f}, yawRotation(0.0f)));
+    CHECK(!physics.overlaps(
+        box, {4.5f, 0.0f, 0.0f}, yawRotation(0.0f), {.layers = ~(1u << 3)}));
+    CHECK(physics.overlaps(
+        box, {4.5f, 0.0f, 0.0f}, yawRotation(0.0f), {.layers = 1u << 3}));
+    const EntityView skip[] = {wall};
+    CHECK(!physics.overlaps(
+        box, {4.5f, 0.0f, 0.0f}, yawRotation(0.0f), {.ignore = skip}));
+  }
+
+  TEST("an overlap query should see a dynamic body where it is now, which a "
+       "snapshot leaves out")
+  {
+    World world;
+    world.ground();
+    Entity crate = world.box({0.0f, 0.0f, 3.0f}, {1.0f, 1.0f, 1.0f}, true);
+    world.run(2.0); // fallen onto the ground
+    CHECK(testing::approx(world.z(crate), 0.5f, 0.05f));
+    const facility::Physics3D physics = world.scene.physics();
+    // An upright capsule, 2 m tall, its foot at its origin.
+    const CollisionShape3D pole{CollisionShape3D::Kind::Capsule,
+                                {0.3f, 2.0f, 0.0f},
+                                {0.0f, 0.0f, 1.0f}};
+    const OverlapFilter3D moving{.staticBodies = false};
+    EntityView found[2];
+    CHECK(physics.overlap(
+              pole, {0.7f, 0.0f, 0.0f}, yawRotation(0.0f), found, moving) == 1);
+    CHECK(found[0] == crate);
+    CHECK(
+        !physics.overlaps(pole, {0.9f, 0.0f, 0.0f}, yawRotation(0.0f), moving));
+    CHECK(
+        !physics.overlaps(pole, {0.0f, 0.0f, 3.0f}, yawRotation(0.0f), moving));
+
+    const CollisionWorld3D::Probe probe(std::span(&pole, 1));
+    CHECK(!physics.snapshot()->overlaps(
+        probe, {0.7f, 0.0f, 0.1f}, yawRotation(0.0f)));
   }
 
   TEST("a kinematic body that asks to should begin and end contacts with "

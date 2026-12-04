@@ -292,7 +292,7 @@ bool StandardScene::play(const std::filesystem::path& file)
   flushEntities();
   // Scriptable objects load into this scene's meshes (afresh, if another's were
   // used).
-  scriptableObjects().setMeshes(&m_render->meshes());
+  detail::scriptableObjects().setMeshes(&m_render->meshes());
   startScripts(*this, m_scripts, &m_render->meshes());
   return true;
 }

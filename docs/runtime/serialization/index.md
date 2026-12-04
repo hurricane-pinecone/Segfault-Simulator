@@ -88,6 +88,47 @@ Format 1 files, from before hierarchies, are the same without `"children"`, and
 still load. Format 2 files are format 3 with models' nodes named by their old
 ids (see [Model node ids](#model-node-ids)), and still load.
 
+### Enums, sets, structs and lists
+
+[Value types](../../core/reflection/index.md#value-types-enums-sets-structs-and-lists)
+are saved as their JSON counterparts, nested as deep as the data:
+
+```json
+"Door": { "swing": "Outward", "allowed": ["Inward", "Outward"],
+          "top": { "angle": 90, "squeaks": false } },
+"Spawner": { "waves": [
+  { "name": "First", "delay": 5, "points": [[0, 2, 0], [4, 2, 0]],
+    "gate": "Outward", "enemies": ["asset:3f..."] } ] }
+```
+
+- **An enum** is saved as its value's name, so reordering or adding
+  enumerators changes no file (Unity and Godot save the number). A value with
+  no name (a cast set in code) is saved as its number, with one warning per
+  type and field. Loading takes a name, an alias's included, or a number. An
+  unknown name (the value renamed with no alias kept, or a file from a newer
+  build) keeps the field's default, logged once per type, field and name
+  however often a prefab spawns.
+- **A set** (`sfs::EnumSet<E>`) is an array of its values' names, in
+  declaration order; a held value with no name is its number. An unknown name
+  is left out, logged once.
+- **A struct** is an object of its fields, as a component is: a missing key
+  keeps its default, an unknown one is ignored (and gone at the next save),
+  and one of the wrong type keeps its default, logged.
+- **A list** is an array. The list is made afresh as it loads; an item of the
+  wrong type is made default, logged. A string list's JSON is an array of
+  strings, and the scene's global shader parameters an array of
+  `{"name", "value"}`, as they always were.
+- **An array** (`std::array<T, N>`) is an array of N, read into the field in
+  place. An item the file doesn't have, or has with the wrong type, keeps the
+  field's default; items past N are ignored. Another length is logged once
+  per type and field, however often a prefab spawns.
+- **A prefab reference** (`sfs::PrefabRef`) is `"asset:<id>"`, or `""` when
+  unset, as an `sfs::AssetRef<T>` is. Anything else loads unset, logged once.
+
+A prefab instance overrides a list or an array as a whole: one that differs
+from the prefab's is saved whole in the override, and an unchanged one not at
+all. A nested struct is overridden field by field, as a component is.
+
 ## The style
 
 `"render"` → `"style"` says how the scene is drawn (see
@@ -177,6 +218,11 @@ none: their references are scene-absolute. For example:
   per prefab, field and value however often the prefab is spawned, and left
   empty. Its saved value is kept (`UnresolvedComponents::refs`) and saved back
   while the field stays empty; setting the field drops it.
+- A part reference (`[[sfs::part(...)]]`, filled by the editor: see
+  [Entity references](../../editor/index.md#entity-references)) loads like any
+  other. In development, one whose target isn't its part (not named as its
+  pattern says, or lacking its component, so code reading that component from
+  it would get none) logs a warning, once per prefab and field.
 - An integer, as some fields held entity ids before references were paths,
   loads as none, with a warning (`-1`, none, without one).
 - Nothing is looked up while the game runs: a resolved reference is a field,
@@ -377,6 +423,7 @@ A scene still loads after the code it was saved with has changed:
 | Field added to a component | Keeps its default value |
 | Field removed or renamed | Ignored |
 | Field's type changed | Keeps its default; an error is logged |
+| Enum value renamed or removed (no alias kept) | Keeps the field's default (a set leaves it out); a warning is logged once per type, field and name |
 | Component saved under a retired engine name (`Transform3DComponent`, `Camera3DComponent`, `PointLight3DComponent`) | Loads as the current one (`TransformComponent`, `CameraComponent`, `PointLightComponent`) |
 | A retired sprite component (`SpriteTint`, `ShadowCasterComponent`) | Folded into the entity's `SpriteComponent` (its `tint`, `castsShadow`); dropped if it has none |
 | Component type not registered (renamed, removed, or its module not built yet) | Its data is kept on the entity and written back unchanged on save; it loads as a real component once the type exists |

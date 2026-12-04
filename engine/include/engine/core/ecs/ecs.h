@@ -9,7 +9,6 @@
 #include "engine/core/ecs/query.h"
 #include "engine/core/ecs/queryView.h"
 #include "engine/core/ecs/registry.h"
-#include "engine/core/ecs/relations.h"
 #include "engine/core/ecs/relationTraits.h"
 #include "engine/core/ecs/service.h"
 #include "engine/core/ecs/system.h"

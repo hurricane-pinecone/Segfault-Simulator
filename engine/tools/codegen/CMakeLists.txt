@@ -11,6 +11,7 @@ add_library(sfs-codegen-lib STATIC
     src/parser.cpp
     src/rules.cpp
     src/suppressions.cpp
+    src/valueTypes.cpp
 )
 target_include_directories(sfs-codegen-lib PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

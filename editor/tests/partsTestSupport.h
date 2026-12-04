@@ -67,6 +67,56 @@ inline const sfs::reflect::TypeInfo& partsType()
   return *sfs::reflect::types().find("PartsComponent");
 }
 
+// Marks a node a socket something can be fitted to.
+struct SocketComponent
+{
+};
+
+// A machine's fittings, filled from the nodes that carry a socket: every
+// socket, and the socket named "Light*".
+struct FittingsComponent
+{
+  std::vector<Entity> sockets;
+  Entity light;
+};
+
+// Registered by hand, as sfs-codegen would.
+inline void registerFittings()
+{
+  if (!sfs::reflect::types().find("SocketComponent"))
+    sfs::reflect::types().add(sfs::reflect::componentType<SocketComponent>(
+        "SocketComponent", "Socket", "tests"));
+
+  if (sfs::reflect::types().find("FittingsComponent"))
+    return;
+
+  sfs::reflect::TypeInfo type = sfs::reflect::componentType<FittingsComponent>(
+      "FittingsComponent", "Fittings", "tests");
+  sfs::reflect::FieldInfo sockets;
+  sockets.name = "sockets";
+  sockets.displayName = "Sockets";
+  sockets.kind = sfs::reflect::FieldKind::EntityList;
+  sockets.attributes.partType = "SocketComponent";
+  sockets.address = [](void* object) -> void*
+  { return &static_cast<FittingsComponent*>(object)->sockets; };
+  type.fields.push_back(std::move(sockets));
+  sfs::reflect::FieldInfo light;
+  light.name = "light";
+  light.displayName = "Light";
+  light.kind = sfs::reflect::FieldKind::Entity;
+  light.attributes.part = "Light*";
+  light.attributes.partType = "SocketComponent";
+  light.address = [](void* object) -> void*
+  { return &static_cast<FittingsComponent*>(object)->light; };
+  type.fields.push_back(std::move(light));
+  sfs::reflect::types().add(std::move(type));
+}
+
+inline const sfs::reflect::TypeInfo& fittingsType()
+{
+  return *sfs::reflect::types().find("FittingsComponent");
+}
+
 inline json named(const std::string& name, json extra = json::object())
 {
   extra["NameComponent"] = {{"name", name}};

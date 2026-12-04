@@ -45,6 +45,7 @@
 #include <glm/glm/ext/matrix_float3x3.hpp>
 #include <glm/glm/ext/matrix_transform.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/ext/vector_float4.hpp>
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/matrix.hpp>
@@ -599,6 +600,18 @@ void RenderSystem::render()
   m_stats.pointLights = m_pointLights.size();
 }
 
+glm::vec2 RenderSystem::drawnViewportSize() const
+{
+  // The size the scene was last drawn at: between frames a backend may report
+  // another (the window, while the scene draws into an editor viewport).
+  glm::ivec2 size = m_context.viewportSize;
+
+  if (size.x <= 0 || size.y <= 0)
+    size = m_renderer.viewportSize();
+
+  return glm::vec2(std::max(size.x, 1), std::max(size.y, 1));
+}
+
 ContactShadowSettings RenderSystem::effectiveContactShadows() const
 {
   return m_style && m_style->contactShadows ? *m_style->contactShadows
@@ -648,15 +661,13 @@ bool RenderSystem::effectiveTemporalAntiAliasing() const
 
 Ray RenderSystem::screenRay(const glm::vec2& pixel) const
 {
-  // The size the scene was last drawn at: between frames a backend may report
-  // another (the window, while the scene draws into an editor viewport).
-  glm::ivec2 size = m_context.viewportSize;
+  return m_camera.screenRay(pixel, drawnViewportSize());
+}
 
-  if (size.x <= 0 || size.y <= 0)
-    size = m_renderer.viewportSize();
-
-  return m_camera.screenRay(
-      pixel, glm::vec2(std::max(size.x, 1), std::max(size.y, 1)));
+std::optional<glm::vec2>
+RenderSystem::worldToScreen(const glm::vec3& point) const
+{
+  return m_camera.worldToScreen(point, drawnViewportSize());
 }
 
 namespace

@@ -84,6 +84,21 @@ sfs_event_traits(sceneSerializerTests FILES
 add_runtime_test(prefabTests serialization/prefabTests.cpp)
 add_runtime_test(relationSerializationTests
     serialization/relationSerializationTests.cpp)
+# Enums, sets, structs and lists in fields, reflected by the real sfs-codegen.
+if(SFS_CODEGEN_AVAILABLE)
+    set(value_types "${CMAKE_CURRENT_SOURCE_DIR}/serialization/valueTypes")
+    add_runtime_test(valueTypesTests serialization/valueTypesTests.cpp)
+    target_include_directories(valueTypesTests PRIVATE
+        "${value_types}" "${CMAKE_CURRENT_SOURCE_DIR}/serialization")
+    sfs_generate_reflection(valueTypesTests
+        MODULE ValueTypesTests
+        FUNCTION tests::registerValueTypes
+        FUNCTION_HEADER "${value_types}/registerValueTypes.h"
+        INCLUDE_ROOT "${value_types}"
+        HEADERS "${value_types}/Door.h" "${value_types}/Spawner.h"
+                "${value_types}/EnemyDef.h" "${value_types}/Banner.h"
+                "${value_types}/PropDef.h")
+endif()
 sfs_event_traits(relationSerializationTests FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/serialization/relationSerializationTests.cpp")
 
@@ -139,4 +154,9 @@ endif()
 
 # scriptableObjects/
 add_runtime_test(scriptableObjectsTests scriptableObjects/scriptableObjectsTests.cpp)
+# Only a static engine counts allocations (allocationMetrics); otherwise the
+# test counts them itself, so its no-allocation checks always check.
+if(NOT ENGINE_LIBRARY_TYPE STREQUAL "STATIC")
+    target_compile_definitions(scriptableObjectsTests PRIVATE SFS_TEST_COUNTS_ALLOCATIONS=1)
+endif()
 add_runtime_test(renderBackendsTests rendering/renderBackendsTests.cpp)

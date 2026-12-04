@@ -11,7 +11,7 @@ namespace sfs
  * it: it is saved back unchanged, and applies the next time the entity loads
  * once it can.
  */
-struct UnresolvedComponents
+struct [[sfs::component]] UnresolvedComponents
 {
   /**
    * Components whose type isn't registered right now (typically a game

@@ -169,5 +169,34 @@ int main()
     CHECK(treeString(*doc) == treeString(*fresh));
   }
 
+  TEST("an attribute after an enum's key should leave the tree whole, edit "
+       "by edit")
+  {
+    const std::string text =
+        "struct Door\n{\n  enum class [[sfs::reflect]] Swing { In, Out };\n"
+        "  Swing swing;\n  float width;\n};\n";
+    auto document = lspTest::document(text, "/t/Door.h");
+    CHECK(document->masked);
+    CHECK(!ts_node_has_error(ts_tree_root_node(document->tree.get())));
+
+    // Taking the attribute out, then putting it back, reparses whole each
+    // time, as a full parse of the text does.
+    const uint32_t at = static_cast<uint32_t>(text.find("[["));
+    const Position from = {2, at - document->lineStarts[2]};
+    const Position to = {2, from.character + 17};
+    applyEdit(*document, from, to, "", PositionEncoding::Utf8);
+    reparse(*document, lspTest::parser());
+    CHECK(!document->masked);
+    CHECK(treeString(*document) ==
+          treeString(*lspTest::document(document->text)));
+    applyEdit(
+        *document, from, from, "[[sfs::reflect]] ", PositionEncoding::Utf8);
+    reparse(*document, lspTest::parser());
+    CHECK(document->masked);
+    CHECK(document->text == text);
+    CHECK(treeString(*document) == treeString(*lspTest::document(text)));
+    CHECK(!ts_node_has_error(ts_tree_root_node(document->tree.get())));
+  }
+
   return testing::report("lspDocumentTests");
 }

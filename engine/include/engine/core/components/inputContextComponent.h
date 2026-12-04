@@ -24,7 +24,7 @@ namespace sfs
  *        share it
  * @param bool active - whether it claims its keys now
  */
-struct InputContextComponent
+struct [[sfs::component]] InputContextComponent
 {
   std::vector<std::string> keys;
   int priority = 0;

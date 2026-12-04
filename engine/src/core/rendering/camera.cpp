@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <utility>
 
 namespace sfs
@@ -172,6 +173,30 @@ glm::mat4 Camera::viewMatrix() const
 glm::mat4 Camera::viewProjection(float aspect) const
 {
   return projectionMatrix(aspect) * viewMatrix();
+}
+
+std::optional<glm::vec2>
+Camera::worldToScreen(const glm::vec3& point,
+                      const glm::vec2& viewportSize) const
+{
+  if (!(viewportSize.x > 0.0f && viewportSize.y > 0.0f))
+    return std::nullopt;
+
+  // The view-space depth: an orthographic projection's w is always 1, so it
+  // alone tells a point behind the eye.
+  if (glm::dot(point - position(), viewDirection()) <= 0.0f)
+    return std::nullopt;
+
+  const glm::vec4 clip =
+      viewProjection(viewportSize.x / viewportSize.y) * glm::vec4(point, 1.0f);
+
+  if (clip.w <= 0.0f)
+    return std::nullopt;
+
+  // NDC (Y up) -> pixel (Y down), as screenRay() maps it the other way.
+  const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+  return glm::vec2((ndc.x + 1.0f) * 0.5f * viewportSize.x,
+                   (1.0f - ndc.y) * 0.5f * viewportSize.y);
 }
 
 } // namespace sfs

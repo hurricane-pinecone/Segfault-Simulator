@@ -140,8 +140,10 @@ void sceneScriptList(const char* title,
 // edits a component's, with a remove button; and an Add combo of the
 // registered scene data types it hasn't got, the engine's first, then each
 // game module's. A prefab's tab only says a prefab holds none.
-void sceneData(EditorScene& scene, EditorHistory& history, bool prefab)
+void sceneData(const EditorContext& context, EditorHistory& history)
 {
+  EditorScene& scene = *context.scene;
+
   const bool open =
       ImGui::CollapsingHeader("Scene Data", ImGuiTreeNodeFlags_DefaultOpen);
   ImGui::SetItemTooltip("Data the scene holds one of each type of, apart "
@@ -151,7 +153,7 @@ void sceneData(EditorScene& scene, EditorHistory& history, bool prefab)
   if (!open)
     return;
 
-  if (prefab)
+  if (context.editingPrefab)
   {
     ImGui::TextDisabled("A prefab holds no scene data: it's the scene's");
     return;
@@ -183,7 +185,7 @@ void sceneData(EditorScene& scene, EditorHistory& history, bool prefab)
     ImGui::SeparatorText(type->displayName.c_str());
 
     if (void* object = scene.sceneDataOf(*type))
-      reflectedFields(*type, object, meshes, &history);
+      reflectedFields(*type, object, meshes, &history, context);
 
     ImGui::PopID();
   }
@@ -677,7 +679,7 @@ void SceneSettingsPanel::drawContents(EditorContext& context)
                   sfs::ScriptType::Kind::Service,
                   context.scene->sceneScripts().services,
                   history);
-  sceneData(*context.scene, history, context.editingPrefab);
+  sceneData(context, history);
   sfs::RenderSystem& render = *context.render;
   sceneStyle(render, history);
   sceneLook(context, render, history);

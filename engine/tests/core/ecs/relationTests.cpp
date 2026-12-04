@@ -1,6 +1,5 @@
 #include "../../testHarness.h"
 #include "engine/core/ecs/ecs.h"
-#include "engine/core/ecs/relations.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
 
@@ -9,11 +8,12 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
-// Relationships (docs/core/relationships): the source side on Entity, the
-// target side in sfs::relations, query terms, hooks, and the cleanup a
-// target's destruction brings.
+// Relationships (docs/core/relationships): adding and removing on the
+// source, reading either end from Entity and EntityView, the query term R at
+// either end, hooks, and the cleanup a target's destruction brings.
 
 using namespace sfs;
 
@@ -76,8 +76,8 @@ struct ErrorLog
   }
 };
 
-// Records its riders joining and leaving, what each one's mount and data
-// were as it left, and the mounts becoming and ceasing to be ridden.
+// Records riders and mounts joining and leaving MountedOn's list (either
+// end), and each rider's mount as it left. A source holds the pair's data.
 class RiderSystem : public System
 {
 public:
@@ -86,28 +86,32 @@ public:
   std::vector<EntityView> leftFrom;
 
 protected:
-  void create() override
+  void create() override { registerComponent<MountedOn>(); }
+  void onEntityAdded(const Entity& entity) override
   {
-    registerComponent<MountedOn>();
-    observe<Targeted<MountedOn>>(
-        [this](const Entity& mount)
-        { log.push_back("ridden+" + std::to_string(mount.getId())); },
-        [this](const Entity& mount)
-        { log.push_back("ridden-" + std::to_string(mount.getId())); });
+    if (!entity.getComponent<const MountedOn>())
+    {
+      log.push_back("ridden+" + std::to_string(entity.getId()));
+      return;
+    }
+
+    log.push_back("rider+" + std::to_string(entity.getId()) + ">" +
+                  std::to_string(entity.target<MountedOn>().getId()));
   }
-  void onEntityAdded(const Entity& rider) override
+  void onEntityRemoved(const Entity& entity) override
   {
-    log.push_back("rider+" + std::to_string(rider.getId()) + ">" +
-                  std::to_string(rider.target<MountedOn>().getId()));
-  }
-  void onEntityRemoved(const Entity& rider) override
-  {
-    log.push_back("rider-" + std::to_string(rider.getId()));
-    leftFrom.push_back(rider.target<MountedOn>());
+    if (!entity.getComponent<const MountedOn>())
+    {
+      log.push_back("ridden-" + std::to_string(entity.getId()));
+      return;
+    }
+
+    log.push_back("rider-" + std::to_string(entity.getId()));
+    leftFrom.push_back(entity.target<MountedOn>());
   }
 };
 
-// Records members leaving, with the rank they had as they left.
+// Records members (sources) leaving, with the rank they had as they left.
 class MemberSystem : public System
 {
 public:
@@ -115,12 +119,15 @@ public:
   std::vector<bool> teamGone;
 
 protected:
-  void create() override { registerComponent<Target<MemberOf>>(); }
+  void create() override { registerComponent<MemberOf>(); }
   void onEntityRemoved(const Entity& member) override
   {
-    const MemberOf* membership = member.getComponent<const MemberOf>();
-    ranksLeaving.push_back(membership ? membership->rank : -1);
-    teamGone.push_back(!member.target<MemberOf>().isValid());
+    // A team leaving holds no data.
+    if (const MemberOf* membership = member.getComponent<const MemberOf>())
+    {
+      ranksLeaving.push_back(membership->rank);
+      teamGone.push_back(!member.target<MemberOf>().isValid());
+    }
   }
 };
 
@@ -137,26 +144,60 @@ protected:
   void onEntityAdded(const Entity& rider) override
   {
     // It changes what's being changed, on purpose: the hook rules' edge.
-    if (dropOnAdd)
+    if (dropOnAdd && rider.getComponent<const MountedOn>())
       // sfs-ignore-next-line(hook-mutates)
       rider.removeRelation<MountedOn>();
   }
   void onEntityRemoved(const Entity& rider) override
   {
-    if (remountTo)
+    if (remountTo && rider.getComponent<const MountedOn>())
       // sfs-ignore-next-line(hook-mutates)
       rider.addRelation<MountedOn>(remountTo);
   }
 };
 
-// The ids of a target's sources of R, in walk order.
+// Records entities joining and leaving MountedOn at either end, with the
+// other end each one reads as it joins or leaves, and lists MemberOf's
+// entities at either end.
+class EndsSystem : public System
+{
+public:
+  std::vector<std::string> log;
+
+protected:
+  void create() override
+  {
+    registerComponent<MemberOf>();
+    observe<MountedOn>(
+        [this](const Entity& entity)
+        {
+          log.push_back("+" + std::to_string(entity.getId()) + ">" +
+                        std::to_string(otherEnd(entity)));
+        },
+        [this](const Entity& entity)
+        {
+          log.push_back("-" + std::to_string(entity.getId()) + ">" +
+                        std::to_string(otherEnd(entity)));
+        });
+  }
+
+private:
+  // The id at the other end of its MountedOn; -1 when none is valid.
+  static long otherEnd(const Entity& entity)
+  {
+    const EntityView other = entity.relation<MountedOn>();
+    return other.isValid() ? static_cast<long>(other.getId()) : -1;
+  }
+};
+
+// The ids of the entities at the other end of an entity's R, in walk order.
 template <typename R>
-std::vector<Entity::EntityId> sourceIds(const EntityView& target)
+std::vector<Entity::EntityId> otherIds(const EntityView& entity)
 {
   std::vector<Entity::EntityId> ids;
 
-  for (const EntityView& source : relations::sourcesOf<R>(target))
-    ids.push_back(source.getId());
+  for (const EntityView& other : entity.relations<R>())
+    ids.push_back(other.getId());
 
   return ids;
 }
@@ -176,26 +217,27 @@ int main()
     CHECK(rider.addRelation<MountedOn>(horse));
     CHECK(rider.target<MountedOn>() == horse);
     CHECK(rider.hasRelation<MountedOn>(horse));
+    CHECK(horse.hasRelation<MountedOn>(rider));
     CHECK(!rider.hasRelation<MountedOn>(pony));
-    CHECK(rider.hasComponent<MountedOn>());
-    CHECK(relations::isTargeted<MountedOn>(horse));
-    CHECK(relations::sourceOf<MountedOn>(horse) == rider);
+    CHECK(rider.hasRelation<MountedOn>());
+    CHECK(horse.hasRelation<MountedOn>());
+    CHECK(horse.source<MountedOn>() == rider);
 
     CHECK(rider.addRelation<MountedOn>(pony));
     CHECK(rider.target<MountedOn>() == pony);
-    CHECK(!relations::isTargeted<MountedOn>(horse));
-    CHECK(relations::isTargeted<MountedOn>(pony));
-    CHECK(!relations::sourceOf<MountedOn>(horse).isValid());
+    CHECK(!horse.hasRelation<MountedOn>());
+    CHECK(pony.hasRelation<MountedOn>());
+    CHECK(!horse.source<MountedOn>().isValid());
 
     rider.removeRelation<MountedOn>();
-    CHECK(!rider.hasComponent<MountedOn>());
+    CHECK(!rider.hasRelation<MountedOn>());
     CHECK(!rider.target<MountedOn>().isValid());
-    CHECK(!relations::isTargeted<MountedOn>(pony));
-    CHECK(relations::sourcesOf<MountedOn>(pony).empty());
+    CHECK(!pony.hasRelation<MountedOn>());
+    CHECK(pony.relations<MountedOn>().empty());
 
     // Removing what it doesn't have does nothing.
     rider.removeRelation<MountedOn>();
-    CHECK(!rider.hasComponent<MountedOn>());
+    CHECK(!rider.hasRelation<MountedOn>());
   }
 
   TEST("a relation's data should be its component's, replaced on a re-add")
@@ -210,7 +252,7 @@ int main()
     CHECK(guard.getComponent<const MemberOf>()->rank == 3);
     CHECK(guard.addRelation<MemberOf>(red, MemberOf{7}));
     CHECK(guard.getComponent<const MemberOf>()->rank == 7);
-    CHECK(sourceIds<MemberOf>(red) ==
+    CHECK(otherIds<MemberOf>(red) ==
           std::vector<Entity::EntityId>{guard.getId()});
   }
 
@@ -237,16 +279,16 @@ int main()
     CHECK(log.says("its own target"));
     CHECK(!gone.addRelation<MountedOn>(horse));
     CHECK(log.says("destroyed"));
-    CHECK(!rider.hasComponent<MountedOn>());
-    CHECK(!relations::isTargeted<MountedOn>(horse));
+    CHECK(!rider.hasRelation<MountedOn>());
+    CHECK(!horse.hasRelation<MountedOn>());
 
     CHECK(rider.addRelation<MountedOn>(horse));
     const std::size_t before = log.errors.size();
     CHECK(!second.addRelation<MountedOn>(horse));
     CHECK(log.errors.size() == before + 1);
     CHECK(log.says("already has"));
-    CHECK(!second.hasComponent<MountedOn>());
-    CHECK(relations::sourceOf<MountedOn>(horse) == rider);
+    CHECK(!second.hasRelation<MountedOn>());
+    CHECK(horse.source<MountedOn>() == rider);
 
     // Refused before anything changes: the rider keeps its mount.
     const Entity pony = reg.createEntity();
@@ -280,13 +322,13 @@ int main()
     for (int i = 0; i < 14; ++i)
       CHECK(reg.createEntity().addRelation<MemberOf>(team));
 
-    std::vector<Entity::EntityId> ids = sourceIds<MemberOf>(team);
+    std::vector<Entity::EntityId> ids = otherIds<MemberOf>(team);
     CHECK(ids.size() == 40u);
     CHECK(std::is_sorted(ids.begin(), ids.end()));
     CHECK(std::adjacent_find(ids.begin(), ids.end()) == ids.end());
   }
 
-  TEST("typed walks should bind data and filter, findSource and findSources")
+  TEST("relations should walk sources to filter and read their data")
   {
     Registry reg;
     const Entity team = reg.createEntity();
@@ -302,29 +344,25 @@ int main()
 
     int ranks = 0;
     int health = 0;
+    EntityView captain;
 
-    for (auto [member, membership, life] :
-         relations::sourcesOf<MemberOf, MemberOf, Health>(team))
+    for (const EntityView& member : team.relations<MemberOf>())
     {
-      ranks += membership.rank;
-      health += life.value;
-      CHECK(member.isValid());
+      ranks += member.getComponent<MemberOf>()->rank;
+
+      if (const Health* life = member.getComponent<Health>())
+        health += life->value;
+
+      if (member.matches<Captain>())
+        captain = member;
     }
 
-    CHECK(ranks == 5);
+    CHECK(ranks == 6);
     CHECK(health == 30);
-    CHECK((relations::findSource<MemberOf, Captain>(team) == c));
-    CHECK((!relations::findSource<MemberOf, Excluding<MemberOf>>(team)));
-
-    std::vector<EntityView> found;
-    relations::findSources<MemberOf, Health>(team, found);
-    CHECK(found.size() == 2u);
-    CHECK(found[0] == b);
-    relations::findSources<MemberOf>(team, found);
-    CHECK(found.size() == 3u);
+    CHECK(captain == c);
   }
 
-  TEST("clearSources should take R from every source, with its hooks")
+  TEST("clearRelations should take R from every source, with its hooks")
   {
     Registry reg;
     MemberSystem& members = reg.addSystem<MemberSystem>();
@@ -338,56 +376,15 @@ int main()
     }
 
     reg.flushEntities();
-    relations::clearSources<MemberOf>(team);
+    reg.clearRelations<MemberOf>(team);
 
     CHECK(members.ranksLeaving.size() == 5u);
     CHECK(members.ranksLeaving[4] == 4);
-    CHECK(!relations::isTargeted<MemberOf>(team));
-    CHECK(relations::sourcesOf<MemberOf>(team).empty());
+    CHECK(!team.hasRelation<MemberOf>());
+    CHECK(team.relations<MemberOf>().empty());
 
     for (const Entity& guard : guards)
-      CHECK(!guard.hasComponent<MemberOf>());
-  }
-
-  TEST("queries should list sources, bind targets and list targets")
-  {
-    Registry reg;
-    const Entity rider = reg.createEntity();
-    const Entity horse = reg.createEntity();
-    const Entity pony = reg.createEntity();
-    rider.addRelation<MountedOn>(horse);
-    reg.flushEntities();
-
-    CHECK(reg.query<MountedOn>().size() == 1u);
-    int rows = 0;
-
-    for (auto [source, mount] : reg.query<Target<MountedOn>>())
-    {
-      CHECK(source == rider);
-      CHECK(mount == horse);
-      ++rows;
-    }
-
-    CHECK(rows == 1);
-    CHECK(reg.query<Targeted<MountedOn>>().size() == 1u);
-    CHECK(reg.query<Targeted<MountedOn>>().front() == horse);
-
-    const auto free = reg.query<Excluding<Targeted<MountedOn>, MountedOn>>();
-    CHECK(free.size() == 1u);
-    CHECK(free.front() == pony);
-
-    int targets = 0;
-
-    for (auto [entity, mounted, ridden] :
-         reg.query<Any<const MountedOn, const Targeted<MountedOn>>>())
-    {
-      targets += ridden ? 1 : 0;
-      CHECK((mounted != nullptr) == (entity == rider));
-    }
-
-    CHECK(targets == 1);
-    CHECK(horse.matches<Targeted<MountedOn>>());
-    CHECK(!pony.matches<Targeted<MountedOn>>());
+      CHECK(!guard.hasRelation<MemberOf>());
   }
 
   TEST("hooks should fire on add, remove and retarget, old and new targets")
@@ -446,7 +443,7 @@ int main()
     CHECK(members.ranksLeaving.back() == 5);
     CHECK(members.teamGone.back());
     CHECK(other.isValid());
-    CHECK(!other.hasComponent<MemberOf>());
+    CHECK(!other.hasRelation<MemberOf>());
   }
 
   TEST("the remove policy should clean up at the target's flush")
@@ -464,15 +461,15 @@ int main()
     reg.flushEntities();
 
     CHECK(rider.isValid());
-    CHECK(!rider.hasComponent<MountedOn>());
+    CHECK(!rider.hasRelation<MountedOn>());
     CHECK(!riders.leftFrom.back().isValid());
     CHECK(reg.query<MountedOn>().empty());
 
     // The id is reused clean.
     const Entity again = reg.createEntity();
     CHECK(again.getId() == horse.getId());
-    CHECK(!relations::isTargeted<MountedOn>(again));
-    CHECK(relations::sourcesOf<MountedOn>(again).empty());
+    CHECK(!again.hasRelation<MountedOn>());
+    CHECK(again.relations<MountedOn>().empty());
     CHECK(rider.addRelation<MountedOn>(again));
   }
 
@@ -488,8 +485,8 @@ int main()
 
     reg.destroyEntity(rider);
     reg.flushEntities();
-    CHECK(!relations::isTargeted<MountedOn>(horse));
-    CHECK(relations::sourcesOf<MountedOn>(horse).empty());
+    CHECK(!horse.hasRelation<MountedOn>());
+    CHECK(horse.relations<MountedOn>().empty());
     CHECK(riders.log.back() == "ridden-" + std::to_string(horse.getId()));
   }
 
@@ -531,7 +528,6 @@ int main()
     CHECK(!gun.isValid());
     CHECK(!round.isValid());
     CHECK(reg.query<FiredBy>().empty());
-    CHECK(reg.query<Targeted<FiredBy>>().empty());
   }
 
   TEST("both ends destroyed in one flush should leave nothing behind")
@@ -552,8 +548,7 @@ int main()
     reg.destroyEntity(guard);
     reg.flushEntities();
     CHECK(reg.query<MountedOn>().empty());
-    CHECK(reg.query<Targeted<MountedOn>>().empty());
-    CHECK(reg.query<Targeted<MemberOf>>().empty());
+    CHECK(reg.query<MemberOf>().empty());
     CHECK(riders.log.back().starts_with("ridden-") ||
           riders.log.back().starts_with("rider-"));
 
@@ -563,7 +558,7 @@ int main()
       const Entity made = reg.createEntity();
       CHECK(!made.target<MountedOn>().isValid());
       CHECK(!made.target<MemberOf>().isValid());
-      CHECK(relations::sourcesOf<MemberOf>(made).empty());
+      CHECK(made.relations<MemberOf>().empty());
     }
   }
 
@@ -597,10 +592,10 @@ int main()
     const EntityView view = rider.target<MountedOn>();
     CHECK(view.getComponent<const Health>()->value == 9);
     CHECK(view.hasComponent<Health>());
-    CHECK(view.matches<Health, Targeted<MountedOn>>());
+    CHECK(view.matches<Health, MountedOn>());
     CHECK(view == horse);
     CHECK(horse == view);
-    CHECK(relations::sourceOf<MountedOn>(view).target<MountedOn>() == view);
+    CHECK(view.relation<MountedOn>().relation<MountedOn>() == view);
 
     const Entity handle = reg.getEntity(view);
     CHECK(handle == horse);
@@ -632,7 +627,7 @@ int main()
     CHECK(!hierarchy::parentOf(EntityView()).isValid());
 
     // A reached entity's parts and pose read as views.
-    const EntityView rider = relations::sourceOf<MountedOn>(mount);
+    const EntityView rider = EntityView(mount).relation<MountedOn>();
     CHECK(hierarchy::findChild<Health>(EntityView(ship)) == mount);
     CHECK(hierarchy::hasChildren(rider));
     int below = 0;
@@ -697,7 +692,7 @@ int main()
     CHECK(bystander.isValid());
   }
 
-  TEST("the registry should give systems handles and writable rows")
+  TEST("a system should promote what it reads to handles it writes")
   {
     Registry reg;
     const Entity team = reg.createEntity();
@@ -707,60 +702,31 @@ int main()
     other.addRelation<MemberOf>(team, MemberOf{2});
     other.addComponent<Health>(Health{5});
 
-    const Entity handle = reg.target<MemberOf>(guard);
+    const Entity handle = reg.getEntity(guard.relation<MemberOf>());
     handle.addComponent<Health>(Health{9});
     CHECK(team.getComponent<const Health>()->value == 9);
 
-    for (auto [member, membership] : reg.sourcesOf<MemberOf, MemberOf>(team))
-      membership.rank += 10;
+    for (const EntityView& member : team.relations<MemberOf>())
+      reg.getEntity(member).getComponent<MemberOf>()->rank += 10;
 
     CHECK(guard.getComponent<const MemberOf>()->rank == 11);
 
-    for (const Entity& member : reg.sourcesOf<MemberOf>(team))
-      member.addTag<Captain>();
-
-    CHECK(other.hasComponent<Captain>());
+    // A copy to walk while changing R.
     std::vector<Entity> healthy;
-    reg.findSources<MemberOf, Health>(team, healthy);
+
+    for (const EntityView& member : team.relations<MemberOf>())
+      if (member.matches<Health>())
+        healthy.push_back(reg.getEntity(member));
+
     CHECK(healthy.size() == 1u);
     healthy.front().removeRelation<MemberOf>();
-    CHECK(!other.hasComponent<MemberOf>());
-  }
+    CHECK(!other.hasRelation<MemberOf>());
 
-  TEST("the registry should give a system the one source as a handle")
-  {
-    Registry reg;
     const Entity rider = reg.createEntity();
     const Entity horse = reg.createEntity();
-    const Entity stray = reg.createEntity();
     rider.addRelation<MountedOn>(horse);
-
-    const Entity mounted = reg.sourceOf<MountedOn>(horse);
-    CHECK(mounted.getId() == rider.getId());
-    mounted.addComponent<Health>(Health{4});
+    reg.getEntity(horse.relation<MountedOn>()).addComponent<Health>(Health{4});
     CHECK(rider.getComponent<const Health>()->value == 4);
-    CHECK(!reg.sourceOf<MountedOn>(stray).isValid());
-  }
-
-  TEST("rows should bind the target in term order")
-  {
-    Registry reg;
-    const Entity rider = reg.createEntity();
-    const Entity horse = reg.createEntity();
-    rider.addComponent<Health>(Health{3});
-    rider.addRelation<MountedOn>(horse);
-    reg.flushEntities();
-    int rows = 0;
-
-    for (auto [health, mount] :
-         reg.query<const Health, Target<MountedOn>>().components())
-    {
-      CHECK(health.value == 3);
-      CHECK(mount == horse);
-      ++rows;
-    }
-
-    CHECK(rows == 1);
   }
 
   TEST("hooks that change the relationship mid-change should leave it whole")
@@ -775,8 +741,8 @@ int main()
     // An add hook that takes R away again: the target isn't left targeted.
     unmount.dropOnAdd = true;
     rider.addRelation<MountedOn>(horse);
-    CHECK(!rider.hasComponent<MountedOn>());
-    CHECK(!relations::isTargeted<MountedOn>(horse));
+    CHECK(!rider.hasRelation<MountedOn>());
+    CHECK(!horse.hasRelation<MountedOn>());
     unmount.dropOnAdd = false;
 
     // A removal hook that gives R again is refused, logged.
@@ -787,9 +753,271 @@ int main()
       rider.removeRelation<MountedOn>();
       CHECK(log.says("is losing the relationship"));
     }
-    CHECK(!rider.hasComponent<MountedOn>());
-    CHECK(relations::sourcesOf<MountedOn>(horse).empty());
-    CHECK(relations::sourcesOf<MountedOn>(pony).empty());
+    CHECK(!rider.hasRelation<MountedOn>());
+    CHECK(horse.relations<MountedOn>().empty());
+    CHECK(pony.relations<MountedOn>().empty());
+  }
+
+  TEST("relation should read the other end of a one_to_one from either side")
+  {
+    Registry reg;
+    const Entity rider = reg.createEntity();
+    const Entity horse = reg.createEntity();
+    const Entity pony = reg.createEntity();
+    static_assert(
+        std::is_same_v<decltype(rider.relation<MountedOn>()), EntityView>);
+    static_assert(
+        std::is_same_v<decltype(*rider.relations<MountedOn>().begin()),
+                       EntityView>);
+
+    CHECK(!rider.relation<MountedOn>().isValid());
+    CHECK(rider.relations<MountedOn>().empty());
+    CHECK(!rider.hasRelation<MountedOn>());
+    rider.addRelation<MountedOn>(horse);
+
+    CHECK(rider.relation<MountedOn>() == horse);
+    CHECK(horse.relation<MountedOn>() == rider);
+    CHECK(horse.source<MountedOn>() == rider);
+    CHECK(!rider.source<MountedOn>().isValid());
+    CHECK(!horse.target<MountedOn>().isValid());
+    CHECK(otherIds<MountedOn>(rider) ==
+          std::vector<Entity::EntityId>{horse.getId()});
+    CHECK(otherIds<MountedOn>(horse) ==
+          std::vector<Entity::EntityId>{rider.getId()});
+    CHECK(rider.hasRelation<MountedOn>());
+    CHECK(horse.hasRelation<MountedOn>());
+    CHECK(!pony.hasRelation<MountedOn>());
+    CHECK(EntityView(horse).relation<MountedOn>() == rider);
+    CHECK(EntityView(horse).hasRelation<MountedOn>());
+
+    rider.removeRelation<MountedOn>();
+    CHECK(!horse.relation<MountedOn>().isValid());
+    CHECK(!horse.hasRelation<MountedOn>());
+    CHECK(horse.relations<MountedOn>().empty());
+  }
+
+  TEST("relation should read a many-to-one's target, and log on its target")
+  {
+    Registry reg;
+    const Entity team = reg.createEntity();
+    const Entity a = reg.createEntity();
+    const Entity b = reg.createEntity();
+    const Entity loner = reg.createEntity();
+    b.addRelation<MemberOf>(team);
+    a.addRelation<MemberOf>(team);
+
+    CHECK(a.relation<MemberOf>() == team);
+    CHECK(otherIds<MemberOf>(a) == std::vector<Entity::EntityId>{team.getId()});
+    CHECK(otherIds<MemberOf>(team) ==
+          (std::vector<Entity::EntityId>{a.getId(), b.getId()}));
+    CHECK(team.hasRelation<MemberOf>());
+    CHECK(!loner.relation<MemberOf>().isValid());
+    CHECK(loner.relations<MemberOf>().empty());
+
+    // The target has many: one error per call site, an invalid view each
+    // time.
+    ErrorLog log;
+
+    for (int i = 0; i < 3; ++i)
+      CHECK(!team.relation<MemberOf>().isValid());
+
+    CHECK(log.errors.size() == 1u);
+    CHECK(log.says("takes many sources: walk relations<"));
+    CHECK(!team.source<MemberOf>().isValid());
+    CHECK(log.errors.size() == 2u);
+    CHECK(log.says("source<"));
+
+    // An entity at neither end reads nothing, quietly.
+    CHECK(!loner.source<MemberOf>().isValid());
+    CHECK(log.errors.size() == 2u);
+  }
+
+  TEST("relation should log for an entity at both ends; relations walk both")
+  {
+    Registry reg;
+    const Entity top = reg.createEntity();
+    const Entity middle = reg.createEntity();
+    const Entity low = reg.createEntity();
+    const Entity lower = reg.createEntity();
+    middle.addRelation<MemberOf>(top);
+    lower.addRelation<MemberOf>(middle);
+    low.addRelation<MemberOf>(middle);
+
+    ErrorLog log;
+    CHECK(!middle.relation<MemberOf>().isValid());
+    CHECK(log.says("is at both ends of"));
+    CHECK(log.says("walk relations<"));
+    CHECK(middle.target<MemberOf>() == top);
+    CHECK(otherIds<MemberOf>(middle) ==
+          (std::vector<Entity::EntityId>{
+              top.getId(), low.getId(), lower.getId()}));
+
+    // A one_to_one chain names both precise reads.
+    const Entity rider = reg.createEntity();
+    const Entity horse = reg.createEntity();
+    const Entity flea = reg.createEntity();
+    rider.addRelation<MountedOn>(horse);
+    flea.addRelation<MountedOn>(rider);
+    CHECK(!rider.relation<MountedOn>().isValid());
+    CHECK(log.says("read target<"));
+    CHECK(log.says(">() or source<"));
+    CHECK(rider.target<MountedOn>() == horse);
+    CHECK(rider.source<MountedOn>() == flea);
+    CHECK(otherIds<MountedOn>(rider) ==
+          (std::vector<Entity::EntityId>{horse.getId(), flea.getId()}));
+  }
+
+  TEST("the R term should list both ends, filter in groups and bind nothing")
+  {
+    Registry reg;
+    const Entity rider = reg.createEntity();
+    const Entity horse = reg.createEntity();
+    const Entity pony = reg.createEntity();
+    horse.addComponent<Health>(Health{5});
+    pony.addComponent<Health>(Health{7});
+    rider.addRelation<MountedOn>(horse);
+    reg.flushEntities();
+
+    const auto both = reg.query<MountedOn>();
+    CHECK(both.size() == 2u);
+    CHECK(both.front() == rider);
+    CHECK(reg.query<Health, MountedOn>().size() == 1u);
+    CHECK(reg.query<Health, With<MountedOn>>().front() == horse);
+    CHECK(reg.query<Excluding<MountedOn>>().front() == pony);
+    CHECK(horse.matches<MountedOn>());
+    CHECK(!pony.matches<MountedOn>());
+
+    // It binds nothing, in an Any group too: rows unpack the rest.
+    int health = 0;
+
+    for (auto [entity, life] : reg.query<Health, MountedOn>())
+      health += life.value;
+
+    CHECK(health == 5);
+    int found = 0;
+
+    for (auto [entity, life] : reg.query<Any<const Health, MountedOn>>())
+      found += life ? life->value : 100;
+
+    CHECK(found == 112);
+
+    rider.removeRelation<MountedOn>();
+    CHECK(reg.query<MountedOn>().empty());
+    CHECK(!horse.matches<MountedOn>());
+  }
+
+  TEST("R's observers should hear each end join and leave, reading it")
+  {
+    Registry reg;
+    EndsSystem& ends = reg.addSystem<EndsSystem>();
+    const Entity rider = reg.createEntity();
+    const Entity horse = reg.createEntity();
+    const Entity pony = reg.createEntity();
+    reg.flushEntities();
+    const std::string r = std::to_string(rider.getId());
+    const std::string h = std::to_string(horse.getId());
+    const std::string p = std::to_string(pony.getId());
+
+    // Each end joins with the other end readable.
+    rider.addRelation<MountedOn>(horse);
+    CHECK((ends.log ==
+           std::vector<std::string>{"+" + r + ">" + h, "+" + h + ">" + r}));
+    ends.log.clear();
+
+    // A retarget: both leave (still reading each other), then both join.
+    rider.addRelation<MountedOn>(pony);
+    CHECK((ends.log == std::vector<std::string>{"-" + r + ">" + h,
+                                                "-" + h + ">" + r,
+                                                "+" + r + ">" + p,
+                                                "+" + p + ">" + r}));
+    ends.log.clear();
+
+    // A destroyed target: the source leaves, its target already gone.
+    reg.destroyEntity(pony);
+    reg.flushEntities();
+    CHECK((ends.log ==
+           std::vector<std::string>{"-" + p + ">" + r, "-" + r + ">-1"}));
+    ends.log.clear();
+
+    // A destroyed source: its target leaves.
+    rider.addRelation<MountedOn>(horse);
+    ends.log.clear();
+    reg.destroyEntity(rider);
+    reg.flushEntities();
+    CHECK((ends.log ==
+           std::vector<std::string>{"-" + r + ">" + h, "-" + h + ">-1"}));
+  }
+
+  TEST("an entity in the middle of a chain should stay at either end")
+  {
+    Registry reg;
+    EndsSystem& ends = reg.addSystem<EndsSystem>();
+    const Entity top = reg.createEntity();
+    const Entity middle = reg.createEntity();
+    const Entity low = reg.createEntity();
+    reg.flushEntities();
+    middle.addRelation<MemberOf>(top);
+    low.addRelation<MemberOf>(middle);
+    reg.flushEntities();
+    CHECK(ends.getEntities().size() == 3u);
+
+    // It leaves as a source and stays as a target; the top leaves.
+    middle.removeRelation<MemberOf>();
+    CHECK(ends.getEntities().size() == 2u);
+    CHECK(middle.hasRelation<MemberOf>());
+    CHECK(!top.hasRelation<MemberOf>());
+    CHECK(otherIds<MemberOf>(middle) ==
+          std::vector<Entity::EntityId>{low.getId()});
+
+    // Its last source gone, it leaves too.
+    low.removeRelation<MemberOf>();
+    CHECK(ends.getEntities().empty());
+    CHECK(!middle.hasRelation<MemberOf>());
+  }
+
+  TEST("clearRelations should take an entity out of R at both ends")
+  {
+    Registry reg;
+    MemberSystem& members = reg.addSystem<MemberSystem>();
+    const Entity top = reg.createEntity();
+    const Entity middle = reg.createEntity();
+    const Entity a = reg.createEntity();
+    const Entity b = reg.createEntity();
+    middle.addRelation<MemberOf>(top, MemberOf{1});
+    a.addRelation<MemberOf>(middle, MemberOf{2});
+    b.addRelation<MemberOf>(middle, MemberOf{3});
+    reg.flushEntities();
+
+    // The middle stays in R's list while it's a target, so it leaves it only
+    // after its sources, its own data already gone.
+    reg.clearRelations<MemberOf>(middle);
+    CHECK((members.ranksLeaving == std::vector<int>{2, 3}));
+    CHECK(!middle.getComponent<const MemberOf>());
+    CHECK(!middle.hasRelation<MemberOf>());
+    CHECK(!top.hasRelation<MemberOf>());
+    CHECK(!a.hasRelation<MemberOf>());
+    CHECK(middle.relations<MemberOf>().empty());
+
+    // Nothing for a handle that isn't valid.
+    reg.clearRelations<MemberOf>(Entity{});
+  }
+
+  TEST("hooks that end the relationship as an end leaves should leave it whole")
+  {
+    Registry reg;
+    UnmountSystem& unmount = reg.addSystem<UnmountSystem>();
+    const Entity rider = reg.createEntity();
+    const Entity horse = reg.createEntity();
+    reg.flushEntities();
+
+    // An add hook that takes R away: neither end is left in R's lists.
+    unmount.dropOnAdd = true;
+    rider.addRelation<MountedOn>(horse);
+    CHECK(!rider.hasRelation<MountedOn>());
+    CHECK(!horse.hasRelation<MountedOn>());
+    CHECK(!rider.matches<MountedOn>());
+    CHECK(!horse.matches<MountedOn>());
+    CHECK(reg.query<MountedOn>().empty());
   }
 
   return testing::report("relationTests");

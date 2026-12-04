@@ -318,6 +318,9 @@ private:
   /** Load the module from a previous build, if any (on project open). */
   void loadExistingModule();
   void play();
+  // Enter or leave Play mode: the mode, the context's flag, the held assets
+  // and the history, together.
+  void setPlaying(bool playing);
   void stop();
   /**
    * Bring the Console's tab to the front for Play's build, remembering the
@@ -345,9 +348,6 @@ private:
   BuildEnvironment m_environment = BuildEnvironment::current();
   ModuleBuilder m_builder{m_environment};
   sfs::ModuleHost m_module;
-  // The project's game module isn't loaded yet (it's never been built, or is
-  // being rebuilt): scenes made meanwhile expect its meshes to be missing.
-  bool m_awaitingModule = false;
   Mode m_mode = Mode::Edit;
   bool m_playAfterBuild = false;
   nlohmann::json m_editSnapshot; // the scene as it was before Play

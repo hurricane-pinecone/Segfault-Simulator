@@ -3,12 +3,14 @@
 How relationships work inside the engine. What they're for and how a game uses
 them: [Relationships](../../../../docs/core/relationships/index.md).
 
-The code is `engine/include/engine/core/ecs/relationTraits.h` (traits,
-`Targeted<R>`, `Target<R>`, the compile checks), `links.h` and
-`engine/src/core/ecs/links.cpp` (the link nodes and the one link algorithm),
-`entityView.h` (the read-only handle), `relations.h` (the target-side walks),
-the storage and calls in `registry.h`, `registry.inl` and `registry.cpp`, the
-query terms in `query.h` and `queryView.h`, and reflection's `RelationOps` in
+The code is `engine/include/engine/core/ecs/relationTraits.h` (traits, the
+engine's tags `detail::Targeted<R>` and `detail::InRelation<R>`, the compile
+checks), `links.h` and `engine/src/core/ecs/links.cpp` (the link nodes and the
+one link algorithm), `relationRange.h` (the walk of an entity's other ends),
+`entityView.h` (the read-only handle), the reads on `Entity` and `EntityView`
+(`entity.inl`), the storage and calls in `registry.h`, `registry.inl` and
+`registry.cpp`, the query terms in `query.h` and `queryView.h`, and
+reflection's `RelationOps` in
 `engine/include/engine/core/reflection/reflection.h` and `registration.h`.
 
 ## Marking
@@ -34,11 +36,14 @@ struct RelationTraits<::game::MemberOf>
 ```
 
 `addComponent`, `addTag` and `removeComponent` assert `NotARelation<T>` and
-`NotTargeted<T>`; the relationship calls assert `RequireRelation<T>`, which
+`NotARelationTag<T>`, and `hasComponent` asserts `NotARelationHas<T>`; the
+relationship calls assert `RequireRelation<T>`, which
 passes for any type in a build without codegen (`TRAITS_MADE`), where every
 relationship has the default traits. `componentType<T>()` (registration.h)
 reads the traits too: a relationship's `TypeInfo::relation` is set, its
-`ComponentOps::add` is null and its `remove` unrelates, and `relationOps<T>()`
+`ComponentOps::add` is null, its `remove` unrelates, and its `has` and
+`holders` are its sources (the engine-internal term `detail::SourceEnd<R>`,
+R's own bit), which hold the data the serializer saves; `relationOps<T>()`
 fills the type-erased calls the serializer and the editor use.
 
 ## Layout
@@ -58,16 +63,26 @@ LinkNode (16 bytes, by entity id):  to | first | next | prev
   (templates over the two layouts). The hierarchy's `relink` and
   `unlinkRemoved` are calls to them.
 - The registry keeps, per relationship type, a `RelationTable` (its links, its
-  change count, the two component ids, its policy, `one_to_one`, and a
-  function that fills or empties its `Targeted<R>` slot), made at the type's
-  first use and kept for the registry's life; `m_relationOf`, by component id
-  (R's or `Targeted<R>`'s), points at it: one load from a type to its links.
-  `m_relationBits`, `m_targetedBits` and `m_deleteTargetedBits` are the ids of
-  every R, every `Targeted<R>`, and those of `delete`-policy types.
-- R's data is R's own pool by source id. `Targeted<R>` is a real empty
-  component with a pool, so `Any<...>` rows find it and `Excluding`/`With`
-  work unchanged; `BoundOf<Targeted<R>>` is empty, so a plain term binds
-  nothing.
+  change count, the three component ids, its policy and `one_to_one`), made
+  at the type's first use and kept for the registry's life; `m_relationOf`,
+  by component id (R's or `Targeted<R>`'s), points at it: one load from a
+  type to its links. `m_relationBits`, `m_targetedBits` and
+  `m_deleteTargetedBits` are the ids of every R, every `Targeted<R>`, and
+  those of `delete`-policy types.
+- R's data is R's own pool by source id. `Targeted<R>` (on every target) and
+  `InRelation<R>` (on every entity at either end: R's bit or `Targeted<R>`'s)
+  are signature bits alone: their pools exist, for the flush's removals, and
+  stay empty, as nothing reads a slot of theirs. `settleEnd()` sets an
+  entity's three bits of R from its links (R's while it links to a target,
+  `Targeted<R>` while it has a source, `InRelation<R>` while either holds) in
+  one change: each changed bit counted, and one sync of the lists naming any
+  of them (merged into a per-depth scratch when more than one bit is named),
+  so an add or a remove costs one change an end.
+- The query term R is `InRelation<R>`'s bit (`TermBit` in `query.h`, in plain
+  terms and inside `Any`, `With` and `Excluding`), so an either-end filter is
+  one signature bit like any component, not a walk per row; `FILTERS_ONLY`
+  makes `BoundOf` and `AnyBoundOf` bind nothing for it. `SourceEnd<R>` is R's
+  own bit, for reflection's holders.
 - Nothing is allocated per frame or per target: a table at a type's first
   use, a page per block of 64 ids it touches, and reused scratch
   (`m_relationScratch`, `m_removing`, `m_marked`) grown with the ids.
@@ -79,13 +94,15 @@ LinkNode (16 bytes, by entity id):  to | first | next | prev
 target's `first` is free) and logs a refusal. The same target again replaces
 R's data only. A source with R to another target is unrelated first, with its
 hooks (a retarget is a removal and an addition). Then the source is linked in
-id order, R is put (lists naming R, hooks), and a target that had no source
-gets its `Targeted<R>` (its lists, hooks).
+id order, R's data is put, and each end is settled, the source and then the
+target, so R's lists' hooks read the data and the link.
 
-`unrelate()` clears R's bit and syncs the lists first, so removal hooks still
-read R's data and its target, then unlinks, drops R's data, and takes
-`Targeted<R>` from a target left with no source (bit first, hooks, then its
-slot, as a removed component's hooks still find it).
+`unrelate()` settles the source as if unlinked first, while its data and
+link are still there for its lists' hooks, and with R's bit cleared, so a
+hook can't give R back while it goes (a linked source without R's bit is one
+losing it: `linkRelation()` refuses it, logged); then the target the same
+way when this was its last source. Then it unlinks and drops R's data, and,
+when any hooks ran, settles both ends again in case one joined R again.
 
 ## The flush
 
@@ -104,15 +121,16 @@ removals, and:
    ways), loses its components and its hierarchy links, and is marked dead,
    as before. Then `relationsRemoved()`, from its components before the
    flush:
-   - As a source (each R bit): it's unlinked; a target left with no source,
-     living and not being removed, loses `Targeted<R>` with its hooks. One
-     being removed keeps the bit for its own removal, which takes it out of
-     the lists naming it.
+   - As a source (each R bit): it's unlinked; a target living and not being
+     removed is settled (a target left with no source loses `Targeted<R>`,
+     and `InRelation<R>` unless it's a source too), with its hooks. One being removed keeps
+     its bits for its own removal, which takes it out of the lists naming
+     them.
    - As a target (each `Targeted<R>` bit): its sources are copied, then each
      one being removed is unlinked and left to its own removal, and each other
-     (the `remove` policy) loses R: its bit is cleared and its lists synced
-     (its hooks read R's data, and `target<R>()` gives an invalid view, as the
-     target is already dead), then it's unlinked and R's data dropped.
+     (the `remove` policy) loses R: it's settled as if unlinked (its hooks
+     read R's data, and `relation<R>()` gives an invalid view, as the target
+     is already dead), then it's unlinked and R's data dropped.
    - So every node of a removed id ends unlinked, and a reused id starts
      clean: `createEntity()` touches no table.
 
@@ -120,18 +138,20 @@ An entity in no relationship costs two signature ANDs here.
 
 ## Reads
 
-`Registry::target<R>()` reads the source's node through R's table and makes
-the target's handle (`getEntity(to)`, which is invalid for a dead target);
-`Entity::target<R>()` gives it as a view. Walks are `linkWalks.h`'s, the one
-implementation the hierarchy's child walks use too: `LinkRange<THandle,
-TStep>` (handles or views) and `LinkRows<TRow, TStep, Terms...>` (a query's
-rows or read-only ViewRows), stepping with `DenseStep` (the hierarchy: the
-node read by id each hop, so entities made during a walk don't move it) or
-`PagedStep` (a relationship: within a page, from the current node, so a hop
-is one load). `relations::` walks give views; `Registry::sourcesOf` and
-`findSources`, a system's, give handles and a query's rows. `Target<R>` is a query term that sets R's bit; its row binding
-(`TargetOf<R>`) reads through a `TargetFinder` holding R's table, made where
-the loop begins, as a component's `Finder` holds its pool.
+`relation<R>()`, `target<R>()` and `source<R>()` are
+`Registry::relationEnd<R>()`: one node read through R's table, `to` for a
+source (`getEntity(to)`, invalid for a dead target), `first` for a
+`one_to_one` target; an ambiguous read (both ends, or a many-to-one target)
+goes to `misreadRelation()`, which logs once per call site (a
+`std::source_location` default argument) and type, the only allocation, on
+that error path. `relations<R>()` is a `RelationRange` (`relationRange.h`):
+the node's `to` (skipped when that target is already dead in a flush), then
+its sources from `first`, a hop within a page read from the current node; it's
+declared ahead of the registry, so its iterator makes handles through
+`detail::EntityAccess::entityAt()`. `hasRelation<R>()` is `InRelation<R>`'s
+bit; `hasRelation<R>(other)` reads both nodes' `to`. The hierarchy's child
+walks are `linkWalks.h`'s `LinkRange` and `LinkRows`, stepping with
+`DenseStep`.
 
 ## Read-only handles
 

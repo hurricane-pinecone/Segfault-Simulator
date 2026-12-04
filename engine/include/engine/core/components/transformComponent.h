@@ -25,7 +25,7 @@ namespace sfs
  * @param glm::quat rotation - orientation, default identity
  * @param glm::vec3 scale - per-axis scale, default (1, 1, 1)
  */
-struct TransformComponent
+struct [[sfs::component]] TransformComponent
 {
   TransformComponent() = default;
 

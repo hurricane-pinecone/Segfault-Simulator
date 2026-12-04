@@ -12,7 +12,6 @@
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/util/debugFeatures.h"
 #include "engine/core/util/random.h"
-#include "engine/core/util/string.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/serialization/prefabComponents.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
@@ -241,28 +240,44 @@ Entity keptBase(const Entity& entity)
   return hierarchy::rootOf(entity);
 }
 
-// A [[sfs::part]] field whose target isn't named as the part says (the model
-// re-imported, its nodes renamed): logged once per source and field.
-void checkPart(const SceneSerializer::PendingRef& ref, const Entity& target)
+// A [[sfs::part]] field whose target isn't its part (the model re-imported,
+// its nodes renamed), or lacks its part's component, so code reading the
+// component from it gets none: logged once per source and field.
+void checkPart(const SceneSerializer::PendingRef& ref,
+               const Entity& target,
+               const reflect::TypeRegistry& types)
 {
   const std::string& pattern = ref.field->attributes.part;
+  const std::string& component = ref.field->attributes.partType;
 
-  if (pattern.empty() || !debugFeatures::enabled())
+  if ((pattern.empty() && component.empty()) || !debugFeatures::enabled())
     return;
 
-  const NameComponent* named = target.getComponent<const NameComponent>();
-  const std::string name = named ? named->name : std::string();
+  const reflect::PartFit fit = reflect::partFit(target, *ref.field, types);
 
-  if (matchesPart(name, pattern))
+  if (fit.fits())
     return;
 
   if (!firstTime("part " + std::string(ref.source) + " " + ref.type->name +
                  "." + ref.field->name))
     return;
 
+  const NameComponent* named = target.getComponent<const NameComponent>();
+  const std::string name = named ? named->name : std::string();
+
+  if (!fit.name)
+  {
+    LOG_WARN(std::string(ref.source) + ": " + ref.type->name + "." +
+             ref.field->name + " names '" + name +
+             "', which isn't its part \"" + pattern +
+             "\" (stale part reference: model re-imported?)");
+    return;
+  }
+
   LOG_WARN(std::string(ref.source) + ": " + ref.type->name + "." +
-           ref.field->name + " names '" + name + "', which isn't its part \"" +
-           pattern + "\" (stale part reference: model re-imported?)");
+           ref.field->name + " names '" + name + "', which has no " +
+           component + ", so code reading its " + component +
+           " gets none (fill its parts again)");
 }
 
 // Remove an entity's UnresolvedComponents once it keeps nothing.
@@ -288,7 +303,9 @@ void keepComponent(const SceneSerializer::PendingRef& ref, json kept)
       std::move(kept);
 }
 
-void setRef(const SceneSerializer::PendingRef& ref, const Entity& target)
+void setRef(const SceneSerializer::PendingRef& ref,
+            const Entity& target,
+            const reflect::TypeRegistry& types)
 {
   void* object = ref.type->component.get(ref.entity);
 
@@ -301,7 +318,7 @@ void setRef(const SceneSerializer::PendingRef& ref, const Entity& target)
            ref.item < list.size())
     list[ref.item] = target;
 
-  checkPart(ref, target);
+  checkPart(ref, target, types);
 }
 
 // Log a reference whose target doesn't exist (once per source, field and
@@ -642,7 +659,7 @@ void SceneSerializer::resolveRefs(
   {
     if (ref.field)
     {
-      setRef(ref, target);
+      setRef(ref, target, m_types);
       return;
     }
 

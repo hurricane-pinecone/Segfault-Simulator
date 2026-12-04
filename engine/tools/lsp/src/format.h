@@ -26,6 +26,11 @@ struct HouseStyle
   std::filesystem::path root;
   /** Sort member variables alphabetically too (`sort-fields: true`). */
   bool sortFields = false;
+  /**
+   * Lay out long ternaries with `?` and `:` leading lines of their own
+   * (`break-ternaries: true`).
+   */
+  bool breakTernaries = false;
   /** Folders whose files aren't formatted at all, `/`-separated. */
   std::vector<std::string> exclude;
   /** What in the file couldn't be read: unknown keys or values. */
@@ -96,8 +101,10 @@ struct FormatResult
  * Formats a file's text: clang-format with the file's .clang-format, then,
  * under a .sfs-format, the house passes (class order in headers, definition
  * order in sources, blank lines round control blocks), then clang-format again
- * if they changed anything. The house passes' result is kept only when it has
- * the same non-blank lines as their input, access labels aside.
+ * if they changed anything, then, where the .sfs-format asks for it, the
+ * ternary pass. The house passes' result is kept only when it has the same
+ * non-blank lines as their input, access labels aside; the ternary pass's
+ * only when it changes nothing but whitespace.
  *
  * @param request the text, its file and the clang-format to use
  * @param parser a C++ parser

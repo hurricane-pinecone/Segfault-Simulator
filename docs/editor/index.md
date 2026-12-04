@@ -263,6 +263,22 @@ with its textures, as a material asset in `materials/` and uses it there.
 Commit the `.meta` files along with the assets. A file moved outside the
 editor without its `.meta` gets a new id.
 
+### Files changed outside the editor
+
+When you come back to the editor from another app (or press Refresh), the
+Assets panel reads its folders again and finds the files changed meanwhile,
+by their modified time. Each is read again:
+
+- a **model**: the prefabs placing it have their [part fields](#entity-references)
+  healed, and the scenes read the model again the next time they need it;
+- a **scriptable object** (`.asset`): its values are reloaded in place, so
+  whatever refers to it sees the new ones;
+- a **prefab**: the open scenes showing it reload it, keeping their own
+  changes (as after an Apply). A prefab's own tab reloads too, unless it has
+  changes of its own.
+
+During Play, changed files are read again once you stop.
+
 ## Prefabs
 
 A prefab is a reusable object (or branch of objects) saved as an asset; the
@@ -292,7 +308,8 @@ part under the cursor, so a second click gets at what's inside.
 Copies show in sage in the Hierarchy (their parts a little softer). Changing a
 copy (moving it, a tint, a material, a script value, adding or deleting
 objects in it) is kept as that copy's own: changed fields get a sage bar in the
-Inspector, and right-click → Revert to Prefab drops one. On a copy's root,
+Inspector, and right-click → Revert to Prefab drops one (a list as a whole, a
+struct's fields one by one: see [Enums, structs and lists](#enums-structs-and-lists)). On a copy's root,
 **Apply** writes its changes into the prefab (every copy takes them, except
 where another copy changed the same thing), and **Revert** drops them all
 (except where it's placed).
@@ -347,8 +364,10 @@ as a slot: the target's name and, dimmed, where it is.
 | Click the name | Selects the target |
 | **x** | Clears it |
 
-A list has a row per item, each with its own **x**, and **+** to add one.
-Every change is an undo step. In a prefab's tab a reference can only name the
+A list has a row per item, each with its own **x**, and **+** to add one;
+drag an item's handle to move it, or click it for its menu (see
+[Enums, structs and lists](#enums-structs-and-lists)). Every change is an undo
+step. In a prefab's tab a reference can only name the
 prefab's own entities (a prefab can't point outside itself); in a scene, any
 entity. References are saved as paths (see
 [Entity references](../runtime/serialization/index.md#entity-references)), so
@@ -359,37 +378,84 @@ A reference whose saved target is gone (a model node renamed in its source
 file) shows **Missing (was ...)** until it's set or cleared; its saved value is
 kept until then.
 
-**Parts.** A field marked `[[sfs::part("name")]]` (a glob for a list, such as
-`"blade-*"`) is filled from the names of the nodes below its entity, in
-order, ignoring Blender's `.001` copy numbers: one field takes the first match
-(warned when there are several), a list every match. It's filled:
+**Parts.** A field marked `[[sfs::part(...)]]` is filled with its entity's
+model parts. A part is a node matching a name (a glob for a list, such as
+`"blade-*"`, ignoring Blender's `.001` copy numbers), a node carrying a
+component (`[[sfs::part(GunComponent)]]`: every gun, whatever it's
+called), or, given both (`[[sfs::part("light-*", SocketComponent)]]`), a node
+matching both:
+
+```cpp
+struct [[sfs::component]] Turret
+{
+  [[sfs::part("handle")]] sfs::Entity handle;               // the node named "handle"
+  [[sfs::part(GunComponent)]] std::vector<sfs::Entity> guns; // every node with a GunComponent
+  [[sfs::part("lamp-*", LightComponent)]] std::vector<sfs::Entity> lamps;
+};
+```
+
+Parts are looked for in order below the field's entity. If none are there,
+the search widens to the whole prefab its references are named from (the
+instance it's part of, or a prefab tab's root), so a component on one node can
+name parts elsewhere in the model; parts below the entity always win, and the
+entity itself is never its own part. Widening applies to every part field: a
+part that only some nodes have of their own (a lamp without its own lens) is
+filled with another node's, so give such a node its part, or set the field by
+hand. A plain entity in a scene, in no instance, isn't widened. One field takes
+the first part (warned when there are several), a list every one. It's
+filled:
 
 - when the component is added (its empty fields);
 - by right-click on the component → **Fill Parts** (every part field, again);
-- when a prefab is opened or applied: a part field whose target doesn't
-  match its pattern (renamed in the model, or set by hand to a node named
-  otherwise), or whose saved target didn't resolve, is filled again by name and
-  logged. It's an undo step, so the prefab's tab then has changes to apply. One
-  whose part is gone keeps its value, with a warning; an empty one stays
-  empty.
+- when a prefab is opened or applied: a part field whose target is no longer
+  its part (renamed in the model, set by hand to a node named otherwise, or
+  lacking the component), or whose saved target didn't resolve, is filled
+  again and logged. It's an undo step, so the prefab's tab then has changes to
+  apply. One whose part is gone keeps its value, with a warning; an empty one
+  stays empty;
+- when a model file changes on disk (see [Files changed outside the
+  editor](#files-changed-outside-the-editor)): every prefab that places the
+  model is healed as above, with the model as its file now is, and a changed
+  prefab is edited in place (as `--fill-parts` does) and reloaded in the open
+  scenes. The scenes read the model's file again the next time they need it.
+  This waits until the game module is loaded, since the part fields are its
+  components'.
 
 Parts are never filled while the game runs: what's filled is saved, and loads
-as an authored reference. Without the editor's window, the same filling runs
-over a project's prefabs (it builds and loads the game module first):
+as an authored reference. In development, loading a part reference whose
+target isn't its part (by name or by component) logs a warning once per
+prefab and field. Without the editor's window, the same filling runs over a
+project's prefabs (it builds and loads the game module first):
 
 ```
-SfsEditor --fill-parts <project-folder> <prefab|all> [--dry-run]
+SfsEditor --fill-parts <project-folder> <prefab|all> [--heal] [--dry-run]
 ```
 
-`<prefab>` is a path from the project folder (`prefabs/Truck.prefab`). A
+`<prefab>` is a path from the project folder (`prefabs/Door.prefab`). A
 prefab whose fields change is edited in place: only the part values' text is
 replaced (or added, in the editor's key order, where the file has none), so
-its diff is just those values. Each edited file must open to exactly what was
-filled before it's written; one that doesn't, or that still uses old component
-names, is left as it was and reported. A nested instance of another prefab is
-left to that prefab's own file. `--dry-run` writes no prefab, but the game
+its diff is just those values. Every other byte stays as it was: its key
+order, the defaults it leaves out, and any old component names (the editor
+renames those when it next saves the file). Meshes aren't loaded, but each
+mesh field keeps its name, so a model's nodes don't read as overridden. Before
+an edited file is written, it must change only part fields, read as the file
+did with just those values changed, and open to exactly what was filled; one
+that doesn't, or whose file doesn't hold a changed value where the editor
+saves it (a hand-edited file naming model nodes another way), is left as it
+was and reported. A nested instance of another prefab is
+left to that prefab's own file. `--heal` fills only the fields opening the
+prefab would fill again (no longer their part, or unresolved), keeping a
+hand-picked part that still fits. `--dry-run` writes no prefab, but the game
 module is still built, into the project's `.sfs/build`. Any other argument is
 refused.
+
+The exit code is 1 if a prefab couldn't be read, edited or written. A dry run
+exits with 2 if any prefab's part fields would change, or any part field holds
+a reference that isn't its part with nothing in its prefab to fill it from (an
+empty field with no part is fine: an optional part), so a CI check can run
+`--fill-parts <project> all --heal --dry-run` to catch prefabs left stale by a
+changed model or a changed `part(...)`, without failing on hand picks.
+Otherwise it's 0.
 
 ## Relationships
 
@@ -420,7 +486,7 @@ entity deleted elsewhere, or a `one_to_one` target already taken) is kept and
 saved back as it was. Its row shows **Missing (was ...)**: set a target to
 relate it again with its saved data, or its **x** forgets it.
 
-**Targeted by**, under the section, lists the entities whose relationships
+**Linked from**, under the section, lists the entities whose relationships
 point at the selected one, each with the relationship's type; click one to
 select it. It's shown only when something points at the entity.
 
@@ -428,10 +494,10 @@ select it. It's shown only when something points at the entity.
   **Mixed** where theirs differ. Setting the target sets it on all of them as
   one undo step, relatively as an entity reference is (each copy of a prefab
   gets its own part). A `one_to_one` type refuses a target for more than one.
-  Targeted by is hidden.
+  Linked from is hidden.
 - **Prefab instances:** a relationship an instance adds or retargets is drawn
   in the override colour; right-click it → **Revert to Prefab**.
-- **Play:** rows and Targeted by show what the game has now, read-only, the
+- **Play:** rows and Linked from show what the game has now, read-only, the
   game's runtime-only (`hidden`) types among them, greyed and marked
   "(runtime)". The game keeps what depends on a relationship in step with it,
   so it isn't edited by hand while playing.
@@ -567,6 +633,44 @@ pass 256 MB.
 The inspector is generated from [reflection](../core/reflection/index.md). Every
 reflected component gets an editor built from its fields and attributes, so a
 component you write appears in **Add Component** with no editor code.
+
+### Enums, structs and lists
+
+Fields holding [value types](../core/reflection/index.md#value-types-enums-sets-structs-and-lists)
+get these widgets, wherever they are (components, scene data, scriptable
+objects, script fields) and however deep they nest:
+
+| Field | In the Inspector |
+| --- | --- |
+| An enum | A dropdown of its values, each once by its display name (`FrontDoor` reads "Front Door"; an alias kept for an old name isn't listed). A value no enumerator names shows as its number. |
+| `sfs::EnumSet<E>` | A dropdown with a checkbox per value. Closed, it reads the values set ("Inward, Outward"), **None** or **All**. |
+| A struct | A row with a fold arrow; opened, its fields as indented rows below it. |
+| A list | A row per item, the field's label on the first, then **+** to add one at the end. Each item has a handle at its start and an **x** at its end. |
+| An array (`std::array<T, N>`) | N rows, one per item, the field's label on the first: no handle, **x** or **+**, as its length and slots are fixed. |
+| `sfs::PrefabRef` | A dropdown of the project's prefabs, then its models, each by name (the path in its tooltip), or **None**. Drop a prefab or a model from the Assets panel on it to set it. A prefab that's gone reads **Missing**. |
+
+A list item's handle does the rest:
+
+- **Drag** it onto another item's row to move it there.
+- **Click** it for a menu: **Duplicate** (a copy after it), **Insert Above**
+  (a new item before it), **Move Up**, **Move Down** and **Remove**.
+
+Each add, remove, move or duplicate is one undo step, as is each edit of an
+item. An item that's a struct is a fold row labelled with the struct's first
+text field (else "Item 0", "Item 1", ...), opening to its fields. A small
+struct (two or three fields, each a number, vector, plain text, enum, set,
+asset reference or prefab reference) is shown on its item's row instead, its fields side by side,
+each named in its tooltip: a scene's global shader parameters are a name and
+a value this way. A long list of one-row items draws only the rows in view.
+Lists of entity references and of scriptable objects work the same way. With
+several entities selected, editing a list sets the whole list on all of them.
+
+On a prefab copy, a list (or an array) the copy changed is overridden whole: its rows get
+the sage bar, and **Revert to Prefab** brings back the prefab's list. A struct
+is overridden field by field: each field the copy changed gets the bar and
+reverts alone, and the struct's own row (which gets the bar too) reverts all
+of its fields. See [Scene files](../runtime/serialization/index.md) for how
+each is saved.
 
 A [tag](../core/reflection/index.md#tags) (a component with no data, such as
 Solid Object) isn't a section: it's a chip in the **Tags** row under the name,

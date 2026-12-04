@@ -55,6 +55,9 @@ target_link_libraries(gameExporterTests PRIVATE sfs::engine)
 add_editor_test(fieldMigrationTests fieldMigrationTests.cpp "${EDITOR_SRC_DIR}/scripting/fieldMigration.cpp")
 target_link_libraries(fieldMigrationTests PRIVATE sfs::engine-core)
 
+add_editor_test(fieldEditsTests fieldEditsTests.cpp "${EDITOR_SRC_DIR}/scene/fieldEdits.cpp")
+target_link_libraries(fieldEditsTests PRIVATE sfs::engine-core)
+
 add_editor_test(gltfFilesTests gltfFilesTests.cpp "${EDITOR_SRC_DIR}/assets/gltfFiles.cpp")
 target_link_libraries(gltfFilesTests PRIVATE sfs::engine-core)
 
@@ -71,7 +74,11 @@ add_editor_test(referencesTests referencesTests.cpp
     "${EDITOR_SRC_DIR}/build/fillParts.cpp")
 target_link_libraries(referencesTests PRIVATE sfs::engine)
 
+add_editor_test(assetChangesTests assetChangesTests.cpp "${EDITOR_SRC_DIR}/assets/assetChanges.cpp")
+target_link_libraries(assetChangesTests PRIVATE sfs::engine-core)
+
 add_editor_test(prefabsTests prefabsTests.cpp
+    "${EDITOR_SRC_DIR}/scene/fieldEdits.cpp"
     "${EDITOR_SRC_DIR}/scene/prefabs.cpp"
     "${EDITOR_SRC_DIR}/scene/editorScene.cpp"
     "${EDITOR_SRC_DIR}/scene/sceneDocument.cpp"
@@ -95,6 +102,7 @@ endif()
 if(SFS_CODEGEN_COMMAND)
     add_editor_test(relationshipsTests relationshipsTests.cpp
         "${EDITOR_SRC_DIR}/scene/deletion.cpp"
+        "${EDITOR_SRC_DIR}/scene/fieldEdits.cpp"
         "${EDITOR_SRC_DIR}/scene/prefabs.cpp"
         "${EDITOR_SRC_DIR}/scene/editorScene.cpp"
         "${EDITOR_SRC_DIR}/scene/sceneDocument.cpp"
@@ -105,6 +113,51 @@ if(SFS_CODEGEN_COMMAND)
         "${EDITOR_SRC_DIR}/history/historySteps.cpp")
     target_link_libraries(relationshipsTests PRIVATE sfs::engine)
     sfs_event_traits(relationshipsTests FILES "${CMAKE_CURRENT_SOURCE_DIR}/relationshipsTests.cpp")
+endif()
+
+# The New Script templates, written by the editor's own code at the build,
+# then reflected by sfs-codegen and compiled as a game module's scripts are
+# (a template that doesn't build fails the build); the test checks what they
+# register. The writer runs on the build machine, so not in a cross build.
+if(SFS_CODEGEN_COMMAND AND NOT CMAKE_CROSSCOMPILING)
+    set(template_fixtures "${CMAKE_CURRENT_SOURCE_DIR}/scriptTemplates")
+    set(template_scripts "${CMAKE_CURRENT_BINARY_DIR}/templateScripts")
+    add_executable(scriptTemplatesWriter "${template_fixtures}/scriptTemplatesWriter.cpp"
+        "${EDITOR_SRC_DIR}/scripting/scriptTemplates.cpp"
+        "${EDITOR_SRC_DIR}/scripting/scriptFiles.cpp"
+        "${EDITOR_SRC_DIR}/platform/paths.cpp")
+    target_include_directories(scriptTemplatesWriter PRIVATE "${EDITOR_SRC_DIR}")
+    target_link_libraries(scriptTemplatesWriter PRIVATE sfs::engine-core)
+    # One header per template (scriptTemplates::kinds()), and the holder of
+    # the value types.
+    set(template_headers)
+    foreach(kind GameObjectScript System Service Component Tag Relationship
+            ScriptableObjectTemplate ValueStruct Enum NewsEvent EntityNewsEvent
+            Request Holder)
+        list(APPEND template_headers "${template_scripts}/Template${kind}.h")
+    endforeach()
+    add_custom_command(
+        OUTPUT ${template_headers}
+        COMMAND scriptTemplatesWriter "${template_scripts}"
+        COMMAND ${CMAKE_COMMAND} -E copy "${template_fixtures}/TemplateHolder.h"
+                "${template_scripts}/TemplateHolder.h"
+        DEPENDS scriptTemplatesWriter "${template_fixtures}/TemplateHolder.h"
+        COMMENT "Writing the New Script templates"
+        VERBATIM)
+    add_editor_test(scriptTemplatesTests scriptTemplatesTests.cpp
+        "${EDITOR_SRC_DIR}/scripting/scriptTemplates.cpp"
+        "${EDITOR_SRC_DIR}/scripting/scriptFiles.cpp"
+        "${EDITOR_SRC_DIR}/platform/paths.cpp")
+    target_sources(scriptTemplatesTests PRIVATE ${template_headers})
+    target_include_directories(scriptTemplatesTests PRIVATE
+        "${template_scripts}" "${template_fixtures}")
+    target_link_libraries(scriptTemplatesTests PRIVATE sfs::engine)
+    sfs_generate_reflection(scriptTemplatesTests
+        MODULE TemplateScripts
+        FUNCTION tests::registerTemplateScripts
+        FUNCTION_HEADER "${template_fixtures}/registerTemplateScripts.h"
+        INCLUDE_ROOT "${template_scripts}"
+        HEADERS ${template_headers})
 endif()
 
 add_editor_test(codeFontTests codeFontTests.cpp "${EDITOR_SRC_DIR}/widgets/codeFont.cpp")

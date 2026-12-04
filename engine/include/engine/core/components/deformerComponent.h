@@ -38,7 +38,7 @@ namespace sfs
  * @param float treadDepth - how deep the tread pattern presses (metres)
  * @param float treadSize - how far the pattern spans before it repeats
  */
-struct DeformerComponent
+struct [[sfs::component]] DeformerComponent
 {
   bool enabled = true;
   [[sfs::range(0, 0.4)]] float sinkDepth = 0.05f;

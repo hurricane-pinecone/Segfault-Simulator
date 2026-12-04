@@ -95,9 +95,8 @@ variable before it's given, or in a job's lambda.
 
 ### reader-on-component
 
-A data member of a component (marked `[[sfs::component]]` and no event
-attribute, or the baseless namespace-scope class its project header
-registers) whose type holds a handle: `sfs::EventConsumer`,
+A data member of a component (marked `[[sfs::component]]`, `[[sfs::tag]]` or
+`[[sfs::relationship]]`, and no event attribute) whose type holds a handle: `sfs::EventConsumer`,
 `sfs::EventRequester`, `sfs::EventBroadcast` or `sfs::Responder`, qualified
 or where SFS's names are visible, at any depth of template arguments
 (`std::optional`, `std::unique_ptr`, `std::array`), or an alias the file
@@ -171,6 +170,24 @@ system once after a change (`ProjectIndex::buildLookup()`) and keeps the
 senders by type, so a file's check costs a lookup per send, and the whole
 project's about as much as reading it. An engine response type no project
 request lists isn't known, so its sends aren't checked.
+
+## Component lints
+
+### unmarked-component-use
+
+The type of `addComponent`, `addTag`, `getComponent`, `tryGetComponent`,
+`hasComponent` and `removeComponent`, and each term of `registerComponent`,
+`observe`, `matches`, `getEntities`, `childrenOf`, `descendants` and a
+registry's `query` (query aliases, `sfs::Query` lists and `Any`, `With` and
+`Excluding` groups expanded, as the term lints read them). Its last name,
+without `const`, is looked up with `ProjectIndex::findPlainStruct()`: a
+struct a script header declares with no base, no marker and no other role,
+and the only type of that name the scripts declare; a name the index
+registers, or declares more than once, isn't one. A template spelling is
+skipped. The fix inserts the marker before the struct's name in its header
+(`TextEdit::file`): `[[sfs::tag]]` when the struct has no non-static data
+members (`TypeDeclaration::empty`) or the call is `addTag`, else
+`[[sfs::component]]`. Without a project index nothing is said.
 
 ## House lints
 
@@ -273,7 +290,9 @@ declares mustn't be written in the else.
 `sfs-lsp --format` and the server's `textDocument/formatting` and
 `rangeFormatting` share `formatSource()` (`format.cpp`): clang-format, then
 the house passes under a `.sfs-format`, then clang-format again if the passes
-moved anything (moved lines may need their trailing comments aligned again).
+moved anything (moved lines may need their trailing comments aligned again),
+then, with `break-ternaries: true`, the ternary pass (last, since clang-format
+would undo it).
 The passes work on the clang-formatted text's tree, so they see its layout:
 one declaration per line, braces on lines of their own.
 
@@ -375,6 +394,42 @@ when the thing before it ends on the line just above, and below the statement
 (after a comment on its last line) when the next thing starts on the next
 line. Preprocessor neighbours and badly parsed ones are left alone, and range
 formatting keeps only the rows in its range.
+
+### Long ternaries
+
+`breakTernaries()` (`formatTernaries.cpp`) finds each `conditional_expression`
+that is the whole value of an `assignment_expression` in an expression
+statement, of the single `init_declarator` of a declaration, of a
+`field_declaration`'s default value, or of a `return`/`co_return`, whose
+statement starts its line, ends its last line (nothing after it, a comment
+included) and runs over several lines. A statement holding another ternary, a
+comment, a lambda or other block, a preprocessor line, a raw string, a token
+over several lines or a parse error is skipped.
+
+It needs clang-format's spacing of the tokens it joins onto one line, so it
+runs clang-format again on the whole text with `--style={BasedOnStyle:
+InheritParentConfig, ColumnLimit: 10000}`, which keeps every other setting of
+the file's `.clang-format`. `Joiner` pairs the two texts' non-space
+characters by rank (only whitespace differs, which it checks) and reads a run
+of tokens as that wide text spaces it; a run the wide text still breaks (a
+braced list with a trailing comma, adjacent strings) can't be joined. The
+column limit and indent width come from `clang-format --dump-config`, run
+only when a file has a candidate, and a file with `ColumnLimit: 0` or
+`DisableFormat: true` is left alone.
+
+The statement and condition, joined, must fit on the first line, or the
+ternary is left. Each branch goes on its own line, `? ` or `: ` two columns in
+from the statement; the false branch takes what ends the statement (`;`).
+A branch that doesn't fit is wrapped by clang-format as a call's argument in
+a function, `void f() { f(<branch>); }`, with the column limit set so it has
+the room it has in place; its lines keep their indents relative to the
+branch's start. A wrap that changes more than whitespace (a split string) is
+dropped, and the branch then overruns on one line. The rows replaced go
+through `Rewrite`, and the result is kept only if its non-space characters
+are the input's.
+
+A file with a candidate costs two more clang-format runs (the settings and
+the wide text) and one per branch to wrap; a file without costs none.
 
 ### Safety and edits
 

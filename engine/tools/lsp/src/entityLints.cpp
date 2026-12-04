@@ -419,7 +419,7 @@ struct Rules
       out.push_back(node);
   }
 
-  // An identifier, `this`, or a chain of fields of one (`hitch.implement`,
+  // An identifier, `this`, or a chain of fields of one (`door.handle`,
   // `this->m_x`, `door->open`): an entity expression that names the same
   // handle each time it's read.
   bool plainChain(TSNode node) const
@@ -437,7 +437,7 @@ struct Rules
     }
   }
 
-  // The identifier a plain chain starts with ("hitch" of hitch.implement), or
+  // The identifier a plain chain starts with ("door" of door.handle), or
   // empty for `this`.
   std::string_view rootOf(TSNode node) const
   {
@@ -2399,10 +2399,11 @@ struct Rules
 
     for (const lint::TermMember& member : m_members)
     {
-      // A relationship's Targeted<R> is a tag the engine keeps: a plain
-      // term of it filters and binds nothing.
-      if ((member.group == Wrapper::None || member.group == Wrapper::Query) &&
-          relationTerm(at, member.spelling, "Targeted"))
+      // A relationship's term filters both ends and binds nothing, in an
+      // Any group too.
+      if ((member.group == Wrapper::None || member.group == Wrapper::Query ||
+           member.group == Wrapper::Any) &&
+          relationshipTerm(member.spelling))
         continue;
 
       switch (member.group)
@@ -3570,19 +3571,11 @@ struct Rules
   }
 
   // Whether `scope` adds or removes the component `type` on any entity: a
-  // component or tag call of it; for a relationship R, addRelation<R>,
-  // removeRelation<R> and clearSources<R> (an entity's, the registry's or
-  // relations::); and for Targeted<R>, which the engine keeps on R's
-  // targets, those calls of R too.
+  // component or tag call of it, or for a relationship R, addRelation<R>,
+  // removeRelation<R> and clearRelations<R> (an entity's or the registry's).
   bool changesMembership(TSNode scope, std::string_view type) const
   {
-    const std::string_view spelled = unconst(type);
-    const std::size_t open = spelled.find('<');
-    const bool targeted = relationTerm(scope, spelled, "Targeted");
-    const std::string_view plain =
-        targeted ? lastName(trimmed(
-                       spelled.substr(open + 1, spelled.size() - open - 2)))
-                 : lastName(spelled);
+    const std::string_view plain = lastName(unconst(type));
     bool changes = false;
     walkTree(
         scope,
@@ -3592,26 +3585,14 @@ struct Rules
             return Next::Descend;
 
           TSNode templateArguments;
-          std::string_view name = f.calleeName(node, templateArguments);
-          TSNode function = field(node, "function");
-
-          // `sfs::relations::clearSources<R>(t)`.
-          while (name.empty() && kind(function) == Kind::QualifiedIdentifier)
-            function = field(function, "name");
-
-          if (name.empty() && kind(function) == Kind::TemplateFunction)
-          {
-            name = text(field(function, "name"));
-            templateArguments = field(function, "arguments");
-          }
-
+          const std::string_view name = f.calleeName(node, templateArguments);
           const bool component = name == "addComponent" || name == "addTag" ||
                                  name == "removeComponent";
           const bool relation = name == "addRelation" ||
                                 name == "removeRelation" ||
-                                name == "clearSources";
+                                name == "clearRelations";
 
-          if ((!component || targeted) && !relation)
+          if (!component && !relation)
             return Next::Descend;
 
           const uint32_t count = ts_node_is_null(templateArguments)
@@ -4673,15 +4654,15 @@ struct Rules
     return true;
   }
 
-  // Whether a query term written at `at` is SFS's relationship term
-  // `name<R>` (`sfs::Target<Mount>`, `const sfs::Targeted<Mount>`).
-  bool
-  relationTerm(TSNode at, std::string_view spelled, std::string_view name) const
+  // Whether a query term names a relationship type the project declares
+  // (`[[sfs::relationship]]`): it stands for both ends and binds nothing.
+  bool relationshipTerm(std::string_view spelled) const
   {
-    spelled = unconst(spelled);
-    const std::size_t open = spelled.find('<');
-    return open != std::string_view::npos && spelled.ends_with(">") &&
-           f.isSfsNameAt(at, trimmed(spelled.substr(0, open)), name);
+    if (!f.index || !f.index->enabled())
+      return false;
+
+    const IndexEntry* entry = f.index->find(lastName(unconst(spelled)));
+    return entry && entry->relation;
   }
 
   /*
@@ -4693,10 +4674,8 @@ struct Rules
    */
   bool componentTerm(TSNode at, std::string_view spelled) const
   {
-    // A relationship's terms bind its target entity (Target<R>) or nothing
-    // (Targeted<R>), never a component.
-    if (relationTerm(at, spelled, "Target") ||
-        relationTerm(at, spelled, "Targeted"))
+    // A relationship's term binds nothing, so it's never made const.
+    if (relationshipTerm(spelled))
       return false;
 
     if (!f.index || !f.index->enabled())
@@ -5091,10 +5070,7 @@ struct Rules
     std::string_view entity;
     TSNode test{};
     TSNode link{};
-    // The row's names bound to a relationship's target (Target<R> terms).
-    std::vector<std::string_view> targets;
-    // The link is a relationship's already: target<R>(), or a Target<R>
-    // binding.
+    // The link is a relationship's already: target<R>() or relation<R>().
     bool relation = false;
   };
 
@@ -5103,8 +5079,9 @@ struct Rules
    * (scanList()) that only finds the rows whose entity field points at an
    * entity from outside the loop, then returns, keeps, collects or counts
    * them, or clears the link (findsSources()). Reported on the comparison;
-   * a loop reading a relationship's target already (a Target<R> binding,
-   * `e.target<R>()`) is told to walk the relationship's sources instead.
+   * a loop reading a relationship's other end already (`e.target<R>()`,
+   * `e.relation<R>()`) is told to walk the relationship from its target
+   * instead.
    */
   void reverseScan(TSNode loop)
   {
@@ -5126,11 +5103,6 @@ struct Rules
         return;
 
       scan.entity = text(namedChild(unpacking, 0));
-
-      if (namedRowOf(loop, m_named))
-        for (std::size_t i = 0; i < m_named.bound.size(); ++i)
-          if (relationTerm(loop, m_named.bound[i]->spelling, "Target"))
-            scan.targets.push_back(text(m_named.names[i]));
     }
     else
     {
@@ -5153,8 +5125,8 @@ struct Rules
       f.report(RuleId::ReverseScan,
                scan.test,
                "This loop finds a relationship's sources by going through "
-               "every row. Walk relations::sourcesOf<R>(target) instead, or "
-               "take relations::sourceOf<R>(target) for one.");
+               "every row. Walk target.relations<R>() instead, or read "
+               "target.relation<R>() for a one_to_one.");
       return;
     }
 
@@ -5162,7 +5134,7 @@ struct Rules
              scan.test,
              "This loop finds who points at an entity. Make the link a "
              "relationship ([[sfs::relationship]]) and walk "
-             "relations::sourcesOf<R>(target).");
+             "target.relations<R>().");
   }
 
   // Whether a written type is SFS's Entity or EntityView.
@@ -5508,16 +5480,10 @@ struct Rules
    * such a lookup itself (`e.getComponent<T>()->owner`); or a call of a
    * helper of the file given the loop's entity alone that returns an entity
    * it reads from a component (`ownerOf(e)`). A relationship read already,
-   * `e.target<R>()` or a Target<R> binding, sets `scan.relation`.
+   * `e.target<R>()` or `e.relation<R>()`, sets `scan.relation`.
    */
   bool rowLink(TSNode node, Scan& scan)
   {
-    if (kind(node) == Kind::Identifier &&
-        std::find(scan.targets.begin(), scan.targets.end(), text(node)) !=
-            scan.targets.end() &&
-        same(declarationOf(node, text(node)), scan.loop))
-      return scan.relation = true;
-
     if (kind(node) == Kind::CallExpression && targetRead(node, scan))
       return scan.relation = true;
 
@@ -5567,24 +5533,18 @@ struct Rules
            text(lookup.name) == "getComponent";
   }
 
-  // Whether a call reads the loop's entity's target of a relationship:
-  // `e.target<R>()`, or the registry's `registry->target<R>(e)`.
+  // Whether a call reads the other end of the loop's entity's
+  // relationship: `e.target<R>()` or `e.relation<R>()`.
   bool targetRead(TSNode call, const Scan& scan) const
   {
     TSNode templateArguments;
-    const TSNode arguments = field(call, "arguments");
+    const std::string_view name = f.calleeName(call, templateArguments);
     const TSNode receiver = f.receiverOf(call);
 
-    if (f.calleeName(call, templateArguments) != "target" ||
-        namedCount(templateArguments) != 1 || ts_node_is_null(receiver))
-      return false;
-
-    if (namedCount(arguments) == 0)
-      return loopEntity(receiver, scan);
-
-    return namedCount(arguments) == 1 &&
-           loopEntity(namedChild(arguments, 0), scan) &&
-           registryReceiver(receiver);
+    return (name == "target" || name == "relation") &&
+           namedCount(templateArguments) == 1 && !ts_node_is_null(receiver) &&
+           namedCount(field(call, "arguments")) == 0 &&
+           loopEntity(receiver, scan);
   }
 
   // Whether a call is `helper(e)` of the loop's entity, where `helper` is a
@@ -5850,11 +5810,7 @@ struct Rules
     if (file.text.empty())
       return nullptr;
 
-    file.tree.reset(
-        ts_parser_parse_string(parser.get(),
-                               nullptr,
-                               file.text.data(),
-                               static_cast<uint32_t>(file.text.size())));
+    file.tree.reset(codegen::parseCpp(parser.get(), file.text));
 
     if (!file.tree)
       return nullptr;

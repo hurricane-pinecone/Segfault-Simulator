@@ -14,7 +14,7 @@
 // SfsEditor --export-web <project-folder> [output-folder]
 // SfsEditor --upgrade-node-ids <project-folder> [--check]
 // SfsEditor --list-node-ids <model-file>
-// SfsEditor --fill-parts <project-folder> <prefab|all> [--dry-run]
+// SfsEditor --fill-parts <project-folder> <prefab|all> [--heal] [--dry-run]
 int main(int argc, char* argv[])
 {
   if (argc >= 3 && std::string_view(argv[1]) == "--export")
@@ -52,16 +52,26 @@ int main(int argc, char* argv[])
   if (argc >= 2 && std::string_view(argv[1]) == "--fill-parts")
   {
     // Anything it doesn't know is refused: a misspelt --dry-run must not write.
-    const bool dryRun = argc == 5 && std::string_view(argv[4]) == "--dry-run";
+    bool dryRun = false;
+    bool heal = false;
+    bool known = argc >= 4;
 
-    if (argc < 4 || (argc > 4 && !dryRun))
+    for (int i = 4; known && i < argc; ++i)
+    {
+      const std::string_view option = argv[i];
+      dryRun |= option == "--dry-run";
+      heal |= option == "--heal";
+      known = option == "--dry-run" || option == "--heal";
+    }
+
+    if (!known)
     {
       LOG_ERROR("Usage: SfsEditor --fill-parts <project-folder> <prefab|all> "
-                "[--dry-run]");
+                "[--heal] [--dry-run]");
       return 1;
     }
 
-    return fillPartsHeadless(argv[2], argv[3], dryRun);
+    return fillPartsHeadless(argv[2], argv[3], dryRun, heal);
   }
 
   // The engine's physics is built for AVX2 (see missingCpuFeatures): say so,

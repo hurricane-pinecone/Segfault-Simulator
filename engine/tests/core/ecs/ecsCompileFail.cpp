@@ -4,7 +4,6 @@
 // and must compile.
 
 #include "engine/core/ecs/ecs.h"
-#include "engine/core/ecs/relations.h"
 #include "engine/core/events/events.h"
 #include "engine/core/events/responder.h"
 
@@ -143,17 +142,18 @@ protected:
     m_mounted = consumer<DiedEvent>().onEvent(
         [](const sfs::Entity& rider, const DiedEvent&)
         {
-          const sfs::EntityView mount = rider.target<MountedOn>();
+          const sfs::EntityView mount = rider.relation<MountedOn>();
 #if SFS_COMPILE_FAIL_CASE == 0
           if (mount.getComponent<const Health>() &&
               mount.hasComponent<Hidden>())
             rider.removeRelation<MountedOn>();
 
-          for (const sfs::EntityView& other :
-               sfs::relations::sourcesOf<MountedOn>(mount))
-            (void)other.getComponent<const Health>();
+          // Either end, read as views.
+          for (const sfs::EntityView& other : mount.relations<MountedOn>())
+            (void)other.hasRelation<MountedOn>();
 
-          rider.addRelation<MountedOn>(mount);
+          if (rider.relation<MountedOn>() == mount.source<MountedOn>())
+            rider.addRelation<MountedOn>(mount);
 #elif SFS_COMPILE_FAIL_CASE == 26
           // What it reaches is read-only: no component can be added to it.
           mount.addComponent<Health>();
@@ -164,9 +164,12 @@ protected:
           const sfs::Entity handle = mount;
           handle.addComponent<Health>();
 #elif SFS_COMPILE_FAIL_CASE == 29
-          for (auto [other, health] :
-               sfs::relations::sourcesOf<MountedOn, Health>(mount))
-            health.value = 1;
+          for (const sfs::EntityView& other : mount.relations<MountedOn>())
+            other.getComponent<Health>()->value = 1;
+#elif SFS_COMPILE_FAIL_CASE == 30
+          // Either end it reaches is read-only too.
+          for (const sfs::EntityView& other : mount.relations<MountedOn>())
+            other.addComponent<Health>();
 #endif
         });
   }
@@ -203,6 +206,11 @@ class SomeSystem : public sfs::System
   registry.removeSceneData<Score>();
   // A With group, const members and all, beside the other terms.
   (void)registry.query<sfs::With<const Health>, sfs::Excluding<Hidden>>();
+  // A relationship's either-end term, plain and in each group.
+  (void)registry.query<MountedOn,
+                       sfs::Any<Health, MountedOn>,
+                       sfs::With<const MountedOn>>();
+  (void)registry.query<Health, sfs::Excluding<MountedOn>>();
 #elif SFS_COMPILE_FAIL_CASE == 19
   // A With group needs a component, and takes components alone.
   (void)registry.query<sfs::With<>>();
@@ -234,8 +242,13 @@ class SomeSystem : public sfs::System
   const sfs::Entity rider = registry.createEntity();
   rider.addRelation<Health>(registry.createEntity());
 #elif SFS_COMPILE_FAIL_CASE == 25
-  // The engine keeps Targeted<R>.
-  registry.createEntity().addTag<sfs::Targeted<MountedOn>>();
+  // The engine keeps the tags of a relationship's ends.
+  registry.createEntity().addTag<sfs::detail::Targeted<MountedOn>>();
+#elif SFS_COMPILE_FAIL_CASE == 31
+  registry.createEntity().addTag<sfs::detail::InRelation<MountedOn>>();
+#elif SFS_COMPILE_FAIL_CASE == 32
+  // A relationship is asked for at either end, never as a component.
+  (void)registry.createEntity().hasComponent<MountedOn>();
 #elif SFS_COMPILE_FAIL_CASE == 8
   registry.addService<NoCreate>();
 #elif SFS_COMPILE_FAIL_CASE == 9

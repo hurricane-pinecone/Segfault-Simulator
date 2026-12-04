@@ -67,7 +67,7 @@ struct NavHitch
   std::optional<glm::mat4> mount;
 };
 
-struct NavAgentComponent
+struct [[sfs::component]] NavAgentComponent
 {
   std::string kind = "vehicle";
   std::string search = "hybridAStar";

@@ -523,9 +523,10 @@ std::optional<NavigationSystem::Params> NavigationSystem::paramsOf(Tracked& t)
     const VehicleSpec* spec = v->spec.get();
 
     if (!spec)
-      return complain(v->spec.empty() ? "has a VehicleComponent with no spec"
-                                      : "has a VehicleComponent whose spec " +
-                                            v->spec.asset + " can't be read");
+      return complain(v->spec.empty()
+                          ? "has a VehicleComponent with no spec"
+                          : "has a VehicleComponent whose spec " +
+                                v->spec.asset().reference() + " can't be read");
 
     nav::vehicle::Rig rig = m_rig ? m_rig(agent) : nav::vehicle::Rig{};
     rig.effort = c->effort;

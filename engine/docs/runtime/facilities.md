@@ -34,7 +34,10 @@ how game code uses them: [Engine facilities](../../../docs/runtime/facilities/in
   registry's 256-slot lookup cache, plus a type check in development builds).
   `Assets::in()` reads the scene's `AssetStore`, which `Scene`'s constructor
   gives its registry as a private host pointer (`Registry::m_assetStore`),
-  read only through `detail::HostAccess::assetStore()`.
+  read only through `detail::HostAccess::assetStore()`. Its `all<T>()` and
+  `find<T>()` don't use the store: they're inline templates forwarding to the
+  process-wide scriptable object catalogue (`detail::scriptableObjects()`), so
+  they work in any registry ([internals](scriptable-objects.md)).
 - The accessors: a System's passes `registry`, a Service's its private
   `m_registry`, a Scene's `&m_registry` (so a Scene's accessors aren't
   `const`, as its `query()` isn't), and a GameObject's asks its scene's.

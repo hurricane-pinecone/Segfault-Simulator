@@ -15,7 +15,7 @@ namespace sfs
  * @param int layer - what it is, for queries that only count some things
  *                    (CollisionWorld3D: bit n of a mask is layer n)
  */
-struct SphereCollider3DComponent
+struct [[sfs::component]] SphereCollider3DComponent
 {
   [[sfs::range(0.01, 50)]] float radius = 0.5f;
   glm::vec3 offset{0.0f};

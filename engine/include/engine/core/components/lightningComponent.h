@@ -29,7 +29,7 @@ namespace sfs
  * The hidden fields are the renderer's (its one writer): what a game may read
  * is `finished`.
  */
-struct LightningComponent
+struct [[sfs::component]] LightningComponent
 {
   /** How bright it is (1: a typical strike; 0.5 to 2 for some variety). */
   [[sfs::range(0, 2)]] float intensity = 1.0f;

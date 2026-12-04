@@ -3,6 +3,7 @@
 #include "document.h"
 #include "formatBlankLines.h"
 #include "formatOrder.h"
+#include "formatTernaries.h"
 #include "lintSupport.h"
 #include "runProcess.h"
 #include "sfs/codegen/parser.h"
@@ -10,8 +11,11 @@
 #include <tree_sitter/api.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <sstream>
 #include <system_error>
@@ -29,10 +33,7 @@ using TreePtr = std::unique_ptr<TSTree, decltype(&ts_tree_delete)>;
 
 TreePtr parse(TSParser* parser, std::string_view text)
 {
-  return TreePtr(
-      ts_parser_parse_string(
-          parser, nullptr, text.data(), static_cast<uint32_t>(text.size())),
-      &ts_tree_delete);
+  return TreePtr(codegen::parseCpp(parser, text), &ts_tree_delete);
 }
 
 bool isSource(const std::filesystem::path& path)
@@ -136,6 +137,165 @@ std::vector<std::string_view> countedLines(std::string_view text)
   return counted;
 }
 
+// Runs clang-format on `input` as the file `path`, with `extra` arguments.
+ProcessResult callClangFormat(const std::string& program,
+                              const std::filesystem::path& path,
+                              std::vector<std::string> extra,
+                              const std::string& input)
+{
+  std::vector<std::string> args = {
+      program, "--assume-filename=" + path.string(), "--fallback-style=none"};
+  args.insert(args.end(),
+              std::make_move_iterator(extra.begin()),
+              std::make_move_iterator(extra.end()));
+  return runProcess(args, input, CLANG_FORMAT_LIMIT);
+}
+
+bool succeeded(const ProcessResult& run)
+{
+  return run.started && !run.timedOut && run.exitCode == 0;
+}
+
+// Reads the ColumnLimit and IndentWidth clang-format uses for `path`; false
+// when it can't, or when the file isn't formatted at all.
+bool readClangFormatSettings(const std::string& program,
+                             const std::filesystem::path& path,
+                             uint32_t& columnLimit,
+                             uint32_t& indentWidth)
+{
+  const ProcessResult run =
+      callClangFormat(program, path, {"--dump-config"}, "");
+
+  if (!succeeded(run))
+    return false;
+
+  bool foundLimit = false;
+  bool foundIndent = false;
+  std::istringstream lines(run.output);
+
+  for (std::string line; std::getline(lines, line);)
+  {
+    const std::size_t colon = line.find(':');
+
+    if (colon == std::string::npos)
+      continue;
+
+    const std::string_view key =
+        lint::trimmed(std::string_view(line).substr(0, colon));
+    const std::string value(
+        lint::trimmed(std::string_view(line).substr(colon + 1)));
+
+    if (key == "DisableFormat" && value == "true")
+      return false;
+
+    const bool isLimit = key == "ColumnLimit";
+
+    if (!isLimit && key != "IndentWidth")
+      continue;
+
+    char* end = nullptr;
+    const auto number =
+        static_cast<uint32_t>(std::strtoul(value.c_str(), &end, 10));
+
+    if (value.empty() || *end != '\0')
+      return false;
+
+    if (isLimit)
+    {
+      columnLimit = number;
+      foundLimit = true;
+    }
+    else
+    {
+      indentWidth = number;
+      foundIndent = true;
+    }
+  }
+
+  return foundLimit && foundIndent;
+}
+
+// How many line breaks a text has.
+int64_t lineCount(std::string_view text)
+{
+  return static_cast<int64_t>(std::count(text.begin(), text.end(), '\n'));
+}
+
+// The 0-based last row of a range request in `text`, which clang-format and
+// the passes may have made longer or shorter than the request's text.
+int64_t lastRangeRow(const FormatRequest& request, std::string_view text)
+{
+  return static_cast<int64_t>(request.lastLine) - 1 + lineCount(text) -
+         lineCount(request.text);
+}
+
+// The ternary pass over a formatted text, with clang-format run as the
+// request's file; only in the request's range when it has one.
+std::string withTernariesBroken(const std::string& text,
+                                const FormatRequest& request,
+                                const std::string& clangFormat,
+                                TSParser* parser,
+                                bool ranged,
+                                std::vector<std::string>& notes)
+{
+  std::string lined = text;
+  const bool addedBreak = !lined.empty() && lined.back() != '\n';
+
+  if (addedBreak)
+    lined += '\n';
+
+  const TreePtr tree = parse(parser, lined);
+
+  if (!tree)
+    return text;
+
+  const TernaryFormatting formatting{
+      [&](uint32_t& columnLimit, uint32_t& indentWidth)
+      {
+        return readClangFormatSettings(
+            clangFormat, request.path, columnLimit, indentWidth);
+      },
+      [&](const std::string& input, uint32_t columnLimit, std::string& out)
+      {
+        const ProcessResult run = callClangFormat(
+            clangFormat,
+            request.path,
+            {"--style={BasedOnStyle: InheritParentConfig, ColumnLimit: " +
+             std::to_string(columnLimit) + "}"},
+            input);
+
+        if (!succeeded(run))
+          return false;
+
+        out = run.output;
+        return true;
+      }};
+  const uint32_t first = ranged ? request.firstLine - 1 : 0;
+  const uint32_t last = ranged ? static_cast<uint32_t>(std::max<int64_t>(
+                                     lastRangeRow(request, lined), first))
+                               : UINT32_MAX;
+  std::string out =
+      breakTernaries(lined, tree.get(), formatting, notes, first, last);
+
+  if (addedBreak && !out.empty() && out.back() == '\n')
+    out.pop_back();
+
+  return out;
+}
+
+// Reads a `true` or `false` value into `flag`, or notes that it's neither.
+void readFlag(std::string_view key,
+              std::string_view value,
+              bool& flag,
+              std::vector<std::string>& problems)
+{
+  if (value == "true" || value == "false")
+    flag = value == "true";
+  else
+    problems.push_back(std::string(key) + " is true or false, not '" +
+                       std::string(value) + "'");
+}
+
 } // namespace
 
 HouseStyle parseHouseStyle(std::string_view text)
@@ -164,13 +324,9 @@ HouseStyle parseHouseStyle(std::string_view text)
     const std::string_view value = lint::trimmed(bare.substr(colon + 1));
 
     if (key == "sort-fields")
-    {
-      if (value == "true" || value == "false")
-        style.sortFields = value == "true";
-      else
-        style.problems.push_back("sort-fields is true or false, not '" +
-                                 std::string(value) + "'");
-    }
+      readFlag(key, value, style.sortFields, style.problems);
+    else if (key == "break-ternaries")
+      readFlag(key, value, style.breakTernaries, style.problems);
     else if (key == "exclude")
     {
       for (const std::string_view item : lint::splitTerms(value))
@@ -275,19 +431,17 @@ FormatResult formatSource(const FormatRequest& request, TSParser* parser)
   result.noClangFormat = clangFormat.empty();
   const auto runClangFormat = [&](const std::string& input, std::string& output)
   {
-    std::vector<std::string> args = {
-        clangFormat,
-        "--assume-filename=" + request.path.string(),
-        "--fallback-style=none"};
+    std::vector<std::string> args;
 
     if (ranged)
       args.push_back(
           "--lines=" + std::to_string(request.firstLine) + ":" +
           std::to_string(std::max(request.firstLine, request.lastLine)));
 
-    const ProcessResult run = runProcess(args, input, CLANG_FORMAT_LIMIT);
+    const ProcessResult run =
+        callClangFormat(clangFormat, request.path, std::move(args), input);
 
-    if (run.started && !run.timedOut && run.exitCode == 0)
+    if (succeeded(run))
     {
       output = run.output;
       return true;
@@ -330,11 +484,7 @@ FormatResult formatSource(const FormatRequest& request, TSParser* parser)
   if (ranged)
   {
     // clang-format may have changed the range's line count.
-    const auto lineCount = [](std::string_view text) {
-      return static_cast<int64_t>(std::count(text.begin(), text.end(), '\n'));
-    };
-    const int64_t grown = lineCount(house) - lineCount(request.text);
-    const int64_t last = static_cast<int64_t>(request.lastLine) - 1 + grown;
+    const int64_t last = lastRangeRow(request, house);
     // A blank line below the range's last line is the range's too.
     house = addControlBlankLines(
         house,
@@ -376,24 +526,31 @@ FormatResult formatSource(const FormatRequest& request, TSParser* parser)
   if (addedBreak && !house.empty() && house.back() == '\n')
     house.pop_back();
 
-  if (house == result.text)
-    return result;
+  const bool changed = house != result.text;
 
-  if (!sameLines(result.text, house))
+  if (changed && !sameLines(result.text, house))
   {
     result.refused = true;
     result.notes.push_back(
         "the house passes would have lost or added a line, so only "
         "clang-format's changes were kept (a bug in sfs-lsp: please report "
         "it with the file)");
-    return result;
+  }
+  else if (changed)
+  {
+    result.text = std::move(house);
+
+    // Moved lines may need their trailing comments aligned again.
+    if (reordered && !result.noClangFormat && !result.clangFormatFailed)
+      runClangFormat(result.text, result.text);
   }
 
-  result.text = std::move(house);
-
-  // Moved lines may need their trailing comments aligned again.
-  if (reordered && !result.noClangFormat && !result.clangFormatFailed)
-    runClangFormat(result.text, result.text);
+  // Last, since it starts from clang-format's layout and clang-format would
+  // undo it.
+  if (style.breakTernaries && !result.noClangFormat &&
+      !result.clangFormatFailed)
+    result.text = withTernariesBroken(
+        result.text, request, clangFormat, parser, ranged, result.notes);
 
   return result;
 }

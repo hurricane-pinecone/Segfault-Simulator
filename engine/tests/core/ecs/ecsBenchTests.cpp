@@ -1,6 +1,5 @@
 #include "../../testHarness.h"
 #include "engine/core/ecs/ecs.h"
-#include "engine/core/ecs/relations.h"
 #include "engine/core/hierarchy/hierarchy.h"
 
 #include <algorithm>
@@ -850,7 +849,7 @@ void benchRelationReads(int count)
                return sum;
              }));
 
-  // A row reading an entity field, the link Target<R> replaces (R3's
+  // A row reading an entity field, the link a relationship replaces (R3's
   // yardstick).
   const QueryView<const BenchHolder> holders = reg.query<const BenchHolder>();
   record("rows-entity-field",
@@ -896,7 +895,9 @@ void benchRelationReads(int count)
                   return sum;
                 }));
 
-  const QueryView<Target<BenchLink>> linked = reg.query<Target<BenchLink>>();
+  // R's rows (both ends: the sources and their one target), each reading its
+  // target from the links.
+  const QueryView<BenchLink> linked = reg.query<BenchLink>();
   record("rows-target",
          count,
          bestNs(BEST_OF_ROUNDS,
@@ -906,8 +907,8 @@ void benchRelationReads(int count)
                 {
                   uint64_t sum = 0;
 
-                  for (auto [entity, target] : linked)
-                    sum += target.getId();
+                  for (const Entity& entity : linked)
+                    sum += entity.target<BenchLink>().getId();
 
                   return sum;
                 }));
@@ -927,22 +928,22 @@ void benchRelationReads(int count)
   }
 
   links.flushEntities();
-  record("sources-8",
-         count,
-         bestNs(BEST_OF_ROUNDS,
-                repeats,
-                static_cast<std::size_t>(targets) * CHILDREN,
-                [&]
-                {
-                  uint64_t sum = 0;
+  record(
+      "sources-8",
+      count,
+      bestNs(BEST_OF_ROUNDS,
+             repeats,
+             static_cast<std::size_t>(targets) * CHILDREN,
+             [&]
+             {
+               uint64_t sum = 0;
 
-                  for (const Entity& target : held)
-                    for (const EntityView& source :
-                         relations::sourcesOf<BenchLink>(target))
-                      sum += source.getId();
+               for (const Entity& target : held)
+                 for (const EntityView& source : target.relations<BenchLink>())
+                   sum += source.getId();
 
-                  return sum;
-                }));
+               return sum;
+             }));
 }
 
 // Adds then removes the relationship on every entity, each to its target in
@@ -1041,8 +1042,9 @@ void benchSourceOf()
                 {
                   uint64_t sum = 0;
 
+                  // Each target has one source: its walk's first entity.
                   for (std::size_t t = 0; t < targets.size(); t += 16)
-                    sum += relations::sourceOf<BenchLink>(targets[t]).getId();
+                    sum += (*targets[t].relations<BenchLink>().begin()).getId();
 
                   return sum;
                 }));
@@ -1258,9 +1260,9 @@ void checkGates(const Results& before)
   // compare with, and the hierarchy's links against the run before them. The
   // relationship gates are set from measurements with headroom (about 15%):
   // a target read makes the target's handle, which a component read doesn't;
-  // a paged hop costs more than a dense one; and an add or remove of a
-  // target's first or last source changes two components (R, and the
-  // target's Targeted<R>).
+  // a row reads its target through the links, as a lone read does; a paged
+  // hop costs more than a dense one; and an add or remove settles both ends'
+  // bits (R's, Targeted<R> and InRelation<R>, each end in one change).
   for (const int count : {2000, 50000})
   {
     gate("R1 target hit <= getComponent hit + a handle made + 10%",
@@ -1272,14 +1274,14 @@ void checkGates(const Results& before)
          count,
          resultOf(now, "target-miss", count),
          1.10 * resultOf(now, "getComponent-miss", count));
-    gate("R2 sourcesOf, 8 sources <= 2.1 x childrenOf, 8 children",
+    gate("R2 relations, 8 sources <= 2.1 x childrenOf, 8 children",
          count,
          resultOf(now, "sources-8", count),
          2.1 * resultOf(now, "hier-children-8", count));
-    gate("R3 rows binding the target <= 1.8 x rows reading an entity field",
+    gate("R3 rows reading the target <= a lone target read + 10%",
          count,
          resultOf(now, "rows-target", count),
-         1.8 * resultOf(now, "rows-entity-field", count));
+         1.10 * resultOf(now, "target-hit", count));
 
     for (const std::string hier :
          {"hier-children-8", "hier-descendants", "hier-setParent"})
@@ -1291,14 +1293,14 @@ void checkGates(const Results& before)
 
   const double add = resultOf(now, "relation-add-plain", ENTITIES);
   const double remove = resultOf(now, "relation-remove-plain", ENTITIES);
-  gate("R4 add + remove <= 5 x a tag's",
+  gate("R4 add + remove <= 6.5 x a tag's",
        ENTITIES,
        add + remove,
-       5.0 * 2.0 * resultOf(now, "tag-toggle-plain", ENTITIES));
-  gate("R4 add + remove, 120 lists <= 5 x a change's",
+       6.5 * 2.0 * resultOf(now, "tag-toggle-plain", ENTITIES));
+  gate("R4 add + remove, 120 lists <= 6.5 x a change's",
        ENTITIES,
        resultOf(now, "relation-toggle-many", ENTITIES),
-       5.0 * resultOf(now, "change-named-by-none", ENTITIES));
+       6.5 * resultOf(now, "change-named-by-none", ENTITIES));
   // A retarget is a removal and an addition, each with its hooks.
   gate("R5 retarget <= (add + remove) + 10%",
        ENTITIES,

@@ -135,8 +135,20 @@ The cameras [facility](../../facilities/index.md), `cameras()`, answers which
 camera is active: `cameras().active()` is the scene's first active camera
 entity (`CameraComponent` + `TransformComponent`, in id order), or an invalid
 entity when there's none. It's the camera the render system draws through.
-`cameras().rendered()` is the `Camera` as last drawn, and
-`cameras().screenRay(pixel)` the ray through a pixel of the view.
+`cameras().rendered()` is the `Camera` as last drawn,
+`cameras().screenRay(pixel)` the ray through a pixel of the view, and
+`cameras().worldToScreen(point)` the other way round: the pixel a world point
+shows at, for a label or marker over something in the world.
+
+```cpp
+if (const auto pixel = cameras().worldToScreen(enemyPosition + glm::vec3(0, 0, 2)))
+  drawHealthBar(*pixel, health); // none while the point is behind the camera
+```
+
+A point off the screen (or nearer than the near plane, or past the far one)
+still gets its pixel, outside the view; a point level with or behind the eye
+gets none. `Camera::worldToScreen(point, viewportSize)` does the same for any
+camera and view size.
 
 ```cpp
 const sfs::Entity camera = cameras().active();

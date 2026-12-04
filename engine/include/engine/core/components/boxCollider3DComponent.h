@@ -18,7 +18,7 @@ namespace sfs
  * @param int layer - what it is, for queries that only count some things
  *                    (CollisionWorld3D: bit n of a mask is layer n)
  */
-struct BoxCollider3DComponent
+struct [[sfs::component]] BoxCollider3DComponent
 {
   glm::vec3 size{1.0f};
   glm::vec3 offset{0.0f};

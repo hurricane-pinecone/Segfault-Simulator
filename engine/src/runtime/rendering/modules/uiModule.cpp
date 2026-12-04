@@ -531,7 +531,7 @@ std::string UiModule::resolveFile(const std::string& file) const
 {
   namespace fs = std::filesystem;
   std::error_code error;
-  const AssetDatabase* assets = scriptableObjects().catalogue();
+  const AssetDatabase* assets = detail::scriptableObjects().catalogue();
 
   // A font asset, by id.
   if (file.starts_with("asset:"))

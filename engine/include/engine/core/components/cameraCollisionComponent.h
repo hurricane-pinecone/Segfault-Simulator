@@ -41,7 +41,7 @@ namespace sfs
  *        blocks (a script turns it off for a view that needs none, such as a
  *        driver's seat)
  */
-struct CameraCollisionComponent
+struct [[sfs::component]] CameraCollisionComponent
 {
   int layers = -1;
   [[sfs::range(0, 20)]] float minHeight = 1.0f;

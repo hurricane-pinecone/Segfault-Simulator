@@ -34,11 +34,40 @@ struct PartRigComponent
   Entity arm;
 };
 
-/** Register RigComponent and PartRigComponent with the process's types. */
+/** Marks an entity a pin something can hang from. */
+struct PinComponent
+{
+};
+
+/** A model's part, filled from its nodes carrying a PinComponent. */
+struct PinRigComponent
+{
+  /** The part. */
+  Entity pin;
+};
+
+/**
+ * Register RigComponent, PartRigComponent, PinComponent and PinRigComponent
+ * with the process's types.
+ */
 inline void registerRig()
 {
   if (reflect::types().find("RigComponent"))
     return;
+
+  reflect::types().add(
+      reflect::componentType<PinComponent>("PinComponent", "Pin", "tests"));
+  reflect::TypeInfo pinRig = reflect::componentType<PinRigComponent>(
+      "PinRigComponent", "Pin Rig", "tests");
+  reflect::FieldInfo pin;
+  pin.name = "pin";
+  pin.displayName = "Pin";
+  pin.kind = reflect::FieldKind::Entity;
+  pin.attributes.partType = "PinComponent";
+  pin.address = [](void* object) -> void*
+  { return &static_cast<PinRigComponent*>(object)->pin; };
+  pinRig.fields.push_back(std::move(pin));
+  reflect::types().add(std::move(pinRig));
 
   reflect::TypeInfo part = reflect::componentType<PartRigComponent>(
       "PartRigComponent", "Part Rig", "tests");

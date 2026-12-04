@@ -43,7 +43,7 @@ struct Contact3D
  * the other body's. A contact between two of its own colliders is reported
  * once. Two entities with reports each hear a contact between them.
  */
-struct ContactReportComponent
+struct [[sfs::component]] ContactReportComponent
 {
   /** Contacts that began during the last physics update. */
   [[sfs::hide]] std::vector<Contact3D> begun;

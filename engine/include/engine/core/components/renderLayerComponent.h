@@ -11,7 +11,7 @@ namespace sfs
  *
  * @param int layer - draw layer (higher draws in front), default 0
  */
-struct RenderLayerComponent
+struct [[sfs::component]] RenderLayerComponent
 {
   RenderLayerComponent() = default;
   explicit RenderLayerComponent(int layer) : layer(layer) {}

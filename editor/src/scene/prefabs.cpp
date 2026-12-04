@@ -15,6 +15,7 @@
 #include "engine/runtime/serialization/sceneSerializer.h"
 #include "history/editorHistory.h"
 #include "scene/editorScene.h"
+#include "scene/fieldEdits.h"
 #include "scene/parts.h"
 #include "scene/references.h"
 #include "scene/sceneDocument.h"
@@ -342,7 +343,7 @@ void revertField(EditorContext& context,
         if (field.empty())
           overrides[path].erase(component);
         else
-          overrides[path][component].erase(field);
+          fieldEdits::erasePath(overrides[path][component], field);
 
         if (overrides[path].contains(component) &&
             overrides[path][component].empty())
@@ -381,13 +382,7 @@ overridesOf(EditorContext& context, const sfs::Entity& entity)
     return out;
 
   for (const auto& [component, fields] : (*overrides)[path].items())
-  {
-    std::set<std::string>& names = out[component];
-
-    if (fields.is_object())
-      for (const auto& [name, value] : fields.items())
-        names.insert(name);
-  }
+    fieldEdits::overridePaths(fields, out[component]);
 
   return out;
 }

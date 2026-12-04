@@ -77,6 +77,11 @@ struct Document
   std::unique_ptr<TSTree, TreeDeleter> tree;
   /** The tree needs a reparse before it's read. */
   bool stale = true;
+  /**
+   * The tree was parsed with enum attributes hidden (codegen::parseCpp()),
+   * so the next parse can't reuse it.
+   */
+  bool masked = false;
   /** The diagnostics need an analysis and a publish. */
   bool dirty = true;
   /** When the text last changed: an analysis waits for it to settle. */

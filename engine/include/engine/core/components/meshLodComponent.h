@@ -50,7 +50,7 @@ namespace sfs
  *                          its shadow while it's drawn finer
  * @param float cullDistance - past this nothing's drawn (m, x scale; 0: never)
  */
-struct MeshLodComponent
+struct [[sfs::component]] MeshLodComponent
 {
   MeshHandle lod1;
   [[sfs::range(0, 2000)]] float lod1Distance = 40.0f;

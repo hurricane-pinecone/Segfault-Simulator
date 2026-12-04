@@ -28,6 +28,7 @@
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/sceneManager/sceneManager.h"
 #include "engine/runtime/systems/cameraSystem.h"
+#include "engine/runtime/systems/collisionWorld3D.h"
 #include "engine/runtime/systems/navigationSystem.h"
 #include "engine/runtime/systems/physicsSystem3D.h"
 #include "engine/runtime/systems/raycastHit3D.h"
@@ -224,6 +225,10 @@ int main()
       CHECK(!physics.available());
       CHECK(!physics.raycast(downRay()));
       CHECK(!physics.snapshot());
+      EntityView found[1];
+      CHECK(physics.overlap(CollisionShape3D{}, {}, yawRotation(0.0f), found) ==
+            0u);
+      CHECK(!physics.overlaps(CollisionShape3D{}, {}, yawRotation(0.0f)));
       CHECK(!physics.hasBody(entity));
       CHECK(physics.revision() == 0u);
       physics.setVelocity(entity, {1.0f, 0.0f, 0.0f});
@@ -255,6 +260,7 @@ int main()
       CHECK(!cameras.available());
       CHECK(!cameras.active().isValid());
       (void)cameras.screenRay({0.0f, 0.0f});
+      CHECK(!cameras.worldToScreen({0.0f, 0.0f, 0.0f}));
 
       const facility::Prefabs prefabs = scene.prefabs();
       CHECK(!prefabs.available());

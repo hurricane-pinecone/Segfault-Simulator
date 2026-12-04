@@ -14,7 +14,7 @@ namespace sfs::lsp
 {
 
 /** The architecture export's JSON schema version (its "version"). */
-inline constexpr int GRAPH_VERSION = 1;
+inline constexpr int GRAPH_VERSION = 2;
 
 /**
  * Told how an architecture export is going: `done` steps of `total`, in

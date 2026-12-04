@@ -17,7 +17,7 @@ namespace sfs
  * @param int layer - what it is, for queries that only count some things
  *                    (CollisionWorld3D: bit n of a mask is layer n)
  */
-struct CapsuleCollider3DComponent
+struct [[sfs::component]] CapsuleCollider3DComponent
 {
   [[sfs::range(0.01, 20)]] float radius = 0.4f;
   [[sfs::range(0.02, 50)]] float height = 1.8f;

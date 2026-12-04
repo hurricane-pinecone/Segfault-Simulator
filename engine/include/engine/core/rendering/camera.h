@@ -7,6 +7,8 @@
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 
+#include <optional>
+
 namespace sfs
 {
 
@@ -91,6 +93,19 @@ struct Camera
   glm::mat4 viewMatrix() const;
 
   glm::mat4 viewProjection(float aspect) const;
+
+  /**
+   * The pixel a world point shows at (origin top-left, Y down): the inverse
+   * of screenRay(), for placing a label or marker over something in the
+   * world. A point off the screen, or nearer than the near plane or beyond
+   * the far one, still gets its pixel, which may lie outside the viewport.
+   * @param point the point, in world space
+   * @param viewportSize the view's size in pixels
+   * @return the pixel; none for a point level with or behind the eye, or
+   *         for a viewport with no area
+   */
+  std::optional<glm::vec2> worldToScreen(const glm::vec3& point,
+                                         const glm::vec2& viewportSize) const;
 
   glm::vec3 target{0.0f};
   float yaw = 0.0f;

@@ -18,7 +18,7 @@ namespace sfs
  * @param float radius - how far from its entity it reaches, world units
  * @param bool enabled - whether it blows
  */
-struct WindZoneComponent
+struct [[sfs::component]] WindZoneComponent
 {
   glm::vec2 wind{0.0f};
   [[sfs::range(0, 200)]] float radius = 10.0f;

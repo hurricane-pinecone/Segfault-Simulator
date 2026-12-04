@@ -355,9 +355,6 @@ bool Game::playScene(const std::filesystem::path& scene)
                                    AssetDatabase::projectFolders()));
   }
 
-  // Scriptable objects come from the same catalogue.
-  scriptableObjects().setCatalogue(store.database());
-
   // What the previous scene loaded and this one doesn't use goes once it has
   // loaded and drawn its first frame (materials load as they're first drawn).
   // Only where the game has the store to itself: a host's (the editor's) is
@@ -368,7 +365,20 @@ bool Game::playScene(const std::filesystem::path& scene)
     m_collectUnusedAssets = true;
   }
 
-  return replaceScene().play(gameFolder() / scene);
+  StandardScene& next = replaceScene();
+
+  // Scriptable objects come from the same catalogue. Taking a new one destroys
+  // every loaded asset, so only once the old scene, which may still point at
+  // them, is gone; the same one keeps them.
+  if (scriptableObjects().catalogue() != store.database())
+    scriptableObjects().setCatalogue(store.database());
+
+  return next.play(gameFolder() / scene);
+}
+
+ScriptableObjects& Game::scriptableObjects()
+{
+  return detail::scriptableObjects();
 }
 
 void Game::setAssetDatabase(const AssetDatabase* database)
@@ -626,6 +636,10 @@ void Game::update(double deltaTime)
   ZoneScopedN("Game::update");
 
   sfs::ScopedMemoryTracking tracking{sfs::MemoryTrackingPhase::Update};
+
+  // Edited scriptable objects reloaded, and the catalogue's changes taken in,
+  // before anything reads them this frame.
+  scriptableObjects().sync();
 
   if (sceneManager)
   {

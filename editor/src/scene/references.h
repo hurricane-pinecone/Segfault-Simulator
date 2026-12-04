@@ -2,6 +2,7 @@
 
 #include "engine/core/ecs/entity.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
+#include "scene/fieldEdits.h"
 
 #include <nlohmann/json.hpp>
 
@@ -77,18 +78,22 @@ void forgetKept(const sfs::Entity& entity,
                 uint32_t item);
 
 /**
- * A list's item was taken out: the values kept for the items after it move
- * up with them.
+ * A list's items were edited (fieldEdits::applyListEdit()): the values kept
+ * for its items follow them, the same edit made to them (a removed item's
+ * goes, those after it moving up; a moved item's moves with it; a
+ * duplicate's is copied).
  *
  * @param entity the entity holding the field
  * @param type   the component's type
  * @param field  the EntityList field
- * @param item   the item taken out
+ * @param edit   the edit made to the list
+ * @param count  how many items the list held before it
  */
-void eraseKeptItem(const sfs::Entity& entity,
+void editKeptItems(const sfs::Entity& entity,
                    const sfs::reflect::TypeInfo& type,
                    const sfs::reflect::FieldInfo& field,
-                   std::size_t item);
+                   const fieldEdits::ListEdit& edit,
+                   std::size_t count);
 
 /**
  * Why `holders` can't be given `target` as an entity field's value or a

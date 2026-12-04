@@ -2,6 +2,7 @@
 #include "engine/core/assets/assetDatabase.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -276,6 +277,70 @@ int main()
                .id.valid()); // listed, but has no id without a .meta
     CHECK(!database.createFolder("x"));
     CHECK(!fs::exists(root.path / "x"));
+  }
+
+  TEST("a file changed in place should be reported once, not as a change")
+  {
+    TempFolder root("sfs_assets_modified");
+    touch(root.path / "models/door.glb");
+    touch(root.path / "items/Key.asset");
+    touch(root.path / "prefabs/Gate.prefab");
+    touch(root.path / "tree.png");
+    AssetDatabase database(root.path);
+    const uint64_t version = database.version();
+    CHECK(database.takeModified().empty());
+
+    // Each file moved a minute on, as an outside program's save would.
+    const auto later = [&](const char* file)
+    {
+      const fs::path path = root.path / file;
+      fs::last_write_time(
+          path, fs::last_write_time(path) + std::chrono::minutes(1));
+      return database.findByPath(file)->id;
+    };
+    const std::vector<AssetId> changed = {later("models/door.glb"),
+                                          later("items/Key.asset"),
+                                          later("prefabs/Gate.prefab")};
+
+    CHECK(!database.refresh()); // the catalogue lists the same files
+    CHECK(database.version() == version);
+    std::vector<AssetId> modified = database.takeModified();
+    CHECK(modified.size() == 3u);
+
+    for (const AssetId& id : changed)
+      CHECK(std::find(modified.begin(), modified.end(), id) != modified.end());
+
+    CHECK(database.takeModified().empty()); // taken
+    CHECK(!database.refresh());
+    CHECK(database.takeModified().empty()); // the new times are kept
+
+    // A file written here and noted isn't reported.
+    const AssetId gate = later("prefabs/Gate.prefab");
+    database.noteWritten(gate);
+    CHECK(!database.refresh());
+    CHECK(database.takeModified().empty());
+
+    // Changed again before being taken: once.
+    later("tree.png");
+    CHECK(!database.refresh());
+    later("tree.png");
+    CHECK(!database.refresh());
+    CHECK(database.takeModified().size() == 1u);
+  }
+
+  TEST("a file changed while the catalogue changes should still be reported")
+  {
+    TempFolder root("sfs_assets_modified_moved");
+    touch(root.path / "a.png");
+    AssetDatabase database(root.path);
+    const AssetId a = database.findByPath("a.png")->id;
+    fs::last_write_time(
+        root.path / "a.png",
+        fs::last_write_time(root.path / "a.png") + std::chrono::minutes(1));
+    touch(root.path / "b.png");
+
+    CHECK(database.refresh()); // b.png is new
+    CHECK(database.takeModified() == std::vector<AssetId>{a});
   }
 
   return testing::report("assetDatabaseTests");

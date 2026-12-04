@@ -3,9 +3,11 @@
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/relationTraits.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <typeinfo>
 #include <vector>
 
 namespace sfs::reflect
@@ -18,22 +20,30 @@ enum class FieldKind : uint8_t
   Int,  // int / int32_t
   UInt, // unsigned / uint32_t
   Float,
-  String, // std::string
-  Vec2,   // glm::vec2
-  Vec3,   // glm::vec3
-  Vec4,   // glm::vec4
-  Quat,   // glm::quat
-  Mesh,   // MeshHandle (saved by mesh name)
-  Json,   // nlohmann::json: free-form data, saved as-is; not edited directly
-  StringList,   // std::vector<std::string>
-  AssetRef,     // sfs::AssetRef<T>: a scriptable object of type T (saved as
-                // "asset:<id>"; see scriptableObject.h)
+  String,   // std::string
+  Vec2,     // glm::vec2
+  Vec3,     // glm::vec3
+  Vec4,     // glm::vec4
+  Quat,     // glm::quat
+  Mesh,     // MeshHandle (saved by mesh name)
+  Json,     // nlohmann::json: free-form data, saved as-is; not edited directly
+  AssetRef, // sfs::AssetRef<T>: a scriptable object of type T (saved as
+            // "asset:<id>"; see scriptableObject.h)
   AssetRefList, // sfs::AssetRefList<T>: a list of them (saved as an array)
+  Prefab,       // sfs::PrefabRef: a prefab asset (saved as "asset:<id>"; see
+                // prefabRef.h)
   Entity,       // sfs::Entity: another entity, resolved at load (saved as a
                 // path; see sceneSerializer.h)
   EntityList,   // std::vector<sfs::Entity>: a list of them (saved as an array)
-  ShaderParameters, // std::vector<sfs::ShaderParameter>: named values (saved
-                    // as an array of {"name", "value"})
+  Enum,         // an enum marked [[sfs::reflect]] (FieldInfo::enumType; saved
+                // by the value's name)
+  EnumSet,      // sfs::EnumSet<E> (FieldInfo::enumType; saved as an array of
+                // names)
+  Struct,       // a struct marked [[sfs::reflect]] (FieldInfo::structType;
+                // saved as an object of its fields)
+  List,         // std::vector<T> or std::array<T, N> of any kind above but
+                // Json, AssetRef, AssetRefList, the entity kinds and List
+                // (FieldInfo::list, FieldInfo::element; saved as an array)
 };
 
 /** Editor hints for a field, from its [[sfs::...]] attributes. */
@@ -61,8 +71,84 @@ struct FieldAttributes
   // [[sfs::part("name")]]: on an Entity or EntityList field, the model node
   // name (a glob pattern for a list, e.g. "blade-*") the editor fills it from
   std::string part;
+  // [[sfs::part(Component)]]: on an Entity or EntityList field, the component
+  // (its registered name, e.g. "WheelComponent") every node the editor fills
+  // it from has; with a name too, a node needs both
+  std::string partType;
   float min = 0.0f;
   float max = 0.0f;
+};
+
+struct TypeInfo;
+
+/** One value of a reflected enum. */
+struct EnumValue
+{
+  /** Its enumerator's name, as declared, e.g. "FrontDoor". */
+  std::string name;
+  /** Its name in the editor, e.g. "Front Door". */
+  std::string displayName;
+  /** Its value. */
+  int64_t value = 0;
+};
+
+/**
+ * A reflected enum (one marked [[sfs::reflect]]): its values, and how to read
+ * and write a field of it. An alias (`Open = Outward`, a value's old name
+ * kept while files still use it) is listed after the name it stands for, so
+ * byValue() gives the first name, which is what's saved.
+ */
+struct EnumInfo
+{
+  /**
+   * The value named `name` exactly.
+   * @param name an enumerator's name
+   * @return it, or null when no enumerator is called that
+   */
+  const EnumValue* byName(std::string_view name) const;
+
+  /**
+   * The first value declared with `value`.
+   * @param value a number the enum may hold
+   * @return it, or null when no enumerator has that value
+   */
+  const EnumValue* byValue(int64_t value) const;
+
+  /** Its C++ name, the class scopes it's nested in included, e.g.
+   * "Door::Swing". */
+  std::string name;
+  /** Every enumerator, in declaration order, aliases included. */
+  std::vector<EnumValue> values;
+  /** The value of a field of the enum at `field`. */
+  int64_t (*read)(const void* field) = nullptr;
+  /** Sets a field of the enum at `field` to `value`. */
+  void (*write)(void* field, int64_t value) = nullptr;
+};
+
+/**
+ * Type-erased access to a std::vector<T> or std::array<T, N> field, whatever
+ * T: the serializer and the editor go through it, and through the field's
+ * `element` for each item. An array's length never changes: its resize,
+ * insert, duplicate and erase do nothing.
+ */
+struct ListOps
+{
+  /** A std::array's length, N; 0 for a std::vector, which grows and shrinks. */
+  std::size_t fixedSize = 0;
+  /** How many items the list at `list` holds. */
+  std::size_t (*size)(const void* list) = nullptr;
+  /** The address of item `i` (below size()). */
+  void* (*item)(void* list, std::size_t i) = nullptr;
+  /** Gives the list `count` items, default-made ones added at its end. */
+  void (*resize)(void* list, std::size_t count) = nullptr;
+  /** Puts a default-made item at `at` (up to size()). */
+  void (*insert)(void* list, std::size_t at) = nullptr;
+  /** Puts a copy of item `i` after it. */
+  void (*duplicate)(void* list, std::size_t i) = nullptr;
+  /** Takes item `i` out. */
+  void (*erase)(void* list, std::size_t i) = nullptr;
+  /** Moves item `from` to `to`, the items between shifting over one. */
+  void (*move)(void* list, std::size_t from, std::size_t to) = nullptr;
 };
 
 /** One reflected field of a type. */
@@ -84,6 +170,18 @@ struct FieldInfo
 
   // The field's address inside an object of the owning type.
   void* (*address)(void* object) = nullptr;
+
+  /** Enum, EnumSet: the enum. */
+  const EnumInfo* enumType = nullptr;
+  /** Struct: the struct, whose fields are at this field's address. */
+  const TypeInfo* structType = nullptr;
+  /** List: how to reach and change its items. */
+  const ListOps* list = nullptr;
+  /**
+   * List: one item, as a field at the item's own address (its `address`
+   * gives the item back), with the list's attributes.
+   */
+  const FieldInfo* element = nullptr;
 };
 
 /** What a reflected type is, which decides how the editor uses it. */
@@ -96,6 +194,7 @@ enum class TypeKind : uint8_t
   MeshSource,       // provides procedural meshes (sfs::MeshSource)
   ScriptableObject, // shared data in an .asset file (sfs::ScriptableObject)
   SceneData,        // data the scene holds one of, apart from entities
+  Struct, // a plain struct marked [[sfs::reflect]], held by others' fields
 };
 
 /** Type-erased access to component T on an entity. */
@@ -140,8 +239,8 @@ struct RelationOps
   bool (*relate)(const Entity& source, const EntityView& target) = nullptr;
   /** Takes R from the source (removeRelation<R>()). */
   void (*unrelate)(const Entity& source) = nullptr;
-  /** Whether any source of R points at the entity. */
-  bool (*targeted)(const EntityView& target) = nullptr;
+  /** Whether any source of R points at the entity (it's linked from). */
+  bool (*hasSources)(const EntityView& target) = nullptr;
   /**
    * The target's sources of R, in id order, read-only, into `out` (cleared
    * first).
@@ -169,6 +268,13 @@ struct ScriptableOps
   void* (*create)() =
       nullptr; // a new, default object, as an sfs::ScriptableObject*
   void (*destroy)(void* object) = nullptr;
+  /**
+   * Sets an object (as an sfs::ScriptableObject*) back to the type's
+   * defaults, in place, so pointers to it stay good.
+   */
+  void (*reset)(void* object) = nullptr;
+  /** The C++ type, typeid(T): which registered type a T is. */
+  const std::type_info* cppType = nullptr;
 };
 
 /**
@@ -183,7 +289,10 @@ struct ScriptableOps
  */
 struct TypeInfo
 {
-  /** Its C++ name, e.g. "TransformComponent". */
+  /**
+   * Its C++ name, e.g. "TransformComponent"; a value struct nested in a class
+   * keeps the class, e.g. "Door::Hinge".
+   */
   std::string name;
   /** Its name in the editor, e.g. "Transform". */
   std::string displayName;
@@ -273,6 +382,41 @@ inline bool isEntityField(const FieldInfo& field)
 {
   return field.kind == FieldKind::Entity || field.kind == FieldKind::EntityList;
 }
+
+/** Whether a field is a std::vector<std::string> (a List of String). */
+inline bool isStringList(const FieldInfo& field)
+{
+  return field.kind == FieldKind::List && field.element &&
+         field.element->kind == FieldKind::String;
+}
+
+/** How an entity fits a [[sfs::part]] field: by its name and its component. */
+struct PartFit
+{
+  /** @return whether both do: it's the field's part */
+  bool fits() const { return name && component; }
+
+  /** Its name matches the field's pattern (or the field names none). */
+  bool name = true;
+  /** It has the field's component (or the field names none). */
+  bool component = true;
+};
+
+/**
+ * Whether an entity is a [[sfs::part]] field's part: its name (its
+ * NameComponent's) is the part the field's pattern names (matchesPart()), and
+ * it has the component the field names, registered in `registry`. The editor's
+ * part filling and the development check as a prefab loads both ask this.
+ *
+ * @param target   the entity
+ * @param field    the part field
+ * @param registry where the field's component is registered
+ * @return how it fits; a component the registry doesn't have as a component
+ *         fits nothing
+ */
+PartFit partFit(const Entity& target,
+                const FieldInfo& field,
+                const TypeRegistry& registry);
 
 /**
  * The process-wide registry, with the engine's own types already registered.

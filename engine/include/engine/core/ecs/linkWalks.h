@@ -1,11 +1,10 @@
 #pragma once
 
-// Walks along the registry's links (links.h), in id order: a parent's
-// children (the hierarchy's dense links) and a target's sources (a
-// relationship's paged links). One walk serves both, given how it steps from
-// one node to the next; what it yields is a handle (an Entity, or a read-only
+// Walks along the hierarchy's links (links.h), in id order: a parent's
+// children. What a walk yields is a handle (an Entity, or a read-only
 // EntityView) or a row of a query's terms (a QueryRow, or a read-only
-// ViewRow). hierarchy.h and relations.h name the walks they give out.
+// ViewRow); hierarchy.h names the walks it gives out. A relationship's other
+// ends are a RelationRange (relationRange.h).
 
 #include "engine/core/ecs/entityDeclaration.h"
 #include "engine/core/ecs/entityView.h"
@@ -58,23 +57,6 @@ struct ConstTerm<Query<Ts...>>
 {
   using type = Query<typename ConstTerm<Ts>::type...>;
 };
-template <typename R>
-struct ConstTerm<Target<R>>
-{
-  using type = Target<R>;
-};
-
-/** What a read-only row gives for a binding: a view for an entity. */
-template <typename TResult>
-struct ViewResult
-{
-  using type = TResult;
-};
-template <>
-struct ViewResult<Entity>
-{
-  using type = EntityView;
-};
 
 /**
  * Steps along dense links (the hierarchy's): the node is read by id each hop,
@@ -96,33 +78,6 @@ struct DenseStep
   const DenseLinks* links = nullptr;
 };
 
-/**
- * Steps along paged links (a relationship's): a hop within a page reads the
- * next node from the current one, so it costs one load as a dense hop does.
- * Pages never move, so creating entities during a walk is safe.
- */
-struct PagedStep
-{
-  /**
-   * The id after `id` in its list.
-   * @param id the current id, whose node is `node`
-   * @return the next one; NO_LINK at the end
-   */
-  Entity::EntityId next(Entity::EntityId id)
-  {
-    links->step(id, node);
-    return id;
-  }
-
-  /** A walk begins at `id`: its node is found once. */
-  void start(Entity::EntityId id) { node = links ? links->find(id) : nullptr; }
-
-  /** The links walked. */
-  const PagedLinks* links = nullptr;
-  /** The current id's node. */
-  const LinkNode* node = nullptr;
-};
-
 /** The ComponentRow of a read-only row, its terms already const. */
 template <typename... TTerms>
 struct ComponentRowOf<ViewRow<TTerms...>>
@@ -133,12 +88,10 @@ struct ComponentRowOf<ViewRow<TTerms...>>
 } // namespace detail
 
 /**
- * One entity of a read-only typed walk (relations::sourcesOf<R, Terms>(), a
- * view's childrenOf<Terms>()):
- * it unpacks as [entity, bound components...], the entity an EntityView and
- * the components const (a Target<R2> term binds a view too). A row binding
- * exactly one component, a required one, converts to it. It's valid for the
- * loop step that made it.
+ * One entity of a read-only typed walk (a view's childrenOf<Terms>()): it
+ * unpacks as [entity, bound components...], the entity an EntityView and the
+ * components const. A row binding exactly one component, a required one,
+ * converts to it. It's valid for the loop step that made it.
  */
 template <typename... TTerms>
 class ViewRow : public detail::RowBase<TTerms...>
@@ -146,12 +99,12 @@ class ViewRow : public detail::RowBase<TTerms...>
 public:
   using detail::RowBase<TTerms...>::RowBase;
 
-  /** The row's source. */
+  /** The row's entity. */
   EntityView entity() const { return *this->m_entity; }
 
   /**
    * Element I of the row's unpacking.
-   * @return 0: the source; then each bound component in term order, const
+   * @return 0: the entity; then each bound component in term order, const
    */
   template <std::size_t I>
   decltype(auto) get() const
@@ -163,23 +116,21 @@ public:
       using Bound = std::tuple_element_t<
           I - 1,
           typename detail::RowBase<TTerms...>::Fetch::Bindings>;
-      using Result = typename detail::ViewResult<
-          typename detail::Fetch<Bound>::Result>::type;
+      using Result = typename detail::Fetch<Bound>::Result;
       return static_cast<Result>(
           this->m_fetch->template fetch<I - 1>(this->m_entity->getId()));
     }
   }
 
-  /** The row's source, for loops that go through the sources alone. */
+  /** The row's entity, for loops that go through the entities alone. */
   operator EntityView() const { return *this->m_entity; }
 };
 
 /**
- * A list of linked entities in id order (a parent's children, a target's
- * sources), as a forward range of THandle (Entity, or the read-only
- * EntityView). It reads the links as it goes and allocates nothing. Changing
- * the links being walked (reparenting the children, adding or removing the
- * relationship) isn't safe while walking: walk a copy.
+ * A list of linked entities in id order (a parent's children), as a forward
+ * range of THandle (Entity, or the read-only EntityView). It reads the links
+ * as it goes and allocates nothing. Changing the links being walked
+ * (reparenting the children) isn't safe while walking: walk a copy.
  */
 template <typename THandle, typename TStep>
 class LinkRange
@@ -243,14 +194,13 @@ private:
 };
 
 /**
- * The entities of a list of links (a parent's children, a target's sources)
- * that match TTerms (as a query matches them), in id order, as TRow (the
- * QueryRow of the terms, or the read-only ViewRow): rows that unpack the
- * terms' components as a query's do. Unlike a query it includes entities
- * still waiting for their first flush. It reads the links as it goes and
- * allocates nothing; per entity, one signature test plus the fetches bound.
- * Changing the links, or the terms' components, while walking isn't safe:
- * walk a copy.
+ * The entities of a list of links (a parent's children) that match TTerms (as a
+ * query matches them), in id order, as TRow (the QueryRow of the terms, or the
+ * read-only ViewRow): rows that unpack the terms' components as a query's do.
+ * Unlike a query it includes entities still waiting for their first flush. It
+ * reads the links as it goes and allocates nothing; per entity, one signature
+ * test plus the fetches bound. Changing the links, or the terms' components,
+ * while walking isn't safe: walk a copy.
  */
 template <typename TRow, typename TStep, typename... TTerms>
 class LinkRows
@@ -345,7 +295,7 @@ namespace detail
 {
 
 /**
- * The first row's entity of a walk (findChild(), findSource()).
+ * The first row's entity of a walk (findChild()).
  * @param rows the walk
  * @return its first entity, as the row gives it; invalid when it's empty
  */
@@ -359,7 +309,7 @@ auto firstOf(const TRows& rows)
 
 /**
  * Every entity of a walk, in its order, into `out` (cleared first), so a
- * buffer kept and reused allocates nothing (findChildren(), findSources()).
+ * buffer kept and reused allocates nothing (findChildren()).
  * @param rows the walk
  * @param out the entities
  */
@@ -392,8 +342,7 @@ struct std::tuple_element<0, sfs::ViewRow<TTerms...>>
 template <std::size_t I, typename... TTerms>
 struct std::tuple_element<I, sfs::ViewRow<TTerms...>>
 {
-  using type = typename sfs::detail::ViewResult<
-      typename sfs::detail::Fetch<std::tuple_element_t<
-          I - 1,
-          typename sfs::detail::Fetchers<TTerms...>::Bindings>>::Result>::type;
+  using type = typename sfs::detail::Fetch<std::tuple_element_t<
+      I - 1,
+      typename sfs::detail::Fetchers<TTerms...>::Bindings>>::Result;
 };

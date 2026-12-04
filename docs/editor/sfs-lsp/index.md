@@ -11,7 +11,15 @@ and merges what both say:
 - **sfs-codegen's diagnostics as you type.** For a header sfs-codegen reads (a
   project's `scripts/` headers, and any header with an `[[sfs::...]]`
   attribute), you see the build's warnings and errors before you build, with the
-  same text: they come from the same code.
+  same text: they come from the same code. A field's
+  [enum or struct](../../core/reflection/index.md#value-types-enums-sets-structs-and-lists)
+  is looked up among the project's headers (as indexed) and the open one as
+  you type it, and `unmarked-value-type`'s fix marks the type in its own
+  header. A component call or query term naming a plain struct of the
+  project's (`addComponent<Scratch>()` where `Scratch` has no marker) is
+  `unmarked-component-use`, whose fix marks the struct `[[sfs::component]]`
+  (or `[[sfs::tag]]`, when it has no data) in its header. A struct holding itself or nesting too deep is reported within the
+  open header; across headers, the build reports it.
 - **Lints of the SFS API and architecture rules**, such as a query term that can
   never match, a system reading another system, a component given its own
   entity, or an old form of the entity API. Several come with a fix, and
@@ -41,7 +49,7 @@ ignored; everything else is a warning.
 <!-- sfs-rules:begin -->
 | Rule | Tool | Severity | What it says |
 | --- | --- | --- | --- |
-| `no-script-type` | sfs-codegen | warning | A header codegen reads should declare a class or struct named after the file. Name the script type after the file, or mark a helper header with `sfs-ignore-file(no-script-type)`. |
+| `no-script-type` | sfs-codegen | warning | A header codegen reads should declare something it registers: a system, service, game object, mesh source or scriptable object named after the file, or a type marked `[[sfs::component]]`, `[[sfs::tag]]`, `[[sfs::scene_data]]`, `[[sfs::reflect]]` or as an event. Mark the type, or mark a helper header with `sfs-ignore-file(no-script-type)`. |
 | `duplicate-type` | sfs-codegen | error | Two types should not have one registered name. Give each type a name of its own. |
 | `script-base` | sfs-codegen | error | A script type has at most one base, and it must be one codegen knows. Derive from one engine base or one reflected type. |
 | `component-base` | sfs-codegen | error | An `[[sfs::component]]` type should not have a base. Give it the fields itself, or put shared data in a component of its own. |
@@ -53,10 +61,21 @@ ignored; everything else is a warning.
 | `attribute-arguments` | sfs-codegen | warning | An attribute's arguments should have the shape it takes. Write them as the attribute table shows. |
 | `attribute-field-type` | sfs-codegen | warning | An attribute should only be on the field types it applies to. Remove it, or change the field's type. |
 | `show-if-target` | sfs-codegen | warning | `[[sfs::showIf]]` should name a reflected `bool` field of its type. Name one of the type's bool fields. |
-| `event-and-component` | sfs-codegen | warning | A type should not be marked both as an event (`[[sfs::event_news]]` and the like) and `[[sfs::component]]`, since an event is what one system tells another and a component is state; it's taken as an event. Remove one of the two marks. |
-| `event-declaration` | sfs-codegen | error | An event type must be declared so the compiler can check it: one event attribute, on a named struct at namespace scope outside inline namespaces; a request naming its success response first, then any `progress =` and `failure =` ones, each an `[[sfs::event_response]]` type in one role; news deriving only from news of its own kind, each base once, and requests and responses deriving from nothing; and no name declared twice differently. An attribute on an enum can't be read, so it isn't checked. |
+| `event-and-component` | sfs-codegen | warning | A type should not be marked both as an event (`[[sfs::event_news]]` and the like) and `[[sfs::component]]` or `[[sfs::tag]]`, since an event is what one system tells another and a component is state; it's taken as an event. Remove one of the two marks. |
+| `event-declaration` | sfs-codegen | error | An event type must be declared so the compiler can check it: one event attribute, on a named struct at namespace scope outside inline namespaces; a request naming its success response first, then any `progress =` and `failure =` ones, each an `[[sfs::event_response]]` type in one role; news deriving only from news of its own kind, each base once, and requests and responses deriving from nothing; and no name declared twice differently. An event attribute on an enum or a union is an error too. |
 | `scene-data-declaration` | sfs-codegen | error | `[[sfs::scene_data]]` marks data the scene holds one of, so it goes on a named plain struct or class at namespace scope with no base, never on a component, an event, a system, a service, a game object or a scriptable object. |
 | `relationship-declaration` | sfs-codegen | error | `[[sfs::relationship]]` marks a component as a relationship, so it goes on a named plain struct at namespace scope with no base, never on scene data or an event, and takes only its options, each once: `on_delete_target = remove` or `delete`, `one_to_one` and `hidden`. |
+| `unmarked-value-type` | sfs-codegen | error | A reflected field's struct or enum must be marked `[[sfs::reflect]]` (`struct [[sfs::reflect]] Wave`, `enum class [[sfs::reflect]] Swing`), so nothing reaches the editor and its files unasked. Mark the type, or hide the field with `[[sfs::hide]]`. |
+| `ambiguous-type` | sfs-codegen | error | A reflected field's type must name one type: two declared alike where it's looked up (in two headers, say) are an error. Qualify the type, or rename one of them. |
+| `value-type-declaration` | sfs-codegen | error | `[[sfs::reflect]]` marks a named plain struct or an enum outside functions and templates: never a type with a base, a template, or one that's also a component, scene data, a relationship or an event. |
+| `value-struct-cycle` | sfs-codegen | error | A reflected struct can't hold itself, directly or through other structs and lists, as it would never end. Hold an entity or asset reference instead, or break the cycle. |
+| `value-struct-depth` | sfs-codegen | error | Reflected structs nest at most 8 deep, counting the structs a field holds through others and lists. Flatten the data. |
+| `component-as-value` | sfs-codegen | error | A component, scene data, event, system, service, game object or scriptable object isn't held by value in a reflected field. Hold an entity reference (or an asset reference for a scriptable object), or move the data into a `[[sfs::reflect]]` struct. |
+| `entity-in-struct` | sfs-codegen | warning | A reflected struct can't hold entity references yet, so the field is skipped. Keep the reference on the component, or put a component on each entity it would name. |
+| `list-of-list` | sfs-codegen | error | A reflected list can't hold lists. Put the inner list in a `[[sfs::reflect]]` struct and list those. |
+| `unmarked-component` | sfs-codegen | warning | A header in a `components` folder should register a component: a type with no base and no marker there is plain data, never registered. Mark it `[[sfs::component]]` (`[[sfs::tag]]` when it has no data), or mark a plain-data header with `sfs-ignore-file(unmarked-component)`. |
+| `tag-declaration` | sfs-codegen | error | `[[sfs::tag]]` marks a component with no data, so it goes on a named struct at namespace scope with no base and no data members (hidden ones included), and never with another marker: `[[sfs::component]]`, `[[sfs::relationship]]`, `[[sfs::scene_data]]` or `[[sfs::reflect]]`. |
+| `empty-component` | sfs-codegen | warning | A `[[sfs::component]]` with no data members is a tag. Mark it `[[sfs::tag]]` instead. |
 | `single-any` | sfs-lsp | warning | An `sfs::Any` group of one component is just that component. Write the component instead. |
 | `any-always-met` | sfs-lsp | warning | An `sfs::Any` group that shares a component with the required ones is always met. Remove the group. |
 | `duplicate-term` | sfs-lsp | warning | A term list should not name a component twice in one role. Remove the repeat. |
@@ -87,7 +106,8 @@ ignored; everything else is a warning.
 | `engine-internal` | sfs-lsp | warning | `sfs::detail` is the engine's internals: it changes without notice, and some of it opens what the API keeps closed. Use the public API. |
 | `system-lookup` | sfs-lsp | warning | Game code should not look systems up. Use the engine's facilities (`physics()`, `navigation()`, `graphics()`, ...) for engine features; read game state from components and scene data, and send what one part tells another as an event. |
 | `keeps-facility` | sfs-lsp | warning | A facility is valid for the step that got it: get it where you use it, and hand workers its snapshots. |
-| `reverse-scan` | sfs-lsp | warning | This loop finds who points at an entity. Make the link a relationship (`[[sfs::relationship]]`) and walk `relations::sourcesOf<R>(target)`. |
+| `reverse-scan` | sfs-lsp | warning | This loop finds who points at an entity. Make the link a relationship (`[[sfs::relationship]]`) and walk `target.relations<R>()`. |
+| `unmarked-component-use` | sfs-lsp | warning | A component call (`addComponent<T>()`, `getComponent<T>()`, a query term...) should name a component, but this names a plain struct of the project's, which isn't registered. Mark the struct `[[sfs::component]]`, or `[[sfs::tag]]` when it has no data. |
 | `bad-ignore` | sfs-codegen, sfs-lsp | warning | An `sfs-ignore` comment should name known warning rules in the right form. Fix the comment. |
 <!-- sfs-rules:end -->
 
@@ -151,8 +171,8 @@ game's own `Any` is never taken for SFS's.
   does), but changes to other entities, and creating or destroying entities and
   systems, belong in `update()`. Relating, unrelating and clearing a
   [relationship](../../core/relationships/index.md)'s sources
-  (`addRelation`, `removeRelation`, `clearSources`, on an entity, the registry
-  or `sfs::relations::`) change the target's lists too, so they're flagged
+  (`addRelation`, `removeRelation` on an entity, `clearRelations` on the
+  registry) change the other end's lists too, so they're flagged
   even on the hook's own entity.
 - `per-entity-map`: a system's or [service](../../core/services/index.md)'s
   member that's a map or set keyed by `sfs::Entity` or its id. Per-entity
@@ -178,7 +198,7 @@ warning stands without it.
 | `row-lookup` | in `for (DECL v : RANGE)` over `query<Terms>()`, `getEntities<Terms>()`, a system's `getEntities()` (its `registerComponent` terms read from the file) or a typed hierarchy walk (`hierarchy::childrenOf<Terms>(e)`, `hierarchy::descendants<Terms>(e)`, whose rows are a query's), a lookup on `v` of a component its row has (aliases expanded). A typed system list's rows also have every term the system registers, and a row has its `sfs::With` members without binding them. A loop over a list variable, or over a helper's list (a function of the file without parameters returning `const std::vector<sfs::Entity>&` whose body is only `return` of such a call: a member of the loop's class, or a free function the class doesn't hide), is reported without a fix. The variable must be the list itself: one declared in the same function as a const reference or a view (`auto`, `sfs::QueryView<...>`), not assigned, address-taken or passed on before the loop; a copy isn't a row loop | the header becomes `for (auto [v, a, b] : RANGE)`, binding the row in term order, or, when the body reads `v` only in the lookups that go, the components alone as `unused-row-entity` writes them (`for (A& a : RANGE)`, `for (auto [a, b] : RANGE.components())`) (`getEntities()` asks for the terms used: `getEntities<A, B>()`; a typed system list gains the registered terms used: `getEntities<A>()` becomes `getEntities<A, B>()`; a `With` member used leaves its group, a group left empty going, and joins the end of the list: `query<A, sfs::With<B>>()` becomes `query<A, B>()`, with no fix for one written in an alias or a `Query` list); a C++20 init-statement stays; a `T& name = v.getComponent<T>()` lends its name and goes; other lookups read the binding (an `Any` member's is a pointer). Not when `v` is assigned or its address taken, a lookup is in a lambda, or a name is taken; nor for a by-value `v` passed to a call or given a component (a row's entity is a const reference) |
 | `setup-in-constructor` | `registerComponent<...>()`, `observe<...>(...)` or `setTimeStep(...)`, unqualified or through `this`, in a system's constructor | the calls (with the comments above and beside them) move, in order, to the start of `create()`; with none, one is made: `void create() override;` in the class's `protected:` section and its definition where the constructor is. A constructor left empty, with no parameters, initialisers or other constructor, goes with its declaration (and the comments above it). It edits the header and the `.cpp` together. No fix for a call in a nested block, lambda or condition, a call naming a constructor parameter or a local declared before it, a class template, or a `create()` in a third file |
 | `component-pointer` | the reference forms: `.member` after the lookup, `&` before it, a reference bound to it, a `T x =` copy of it, the whole component assigned (`E.getComponent<T>() = v`); and a lookup passed to a call that sfs-lsp can see takes `T&` at that place (found by name and argument count in the file and its `"..."` includes), which also catches an overload taking a pointer beside the `T&` one that a pointer would quietly pick. A callee taking `T*`, a generic one, or one it can't find gets no warning | `.f` becomes `->f`; the `&` goes; `T& x = ...` becomes `T* x = ...` with `x`'s uses rewritten (`x.` to `x->`, `&x` to `x`, others `*x`), not when a lambda copies `x`; `T x = ...` becomes `T x = *...`; `= v` becomes `*E.getComponent<T>() = v`. A lookup passed to a call has no fix: check the pointer and pass what it points to. Returns are left to the compiler |
-| `filter-in-loop` | a loop over what `row-lookup` reads as a row, or over every entity (`entities()` of a registry or scene: a name ending in `registry` or `scene`, or `scene()`), that skips the entities without a component `T` its rows don't have (a typed system list's include the system's registration; one whose registration can't be read isn't reported). It's reported on the loop's `for`, so an `sfs-ignore` beside or above the loop hides it. Either the whole body is one `if`, with no `else`, that runs only when the loop's own entity has it: `if (T* t = v.getComponent<T>())`, `if (T* t = v.getComponent<T>(); t && REST)`, or `v.getComponent<T>()` or `v.hasComponent<T>()` (or `!= nullptr`) as `&&` operands; or the body is a block that opens with lookups of `v` (`const T* t = v.getComponent<T>();`) and then `if (...) continue;` with `!t`, `t == nullptr`, or a negated lookup or `hasComponent` among its `\|\|` operands. Every such component is named. The operands evaluated before the last such test must be free of side effects (no assignment, `++`, `--`, `new` or call but an entity's lookups and tests), since they run for the entities a query naming it leaves out. `v` may be a structured binding's first name. Not for a list that isn't a query (a parameter, a braced list, a query view's own `entities()`, another type's), a body doing anything else before the test, a lookup on another entity, an `sfs::expect`ed lookup, a test that skips the entities that have a component, nor when the body adds or removes one of them (written there: a call that does it out of sight isn't seen; a relationship R's `addRelation<R>`, `removeRelation<R>` and `clearSources<R>` change R and `sfs::Targeted<R>`), nor, for a lookup (not `hasComponent`), where a component being removed can still be found, as for `has-then-get`. A list written in the loop is told to take `T`; a shared one (a helper's or a variable's) or a system's own, to go through a query that also lists it. Over every entity the message says to check the loop doesn't need entities not yet added to queries | only for one component, tested alone by the one-`if` form, over a `query<Terms>()` or typed hierarchy walk written in the loop: `T` joins the terms (`query<Terms, T>()`, or `query<T>()` for an empty list), the `if` goes and its body becomes the loop's. A pointer `t` the condition declared becomes the row's binding (`for (auto [v, a, t] : ...)`, or `, t` added to a structured binding; without `v` when the body left doesn't read it, as `unused-row-entity` writes it): `t->` becomes `t.`, `*t` becomes `t`, other uses `&t`. Not when `t` is assigned, its address taken, used in a lambda or redeclared, a `const T*` is passed on, a comment would go, the body has a raw string or a continued line (re-indenting would change them), or a name is taken. A C++20 init-statement stays. No fix over a helper's or a variable's list, a system's own list (its terms can only narrow what it registered), or every entity |
+| `filter-in-loop` | a loop over what `row-lookup` reads as a row, or over every entity (`entities()` of a registry or scene: a name ending in `registry` or `scene`, or `scene()`), that skips the entities without a component `T` its rows don't have (a typed system list's include the system's registration; one whose registration can't be read isn't reported). It's reported on the loop's `for`, so an `sfs-ignore` beside or above the loop hides it. Either the whole body is one `if`, with no `else`, that runs only when the loop's own entity has it: `if (T* t = v.getComponent<T>())`, `if (T* t = v.getComponent<T>(); t && REST)`, or `v.getComponent<T>()` or `v.hasComponent<T>()` (or `!= nullptr`) as `&&` operands; or the body is a block that opens with lookups of `v` (`const T* t = v.getComponent<T>();`) and then `if (...) continue;` with `!t`, `t == nullptr`, or a negated lookup or `hasComponent` among its `\|\|` operands. Every such component is named. The operands evaluated before the last such test must be free of side effects (no assignment, `++`, `--`, `new` or call but an entity's lookups and tests), since they run for the entities a query naming it leaves out. `v` may be a structured binding's first name. Not for a list that isn't a query (a parameter, a braced list, a query view's own `entities()`, another type's), a body doing anything else before the test, a lookup on another entity, an `sfs::expect`ed lookup, a test that skips the entities that have a component, nor when the body adds or removes one of them (written there: a call that does it out of sight isn't seen; a relationship R's `addRelation<R>`, `removeRelation<R>` and `clearRelations<R>` change R, at both ends), nor, for a lookup (not `hasComponent`), where a component being removed can still be found, as for `has-then-get`. A list written in the loop is told to take `T`; a shared one (a helper's or a variable's) or a system's own, to go through a query that also lists it. Over every entity the message says to check the loop doesn't need entities not yet added to queries | only for one component, tested alone by the one-`if` form, over a `query<Terms>()` or typed hierarchy walk written in the loop: `T` joins the terms (`query<Terms, T>()`, or `query<T>()` for an empty list), the `if` goes and its body becomes the loop's. A pointer `t` the condition declared becomes the row's binding (`for (auto [v, a, t] : ...)`, or `, t` added to a structured binding; without `v` when the body left doesn't read it, as `unused-row-entity` writes it): `t->` becomes `t.`, `*t` becomes `t`, other uses `&t`. Not when `t` is assigned, its address taken, used in a lambda or redeclared, a `const T*` is passed on, a comment would go, the body has a raw string or a continued line (re-indenting would change them), or a name is taken. A C++20 init-statement stays. No fix over a helper's or a variable's list, a system's own list (its terms can only narrow what it registered), or every entity |
 | `unused-row-entity` | a loop over what `row-lookup` reads as a typed row (not a system's own `getEntities()`, whose rows bind nothing) that unpacks it as `[v, components...]` (any `auto` qualifier, the row's number of names) and never reads `v` in its body: no token spelled `v` anywhere in it, lambdas, macro arguments, `sizeof` and `decltype` included (a member named alike, `x.v`, doesn't count). `_` is a name like any other. Reported on `v`, which fades; the message shows the loop's own form (`T& t`, or `.components()`). Not seen: a parenthesised range, or a `.components()` one | one required component: `for (T& t : RANGE)` (`const T&` for a `const T` term), which the row converts to; several, or an `Any` member: `v` leaves the binding and `.components()` follows the range, `for (auto [a, b] : RANGE.components())`, when the range is the list's call or a variable holding its view (`auto`, `sfs::QueryView<...>`); no fix over a helper's list or a vector |
 | `unused-row-component` | a range-for over a `query<Terms>()` or `getEntities<Terms>()` written in the loop (`.components()` or not), unpacked as `[e, a, b]` or `[a, b]`, whose row binds a required component, written in the loop's own terms, that the body never uses: no token spelled as its name (lambdas, macro arguments and definitions, `sizeof` and `decltype` included, as for `unused-row-entity`), nor a lookup of it on the loop's entity (`row-lookup`'s). Reported on the name, which fades. Not for an `Any` member (bound as a pointer, and a different filter), a lone `T& t`, terms named through a `Query` alias or a list held in a variable, a system's untyped `getEntities()` or a hierarchy walk; nor when the row would be left binding nothing the body uses (`for (auto [e, a] : ...)` using neither is `unused-row-entity`'s). A term in a `Query` list written in the loop's terms is reported without a fix | the term moves into the list's `With` group (`query<A, sfs::With<C>, B>()` becomes `query<A, sfs::With<C, B>>()`), or is wrapped in one in place (`query<A, sfs::With<B>>()`), `const` dropped, `With` spelled as the list's other groups are, else as the file writes them (`sfs::With` unless SFS's is visible unqualified and the file never qualifies a group); its name leaves the binding: `[e, a]` keeps the rest, a `.components()` row left with one required component binds it alone (`for (A& a : registry->query<A, sfs::With<B>>())`), and a row left with its entity alone goes through entities (`for (const sfs::Entity& e : ...)`). One term a fix, so a row with several fixes them a pass at a time, each joining the same group |
 | `row-component-copy` | a loop over a query's view or a typed walk (written in the loop, or a variable holding the view; not a `const std::vector<sfs::Entity>&`) of exactly one required component (`With` and `Excluding` groups aside; no `Any` member) whose loop variable copies it, `T t` or `const T t` (the row converts to `T`). Not for `auto` (that's the row), a reference, the entity or another type. A copy the body may write (an assignment, `++`/`--`, a member call, `std::move`, a call argument, `>>`, a subscript, `&`, a reference bound to it) may be scratch on purpose: it's reported without a fix, saying to keep it as scratch or use `T&`, and not at all for a `const T` term, whose rows can't be written. Reported on `t` | for a copy that was const or that the body only reads (each use reads it as `mutable-read` does): `const T& t`. It then sees later changes to the component made another way in the body, where the copy kept the old value |
@@ -414,10 +434,10 @@ the engine keeps both sides, so nothing has to search for the reverse.
 
   Declare `Ride` as `struct [[sfs::relationship(one_to_one)]] Ride {};`, add
   it with `rider.addRelation<Ride>(mount)`, and the loop becomes
-  `sfs::relations::sourceOf<Ride>(mount)`. A loop that reads a
-  relationship's target already, through a `sfs::Target<R>` term's binding
-  or `e.target<R>()`, is told to walk `relations::sourcesOf<R>(target)` (or
-  `sourceOf<R>` for one) instead. Not reported: a comparison with
+  `mount.relation<Ride>()`. A loop that reads a relationship's other end
+  already, through `e.target<R>()` or `e.relation<R>()`, is told to walk
+  `target.relations<R>()` (or read `target.relation<R>()` for a
+  `one_to_one`) instead. Not reported: a comparison with
   the loop's own entity, with a non-entity value or with another field of the
   row; a loop that does anything else per row or on the match, has an
   `else`, or returns something other than the row's entity; a lookup on
@@ -779,12 +799,12 @@ about a second in a Debug one: each file is parsed once, on several threads.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "root": "/home/me/MyGame",
   "nodes": [
     {"id": "component:Health", "kind": "component", "name": "Health",
      "qualifiedName": "Health", "file": "scripts/components/Health.h",
-     "line": 3, "declared": true, "engine": false, "marked": false},
+     "line": 3, "declared": true, "engine": false},
     {"id": "event:EnemyDiedEvent", "kind": "event", "name": "EnemyDiedEvent",
      "qualifiedName": "EnemyDiedEvent", "file": "scripts/events/EnemyEvents.h",
      "line": 4, "declared": true, "engine": false, "role": "news"},
@@ -824,7 +844,6 @@ Every node has:
 | `engine` | Whether it's SFS's: its qualified name starts with `sfs::`. A type the files don't declare counts as SFS's when it's written as `sfs::...`, or where SFS's names are visible (`using namespace sfs;`). |
 | `role` | Events only: `news`, `entityNews`, `request` or `response`, from its attribute; `null` when it isn't known (an engine event). |
 | `responses` | Requests only: the ids of its `success` response and, if it has them, its `progress` and `failure` ones. |
-| `marked` | Declared components and scene data only: whether it's marked `[[sfs::component]]` or `[[sfs::scene_data]]` rather than registered as its header's type. |
 | `files` | Utils nodes only: its files (a header and its source). |
 
 Every edge has `from`, `to`, `kind` and `sites`: one edge per pair and kind,
@@ -842,10 +861,10 @@ query, a registration or an observer, `term`: `required`, `any`, `with` or
 | --- | --- |
 | `registers` | `registerComponent<T>()`, each component of the term, with its `term`. |
 | `observes` | `observe<Terms...>()`, each component, with its `term`. |
-| `reads` | Const access: `getComponent<const T>()`, a `const T` (or `sfs::Any<const T>`) term of `query<...>()`, `getEntities<...>()` or a typed hierarchy walk, `sceneData<const T>()`, `finder<const T>()`. A relationship R's reads: an `sfs::Target<R>` term, `target<R>()`, and `sfs::relations::sourcesOf<R>()`, `sourceOf<R>()`, `findSource<R>()`, `findSources<R>()` (or the registry's). |
+| `reads` | Const access: `getComponent<const T>()`, a `const T` (or `sfs::Any<const T>`) term of `query<...>()`, `getEntities<...>()` or a typed hierarchy walk, `sceneData<const T>()`, `finder<const T>()`. A relationship R's reads: `target<R>()`, `relation<R>()`, `relations<R>()` and `source<R>()`. |
 | `writes` | The same forms, mutable. The `mutable-read` rule keeps mutable access for code that changes the data, so `writes` means it does. |
-| `adds`, `removes` | `addComponent<T>()`, `addTag<T>()`, `addSceneData<T>()`; `removeComponent<T>()`, `removeSceneData<T>()`. A relationship R's `addRelation<R>()` adds, and `removeRelation<R>()` and `clearSources<R>()` remove, both R and the `sfs::Targeted<R>` the engine keeps on its target. |
-| `filters` | Terms that bind nothing: `sfs::With<...>` and `sfs::Excluding<...>` in a query, an `sfs::Targeted<R>` term, `matches<...>()`, `hasComponent<T>()`, `hasRelation<R>()` and `isTargeted<R>()`. |
+| `adds`, `removes` | `addComponent<T>()`, `addTag<T>()`, `addSceneData<T>()`; `removeComponent<T>()`, `removeSceneData<T>()`. A relationship R's `addRelation<R>()` adds, and `removeRelation<R>()` and `clearRelations<R>()` remove, R. |
+| `filters` | Terms that bind nothing: `sfs::With<...>` and `sfs::Excluding<...>` in a query, a relationship R's term (in any group: it binds nothing), `matches<...>()`, `hasComponent<T>()` and `hasRelation<R>()`. |
 | `sends` | `send(E{...})`, `send(entity, E{...})` (the object's own, an `Events`', or a broadcast's), and `broadcast<E>()`. |
 | `consumes` | `consumer<E>()`. |
 | `requests` | `requester<R>()`, and a requester's `request(entity, R{...})`. |
@@ -955,6 +974,7 @@ exclude: engine/lib, build
 | Key | Means |
 | --- | --- |
 | `sort-fields` | `true` sorts member variables alphabetically too. Off by default: a struct's field order is its aggregate initialisation order (`Color{r, g, b, a}`), its memory layout, the order its members are made and destroyed in, and the order the inspector shows them. |
+| `break-ternaries` | `true` turns on the ternary pass below. Off by default (SFS's own code leaves long ternaries to clang-format). |
 | `exclude` | Folders, relative to the `.sfs-format`, whose files aren't formatted at all (vendored code). |
 
 The passes, after clang-format:
@@ -983,6 +1003,30 @@ The passes, after clang-format:
 - **Every file: blank lines round control blocks.** An `if`, `for`, `while`,
   `do` or `switch` gets a blank line above it (above its comments) unless it's
   the first thing in its block or case, and one below it when code follows.
+- **Every file, with `break-ternaries: true`: long ternaries.** Runs last,
+  after clang-format's final pass. A ternary clang-format spread over several
+  lines, and that is the whole value of an assignment (`=`, `+=`, ...), of a
+  variable's or member's initialisation, or of a `return`, is laid out as the
+  statement and its condition on the first line, then `?` and `:` leading a
+  line each, two spaces in from the statement:
+
+  ```cpp
+  const char* label = playerIsReady
+    ? "the player is ready to go"
+    : "still waiting for the player";
+  ```
+
+  A ternary that fits on one line stays as it is. A branch too long for its
+  line keeps clang-format's wrapping of it, laid out where the branch now
+  starts. Left to clang-format: a ternary in a call's arguments (inside an
+  argument list the `?` and `:` lines would sit left of the call's own
+  continuation lines, so name the value first instead), one inside a larger
+  expression (`count + (a ? b : c)`), one nested in another or holding one
+  (the [nested-ternary](#nested-ternary) lint's), one whose statement has a
+  comment in or after it or a lambda, and one whose statement and condition
+  don't fit on one line (name the condition first). The pass reads the
+  column limit from clang-format (`--dump-config`) and asks clang-format how
+  it spaces each token, so it uses the `.clang-format`'s own spacing.
 
 Where a change can't be made safely, that part keeps its order, and the editor's
 log (or the command line) says why: a class or file that doesn't parse, an
@@ -991,17 +1035,19 @@ class body, a section
 order that would change the fields' order, or a declaration that would move
 above a name it uses. The passes only move whole lines and add blank lines and
 access labels: when their result doesn't have the same lines as their input,
-it's dropped and only clang-format's changes are kept. Formatting twice changes
-nothing.
+it's dropped and only clang-format's changes are kept. The ternary pass only
+changes the whitespace between tokens: when its result differs in anything
+else, it's dropped. Formatting twice changes nothing.
 
-Long ternaries break with `?` and `:` leading their lines; that's clang-format's
-`BreakBeforeTernaryOperators`, on in the LLVM style. Renaming constants is a
-lint's fix, not formatting: see [constexpr-name](#constexpr-name).
+Without `break-ternaries`, long ternaries break as clang-format's
+`BreakBeforeTernaryOperators` (on in the LLVM style) breaks them. Renaming
+constants is a lint's fix, not formatting: see
+[constexpr-name](#constexpr-name).
 
 ### In your editor
 
-sfs-lsp offers document and range formatting; a range gets clang-format and the
-blank lines, and no reordering. clangd formats too (with its own built-in
+sfs-lsp offers document and range formatting; a range gets clang-format, the
+blank lines and the ternary pass, and no reordering. clangd formats too (with its own built-in
 clang-format), so let sfs-lsp do it. In Neovim:
 
 ```lua

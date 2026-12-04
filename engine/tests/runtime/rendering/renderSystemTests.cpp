@@ -704,6 +704,20 @@ int main()
         glm::dot(before.direction, after.direction), 1.0f, 1e-5f));
   }
 
+  TEST("worldToScreen should put the target at the centre of the size the "
+       "scene was drawn at")
+  {
+    Harness h;
+    h.frame();
+    const glm::vec2 drawn = glm::vec2(h.renderer.viewportSize());
+    h.renderer.viewport = h.renderer.viewport * 3;
+    const auto pixel = h.system.worldToScreen(h.system.camera().target);
+    CHECK(pixel && testing::approx(pixel->x, drawn.x * 0.5f, 0.05f));
+    CHECK(pixel && testing::approx(pixel->y, drawn.y * 0.5f, 0.05f));
+    CHECK(!h.system.worldToScreen(h.system.camera().position() -
+                                  h.system.camera().viewDirection()));
+  }
+
   TEST("too many point lights should keep the ones nearest the target")
   {
     Harness h;

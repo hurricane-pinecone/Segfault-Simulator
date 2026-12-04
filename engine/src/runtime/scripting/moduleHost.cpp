@@ -103,6 +103,8 @@ bool ModuleHost::load(const std::filesystem::path& module,
   }
 
   entry(sfs::reflect::types());
+  // Assets of its types that couldn't be loaded without it are tried again.
+  sfs::detail::scriptableObjects().typesChanged();
 
   m_handle = handle;
   m_moduleName = moduleName;
@@ -121,7 +123,7 @@ void ModuleHost::unload()
 
   // Loaded scriptable objects may be of the module's types (their
   // destructors are its code).
-  sfs::scriptableObjects().clearModule(m_moduleName);
+  sfs::detail::scriptableObjects().clearModule(m_moduleName);
   sfs::reflect::types().removeModule(m_moduleName);
   sfs::scripts().removeModule(m_moduleName);
   SDL_UnloadObject(m_handle);

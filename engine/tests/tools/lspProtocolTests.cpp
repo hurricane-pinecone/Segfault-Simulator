@@ -256,7 +256,8 @@ int main()
                                 {"languageId", "cpp"},
                                 {"version", 1},
                                 {"text",
-                                 "struct Lamp\n{\n  [[sfs::ra]] float level = "
+                                 "struct [[sfs::component]] Lamp\n{\n  "
+                                 "[[sfs::ra]] float level = "
                                  "0;\n  [[sfs::hdie]] int x;\n};\n"}}}}));
     const std::optional<json> published = server.diagnostics(uri);
     CHECK(published.has_value());

@@ -13,7 +13,7 @@ namespace sfs
  * @param bool enabled - whether it can be picked now (off: its meshes are
  *        skipped, as if it had none)
  */
-struct PickableComponent
+struct [[sfs::component]] PickableComponent
 {
   bool enabled = true;
 };

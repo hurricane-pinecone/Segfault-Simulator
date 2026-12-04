@@ -13,6 +13,7 @@
 #include "engine/core/rendering/camera.h"
 #include "engine/core/util/cpuTiming.h"
 #include "engine/runtime/sceneManager/scene.h"
+#include "engine/runtime/systems/overlapFilter3D.h"
 
 #include <Jolt/Jolt.h>
 #include <glm/glm/common.hpp>
@@ -37,6 +38,7 @@
 #include <Jolt/Math/Real.h>
 #include <Jolt/Math/Vec3.h>
 #include <Jolt/Physics/Body/AllowedDOFs.h>
+#include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Body/BodyID.h>
@@ -47,6 +49,7 @@
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
@@ -83,6 +86,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -691,7 +695,11 @@ struct PhysicsSystem3D::Impl
     // Its shape's half size (body space), and its farthest point's distance.
     glm::vec3 halfExtent{0.0f};
     float reach = 0.0f;
+    uint32_t layers = 0; // its colliders' layers, a bit each
   };
+
+  class OverlapBodies;
+  class OverlapEntities;
 
   struct ActivePair
   {
@@ -813,6 +821,14 @@ struct PhysicsSystem3D::Impl
     return id < slots.size() ? slots[id] : -1;
   }
 
+  // The record of a body a query found (its user data is its entity's id).
+  const Record* recordOf(const JPH::Body& body) const
+  {
+    const int slot = slotOf(static_cast<Entity::EntityId>(body.GetUserData()));
+    return slot >= 0 && records[slot].body == body.GetID() ? &records[slot]
+                                                           : nullptr;
+  }
+
   const Record* find(const Entity& entity) const
   {
     const int slot = slotOf(entity.getId());
@@ -875,6 +891,8 @@ struct PhysicsSystem3D::Impl
     // A kinematic trigger (e.g. a moving pickup zone) should notice static
     // bodies too; so should a kinematic body that asks to (touchStatic).
     settings.mCollideKinematicVsNonDynamic = desc.sensor || body.touchStatic;
+    // (How a query's hit finds its record.)
+    settings.mUserData = entity.getId();
 
     const JPH::BodyID id = bodies().CreateAndAddBody(
         settings,
@@ -899,6 +917,9 @@ struct PhysicsSystem3D::Impl
     record.halfExtent = toGlm(bounds.GetExtent());
     record.reach = glm::length(
         glm::max(toGlm(bounds.mMin.Abs()), toGlm(bounds.mMax.Abs())));
+
+    for (const ColliderDesc& collider : record.desc.colliders)
+      record.layers |= 1u << std::clamp(collider.layer, 0, 31);
 
     if (record.desc.motion == JPH::EMotionType::Dynamic)
       ++dynamicCount;
@@ -1505,6 +1526,128 @@ struct PhysicsSystem3D::Impl
   }
 };
 
+// --- overlap queries
+// -------------------------------------------------------------
+
+namespace
+{
+
+// Skips the static or the moving bodies' half of the broad phase when an
+// overlap filter leaves them all out.
+class OverlapBroadPhase final : public JPH::BroadPhaseLayerFilter
+{
+public:
+  explicit OverlapBroadPhase(const OverlapFilter3D& filter)
+      : m_static(filter.staticBodies),
+        m_moving(filter.kinematicBodies || filter.dynamicBodies)
+  {
+  }
+
+  bool ShouldCollide(JPH::BroadPhaseLayer layer) const override
+  {
+    return layer == JPH::BroadPhaseLayer(STATIC_LAYER) ? m_static : m_moving;
+  }
+
+private:
+  bool m_static;
+  bool m_moving;
+};
+
+} // namespace
+
+// The bodies an overlap filter counts.
+class PhysicsSystem3D::Impl::OverlapBodies final : public JPH::BodyFilter
+{
+public:
+  OverlapBodies(const Impl& impl, const OverlapFilter3D& filter)
+      : m_impl(impl), m_filter(filter),
+        m_anyEntity(filter.layers == ~0u && filter.ignore.empty())
+  {
+  }
+
+  bool ShouldCollideLocked(const JPH::Body& body) const override
+  {
+    if (body.IsSensor() && !m_filter.triggers)
+      return false;
+
+    switch (body.GetMotionType())
+    {
+    case JPH::EMotionType::Static:
+      if (!m_filter.staticBodies)
+        return false;
+
+      break;
+    case JPH::EMotionType::Kinematic:
+      if (!m_filter.kinematicBodies)
+        return false;
+
+      break;
+    case JPH::EMotionType::Dynamic:
+      if (!m_filter.dynamicBodies)
+        return false;
+
+      break;
+    }
+
+    if (m_anyEntity)
+      return true;
+
+    const Record* record = m_impl.recordOf(body);
+
+    if (!record || (record->layers & m_filter.layers) == 0)
+      return false;
+
+    return std::find(m_filter.ignore.begin(),
+                     m_filter.ignore.end(),
+                     EntityView(record->entity)) == m_filter.ignore.end();
+  }
+
+private:
+  const Impl& m_impl;
+  const OverlapFilter3D& m_filter;
+  bool m_anyEntity; // every layer counts and nothing is ignored
+};
+
+// Writes the entity of each body the query's shape overlaps into the
+// caller's buffer, once, and stops when it's full. Jolt hands over a body's
+// hits together, after OnBody().
+class PhysicsSystem3D::Impl::OverlapEntities final
+    : public JPH::CollideShapeCollector
+{
+public:
+  OverlapEntities(const Impl& impl, std::span<EntityView> out)
+      : m_impl(impl), m_out(out)
+  {
+  }
+
+  void AddHit(const JPH::CollideShapeResult&) override
+  {
+    if (m_taken || !m_body)
+      return;
+
+    m_taken = true;
+    m_out[m_count++] = m_body->entity;
+
+    if (m_count == m_out.size())
+      ForceEarlyOut();
+  }
+
+  std::size_t count() const { return m_count; }
+
+  void OnBody(const JPH::Body& body) override
+  {
+    m_body = m_impl.recordOf(body);
+    m_taken = false;
+  }
+
+private:
+  const Impl& m_impl;
+  std::span<EntityView> m_out;
+  std::size_t m_count = 0;
+  const Record* m_body = nullptr;
+  bool m_taken = false;
+};
+
 PhysicsSystem3D::PhysicsSystem3D(Scene* scene)
     : m(std::make_unique<Impl>()), m_scene(scene)
 {
@@ -1615,6 +1758,33 @@ std::optional<RaycastHit3D> PhysicsSystem3D::raycast(const Ray& ray,
         lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point));
 
   return result;
+}
+
+std::size_t PhysicsSystem3D::overlap(const CollisionShape3D& shape,
+                                     const glm::vec3& position,
+                                     const glm::quat& rotation,
+                                     const OverlapFilter3D& filter,
+                                     std::span<EntityView> out) const
+{
+  if (out.empty())
+    return 0;
+
+  const collisionWorld::LocalShape query(shape);
+  const JPH::CollideShapeSettings settings;
+  const OverlapBroadPhase broadPhase(filter);
+  const Impl::OverlapBodies bodies(*m, filter);
+  Impl::OverlapEntities entities(*m, out);
+  m->physics.GetNarrowPhaseQuery().CollideShape(
+      query.shape(),
+      JPH::Vec3::sReplicate(1.0f),
+      query.centreOfMass(position, rotation),
+      settings,
+      JPH::RVec3::sZero(),
+      entities,
+      broadPhase,
+      {},
+      bodies);
+  return entities.count();
 }
 
 glm::vec3 PhysicsSystem3D::velocity(const Entity& entity) const

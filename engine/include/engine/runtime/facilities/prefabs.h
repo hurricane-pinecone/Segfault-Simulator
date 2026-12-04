@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/core/assets/prefabRef.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/facilityAccess.h"
@@ -59,6 +60,23 @@ public:
    *         read, the parent is gone, or the scene can't copy prefabs
    */
   Entity spawn(std::string_view prefab,
+               const TransformComponent& transform,
+               const Entity& parent = {}) const;
+
+  /**
+   * Makes a copy of the prefab a reference field names, as the string form
+   * does:
+   *
+   *   prefabs().spawn(spawner.enemy, transform);
+   *
+   * @param prefab the prefab (unset: nothing made, logged)
+   * @param transform where its root goes (replacing the prefab root's own)
+   * @param parent what it goes under (none: a root)
+   * @return its root; invalid (logged, nothing made) if the reference is
+   *         unset, the prefab can't be read, the parent is gone, or the scene
+   *         can't copy prefabs
+   */
+  Entity spawn(const PrefabRef& prefab,
                const TransformComponent& transform,
                const Entity& parent = {}) const;
 

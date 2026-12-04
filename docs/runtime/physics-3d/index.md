@@ -20,8 +20,8 @@ Like a game system, it's created when the scene plays, and only then: in the
 editor it doesn't exist while you edit.
 
 Game code uses it through its [facility](../facilities/index.md), `physics()`,
-on every system, service, game object and scene: raycasts, snapshots, a body's
-motion and pushes. In a scene without physics the facility's commands do
+on every system, service, game object and scene: raycasts, overlaps,
+snapshots, a body's motion and pushes. In a scene without physics the facility's commands do
 nothing and its queries give empty answers, with one warning a run; code that
 does something else then asks `physics().available()`.
 
@@ -216,6 +216,53 @@ if (const auto hit = physics().raycast(ray, 200.0f))
 `raycast` returns the nearest solid body the ray hits: its `entity`, the
 `point`, the surface `normal` and the `distance`. Triggers are skipped. Raycasts
 see the bodies as of the last physics update, so only while the scene plays.
+
+## Overlap queries
+
+What's in the shape's way at a pose, asked of the live bodies, as Unity's
+`Physics.OverlapBox` or Godot's `intersect_shape` would:
+
+```cpp
+// Is the spot clear for a 4 x 3 m building? Moving things don't block it.
+const sfs::CollisionShape3D footprint{sfs::CollisionShape3D::Kind::Box,
+                                      {4.0f, 3.0f, 2.5f},
+                                      {0.0f, 0.0f, 1.25f}}; // standing on its origin
+const sfs::OverlapFilter3D solids{.kinematicBodies = false, .dynamicBodies = false};
+
+if (!physics().overlaps(footprint, spot, sfs::yawRotation(heading), solids))
+  placeBuilding(spot, heading);
+
+// Or which entities are there: the caller's buffer, filled up to its size.
+std::array<sfs::EntityView, 16> found;
+const std::size_t count = physics().overlap(footprint, spot, sfs::yawRotation(heading), found);
+for (const sfs::EntityView& entity : std::span(found).first(count))
+  highlight(entity);
+```
+
+- The shape is one `CollisionShape3D`: a box (full `size`), a sphere (`size.x`
+  its radius) or an upright capsule (`size.x` radius, `size.y` total height),
+  at its own `offset` and `rotation` within the pose. Shapes are exact (no
+  rounded corners), and touching counts.
+- `overlap` writes each entity whose body overlaps the shape into `out` once
+  (a body with several colliders is one entity), and returns how many it
+  wrote. It stops when `out` is full, so a buffer of one answers "anything
+  there?" as fast as `overlaps` does. The entities are read-only views, as a
+  raycast's hit is.
+- `OverlapFilter3D` picks which bodies count. By default every solid one:
+    - `staticBodies`, `kinematicBodies`, `dynamicBodies`: which kinds count.
+      Leaving out a whole kind skips its half of the search.
+    - `triggers`: whether trigger bodies count (off by default). A body that
+      mixes triggers with solid colliders is solid.
+    - `layers`: a mask, bit *n* for layer *n* (the colliders' `layer`); a body
+      counts when any of its colliders is on a layer in it.
+    - `ignore`: entities whose bodies never count (the asker's own), a span
+      the caller owns.
+- It allocates nothing, so it's fine to ask many times a frame, on the
+  scene's thread.
+- It sees the bodies where the simulation last put them, dynamic ones
+  included: a body added this frame counts from the next physics update, and
+  a kinematic body may trail its transform by up to one step. Many poses
+  tried from worker threads want a snapshot instead (below).
 
 ## Querying without stepping
 

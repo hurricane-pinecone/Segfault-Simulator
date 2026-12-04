@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <optional>
 
 namespace sfs
 {
@@ -71,12 +72,26 @@ public:
   }
 };
 
-// Exact shapes: no rounded corners (a planner's centimetres are real ones).
-JPH::RefConst<JPH::Shape> build(const CollisionShape3D& shape)
+// A shape's primitive as Jolt sizes it (no smaller than MIN), and how it's
+// placed in its body's frame. Exact: no rounded corners (a planner's
+// centimetres are real ones).
+struct Primitive
+{
+  CollisionShape3D::Kind kind = CollisionShape3D::Kind::Box;
+  JPH::Vec3 halfExtent = JPH::Vec3::sZero(); // a box's
+  float radius = 0.0f;                       // a sphere's or a capsule's
+  float halfCylinder = 0.0f;                 // a capsule's
+  JPH::Vec3 offset = JPH::Vec3::sZero();
+  JPH::Quat turn = JPH::Quat::sIdentity();
+};
+
+Primitive primitiveOf(const CollisionShape3D& shape)
 {
   constexpr float MIN = 0.005f;
-  JPH::ShapeSettings::ShapeResult result;
-  JPH::Quat turn(
+  Primitive primitive;
+  primitive.kind = shape.kind;
+  primitive.offset = JPH::Vec3(shape.offset.x, shape.offset.y, shape.offset.z);
+  primitive.turn = JPH::Quat(
       shape.rotation.x, shape.rotation.y, shape.rotation.z, shape.rotation.w);
 
   switch (shape.kind)
@@ -84,38 +99,119 @@ JPH::RefConst<JPH::Shape> build(const CollisionShape3D& shape)
   case CollisionShape3D::Kind::Box:
   {
     const glm::vec3 half = glm::max(shape.size * 0.5f, glm::vec3(MIN));
-    result =
-        JPH::BoxShapeSettings(JPH::Vec3(half.x, half.y, half.z), 0.0f).Create();
+    primitive.halfExtent = JPH::Vec3(half.x, half.y, half.z);
     break;
   }
   case CollisionShape3D::Kind::Sphere:
-    result = JPH::SphereShapeSettings(std::max(shape.size.x, MIN)).Create();
+    primitive.radius = std::max(shape.size.x, MIN);
     break;
   case CollisionShape3D::Kind::Capsule:
-  {
-    const float radius = std::max(shape.size.x, MIN);
-    const float halfCylinder = std::max(shape.size.y * 0.5f - radius, MIN);
-    result = JPH::CapsuleShapeSettings(halfCylinder, radius).Create();
+    primitive.radius = std::max(shape.size.x, MIN);
+    primitive.halfCylinder =
+        std::max(shape.size.y * 0.5f - primitive.radius, MIN);
     // (Jolt's stand along Y; ours along Z.)
-    turn = turn * JPH::Quat::sRotation(JPH::Vec3::sAxisX(), 0.5f * JPH::JPH_PI);
+    primitive.turn = primitive.turn * JPH::Quat::sRotation(JPH::Vec3::sAxisX(),
+                                                           0.5f * JPH::JPH_PI);
     break;
   }
+
+  return primitive;
+}
+
+JPH::RefConst<JPH::Shape> build(const CollisionShape3D& shape)
+{
+  const Primitive primitive = primitiveOf(shape);
+  JPH::ShapeSettings::ShapeResult result;
+
+  switch (primitive.kind)
+  {
+  case CollisionShape3D::Kind::Box:
+    result = JPH::BoxShapeSettings(primitive.halfExtent, 0.0f).Create();
+    break;
+  case CollisionShape3D::Kind::Sphere:
+    result = JPH::SphereShapeSettings(primitive.radius).Create();
+    break;
+  case CollisionShape3D::Kind::Capsule:
+    result = JPH::CapsuleShapeSettings(primitive.halfCylinder, primitive.radius)
+                 .Create();
+    break;
   }
 
   if (result.HasError())
     return nullptr;
 
-  if (shape.offset == glm::vec3(0.0f) && turn == JPH::Quat::sIdentity())
+  if (primitive.offset == JPH::Vec3::sZero() &&
+      primitive.turn == JPH::Quat::sIdentity())
     return result.Get();
 
   JPH::ShapeSettings::ShapeResult placed =
       JPH::RotatedTranslatedShapeSettings(
-          JPH::Vec3(shape.offset.x, shape.offset.y, shape.offset.z),
-          turn,
-          result.Get())
+          primitive.offset, primitive.turn, result.Get())
           .Create();
   return placed.HasError() ? nullptr : placed.Get();
 }
+
+/**
+ * One shape built in place, for a query that mustn't allocate: its primitive
+ * stands at its own origin, and its offset and turn go into the pose it's
+ * tried at.
+ */
+class LocalShape
+{
+public:
+  /** Builds `shape`'s primitive. */
+  explicit LocalShape(const CollisionShape3D& shape)
+      : m_primitive(primitiveOf(shape))
+  {
+    switch (m_primitive.kind)
+    {
+    case CollisionShape3D::Kind::Box:
+      m_shape = &m_box.emplace(m_primitive.halfExtent, 0.0f);
+      break;
+    case CollisionShape3D::Kind::Sphere:
+      m_shape = &m_sphere.emplace(m_primitive.radius);
+      break;
+    case CollisionShape3D::Kind::Capsule:
+      m_shape =
+          &m_capsule.emplace(m_primitive.halfCylinder, m_primitive.radius);
+      break;
+    }
+
+    // (Never freed through a reference: it isn't on Jolt's heap.)
+    m_shape->SetEmbedded();
+  }
+
+  LocalShape(const LocalShape&) = delete;
+  LocalShape& operator=(const LocalShape&) = delete;
+
+  /**
+   * Where the primitive's centre goes for the shape to be at a pose (its
+   * centre of mass is its origin).
+   * @param position the pose's position
+   * @param rotation the pose's rotation
+   * @return the primitive's world transform
+   */
+  JPH::RMat44 centreOfMass(const glm::vec3& position,
+                           const glm::quat& rotation) const
+  {
+    const JPH::Quat turn =
+        JPH::Quat(rotation.x, rotation.y, rotation.z, rotation.w).Normalized();
+    return JPH::RMat44::sRotationTranslation(
+        turn * m_primitive.turn,
+        JPH::RVec3(position.x, position.y, position.z) +
+            turn * m_primitive.offset);
+  }
+
+  /** @return the built primitive */
+  const JPH::Shape* shape() const { return m_shape; }
+
+private:
+  Primitive m_primitive;
+  std::optional<JPH::BoxShape> m_box;
+  std::optional<JPH::SphereShape> m_sphere;
+  std::optional<JPH::CapsuleShape> m_capsule;
+  JPH::Shape* m_shape = nullptr;
+};
 
 JPH::RefConst<JPH::Shape> build(std::span<const CollisionShape3D> shapes)
 {

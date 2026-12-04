@@ -8,7 +8,7 @@ namespace sfs
  * stain (see ColliderParticleCollision). PhysicsSystem2D stops bodies against
  * any static BoxCollider2D, tagged or not.
  */
-struct SolidObject
+struct [[sfs::tag]] SolidObject
 {
 };
 

@@ -526,6 +526,7 @@ void EditorApp::onSetup()
   m_context.rewritePrefab =
       [this](const sfs::AssetId& prefab, const std::function<bool()>& write)
   { return rewritePrefab(prefab, write, nullptr); };
+  m_context.scriptableObjects = &scriptableObjects();
 
   // Hashing the engine's libraries reads tens of megabytes: start now.
   m_engineStamp =
@@ -939,6 +940,12 @@ void EditorApp::drawProjectDialogs()
     ImGui::SetNextItemWidth(320.0f);
     widgets::inputText("##scriptName", m_dialogScriptName);
     const bool valid = scriptTemplates::isValidName(m_dialogScriptName);
+
+    if (valid && m_dialogScriptKind == scriptTemplates::Kind::Request)
+      ImGui::TextDisabled(
+          "Its response: %s",
+          scriptTemplates::responseName(m_dialogScriptName).c_str());
+
     ImGui::BeginDisabled(!valid);
 
     if (ImGui::Button("Create") && m_context.project)
@@ -1195,12 +1202,11 @@ void EditorApp::drawScriptsMenu()
   if (!ImGui::BeginMenu("Scripts", m_context.project.has_value()))
     return;
 
-  for (const Kind kind : {Kind::GameObject,
-                          Kind::System,
-                          Kind::Service,
-                          Kind::Component,
-                          Kind::ScriptableObject})
+  for (const Kind kind : scriptTemplates::kinds())
   {
+    if (scriptTemplates::startsGroup(kind))
+      ImGui::Separator();
+
     const std::string label =
         std::string("New ") + scriptTemplates::label(kind) + "...";
 
@@ -1535,11 +1541,11 @@ void EditorApp::finishOpeningProject()
   m_context.assets = nullptr;
   m_context.selectedAsset = {};
   setAssetDatabase(nullptr);
-  sfs::scriptableObjects().setCatalogue(nullptr);
+  scriptableObjects().setCatalogue(nullptr);
   m_assets.emplace(opening.assets.get());
   m_context.assets = &*m_assets;
   setAssetDatabase(&*m_assets);
-  sfs::scriptableObjects().setCatalogue(&*m_assets);
+  scriptableObjects().setCatalogue(&*m_assets);
 
   m_scriptsStamp.clear();
   m_uiStamp.clear();
@@ -2293,7 +2299,7 @@ EditorScene* EditorApp::makeScene(bool forPrefab)
   sfs::RenderSystem& render = scene->renderSystem();
   // While editing, the viewport is the editor's own free view.
   render.setFollowSceneCamera(false);
-  render.meshes().setMissingExpected(m_awaitingModule);
+  render.meshes().setMissingExpected(m_context.awaitingModule);
 
   if (forPrefab)
   {
@@ -2357,12 +2363,19 @@ void EditorApp::migrateProjectFiles(const fieldMigration::Changes& changes)
 
       ++updated;
 
+      const sfs::AssetRecord* record =
+          m_assets
+              ? m_assets->findByPath(file.lexically_relative(m_assets->root()))
+              : nullptr;
+
+      if (!record)
+        continue;
+
       // A prefab read before the change: read it again. (Through the
-      // backend's store: the scenes may be torn down just now.)
-      if (m_assets)
-        if (const sfs::AssetRecord* record =
-                m_assets->findByPath(file.lexically_relative(m_assets->root())))
-          renderBackend()->sceneBackends()->assetStore.forgetPrefab(record->id);
+      // backend's store: the scenes may be torn down just now.) Its scenes
+      // follow here, so a rescan needn't report the file again.
+      renderBackend()->sceneBackends()->assetStore.forgetPrefab(record->id);
+      m_assets->noteWritten(record->id);
     }
   }
 
@@ -2560,6 +2573,14 @@ bool EditorApp::rewritePrefab(const sfs::AssetId& prefab,
                               const std::function<bool()>& write,
                               const Workspace* source)
 {
+  // During Play the main workspace is the game's scene: a reload would lose
+  // its state, and what's played isn't written back.
+  if (m_mode == Mode::Playing)
+  {
+    LOG_WARN("Prefabs aren't rewritten during Play: stop it first");
+    return false;
+  }
+
   // Each scene that may show the prefab, as it is now (with what's selected),
   // to reload once the prefab is rewritten: its instances then take the new
   // prefab, keeping their own changes.
@@ -2610,6 +2631,10 @@ bool EditorApp::rewritePrefab(const sfs::AssetId& prefab,
   if (!write())
     return false;
 
+  // Its scenes are reloaded here, so a rescan needn't report it again.
+  if (m_assets)
+    m_assets->noteWritten(prefab);
+
   for (Reload& reload : reloads)
   {
     Workspace& workspace = *reload.workspace;
@@ -2645,18 +2670,18 @@ bool EditorApp::swapModule()
     snapshots.push_back(workspace->document->snapshot());
 
   // The module's types as they were, to tell what the new build changed.
-  const std::vector<fieldMigration::Layout> before =
+  const fieldMigration::Layouts before =
       fieldMigration::layoutsOf(sfs::reflect::types(), moduleName);
 
   // The scenes can't outlive the code behind their components: tear them
   // down, swap the module, then rebuild them from the snapshots.
   destroyScenes();
-  sfs::scriptableObjects()
+  scriptableObjects()
       .clear(); // objects of the module's types go before its code does
   m_module.unload();
   const bool loaded =
       m_module.load(module, moduleName, sfs::ModuleHost::Load::FromCopy);
-  m_awaitingModule = !loaded;
+  m_context.awaitingModule = !loaded;
 
   // Fields renamed or removed: the scenes (their history too) and the
   // project's files follow, so values move to the new names.
@@ -2973,10 +2998,10 @@ void EditorApp::loadExistingModule()
   if (!std::filesystem::exists(module))
   {
     destroyScenes();
-    sfs::scriptableObjects()
+    scriptableObjects()
         .clear(); // objects of the module's types go before its code does
     m_module.unload();
-    m_awaitingModule = true;
+    m_context.awaitingModule = true;
     createScenes();
     LOG_INFO("No game module built yet: press Play or Build (Ctrl+B)");
     return;
@@ -2994,10 +3019,10 @@ void EditorApp::loadExistingModule()
   if (engine != "unknown" && builtFor != engine)
   {
     destroyScenes();
-    sfs::scriptableObjects()
+    scriptableObjects()
         .clear(); // objects of the module's types go before its code does
     m_module.unload();
-    m_awaitingModule = true;
+    m_context.awaitingModule = true;
     createScenes();
     LOG_INFO("The game module was built for an older engine: rebuilding it "
              "(its meshes show once it's built)");
@@ -3007,7 +3032,7 @@ void EditorApp::loadExistingModule()
 
   // Drop anything that used the previous project's module.
   destroyScenes();
-  m_awaitingModule = !m_module.load(
+  m_context.awaitingModule = !m_module.load(
       module, m_context.project->moduleName(), sfs::ModuleHost::Load::FromCopy);
   createScenes();
 }
@@ -3020,7 +3045,7 @@ void EditorApp::play()
   // editor's view with the snapshot).
   m_context.render->setFollowSceneCamera(true);
   // Scriptable objects load into the playing scene's meshes, fresh each Play.
-  sfs::scriptableObjects().setMeshes(&m_context.scene->renderSystem().meshes());
+  scriptableObjects().setMeshes(&m_context.scene->renderSystem().meshes());
 
   // The scene plays as edited, not reloaded: a model node moved by hand since
   // it loaded rests where it now is.
@@ -3031,12 +3056,19 @@ void EditorApp::play()
   sfs::startScripts(*m_context.scene,
                     m_context.scene->sceneScripts(),
                     &m_context.scene->renderSystem().meshes());
-  m_mode = Mode::Playing;
-  m_context.playing = true;
+  setPlaying(true);
   m_context.focusViewport = true; // the game has the keyboard straight away
-  m_history.setEnabled(false);    // play-mode changes are discarded on Stop
   LOG_INFO("Playing");
   updateWindowTitle();
+}
+
+void EditorApp::setPlaying(bool playing)
+{
+  m_mode = playing ? Mode::Playing : Mode::Edit;
+  m_context.playing = playing;
+  // No asset is reloaded or destroyed while the game's jobs may read it.
+  scriptableObjects().setHeld(playing);
+  m_history.setEnabled(!playing); // play-mode changes are discarded on Stop
 }
 
 void EditorApp::stampModule()
@@ -3053,12 +3085,10 @@ void EditorApp::stop()
 
   // Everything that happened in Play is discarded, as in other engines.
   replaceMainScene();
-  sfs::scriptableObjects().setMeshes(
+  scriptableObjects().setMeshes(
       nullptr); // what Play loaded, gone with its scene
   m_document->restore(m_editSnapshot);
-  m_mode = Mode::Edit;
-  m_context.playing = false;
-  m_history.setEnabled(true);
+  setPlaying(false);
   LOG_INFO("Stopped");
   updateWindowTitle();
 

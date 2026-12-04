@@ -77,7 +77,7 @@ PlayerApp::~PlayerApp()
   // If it stopped before destroy() (an error as it started): the scenes and
   // scriptable objects go before the module their code is in.
   sceneManager.destroyAll();
-  sfs::scriptableObjects().clear();
+  scriptableObjects().clear();
   sfs::Logger::flush(); // a repeat count still held back
 
   if (m_logSink >= 0)
@@ -398,7 +398,7 @@ void PlayerApp::onDestroy()
   // The scene's code lives in the module, and so may the types of the
   // scriptable objects it loaded: all gone before it's unloaded.
   sceneManager.destroyAll();
-  sfs::scriptableObjects().clear();
+  scriptableObjects().clear();
   m_module.unload();
 }
 

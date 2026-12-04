@@ -101,13 +101,16 @@ struct Project
     std::filesystem::remove_all(root);
     lspTest::writeFile(root / "project.sfsproj", "{}");
     write("scripts/components/Health.h",
-          "#pragma once\nstruct Health { float points = 0; };\n");
+          "#pragma once\nstruct [[sfs::component]] Health { float points = 0; "
+          "};\n");
     write("scripts/components/Motion.h",
-          "#pragma once\nstruct Motion { float speed = 0; };\n");
+          "#pragma once\nstruct [[sfs::component]] Motion { float speed = 0; "
+          "};\n");
     write("scripts/components/Door.h",
-          "#pragma once\nstruct Door { bool open = false; };\n");
+          "#pragma once\nstruct [[sfs::component]] Door { bool open = false; "
+          "};\n");
     write("scripts/components/Frozen.h",
-          "#pragma once\nstruct [[sfs::component]] Frozen {};\n");
+          "#pragma once\nstruct [[sfs::tag]] Frozen {};\n");
     write("scripts/components/Score.h",
           "#pragma once\nstruct [[sfs::scene_data]] Score { int points = 0; "
           "};\n");
@@ -265,10 +268,8 @@ int main()
           (*system)["line"] == 2 && (*system)["declared"] == true &&
           (*system)["engine"] == false && (*system)["name"] == "HealthSystem");
 
-    // A marked component and scene data say so; a plain one doesn't.
-    CHECK((*node(graph, "component:Frozen"))["marked"] == true);
-    CHECK((*node(graph, "component:Health"))["marked"] == false);
-    CHECK((*node(graph, "sceneData:Score"))["marked"] == true);
+    // Every component is marked, so a node no longer says so.
+    CHECK(!node(graph, "component:Health")->contains("marked"));
 
     // Each event has its role, and a request its responses by role.
     CHECK((*node(graph, "event:EnemyDiedEvent"))["role"] == "news");
@@ -458,7 +459,7 @@ int main()
         !edge(graph, "system:MoveSystem", "reads-system", "system:MoveSystem"));
   }
 
-  TEST("relationships should add, remove and read R and its Targeted<R>")
+  TEST("relationships should add, remove, read and filter by R")
   {
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() / "sfsLspGraphRelations";
@@ -473,14 +474,16 @@ int main()
     const std::string source =
         "#include \"systems/StableSystem.h\"\n\n"
         "void StableSystem::update(double)\n{\n"
-        "  for (auto [rider, mount] : registry->query<sfs::Target<Ride>>())\n"
+        "  for (const sfs::Entity& rider : registry->query<Ride>())\n"
         "    rider.removeRelation<Ride>();\n"
         "  for (const sfs::Entity& e : "
-        "registry->query<sfs::Targeted<Ride>>())\n"
+        "registry->query<sfs::Excluding<Ride>>())\n"
         "    e.addRelation<Ride>(e);\n"
-        "  sfs::relations::clearSources<Ride>(m_mount);\n"
-        "  sfs::relations::sourcesOf<Ride>(m_mount);\n"
-        "  m_mount.target<Ride>();\n}\n";
+        "  registry->clearRelations<Ride>(m_mount);\n"
+        "  m_mount.relations<Ride>();\n"
+        "  m_mount.relation<Ride>();\n"
+        "  m_mount.target<Ride>();\n"
+        "  m_mount.hasRelation<Ride>();\n}\n";
     lspTest::writeFile(root / "scripts/systems/StableSystem.cpp", source);
     const std::vector<std::filesystem::path> files = {
         (root / "scripts/components/Ride.h").lexically_normal(),
@@ -490,23 +493,18 @@ int main()
     const std::string stable = "scripts/systems/StableSystem.cpp";
     const std::string system = "system:StableSystem";
     const std::string ride = "component:Ride";
-    const std::string targeted = "component:sfs::Targeted<Ride>";
 
-    CHECK(hasSite(edge(related, system, "reads", ride),
+    CHECK(hasSite(edge(related, system, "filters", ride),
                   stable,
-                  lineOf(source, "query<sfs::Target"),
+                  lineOf(source, "query<Ride>"),
                   "query",
                   "required"));
-    CHECK(hasSite(edge(related, system, "filters", targeted),
+    CHECK(hasSite(edge(related, system, "filters", ride),
                   stable,
-                  lineOf(source, "query<sfs::Targeted"),
+                  lineOf(source, "query<sfs::Excluding"),
                   "query",
-                  "required"));
+                  "excluding"));
     CHECK(hasSite(edge(related, system, "removes", ride),
-                  stable,
-                  lineOf(source, "removeRelation"),
-                  "removeRelation"));
-    CHECK(hasSite(edge(related, system, "removes", targeted),
                   stable,
                   lineOf(source, "removeRelation"),
                   "removeRelation"));
@@ -514,23 +512,28 @@ int main()
                   stable,
                   lineOf(source, "addRelation"),
                   "addRelation"));
-    CHECK(hasSite(edge(related, system, "adds", targeted),
+    CHECK(hasSite(edge(related, system, "removes", ride),
                   stable,
-                  lineOf(source, "addRelation"),
-                  "addRelation"));
-    CHECK(hasSite(edge(related, system, "removes", targeted),
-                  stable,
-                  lineOf(source, "clearSources"),
-                  "clearSources"));
+                  lineOf(source, "clearRelations"),
+                  "clearRelations"));
     CHECK(hasSite(edge(related, system, "reads", ride),
                   stable,
-                  lineOf(source, "sourcesOf"),
-                  "sourcesOf"));
+                  lineOf(source, "relations<Ride>"),
+                  "relations"));
+    CHECK(hasSite(edge(related, system, "reads", ride),
+                  stable,
+                  lineOf(source, "relation<Ride>()"),
+                  "relation"));
     CHECK(hasSite(edge(related, system, "reads", ride),
                   stable,
                   lineOf(source, "target<Ride>"),
                   "target"));
+    CHECK(hasSite(edge(related, system, "filters", ride),
+                  stable,
+                  lineOf(source, "hasRelation"),
+                  "hasRelation"));
     CHECK(!edge(related, system, "writes", ride));
+    CHECK(!edge(related, system, "reads", "component:sfs::Targeted<Ride>"));
     std::filesystem::remove_all(root);
   }
 

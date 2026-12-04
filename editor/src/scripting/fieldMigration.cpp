@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <set>
@@ -26,6 +27,130 @@ struct Indexed
   std::size_t index;
   Field field;
 };
+
+bool rewriteValues(json& fields,
+                   const std::vector<Field>& held,
+                   const Changes& changes);
+
+// Whether two fields hold the same kind of value (a list: of the same kind).
+bool sameKind(const Field& a, const Field& b)
+{
+  return a.kind == b.kind &&
+         (a.kind != sfs::reflect::FieldKind::List || a.element == b.element);
+}
+
+// A field's layout: its kind, and what value struct or enum it holds.
+Field fieldOf(const sfs::reflect::FieldInfo& info)
+{
+  Field field{info.name, info.kind};
+  const sfs::reflect::FieldInfo* held = &info;
+
+  if (info.kind == sfs::reflect::FieldKind::List && info.element)
+  {
+    field.element = info.element->kind;
+    held = info.element;
+  }
+
+  if (held->structType)
+    field.valueType = held->structType->name;
+  else if (held->enumType)
+    field.valueType = held->enumType->name;
+
+  return field;
+}
+
+// The enum a field (or its list's items) holds, if it holds one and it isn't
+// listed yet.
+void addEnum(const sfs::reflect::FieldInfo& info,
+             std::vector<EnumLayout>& enums)
+{
+  const sfs::reflect::FieldInfo* held =
+      info.kind == sfs::reflect::FieldKind::List && info.element ? info.element
+                                                                 : &info;
+  const sfs::reflect::EnumInfo* type = held->enumType;
+
+  if (!type)
+    return;
+
+  for (const EnumLayout& known : enums)
+    if (known.name == type->name)
+      return;
+
+  EnumLayout layout{type->name, {}};
+  layout.values.reserve(type->values.size());
+
+  for (const sfs::reflect::EnumValue& value : type->values)
+    layout.values.push_back({value.name, value.value});
+
+  enums.push_back(std::move(layout));
+}
+
+// An enum's enumerators renamed in place: one gone while one with its value
+// appeared (the only such one), or else one at its position. Only when as
+// many went as appeared: with one inserted as well, which one was renamed
+// can't be told, and pairing wrongly would rewrite saved values silently.
+std::map<std::string, std::string> compareEnum(const EnumLayout& before,
+                                               const EnumLayout& after)
+{
+  const auto has = [](const EnumLayout& layout, const std::string& name)
+  {
+    for (const Enumerator& value : layout.values)
+      if (value.name == name)
+        return true;
+
+    return false;
+  };
+  std::vector<std::size_t> gone, added;
+
+  for (std::size_t i = 0; i < before.values.size(); ++i)
+    if (!has(after, before.values[i].name))
+      gone.push_back(i);
+
+  for (std::size_t i = 0; i < after.values.size(); ++i)
+    if (!has(before, after.values[i].name))
+      added.push_back(i);
+
+  std::map<std::string, std::string> renamed;
+
+  if (gone.size() != added.size())
+    return renamed;
+
+  std::vector<bool> used(added.size(), false);
+  std::vector<std::size_t> unpaired;
+
+  for (const std::size_t was : gone)
+  {
+    std::optional<std::size_t> match;
+    int matches = 0;
+
+    for (std::size_t a = 0; a < added.size(); ++a)
+      if (!used[a] && after.values[added[a]].value == before.values[was].value)
+      {
+        match = a;
+        ++matches;
+      }
+
+    if (matches != 1)
+    {
+      unpaired.push_back(was);
+      continue;
+    }
+
+    renamed[before.values[was].name] = after.values[added[*match]].name;
+    used[*match] = true;
+  }
+
+  for (const std::size_t was : unpaired)
+    for (std::size_t a = 0; a < added.size(); ++a)
+      if (!used[a] && added[a] == was)
+      {
+        renamed[before.values[was].name] = after.values[added[a]].name;
+        used[a] = true;
+        break;
+      }
+
+  return renamed;
+}
 
 // A type's changes between two layouts of it (empty if none).
 TypeChanges compare(const Layout& before, const Layout& after)
@@ -56,7 +181,7 @@ TypeChanges compare(const Layout& before, const Layout& after)
   for (std::size_t r = 0; r < removed.size(); ++r)
     for (std::size_t a = 0; a < added.size(); ++a)
       if (!addedUsed[a] && added[a].index == removed[r].index &&
-          added[a].field.kind == removed[r].field.kind)
+          sameKind(added[a].field, removed[r].field))
       {
         changes.renamed[removed[r].field.name] = added[a].field.name;
         addedUsed[a] = removedUsed[r] = true;
@@ -79,7 +204,7 @@ TypeChanges compare(const Layout& before, const Layout& after)
 
   for (std::size_t i = 0; inOrder && i < restRemoved.size(); ++i)
     inOrder =
-        removed[restRemoved[i]].field.kind == added[restAdded[i]].field.kind;
+        sameKind(removed[restRemoved[i]].field, added[restAdded[i]].field);
 
   if (inOrder)
     for (std::size_t i = 0; i < restRemoved.size(); ++i)
@@ -166,6 +291,91 @@ TypeChanges unambiguousScriptChanges(const Changes& changes)
   return out;
 }
 
+// One saved value of a value struct or enum (or a list of them): a struct's
+// fields renamed and dropped, an enum's names renamed. @return whether it
+// changed
+bool rewriteValue(json& value,
+                  sfs::reflect::FieldKind kind,
+                  const Field& field,
+                  const Changes& changes)
+{
+  using sfs::reflect::FieldKind;
+  bool changed = false;
+
+  switch (kind)
+  {
+  case FieldKind::Struct:
+    if (const auto type = changes.structs.find(field.valueType);
+        type != changes.structs.end())
+      changed |= rewrite(value, type->second);
+
+    if (const auto held = changes.structValues.find(field.valueType);
+        held != changes.structValues.end() && value.is_object())
+      changed |= rewriteValues(value, held->second, changes);
+
+    return changed;
+  case FieldKind::Enum:
+  {
+    const auto renames = changes.enums.find(field.valueType);
+
+    if (renames == changes.enums.end() || !value.is_string())
+      return false;
+
+    const auto renamed = renames->second.find(value.get<std::string>());
+
+    if (renamed == renames->second.end())
+      return false;
+
+    value = renamed->second;
+    return true;
+  }
+  case FieldKind::EnumSet:
+  case FieldKind::List:
+  {
+    if (!value.is_array())
+      return false;
+
+    const FieldKind item =
+        kind == FieldKind::List ? field.element : FieldKind::Enum;
+
+    for (json& each : value)
+      changed |= rewriteValue(each, item, field, changes);
+
+    return changed;
+  }
+  default:
+    return false;
+  }
+}
+
+// An object's (a type's or a value struct's saved fields) fields that hold a
+// changed value struct or enum, rewritten. @return whether it changed
+bool rewriteValues(json& fields,
+                   const std::vector<Field>& held,
+                   const Changes& changes)
+{
+  if (!fields.is_object())
+    return false;
+
+  bool changed = false;
+
+  for (const Field& field : held)
+    if (const auto value = fields.find(field.name); value != fields.end())
+      changed |= rewriteValue(*value, field.kind, field, changes);
+
+  return changed;
+}
+
+// rewriteValues() for a type whose fields `values` lists by type name.
+bool rewriteValuesOf(json& fields,
+                     const std::string& type,
+                     const std::map<std::string, std::vector<Field>>& values,
+                     const Changes& changes)
+{
+  const auto held = values.find(type);
+  return held != values.end() && rewriteValues(fields, held->second, changes);
+}
+
 bool walk(json& data, const Changes& changes, const TypeChanges& unnamedScript)
 {
   bool changed = false;
@@ -212,6 +422,9 @@ bool walk(json& data, const Changes& changes, const TypeChanges& unnamedScript)
             component != changes.components.end())
           changed |= rewrite(value, component->second);
 
+        changed |=
+            rewriteValuesOf(value, key, changes.componentValues, changes);
+
         if (key == "ScriptComponent" && value.contains("script") &&
             value["script"].is_string())
           if (const auto renamed = changes.renamedScripts.find(
@@ -233,6 +446,11 @@ bool walk(json& data, const Changes& changes, const TypeChanges& unnamedScript)
                     changes.scripts.find(script.get<std::string>());
                 type != changes.scripts.end())
               changed |= rewrite(value["fields"], type->second);
+
+            changed |= rewriteValuesOf(value["fields"],
+                                       script.get<std::string>(),
+                                       changes.scriptValues,
+                                       changes);
           }
           else
             changed |= rewrite(value["fields"], unnamedScript);
@@ -247,6 +465,71 @@ bool walk(json& data, const Changes& changes, const TypeChanges& unnamedScript)
       changed |= walk(item, changes, unnamedScript);
 
   return changed;
+}
+// Where saved data holds a changed value struct or enum: the value types
+// that hold one at any depth, then each type's fields that hold one of those.
+void findValues(const std::vector<Layout>& after, Changes& changes)
+{
+  std::set<std::string> changed;
+
+  for (const auto& [type, fields] : changes.structs)
+    changed.insert(type);
+
+  for (const auto& [type, renamed] : changes.enums)
+    changed.insert(type);
+
+  if (changed.empty())
+    return;
+
+  const auto holds = [&](const Layout& layout)
+  {
+    for (const Field& field : layout.fields)
+      if (!field.valueType.empty() && changed.contains(field.valueType))
+        return true;
+
+    return false;
+  };
+
+  for (bool grew = true; grew;)
+  {
+    grew = false;
+
+    for (const Layout& layout : after)
+      if (layout.kind == sfs::reflect::TypeKind::Struct &&
+          !changed.contains(layout.type) && holds(layout))
+        grew = changed.insert(layout.type).second;
+  }
+
+  for (const Layout& layout : after)
+  {
+    std::vector<Field> held;
+
+    for (const Field& field : layout.fields)
+      if (!field.valueType.empty() && changed.contains(field.valueType))
+        held.push_back(field);
+
+    if (held.empty())
+      continue;
+
+    switch (layout.kind)
+    {
+    case sfs::reflect::TypeKind::Component:
+    case sfs::reflect::TypeKind::SceneData:
+      changes.componentValues[layout.type] = std::move(held);
+      break;
+    case sfs::reflect::TypeKind::GameObject:
+      changes.scriptValues[layout.type] = std::move(held);
+      break;
+    case sfs::reflect::TypeKind::ScriptableObject:
+      changes.scriptableObjectValues[layout.type] = std::move(held);
+      break;
+    case sfs::reflect::TypeKind::Struct:
+      changes.structValues[layout.type] = std::move(held);
+      break;
+    default:
+      break;
+    }
+  }
 }
 } // namespace
 
@@ -275,13 +558,19 @@ std::string Changes::describe() const
   add(components);
   add(scripts);
   add(scriptableObjects);
+  add(structs);
+
+  for (const auto& [type, renamed] : enums)
+    for (const auto& [from, to] : renamed)
+      out += (out.empty() ? "" : ", ") + type + "::" + from + " -> " + to;
+
   return out;
 }
 
-std::vector<Layout> layoutsOf(const sfs::reflect::TypeRegistry& registry,
-                              std::string_view module)
+Layouts layoutsOf(const sfs::reflect::TypeRegistry& registry,
+                  std::string_view module)
 {
-  std::vector<Layout> out;
+  Layouts out;
 
   for (const sfs::reflect::TypeInfo& type : registry.types())
   {
@@ -289,19 +578,24 @@ std::vector<Layout> layoutsOf(const sfs::reflect::TypeRegistry& registry,
       continue;
 
     Layout layout{type.name, type.kind, {}};
+    layout.fields.reserve(type.fields.size());
 
     for (const sfs::reflect::FieldInfo& field : type.fields)
-      layout.fields.push_back({field.name, field.kind});
+    {
+      layout.fields.push_back(fieldOf(field));
+      addEnum(field, out.enums);
+    }
 
-    out.push_back(std::move(layout));
+    out.types.push_back(std::move(layout));
   }
 
   return out;
 }
 
-Changes diff(const std::vector<Layout>& before,
-             const std::vector<Layout>& after)
+Changes diff(const Layouts& beforeLayouts, const Layouts& afterLayouts)
 {
+  const std::vector<Layout>& before = beforeLayouts.types;
+  const std::vector<Layout>& after = afterLayouts.types;
   Changes changes;
   const auto find = [](const std::vector<Layout>& layouts,
                        const std::string& name) -> const Layout*
@@ -339,6 +633,8 @@ Changes diff(const std::vector<Layout>& before,
       changes.scripts[now.type] = std::move(type);
     else if (now.kind == sfs::reflect::TypeKind::ScriptableObject)
       changes.scriptableObjects[now.type] = std::move(type);
+    else if (now.kind == sfs::reflect::TypeKind::Struct)
+      changes.structs[now.type] = std::move(type);
   };
 
   // Types under the same name.
@@ -376,6 +672,8 @@ Changes diff(const std::vector<Layout>& before,
     case sfs::reflect::TypeKind::ScriptableObject:
       changes.renamedScriptableObjects[was.type] = now.type;
       break;
+    case sfs::reflect::TypeKind::Struct:
+      break; // saved data never names a value struct, only its fields
     default:
       return;
     }
@@ -422,6 +720,14 @@ Changes diff(const std::vector<Layout>& before,
       for (const Field& field : now.fields)
         changes.scriptFieldsNow.insert(field.name);
 
+  for (const EnumLayout& now : afterLayouts.enums)
+    for (const EnumLayout& was : beforeLayouts.enums)
+      if (was.name == now.name)
+        if (std::map<std::string, std::string> renamed = compareEnum(was, now);
+            !renamed.empty())
+          changes.enums[now.name] = std::move(renamed);
+
+  findValues(after, changes);
   return changes;
 }
 
@@ -445,6 +751,10 @@ bool applyToScriptableObject(const Changes& changes, nlohmann::json& contents)
   if (const auto fields = changes.scriptableObjects.find(type);
       fields != changes.scriptableObjects.end() && contents.contains("fields"))
     changed |= rewrite(contents["fields"], fields->second);
+
+  if (contents.contains("fields"))
+    changed |= rewriteValuesOf(
+        contents["fields"], type, changes.scriptableObjectValues, changes);
 
   return changed;
 }

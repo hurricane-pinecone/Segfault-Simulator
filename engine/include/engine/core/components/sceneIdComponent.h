@@ -14,7 +14,7 @@ namespace sfs
  * two branches of a scene don't clash when merged; kept from then on. Not
  * reflected: the serializer reads and writes it.
  */
-struct SceneIdComponent
+struct [[sfs::component]] SceneIdComponent
 {
   /** The id, unique in the scene; 0 is never given. */
   uint32_t id = 0;
