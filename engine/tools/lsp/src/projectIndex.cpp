@@ -94,6 +94,242 @@ void ProjectIndex::addTypes(codegen::TypeTable& table,
       table.add(file.declarations);
 }
 
+std::span<const ScriptFile* const> ProjectIndex::files() const
+{
+  buildLookup();
+  return m_sorted;
+}
+
+const IndexEntry* ProjectIndex::find(std::string_view name) const
+{
+  buildLookup();
+  const auto found = m_byName.find(name);
+  return found == m_byName.end() ? nullptr : found->second;
+}
+
+const QueryAlias* ProjectIndex::findAlias(std::string_view owner,
+                                          std::string_view name) const
+{
+  buildLookup();
+  const QueryAlias* outer = nullptr;
+
+  for (const ScriptFile* file : m_sorted)
+    for (const QueryAlias& alias : file->aliases)
+      if (alias.name == name)
+      {
+        if (alias.owner == owner)
+          return &alias;
+
+        if (alias.owner.empty() && !outer)
+          outer = &alias;
+      }
+
+  return outer;
+}
+
+const codegen::EventModel* ProjectIndex::findEvent(std::string_view name) const
+{
+  buildLookup();
+
+  if (const auto found = m_eventsByQualifiedName.find(name);
+      found != m_eventsByQualifiedName.end())
+    return found->second;
+
+  const auto found = m_eventsByName.find(name);
+  return found == m_eventsByName.end() ? nullptr : found->second;
+}
+
+const codegen::TypeDeclaration*
+ProjectIndex::findPlainStruct(std::string_view name) const
+{
+  buildLookup();
+
+  if (find(name))
+    return nullptr;
+
+  const auto found = m_plainStructs.find(name);
+  return found == m_plainStructs.end() ? nullptr : found->second;
+}
+
+std::filesystem::path ProjectIndex::headerOf(std::string_view name) const
+{
+  const IndexEntry* entry = find(name);
+  return entry ? entry->header : std::filesystem::path{};
+}
+
+void ProjectIndex::indexAll(TSParser* parser)
+{
+  indexSlice(parser, m_pending.size());
+}
+
+void ProjectIndex::indexFile(const std::filesystem::path& file,
+                             const TSTree* tree,
+                             std::string_view source)
+{
+  const std::filesystem::path normal = file.lexically_normal();
+
+  if (const auto at =
+          std::lower_bound(m_pending.begin(), m_pending.end(), normal);
+      at != m_pending.end() && *at == normal)
+    m_pending.erase(at);
+
+  readTree(normal, tree, source);
+}
+
+void ProjectIndex::indexSlice(TSParser* parser, std::size_t count)
+{
+  while (count-- > 0 && !m_pending.empty())
+  {
+    const std::filesystem::path file = std::move(m_pending.back());
+    m_pending.pop_back();
+    const std::string source = codegen::readFile(file);
+    const std::unique_ptr<TSTree, decltype(&ts_tree_delete)> tree(
+        codegen::parseCpp(parser, source), &ts_tree_delete);
+
+    readTree(file, tree.get(), source);
+  }
+}
+
+bool ProjectIndex::isGameObject(std::string_view name) const
+{
+  return !name.empty() && rootKind(name) == codegen::TypeKind::GameObject;
+}
+
+bool ProjectIndex::isScriptHeader(const std::filesystem::path& path) const
+{
+  return isScriptFile(path, ".h");
+}
+
+bool ProjectIndex::isScriptSource(const std::filesystem::path& path) const
+{
+  return isScriptFile(path, ".cpp");
+}
+
+bool ProjectIndex::isService(std::string_view name) const
+{
+  return !name.empty() && rootKind(name) == codegen::TypeKind::Service;
+}
+
+bool ProjectIndex::isSystem(std::string_view name) const
+{
+  return !name.empty() && rootKind(name) == codegen::TypeKind::System;
+}
+
+void ProjectIndex::rescan()
+{
+  if (!m_enabled)
+    return;
+
+  std::vector<std::filesystem::path> now = listFiles();
+  std::vector<std::filesystem::path> added;
+  std::set_difference(now.begin(),
+                      now.end(),
+                      m_known.begin(),
+                      m_known.end(),
+                      std::back_inserter(added));
+  std::vector<std::filesystem::path> removed;
+  std::set_difference(m_known.begin(),
+                      m_known.end(),
+                      now.begin(),
+                      now.end(),
+                      std::back_inserter(removed));
+
+  for (const std::filesystem::path& file : removed)
+  {
+    if (const auto found = m_files.find(file.generic_string());
+        found != m_files.end())
+      m_files.erase(found);
+
+    std::erase(m_pending, file);
+    m_lookupBuilt = false;
+  }
+
+  m_pending.insert(m_pending.end(), added.begin(), added.end());
+  std::sort(m_pending.begin(), m_pending.end());
+  m_known = std::move(now);
+}
+
+ResponseKind ProjectIndex::responseKind(std::string_view qualifiedName) const
+{
+  buildLookup();
+  const auto found = m_responseKinds.find(qualifiedName);
+  return found == m_responseKinds.end() ? ResponseKind::None : found->second;
+}
+
+codegen::TypeKind ProjectIndex::rootKind(std::string_view name) const
+{
+  // A Derived type is what its base is. Each type is looked at once, so a
+  // cycle of bases ends the walk.
+  const IndexEntry* entry = find(name);
+  std::vector<const IndexEntry*> seen;
+
+  while (entry && entry->kind == codegen::TypeKind::Derived &&
+         std::find(seen.begin(), seen.end(), entry) == seen.end())
+  {
+    seen.push_back(entry);
+    const IndexEntry* base = find(entry->base);
+
+    if (!base)
+      break;
+
+    entry = base;
+  }
+
+  return entry ? entry->kind : codegen::TypeKind::Derived;
+}
+
+std::span<const ResponseSender>
+ProjectIndex::sendersOf(std::string_view qualifiedName) const
+{
+  buildLookup();
+  const auto found = m_senders.find(qualifiedName);
+  return found == m_senders.end() ? std::span<const ResponseSender>{}
+                                  : std::span(found->second);
+}
+
+void ProjectIndex::start(const std::filesystem::path& root)
+{
+  std::error_code error;
+  m_enabled =
+      !root.empty() && std::filesystem::exists(root / "project.sfsproj", error);
+  m_files.clear();
+  m_lookupBuilt = false;
+  m_known.clear();
+  m_pending.clear();
+
+  if (!m_enabled)
+    return;
+
+  m_scripts = (root / "scripts").lexically_normal();
+  m_known = listFiles();
+  m_pending = m_known;
+}
+
+void ProjectIndex::update(const std::filesystem::path& header,
+                          const codegen::ParseResult& parsed,
+                          const TSTree* tree,
+                          std::string_view source)
+{
+  if (!isScriptHeader(header))
+    return;
+
+  const std::filesystem::path normal = header.lexically_normal();
+  std::erase(m_pending, normal);
+  replace(normal, parsed, tree, source);
+}
+
+void ProjectIndex::updateSource(const std::filesystem::path& file,
+                                const TSTree* tree,
+                                std::string_view source)
+{
+  if (!isScriptSource(file))
+    return;
+
+  const std::filesystem::path normal = file.lexically_normal();
+  std::erase(m_pending, normal);
+  replaceResponses(fileAt(normal), normal, tree, source, nullptr);
+}
+
 void ProjectIndex::buildLookup() const
 {
   if (m_lookupBuilt)
@@ -214,107 +450,6 @@ ScriptFile& ProjectIndex::fileAt(const std::filesystem::path& normal)
   return m_files[normal.generic_string()];
 }
 
-std::span<const ScriptFile* const> ProjectIndex::files() const
-{
-  buildLookup();
-  return m_sorted;
-}
-
-const IndexEntry* ProjectIndex::find(std::string_view name) const
-{
-  buildLookup();
-  const auto found = m_byName.find(name);
-  return found == m_byName.end() ? nullptr : found->second;
-}
-
-const QueryAlias* ProjectIndex::findAlias(std::string_view owner,
-                                          std::string_view name) const
-{
-  buildLookup();
-  const QueryAlias* outer = nullptr;
-
-  for (const ScriptFile* file : m_sorted)
-    for (const QueryAlias& alias : file->aliases)
-      if (alias.name == name)
-      {
-        if (alias.owner == owner)
-          return &alias;
-
-        if (alias.owner.empty() && !outer)
-          outer = &alias;
-      }
-
-  return outer;
-}
-
-const codegen::EventModel* ProjectIndex::findEvent(std::string_view name) const
-{
-  buildLookup();
-
-  if (const auto found = m_eventsByQualifiedName.find(name);
-      found != m_eventsByQualifiedName.end())
-    return found->second;
-
-  const auto found = m_eventsByName.find(name);
-  return found == m_eventsByName.end() ? nullptr : found->second;
-}
-
-const codegen::TypeDeclaration*
-ProjectIndex::findPlainStruct(std::string_view name) const
-{
-  buildLookup();
-
-  if (find(name))
-    return nullptr;
-
-  const auto found = m_plainStructs.find(name);
-  return found == m_plainStructs.end() ? nullptr : found->second;
-}
-
-std::filesystem::path ProjectIndex::headerOf(std::string_view name) const
-{
-  const IndexEntry* entry = find(name);
-  return entry ? entry->header : std::filesystem::path{};
-}
-
-void ProjectIndex::indexAll(TSParser* parser)
-{
-  indexSlice(parser, m_pending.size());
-}
-
-void ProjectIndex::indexFile(const std::filesystem::path& file,
-                             const TSTree* tree,
-                             std::string_view source)
-{
-  const std::filesystem::path normal = file.lexically_normal();
-
-  if (const auto at =
-          std::lower_bound(m_pending.begin(), m_pending.end(), normal);
-      at != m_pending.end() && *at == normal)
-    m_pending.erase(at);
-
-  readTree(normal, tree, source);
-}
-
-void ProjectIndex::indexSlice(TSParser* parser, std::size_t count)
-{
-  while (count-- > 0 && !m_pending.empty())
-  {
-    const std::filesystem::path file = std::move(m_pending.back());
-    m_pending.pop_back();
-    const std::string source = codegen::readFile(file);
-    const std::unique_ptr<TSTree, decltype(&ts_tree_delete)> tree(
-        codegen::parseCpp(parser, source), &ts_tree_delete);
-
-    readTree(file, tree.get(), source);
-  }
-}
-
-bool ProjectIndex::isGameObject(std::string_view name) const
-{
-  return !name.empty() && rootKind(name) == codegen::TypeKind::GameObject;
-}
-
 bool ProjectIndex::isScriptFile(const std::filesystem::path& path,
                                 std::string_view extension) const
 {
@@ -323,26 +458,6 @@ bool ProjectIndex::isScriptFile(const std::filesystem::path& path,
 
   const std::string scripts = m_scripts.generic_string() + "/";
   return path.lexically_normal().generic_string().starts_with(scripts);
-}
-
-bool ProjectIndex::isScriptHeader(const std::filesystem::path& path) const
-{
-  return isScriptFile(path, ".h");
-}
-
-bool ProjectIndex::isScriptSource(const std::filesystem::path& path) const
-{
-  return isScriptFile(path, ".cpp");
-}
-
-bool ProjectIndex::isService(std::string_view name) const
-{
-  return !name.empty() && rootKind(name) == codegen::TypeKind::Service;
-}
-
-bool ProjectIndex::isSystem(std::string_view name) const
-{
-  return !name.empty() && rootKind(name) == codegen::TypeKind::System;
 }
 
 std::vector<std::filesystem::path> ProjectIndex::listFiles() const
@@ -423,121 +538,6 @@ void ProjectIndex::replaceResponses(
     file.events = codegen::parseHeader(source, path, tree).events;
 
   responseTypesOf(file.events, path, file.responseTypes);
-}
-
-void ProjectIndex::rescan()
-{
-  if (!m_enabled)
-    return;
-
-  std::vector<std::filesystem::path> now = listFiles();
-  std::vector<std::filesystem::path> added;
-  std::set_difference(now.begin(),
-                      now.end(),
-                      m_known.begin(),
-                      m_known.end(),
-                      std::back_inserter(added));
-  std::vector<std::filesystem::path> removed;
-  std::set_difference(m_known.begin(),
-                      m_known.end(),
-                      now.begin(),
-                      now.end(),
-                      std::back_inserter(removed));
-
-  for (const std::filesystem::path& file : removed)
-  {
-    if (const auto found = m_files.find(file.generic_string());
-        found != m_files.end())
-      m_files.erase(found);
-
-    std::erase(m_pending, file);
-    m_lookupBuilt = false;
-  }
-
-  m_pending.insert(m_pending.end(), added.begin(), added.end());
-  std::sort(m_pending.begin(), m_pending.end());
-  m_known = std::move(now);
-}
-
-ResponseKind ProjectIndex::responseKind(std::string_view qualifiedName) const
-{
-  buildLookup();
-  const auto found = m_responseKinds.find(qualifiedName);
-  return found == m_responseKinds.end() ? ResponseKind::None : found->second;
-}
-
-codegen::TypeKind ProjectIndex::rootKind(std::string_view name) const
-{
-  // A Derived type is what its base is. Each type is looked at once, so a
-  // cycle of bases ends the walk.
-  const IndexEntry* entry = find(name);
-  std::vector<const IndexEntry*> seen;
-
-  while (entry && entry->kind == codegen::TypeKind::Derived &&
-         std::find(seen.begin(), seen.end(), entry) == seen.end())
-  {
-    seen.push_back(entry);
-    const IndexEntry* base = find(entry->base);
-
-    if (!base)
-      break;
-
-    entry = base;
-  }
-
-  return entry ? entry->kind : codegen::TypeKind::Derived;
-}
-
-std::span<const ResponseSender>
-ProjectIndex::sendersOf(std::string_view qualifiedName) const
-{
-  buildLookup();
-  const auto found = m_senders.find(qualifiedName);
-  return found == m_senders.end() ? std::span<const ResponseSender>{}
-                                  : std::span(found->second);
-}
-
-void ProjectIndex::start(const std::filesystem::path& root)
-{
-  std::error_code error;
-  m_enabled =
-      !root.empty() && std::filesystem::exists(root / "project.sfsproj", error);
-  m_files.clear();
-  m_lookupBuilt = false;
-  m_known.clear();
-  m_pending.clear();
-
-  if (!m_enabled)
-    return;
-
-  m_scripts = (root / "scripts").lexically_normal();
-  m_known = listFiles();
-  m_pending = m_known;
-}
-
-void ProjectIndex::update(const std::filesystem::path& header,
-                          const codegen::ParseResult& parsed,
-                          const TSTree* tree,
-                          std::string_view source)
-{
-  if (!isScriptHeader(header))
-    return;
-
-  const std::filesystem::path normal = header.lexically_normal();
-  std::erase(m_pending, normal);
-  replace(normal, parsed, tree, source);
-}
-
-void ProjectIndex::updateSource(const std::filesystem::path& file,
-                                const TSTree* tree,
-                                std::string_view source)
-{
-  if (!isScriptSource(file))
-    return;
-
-  const std::filesystem::path normal = file.lexically_normal();
-  std::erase(m_pending, normal);
-  replaceResponses(fileAt(normal), normal, tree, source, nullptr);
 }
 
 std::size_t ProjectIndex::NameHash::operator()(std::string_view name) const

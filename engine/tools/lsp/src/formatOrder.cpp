@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -990,7 +991,15 @@ struct KnownClass
 {
   std::vector<std::string> path; // its name with the classes around it
   std::set<std::string> overrides;
+  // Each method name's accesses, a bit for each (overloads may differ).
+  std::map<std::string, uint8_t> accesses;
 };
+
+// The bit of an access in KnownClass::accesses.
+uint8_t accessBit(Access access)
+{
+  return static_cast<uint8_t>(1U << static_cast<unsigned>(access));
+}
 
 // What the file's headers, and the file, declare.
 struct Known
@@ -1017,6 +1026,9 @@ struct Definition
   int classRank = 0;
   int category = 4; // 0 ctor, 1 dtor, 2 assignment, 3 override, 4 other
   int hookRank = 4;
+  Access access = Access::Public; // an other method's, from its header
+  std::string scope;              // a member's class, as the file spells it
+  std::string accessUnknown;      // why an other method's access isn't known
   bool risky = false; // a deduced return type or constexpr: order matters
   uint32_t index = 0;
   std::unordered_set<std::string_view> uses;
@@ -1029,8 +1041,10 @@ public:
   DefinitionPass(std::string_view text,
                  const LineIndex& lines,
                  Rewrite& rewrite,
-                 const Known& known)
-      : m_text(text), m_lines(lines), m_rewrite(rewrite), m_known(known)
+                 const Known& known,
+                 std::vector<std::string>& notes)
+      : m_text(text), m_lines(lines), m_rewrite(rewrite), m_known(known),
+        m_notes(notes)
   {
   }
 
@@ -1046,121 +1060,12 @@ private:
   const LineIndex& m_lines;
   Rewrite& m_rewrite;
   const Known& m_known;
+  std::vector<std::string>& m_notes;
   // Scopes no header declares, taken as classes for their constructors,
   // destructors or engine hooks, in order of first definition.
   std::vector<std::string> m_guessed;
   std::set<std::string> m_classScopes; // every class scope the file defines
 };
-
-std::string DefinitionPass::classifyFunction(TSNode node,
-                                             Definition& definition)
-{
-  const std::vector<TSNode> found = declarators(node);
-  const TSNode function =
-      found.empty() ? TSNode{} : functionDeclarator(found.front());
-
-  if (ts_node_is_null(function) || isType(function, "operator_cast"))
-  {
-    definition.role = Role::Barrier;
-    return {};
-  }
-
-  definition.name = functionName(function, m_text);
-  definition.risky =
-      hasWord(node, m_text, {"constexpr", "consteval"}) ||
-      (isType(field(node, "type"), "placeholder_type_specifier") &&
-       [&]
-       {
-         const uint32_t count = ts_node_named_child_count(function);
-
-         for (uint32_t i = 0; i < count; ++i)
-           if (isType(ts_node_named_child(function, i), "trailing_return_type"))
-             return false;
-
-         return true;
-       }());
-  const std::vector<std::string> scope = scopeOf(function, m_text);
-
-  if (scope.empty())
-  {
-    definition.role = Role::Free;
-    return {};
-  }
-
-  // The class whose name ends the scope, longest match first.
-  int best = -1;
-  std::size_t bestLength = 0;
-
-  for (std::size_t c = 0; c < m_known.classes.size(); ++c)
-  {
-    const std::vector<std::string>& path = m_known.classes[c].path;
-
-    if (path.size() > scope.size() || path.size() <= bestLength)
-      continue;
-
-    if (std::equal(path.rbegin(), path.rend(), scope.rbegin()))
-    {
-      best = static_cast<int>(c);
-      bestLength = path.size();
-    }
-  }
-
-  std::string key;
-
-  for (const std::string& part : scope)
-    key += (key.empty() ? "" : "::") + part;
-
-  const bool isConstructor = definition.name == scope.back();
-  const bool isDestructor = definition.name == "~" + scope.back();
-
-  if (best < 0)
-  {
-    if (m_known.namespaces.count(scope.back()))
-    {
-      definition.role = Role::Free;
-      return {};
-    }
-
-    if (!m_classScopes.count(key))
-      return "it can't tell whether " + key +
-             " is a class or a namespace (no header it can find declares it)";
-
-    auto at = std::find(m_guessed.begin(), m_guessed.end(), key);
-
-    if (at == m_guessed.end())
-      at = m_guessed.insert(m_guessed.end(), key);
-
-    definition.classRank = static_cast<int>(m_known.classes.size()) +
-                           static_cast<int>(at - m_guessed.begin());
-  }
-  else
-    definition.classRank = best;
-
-  definition.role = Role::Member;
-  const bool overrides =
-      best >= 0
-          ? m_known.classes[static_cast<std::size_t>(best)].overrides.count(
-                definition.name) > 0
-          : isKnownHook(definition.name);
-
-  if (isConstructor)
-    definition.category = 0;
-  else if (isDestructor)
-    definition.category = 1;
-  else if (definition.name == "operator=")
-    definition.category = 2;
-  else if (overrides)
-  {
-    definition.category = 3;
-    static constexpr std::array<std::string_view, 4> FIRST_HOOKS = {
-        "create", "onCreate", "update", "onUpdate"};
-    const auto at =
-        std::find(FIRST_HOOKS.begin(), FIRST_HOOKS.end(), definition.name);
-    definition.hookRank = static_cast<int>(at - FIRST_HOOKS.begin());
-  }
-
-  return {};
-}
 
 std::string
 DefinitionPass::order(TSNode body, int64_t openRow, int64_t closeRow)
@@ -1283,6 +1188,140 @@ DefinitionPass::order(TSNode body, int64_t openRow, int64_t closeRow)
   return orderSegment(segment);
 }
 
+std::string DefinitionPass::classifyFunction(TSNode node,
+                                             Definition& definition)
+{
+  const std::vector<TSNode> found = declarators(node);
+  const TSNode function =
+      found.empty() ? TSNode{} : functionDeclarator(found.front());
+
+  if (ts_node_is_null(function) || isType(function, "operator_cast"))
+  {
+    definition.role = Role::Barrier;
+    return {};
+  }
+
+  definition.name = functionName(function, m_text);
+  definition.risky =
+      hasWord(node, m_text, {"constexpr", "consteval"}) ||
+      (isType(field(node, "type"), "placeholder_type_specifier") &&
+       [&]
+       {
+         const uint32_t count = ts_node_named_child_count(function);
+
+         for (uint32_t i = 0; i < count; ++i)
+           if (isType(ts_node_named_child(function, i), "trailing_return_type"))
+             return false;
+
+         return true;
+       }());
+  const std::vector<std::string> scope = scopeOf(function, m_text);
+
+  if (scope.empty())
+  {
+    definition.role = Role::Free;
+    return {};
+  }
+
+  // The class whose name ends the scope, longest match first.
+  int best = -1;
+  std::size_t bestLength = 0;
+
+  for (std::size_t c = 0; c < m_known.classes.size(); ++c)
+  {
+    const std::vector<std::string>& path = m_known.classes[c].path;
+
+    if (path.size() > scope.size() || path.size() <= bestLength)
+      continue;
+
+    if (std::equal(path.rbegin(), path.rend(), scope.rbegin()))
+    {
+      best = static_cast<int>(c);
+      bestLength = path.size();
+    }
+  }
+
+  std::string key;
+
+  for (const std::string& part : scope)
+    key += (key.empty() ? "" : "::") + part;
+
+  const bool isConstructor = definition.name == scope.back();
+  const bool isDestructor = definition.name == "~" + scope.back();
+
+  if (best < 0)
+  {
+    if (m_known.namespaces.count(scope.back()))
+    {
+      definition.role = Role::Free;
+      return {};
+    }
+
+    if (!m_classScopes.count(key))
+      return "it can't tell whether " + key +
+             " is a class or a namespace (no header it can find declares it)";
+
+    auto at = std::find(m_guessed.begin(), m_guessed.end(), key);
+
+    if (at == m_guessed.end())
+      at = m_guessed.insert(m_guessed.end(), key);
+
+    definition.classRank = static_cast<int>(m_known.classes.size()) +
+                           static_cast<int>(at - m_guessed.begin());
+  }
+  else
+    definition.classRank = best;
+
+  definition.role = Role::Member;
+  definition.scope = key;
+  const bool overrides =
+      best >= 0
+          ? m_known.classes[static_cast<std::size_t>(best)].overrides.count(
+                definition.name) > 0
+          : isKnownHook(definition.name);
+
+  if (isConstructor)
+    definition.category = 0;
+  else if (isDestructor)
+    definition.category = 1;
+  else if (definition.name == "operator=")
+    definition.category = 2;
+  else if (overrides)
+  {
+    definition.category = 3;
+    static constexpr std::array<std::string_view, 4> FIRST_HOOKS = {
+        "create", "onCreate", "update", "onUpdate"};
+    const auto at =
+        std::find(FIRST_HOOKS.begin(), FIRST_HOOKS.end(), definition.name);
+    definition.hookRank = static_cast<int>(at - FIRST_HOOKS.begin());
+  }
+  else if (best < 0)
+    definition.accessUnknown = "no header it can find declares " + key;
+  else
+  {
+    // The other methods are grouped by the access their header gives them.
+    const KnownClass& known = m_known.classes[static_cast<std::size_t>(best)];
+    const auto found = known.accesses.find(definition.name);
+    const uint8_t bits = found == known.accesses.end() ? 0 : found->second;
+
+    if (bits == accessBit(Access::Public))
+      definition.access = Access::Public;
+    else if (bits == accessBit(Access::Protected))
+      definition.access = Access::Protected;
+    else if (bits == accessBit(Access::Private))
+      definition.access = Access::Private;
+    else if (bits == 0)
+      definition.accessUnknown =
+          key + "::" + definition.name +
+          " isn't declared plainly in its class (a macro or an #if region?)";
+    else
+      definition.accessUnknown = key + "::" + definition.name +
+                                 " is declared under more than one access";
+  }
+
+  return {};
+}
+
 std::string DefinitionPass::orderSegment(std::vector<Definition>& segment)
 {
   if (segment.size() < 2)
@@ -1290,6 +1329,33 @@ std::string DefinitionPass::orderSegment(std::vector<Definition>& segment)
 
   for (uint32_t i = 0; i < segment.size(); ++i)
     segment[i].index = i;
+
+  // A class with an other method whose access isn't known keeps its other
+  // methods in their order: grouping them by access would be a guess.
+  std::set<int> unsorted;
+
+  for (const Definition& d : segment)
+  {
+    if (d.role != Role::Member || d.category != 4 || d.accessUnknown.empty() ||
+        unsorted.count(d.classRank))
+      continue;
+
+    const auto others = std::count_if(segment.begin(),
+                                      segment.end(),
+                                      [&](const Definition& other)
+                                      {
+                                        return other.role == Role::Member &&
+                                               other.category == 4 &&
+                                               other.classRank == d.classRank;
+                                      });
+
+    if (others < 2)
+      continue;
+
+    unsorted.insert(d.classRank);
+    m_notes.push_back("the other methods of " + d.scope +
+                      " keep their order: " + d.accessUnknown);
+  }
 
   std::vector<bool> pinned(segment.size(), false);
   std::vector<uint32_t> order;
@@ -1326,6 +1392,15 @@ std::string DefinitionPass::orderSegment(std::vector<Definition>& segment)
 
                        if (x.category == 3 && x.hookRank != y.hookRank)
                          return x.hookRank < y.hookRank;
+
+                       if (x.category == 4)
+                       {
+                         if (unsorted.count(x.classRank))
+                           return false;
+
+                         if (x.access != y.access)
+                           return x.access < y.access;
+                       }
 
                        return sortKey(x.name) < sortKey(y.name);
                      });
@@ -1479,13 +1554,21 @@ void collectDeclared(TSNode node,
       for (std::string& part : splitScope(nodeText(field(child, "name"), text)))
         path.push_back(std::move(part));
 
-      KnownClass made{path, {}};
+      KnownClass made{path, {}, {}};
       const TSNode body = field(child, "body");
       const uint32_t members = ts_node_named_child_count(body);
+      Access access =
+          type == "class_specifier" ? Access::Private : Access::Public;
 
       for (uint32_t m = 0; m < members; ++m)
       {
         TSNode member = ts_node_named_child(body, m);
+
+        if (isType(member, "access_specifier"))
+        {
+          access = accessOf(nodeText(member, text));
+          continue;
+        }
 
         if (isType(member, "template_declaration"))
           member = ts_node_named_child(
@@ -1501,11 +1584,13 @@ void collectDeclared(TSNode node,
         if (ts_node_is_null(function))
           continue;
 
+        const std::string name = functionName(function, text);
+        made.accesses[name] |= accessBit(access);
         const uint32_t parts = ts_node_named_child_count(function);
 
         for (uint32_t p = 0; p < parts; ++p)
           if (isType(ts_node_named_child(function, p), "virtual_specifier"))
-            made.overrides.insert(functionName(function, text));
+            made.overrides.insert(name);
       }
 
       known.classes.push_back(std::move(made));
@@ -1694,7 +1779,7 @@ std::string orderDefinitions(std::string_view text,
 
   const LineIndex lines(text);
   Rewrite rewrite(lines);
-  DefinitionPass pass(text, lines, rewrite, known);
+  DefinitionPass pass(text, lines, rewrite, known, notes);
   std::vector<TSNode> bodies;
   namespaceBodies(root, bodies);
 

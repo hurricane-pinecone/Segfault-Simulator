@@ -249,17 +249,6 @@ int VoxelWorld::water(const glm::ivec3& c) const
                        c.z - cc.z * kChunkSize);
 }
 
-void VoxelWorld::activate(const glm::ivec3& c)
-{
-  m_activeWater.insert(c);
-  m_activeWater.insert({c.x + 1, c.y, c.z});
-  m_activeWater.insert({c.x - 1, c.y, c.z});
-  m_activeWater.insert({c.x, c.y + 1, c.z});
-  m_activeWater.insert({c.x, c.y - 1, c.z});
-  m_activeWater.insert({c.x, c.y, c.z + 1});
-  m_activeWater.insert({c.x, c.y, c.z - 1});
-}
-
 void VoxelWorld::addWater(int x, int y, int z, int amount)
 {
   const glm::ivec3 c{x, y, z};
@@ -271,6 +260,43 @@ void VoxelWorld::addWater(int x, int y, int z, int amount)
 
   setWater(c, water(c) + add);
   activate(c);
+}
+
+void VoxelWorld::setBlock(int x, int y, int z, BlockId id)
+{
+  const glm::ivec3 c = chunkOf(x, y, z);
+  const auto it = m_chunks.find(c);
+
+  if (it == m_chunks.end())
+    return; // editing only loaded terrain
+
+  it->second->set(
+      x - c.x * kChunkSize, y - c.y * kChunkSize, z - c.z * kChunkSize, id);
+
+  // The edit may raise OR lower the column's surface, so rescan it.
+  recomputeSurfaceTop(x, y);
+
+  // Changing a block changes water capacity here -- wake the water at and above
+  // it so it can flow into a dug hole or be displaced by a placed block.
+  activate({x, y, z});
+  activate({x, y, z + 1});
+
+  // The block's own chunk, plus the chunks whose +x/+y/+z face abuts it.
+  markDirty(c);
+  markDirty(chunkOf(x - 1, y, z));
+  markDirty(chunkOf(x, y - 1, z));
+  markDirty(chunkOf(x, y, z - 1));
+}
+
+void VoxelWorld::activate(const glm::ivec3& c)
+{
+  m_activeWater.insert(c);
+  m_activeWater.insert({c.x + 1, c.y, c.z});
+  m_activeWater.insert({c.x - 1, c.y, c.z});
+  m_activeWater.insert({c.x, c.y + 1, c.z});
+  m_activeWater.insert({c.x, c.y - 1, c.z});
+  m_activeWater.insert({c.x, c.y, c.z + 1});
+  m_activeWater.insert({c.x, c.y, c.z - 1});
 }
 
 void VoxelWorld::loadChunk(const glm::ivec3& coord)
@@ -336,32 +362,6 @@ void VoxelWorld::markDirty(const glm::ivec3& coord)
 {
   if (hasChunk(coord))
     m_dirty.insert(coord);
-}
-
-void VoxelWorld::setBlock(int x, int y, int z, BlockId id)
-{
-  const glm::ivec3 c = chunkOf(x, y, z);
-  const auto it = m_chunks.find(c);
-
-  if (it == m_chunks.end())
-    return; // editing only loaded terrain
-
-  it->second->set(
-      x - c.x * kChunkSize, y - c.y * kChunkSize, z - c.z * kChunkSize, id);
-
-  // The edit may raise OR lower the column's surface, so rescan it.
-  recomputeSurfaceTop(x, y);
-
-  // Changing a block changes water capacity here -- wake the water at and above
-  // it so it can flow into a dug hole or be displaced by a placed block.
-  activate({x, y, z});
-  activate({x, y, z + 1});
-
-  // The block's own chunk, plus the chunks whose +x/+y/+z face abuts it.
-  markDirty(c);
-  markDirty(chunkOf(x - 1, y, z));
-  markDirty(chunkOf(x, y - 1, z));
-  markDirty(chunkOf(x, y, z - 1));
 }
 
 void VoxelWorld::simulateWater(double deltaTime)

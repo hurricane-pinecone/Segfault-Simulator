@@ -808,6 +808,109 @@ Entity nearestInstance(Entity entity)
 }
 } // namespace
 
+std::vector<SceneSerializer::ExpandedEntity>
+SceneSerializer::expandEntry(const json& entry) const
+{
+  std::vector<ExpandedEntity> entities;
+
+  for (PrefabNode& node : expandBase(entry))
+    if (!node.removed && node.missing.is_null())
+      entities.push_back({std::move(node.key),
+                          std::move(node.parent),
+                          std::move(node.components)});
+
+  return entities;
+}
+
+std::vector<SceneSerializer::ExpandedEntity>
+SceneSerializer::expandPrefab(std::string_view prefab) const
+{
+  return expandEntry(json{{"$prefab", std::string(prefab)}});
+}
+
+Entity SceneSerializer::instanceRootOf(const Entity& entity)
+{
+  return nearestInstance(entity);
+}
+
+Entity SceneSerializer::instantiate(std::string_view prefab,
+                                    Scene& scene,
+                                    const Entity& parent,
+                                    std::vector<Entity>* made) const
+{
+  // Named: pending references view its "$prefab" until they resolve.
+  const json entry = {{"$prefab", std::string(prefab)}};
+  LoadOp op;
+  const Entity root = loadInstance(entry, scene, parent, op, made);
+  resolveRefs(op.refs, scene, nullptr, nullptr, nullptr);
+  return root;
+}
+
+std::vector<SceneSerializer::NodeIdEdit>
+SceneSerializer::nodeIdEdits(const json& file,
+                             std::vector<std::string>* unreadable) const
+{
+  std::vector<NodeIdEdit> edits;
+
+  if (!file.is_object())
+    return edits;
+
+  Expander expander(m_prefabs, m_types, true, &edits, unreadable);
+
+  if (const auto root = file.find("root");
+      root != file.end() && root->is_object())
+  {
+    const std::string pointer = "/root";
+    expander.content(*root, "", "", std::nullopt, "", "", &pointer);
+  }
+
+  if (const auto entities = file.find("entities");
+      entities != file.end() && entities->is_array())
+    for (std::size_t i = 0; i < entities->size(); ++i)
+      if ((*entities)[i].is_object())
+      {
+        // Keys of their own, apart from each other's and the root's.
+        const std::string key = "+entity" + std::to_string(i);
+        const std::string pointer = "/entities/" + std::to_string(i);
+        expander.content(
+            (*entities)[i], key, "", std::nullopt, key, key, &pointer);
+      }
+
+  return edits;
+}
+
+std::optional<std::string> SceneSerializer::pathInInstance(const Entity& entity,
+                                                           const Entity& root)
+{
+  if (entity == root)
+    return std::string();
+
+  const PrefabLinkComponent* prefabLink =
+      entity.getComponent<const PrefabLinkComponent>();
+
+  if (!prefabLink)
+    return std::nullopt;
+
+  // Its id is in the file of the instance it belongs to: the nearest instance
+  // root above it (for a nested instance's root, the one containing it), or
+  // `root` itself, whatever it is.
+  Entity owner = hierarchy::parentOf(entity);
+
+  while (owner.isValid() && owner != root &&
+         !owner.hasComponent<PrefabInstanceComponent>())
+    owner = hierarchy::parentOf(owner);
+
+  if (!owner.isValid())
+    return std::nullopt;
+
+  const std::optional<std::string> ownerPath = pathInInstance(owner, root);
+
+  if (!ownerPath)
+    return std::nullopt;
+
+  return join(*ownerPath, std::to_string(prefabLink->id));
+}
+
 const json& SceneSerializer::defaultsOf(const reflect::TypeInfo& type) const
 {
   auto [it, fresh] = m_defaults.try_emplace(type.name);
@@ -862,44 +965,6 @@ SceneSerializer::expandBase(const json& entry) const
     }
 
   return std::move(expander.nodes);
-}
-
-std::vector<SceneSerializer::ExpandedEntity>
-SceneSerializer::expandEntry(const json& entry) const
-{
-  std::vector<ExpandedEntity> entities;
-
-  for (PrefabNode& node : expandBase(entry))
-    if (!node.removed && node.missing.is_null())
-      entities.push_back({std::move(node.key),
-                          std::move(node.parent),
-                          std::move(node.components)});
-
-  return entities;
-}
-
-std::vector<SceneSerializer::ExpandedEntity>
-SceneSerializer::expandPrefab(std::string_view prefab) const
-{
-  return expandEntry(json{{"$prefab", std::string(prefab)}});
-}
-
-Entity SceneSerializer::instanceRootOf(const Entity& entity)
-{
-  return nearestInstance(entity);
-}
-
-Entity SceneSerializer::instantiate(std::string_view prefab,
-                                    Scene& scene,
-                                    const Entity& parent,
-                                    std::vector<Entity>* made) const
-{
-  // Named: pending references view its "$prefab" until they resolve.
-  const json entry = {{"$prefab", std::string(prefab)}};
-  LoadOp op;
-  const Entity root = loadInstance(entry, scene, parent, op, made);
-  resolveRefs(op.refs, scene, nullptr, nullptr, nullptr);
-  return root;
 }
 
 Entity SceneSerializer::loadInstance(const json& entry,
@@ -988,71 +1053,6 @@ Entity SceneSerializer::loadInstance(const json& entry,
   // it makes.
   resolveRefs(pending, scene, nullptr, &made, &op.refs);
   return root;
-}
-
-std::vector<SceneSerializer::NodeIdEdit>
-SceneSerializer::nodeIdEdits(const json& file,
-                             std::vector<std::string>* unreadable) const
-{
-  std::vector<NodeIdEdit> edits;
-
-  if (!file.is_object())
-    return edits;
-
-  Expander expander(m_prefabs, m_types, true, &edits, unreadable);
-
-  if (const auto root = file.find("root");
-      root != file.end() && root->is_object())
-  {
-    const std::string pointer = "/root";
-    expander.content(*root, "", "", std::nullopt, "", "", &pointer);
-  }
-
-  if (const auto entities = file.find("entities");
-      entities != file.end() && entities->is_array())
-    for (std::size_t i = 0; i < entities->size(); ++i)
-      if ((*entities)[i].is_object())
-      {
-        // Keys of their own, apart from each other's and the root's.
-        const std::string key = "+entity" + std::to_string(i);
-        const std::string pointer = "/entities/" + std::to_string(i);
-        expander.content(
-            (*entities)[i], key, "", std::nullopt, key, key, &pointer);
-      }
-
-  return edits;
-}
-
-std::optional<std::string> SceneSerializer::pathInInstance(const Entity& entity,
-                                                           const Entity& root)
-{
-  if (entity == root)
-    return std::string();
-
-  const PrefabLinkComponent* prefabLink =
-      entity.getComponent<const PrefabLinkComponent>();
-
-  if (!prefabLink)
-    return std::nullopt;
-
-  // Its id is in the file of the instance it belongs to: the nearest instance
-  // root above it (for a nested instance's root, the one containing it), or
-  // `root` itself, whatever it is.
-  Entity owner = hierarchy::parentOf(entity);
-
-  while (owner.isValid() && owner != root &&
-         !owner.hasComponent<PrefabInstanceComponent>())
-    owner = hierarchy::parentOf(owner);
-
-  if (!owner.isValid())
-    return std::nullopt;
-
-  const std::optional<std::string> ownerPath = pathInInstance(owner, root);
-
-  if (!ownerPath)
-    return std::nullopt;
-
-  return join(*ownerPath, std::to_string(prefabLink->id));
 }
 
 namespace

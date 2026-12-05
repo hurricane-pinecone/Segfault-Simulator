@@ -262,34 +262,68 @@ Rows of requests and responses carry their ticket beside the key and stamp.
 
 ## Owners and handlers
 
-A system and a service (both through `EventVerbs`) and a game object each
-hold a `detail::EventOwner`: an update stamp, the consumers it made, and
-their handlers (`std::function<void(EventQueueBase&, uint32_t)>`, made once
-in `create()`), and `user`, the object it's part of. `EventVerbs` and
-`GameObject` derive from `detail::EventUser`, an empty polymorphic base, and
-initialise their owner with `this`.
+A system and a service (both through `EventVerbs`) and a game object derive
+from `detail::EventUser`, a polymorphic base holding their
+`detail::EventOwner`: an update stamp, the consumers it made, the handlers it
+runs (`std::function<void(EventQueueBase&, uint32_t)>`, made once in
+`create()`), a `settingUp` flag, and `user`, the object it's part of
+(`this`). The engine reaches the owner through `detail::EventHost::owner()`
+(and `Events`, a friend of `EventUser`); `EventHost::declaring()` sets
+`settingUp` around a system's or service's `create()`, and `Scene::create()`
+around an object's `onCreate`.
 
-- Member-function handlers: each handler-taking verb (a consumer's
-  `onEvent`/`onEvents`/`onLatest`/`onLatestEvents`, & and && alike, and the
-  requester builder's six role steps) has an overload for `TMember TClass::*`,
-  which partial ordering prefers to the callable template. It binds the
-  member to the handle's owner once, as the handler is given
-  (`detail::bindMember()`: a `dynamic_cast<TClass*>` of `owner->user`), into
-  a `detail::MemberHandler<TClass, TMember>` (the object pointer and the
-  member pointer, 24 bytes on the Itanium ABI), and hands that to the
-  callable overload, so the signature checks and their messages stay one
-  copy. `MemberHandler::operator()` forwards through `std::invoke`,
-  constrained on the member being invocable with the arguments, so the
-  checks see the member's own parameters. `MemberHandler` static_asserts that
-  TMember is a function type and TClass derives from `EventUser`. A handle of
-  nothing (no queue, or a requester with no events) binds to nothing, quietly;
-  no owner logs as `handlersWithoutOwner()` does, and an owner of another
-  class logs `handlerOfOtherClass()`. Either way the handler's object is
-  null and the add steps drop it (`detail::bound()`), so it never runs. Per
-  event it costs the call through the member pointer, which can't be inlined
-  as a lambda's direct call can; the `std::function` holding it is made once
-  in `create()` (24 bytes is past libstdc++'s 16-byte local buffer, so one
-  allocation then), never per event.
+- Handlers are registered with `Events::on<E>()`, `onRange<E>()`,
+  `onLatest<E>()` and `onLatestRange<E>()` (`eventHandlers.h`), each
+  `(TOwner* owner, THandler handler)`, all going through `Events::hold()`.
+  `TOwner` must satisfy `sfs::EventHandlerOwner` (derived from `EventUser`,
+  not const), static_asserted with a message. A member function handler
+  (`TMember TClass::*`) is bound once by `detail::heldHandler()`, which
+  static_asserts that `TOwner` derives from `TClass`, into a
+  `detail::MemberHandler<TClass, TMember>` (the object pointer and the
+  member pointer, 24 bytes on the Itanium ABI): no `dynamic_cast`, the owner
+  is known at compile time. A closure must satisfy
+  `detail::OnlyThisCaptured` (a class, trivially copyable, empty or one
+  pointer in size): C++20 can't list captures, so a lone pointer-sized
+  capture other than `this` passes, and anything bigger or owning (a
+  string, two captures) doesn't compile. `detail::checkHandler()` checks the
+  signature per kind with the messages naming what it takes, and the body
+  is compiled only when everything holds, so a bad registration gives the
+  one error.
+- At run time `hold()` refuses off the owning thread (logged once per
+  type), outside the owner's set-up (`settingUp` false: logged once per
+  type by `handlerOutsideSetUp()`; a handler registering another while
+  handlers run is refused here), and a duplicate (`handlerTwice()`, a
+  warning naming the type). A duplicate is the same owner, event type and
+  handler, as any kind: each handler's body is a named
+  `detail::HandlerRun<E, kKind, F>`, so `holdsHandler()` walks the owner's
+  handlers with `std::function::target<>()` for each of the four kinds and
+  compares the member pointer (a lambda's type is its identity). That walk
+  runs only at registration.
+- A registration is a slot of its own on the type's queue
+  (`addConsumer(&owner, &typeid(user))`) and an entry in the owner's
+  `consumers` (`ConsumerRef::held` set) and `handlers` (`EventOwner::hold()`).
+  The owner's destructor frees the slots it holds
+  (`EventQueueBase::removeConsumer()`, when the slot's generation is still
+  the one it took and its queue lives), and lets go of the slots of the
+  handles it doesn't hold. `EventUser` holds the owner as a base member, so
+  it goes after the derived class's members: its requesters and consumers
+  release first. A scene ending destroys its objects, then its registry's
+  systems and services, then the queues; an owner going after its queues
+  finds their links cleared and frees nothing.
+- Per event a registered handler costs what a consumer's handler did: the
+  owner's dispatch loop, one `std::function` call into `HandlerRun`, then
+  the row loop with the handler inlined (a lambda) or called through the
+  member pointer. `MemberHandler` is past libstdc++'s 16-byte local buffer,
+  so a member handler's `std::function` allocates once at registration,
+  never per event.
+- Requesters keep their response handlers: the requester builder's six role
+  steps each take a callable or a member pointer, bound to the requester's
+  owner by `detail::bindMember()` (a `dynamic_cast<TClass*>` of
+  `owner->user`); no owner logs `handlersWithoutOwner()`, an owner of
+  another class `handlerOfOtherClass()`, and the handler is dropped
+  (`detail::bound()`).
+- A consumer (`EventConsumer<E>`) is pulled reading only: it has no
+  handlers.
 
 - `Registry::updateSystem()` and the scene's object loop run
   `begin()` (a new stamp), `dispatch()` (each handler whose consumer has
@@ -301,28 +335,29 @@ initialise their owner with `this`.
   after the handlers gives the same span; outside an update each call is a
   span of its own (and logged in builds without NDEBUG). `skip()` passes the
   fixed span too.
-- A handle is `{link, slot, owner}`: the queue's link (a `shared_ptr` the
-  queue clears as it goes, so a handle outliving its events reads nothing)
-  and its slot. Moving it is a copy of the three; destroying it frees the
-  slot and tells the owner the slot names (`forget()`). An owner going
-  clears its slots' owner, so a handle moved into longer-lived storage goes
-  safely.
+- A consumer is `{link, slot}`: the queue's link (a `shared_ptr` the queue
+  clears as it goes, so a consumer outliving its events reads nothing) and
+  its slot. Moving it is a copy of the two; destroying it frees the slot and
+  tells the owner the slot names (`forget()`). An owner going clears its
+  slots' owner, so a consumer moved into longer-lived storage goes safely.
 - Each slot has a generation, raised as it's given out, which the owner
   keeps with each consumer and handler. One whose slot was freed or given to
   another consumer since is skipped, and the owner clears them out once
   they're half its consumers (after `dispatch()`, if it's running), so a
   system letting go of thousands of requesters costs each the same. A gone
-  consumer's handler, and what its lambda holds, is destroyed at that clear
+  requester's handler, and what its lambda holds, is destroyed at that clear
   rather than at once: finding it sooner would cost a walk of the owner's
-  handlers per consumer. It never runs.
+  handlers per consumer. It never runs. A held registration's slot is never
+  freed while its owner lives, so it's never cleared.
 - `dispatch()` runs handlers by index, and a handler given during dispatch
   is refused (it would move the running one).
 - `Registry::runServices()` hosts the services: for each enabled one whose
   handles have something new (`hasUnconsumed()`, one compare per handle),
   `begin()`, `dispatch()`, `end()`, with no update between. See
   [Services internals](../services/index.md).
-- An object's handles get their owner through `Events::m_settingUp`, which
-  `Scene::create()` sets around `onCreate`.
+- An object's consumers and requesters get their owner through
+  `Events::m_settingUp`, which `Scene::create()` sets around `onCreate`; its
+  handlers name their owner.
 
 ## Threads
 
@@ -340,7 +375,8 @@ the next take-in. The tests run under ThreadSanitizer.
 | --- | --- | --- |
 | `Events` | queues by event type id, the queues in the order made, the keyed channels, the response queues, the owner thread's id, the frame count, the kept cap | a queue at a type's first use |
 | A queue | the buffer (and key and stamp arrays for a keyed type), the three numbers, the consumer slots, the inbox pointer, counters, the ancestor pointers | its buffer grows to the most it keeps; a slot per consumer (reused) |
-| `EventConsumer<E>` | the queue's link, its owner, its slot: 32 bytes | never |
+| `EventConsumer<E>` | the queue's link and its slot: 24 bytes | never |
+| A registered handler | a slot on its type's queue, a `ConsumerRef` (24 bytes) and an `EventHandler` (a `std::function`, the link, slot and generation) in its owner's lists | at registration, in `create()`; a member handler's `std::function` once more |
 | `EventRequester<R>` | the events, its owner, its owner's type, the request type's channel and its number there, its response consumers | a consumer per response type handled, in `create()` |
 | A request type's tickets | 32 bytes per outstanding request in blocks of 256, a fixed 32 KB directory, a page of entity heads (12 bytes an id) per 1,024 ids asked about, 12 bytes per requester (its list's head), 4 per freed number, and a route (about 56 bytes and its ids) per response type it handles | a block per 256 tickets at once, a page per 1,024 ids |
 | `Responder<R>` | the request type's channel (aliasing `shared_ptr`), the key, the generation, the ticket | never |
@@ -370,7 +406,7 @@ gates only when `SFS_BENCH_GATES` is set in an optimised build.
 | a request, `waiting()` and a cancel with 10,000 requesters on one entity | ≤ 2x with 10 + 5 ns |
 | a requester going, of 10,000, each with a handler | ≤ 2x of 1,000 + 20 ns (its owner clears consumers that went in batches) |
 | a requester handling a response, 4,000 requesters | ≤ 2x with 100 + 20 ns |
-| `onEvent` / `onEvents` handler | ≤ a read loop + 1.5 ns / + 0.5 ns an event |
+| `on<E>()` / `onRange<E>()` handler | ≤ a read loop + 1.5 ns / + 0.5 ns an event |
 | `readLatest` | ≤ 4 ns an event |
 | reading a requester's requests and responding to each | ≤ 24 ns an event (about 19 measured, above the design's 6 ns for reading with responders: each response is four appends, a ticket check, the responded field and the route) |
 | answering 10,000 open requests later by entity, one each | ≤ 21 ns a response (about 17 measured, the asker hearing its responses each round: the key's stale check and its open tickets, then a response as a Responder's) |

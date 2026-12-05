@@ -614,7 +614,7 @@ int main()
         "    kept = this->consumer<Moved>();\n"
         "    m_hits.push_back(consumer<Hit>());\n"
         "    auto local = consumer<Moved>();\n"
-        "    consumer<Moved>().onEvent(moved);\n"
+        "    consumer<Moved>().read();\n"
         "    observe<A>([this](sfs::Entity e) { m_moved = consumer<Moved>(); "
         "});\n"
         "    m_pool.consumer<Moved>();\n"
@@ -706,9 +706,8 @@ int main()
       update = update ||
                (d.range.startRow == 12u &&
                 d.message == "This consumer<Moved>() is made in onUpdate(), "
-                             "outside onCreate(), so it has no owner to run "
-                             "its handlers. Make it in onCreate() and keep it "
-                             "as a member.");
+                             "outside onCreate(), so it has no owner. Make it "
+                             "in onCreate() and keep it as a member.");
 
     CHECK(update);
   }
@@ -858,7 +857,7 @@ int main()
         "  sfs::EventRequester<PathRequest> m_paths;\n"
         "  void create() override\n  {\n"
         "    m_moved = registry->events().consumer<Moved>();\n"
-        "    m_moved = consumer<Moved>().onEvent(\n"
+        "    events().on<Moved>(this,\n"
         "        [this](const Moved& m)\n"
         "        { m_paths = requester<PathRequest>().onResponse(f); });\n"
         "    m_paths = requester<PathRequest>().onResponse(\n"
@@ -878,8 +877,8 @@ int main()
     CHECK(first && first->range.startRow == 6u &&
           first->message ==
               "This consumer<Moved>() is made through events(), which gives a "
-              "system's handle no owner, so its handlers never run. A system "
-              "makes its handles with its own consumer<Moved>() in create().");
+              "system's handle no owner. A system makes its handles with its "
+              "own consumer<Moved>() in create().");
     std::size_t handlers = 0;
     bool destructor = false;
     bool trigger = false;
@@ -899,6 +898,58 @@ int main()
     CHECK(handlers == 2u);
     CHECK(destructor);
     CHECK(trigger);
+  }
+
+  TEST("event-handle-outside-create should flag a handler registered outside "
+       "create() or onCreate, and nothing for keeping one")
+  {
+    const auto doc = lspTest::analysed(
+        "class Mover : public sfs::System\n{\n"
+        "  void create() override\n  {\n"
+        "    events().on<Moved>(this, &Mover::onMoved);\n"
+        "    registry->events().onRange<Moved>(this, &Mover::onAll);\n"
+        "    events().onLatest<Hit>(this, [this](const sfs::Entity& e, "
+        "const Hit& h)\n"
+        "        { events().onLatestRange<Hit>(this, &Mover::onHits); });\n"
+        "  }\n"
+        "  void update(double) override { events().on<Moved>(this, f); }\n"
+        "  void onMoved(const Moved& m);\n"
+        "};\n"
+        "class Spinner : public sfs::GameObject\n{\n"
+        "  void onCreate(sfs::Scene& scene) override\n  {\n"
+        "    scene.events().on<Moved>(this, &Spinner::onMoved);\n  }\n"
+        "  void onUpdate(double) override\n  {\n"
+        "    sfs::Events& queue = scene().events();\n"
+        "    queue.onRange<Moved>(this, &Spinner::onAll);\n"
+        "    signals.on<Moved>(f);\n  }\n};\n"
+        "class Panel { void update() { scene().events().on<Moved>(this, f); "
+        "} };\n");
+    CHECK(lspTest::count(*doc, RuleId::EventHandleOutsideCreate) == 3u);
+    bool handler = false;
+    bool update = false;
+    bool object = false;
+
+    for (const auto& d : doc->diagnostics)
+    {
+      handler =
+          handler || (d.range.startRow == 7u &&
+                      d.message == "This onLatestRange<Hit>() handler is "
+                                   "registered in an event handler, outside "
+                                   "create(), so it's refused and never runs. "
+                                   "Register it in create().");
+      update = update || (d.range.startRow == 9u &&
+                          d.message.starts_with("This on<Moved>() handler is "
+                                                "registered in update()"));
+      object =
+          object || (d.range.startRow == 21u &&
+                     d.message.starts_with("This onRange<Moved>() handler is "
+                                           "registered in onUpdate(), outside "
+                                           "onCreate()"));
+    }
+
+    CHECK(handler);
+    CHECK(update);
+    CHECK(object);
   }
 
   TEST("event-handle-outside-create should see a handle made in any role's "
@@ -954,7 +1005,7 @@ int main()
         "    slot = consumer<Moved>();\n"
         "    auto local = consumer<Moved>();\n"
         "    m_moved = std::move(local);\n"
-        "    m_moved = consumer<Hit>().onEvent([this](const Hit& m_other) "
+        "    events().on<Hit>(this, [this](const Hit& m_other) "
         "{});\n"
         "    m_other = consumer<Moved>();\n"
         "    m_moved = sfs::EventVerbs::consumer<Moved>();\n"
@@ -1668,7 +1719,7 @@ int main()
         "protected:\n"
         "  void create() override\n  {\n"
         "    sfs::Scene* local = nullptr;\n"
-        "    m_hits = consumer<HitEvent>().onEvent(\n"
+        "    events().on<HitEvent>(this,\n"
         "        [](const sfs::Entity& e, const HitEvent&) {});\n"
         "    auto later = [](sfs::Registry& r) {};\n  }\n"
         "  void help(const sfs::Entity& target, int count);\n"
@@ -1765,7 +1816,7 @@ int main()
         "  sfs::EventConsumer<HitEvent> m_hits;\n"
         "  sfs::EventConsumer<Moved> m_moved;\n"
         "  void create() override\n  {\n"
-        "    m_hits = consumer<HitEvent>().onEvent(\n"
+        "    events().on<HitEvent>(this,\n"
         "        [this](const HitEvent&) { m_moved = consumer<Moved>(); });\n"
         "  }\n"
         "  void later() { m_moved = consumer<Moved>(); }\n"
@@ -1784,7 +1835,7 @@ int main()
     const auto doc = lspTest::analysed(
         "class Planner : public sfs::Service\n{\n"
         "  void create() override\n  {\n"
-        "    m_paths = consumer<PathRequest>().onEvent(\n"
+        "    events().on<PathRequest>(this,\n"
         "        [](const sfs::Entity&, const PathRequest&,\n"
         "           const sfs::Responder<PathRequest>& responder)\n"
         "        { responder.respond(PathFoundResponse{1}); });\n"

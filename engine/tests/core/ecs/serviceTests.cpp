@@ -188,11 +188,24 @@ public:
   using Service::consumer;
   using Service::createEntity;
   using Service::destroyEntity;
+  using Service::events;
   using Service::requester;
   using Service::sceneData;
   using Service::send;
 
+  /** What a test's handlers count. */
+  int count = 0;
   int creates = 0;
+  /** The entities a test's handlers make. */
+  std::vector<Entity> entities;
+  /** A consumer a test's handler makes. */
+  EventConsumer<PingEvent> late;
+  /** The time a test's handler reads. */
+  double time = -1.0;
+  /** What a test's handlers record. */
+  std::vector<int> values;
+  /** Another's count a test's handler reads. */
+  const int* watched = nullptr;
 
 protected:
   void create() override
@@ -344,12 +357,11 @@ protected:
     asks = requester<SearchRequest>()
                .onResponse([](const Entity&, const FoundResponse&) {})
                .onFailure([](const Entity&, const FailedResponse&) {});
-    m_jobs = consumer<PingEvent>().onEvent([](const PingEvent&) {});
+    events().on<PingEvent>(this, [](const PingEvent&) {});
     m_pool = std::make_unique<WorkerPool>(1);
   }
 
 private:
-  EventConsumer<PingEvent> m_jobs;
   // Last: destroyed first, so its workers are joined before what a job holds
   // goes.
   std::unique_ptr<WorkerPool> m_pool;
@@ -369,8 +381,8 @@ public:
 protected:
   void create() override
   {
-    m_orders = consumer<OrderEvent>().onEvent(&Scout::onOrder);
-    m_served = consumer<SearchRequest>().onEvent(&Scout::onSearch);
+    events().on<OrderEvent>(this, &Scout::onOrder);
+    events().on<SearchRequest>(this, &Scout::onSearch);
     m_searches = requester<SearchRequest>()
                      .onProgress(&Scout::onLeg)
                      .onResponse(&Scout::onFound)
@@ -408,9 +420,64 @@ private:
     responder.respond(FoundResponse{search.value});
   }
 
-  EventConsumer<OrderEvent> m_orders;
-  EventConsumer<SearchRequest> m_served;
   EventRequester<SearchRequest> m_searches;
+};
+
+// Serves searches: at once through the row's Responder, through a worker's
+// copy, or by entity when an order fails one.
+class Searcher : public Service
+{
+public:
+  std::atomic<int> jobsDone{0};
+  std::atomic<bool> sawSuperseded{false};
+
+protected:
+  void create() override
+  {
+    m_searches = consumer<SearchRequest>();
+    events().on<OrderEvent>(this, &Searcher::onOrder);
+    events().on<SearchRequest>(this, &Searcher::onSearch);
+  }
+
+private:
+  void onOrder(const Entity& entity, const OrderEvent&)
+  {
+    m_searches.fail(entity, FailedResponse{3});
+  }
+  void onSearch(const Entity&,
+                const SearchRequest& search,
+                const Responder<SearchRequest>& responder)
+  {
+    // Its consumer only answers by entity: passing its events keeps it from
+    // holding the queue.
+    m_searches.skip();
+
+    if (search.value == 1)
+      responder.respond(FoundResponse{1});
+    else if (search.value == 2)
+      m_pool.submit(
+          [responder, this]
+          {
+            responder.progress(LegResponse{1});
+            responder.respond(FoundResponse{2});
+            ++jobsDone;
+          });
+    else if (search.value == 4)
+      m_pool.submit(
+          [responder, this]
+          {
+            while (!responder.superseded())
+              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+            sawSuperseded = true;
+            ++jobsDone;
+          });
+  }
+
+  EventConsumer<SearchRequest> m_searches;
+  // Last: destroyed first, so its worker is joined before the counts its jobs
+  // update go.
+  WorkerPool m_pool{1};
 };
 
 // One step of a headless host: the frame boundary, then services before the
@@ -446,25 +513,21 @@ int main()
        "new")
   {
     Registry registry;
-    EventConsumer<PingEvent> pings;
-    int handled = 0;
     Host& host = registry.addService<Host>(
-        [&](Host& h)
-        {
-          pings = h.consumer<PingEvent>().onEvent([&](const PingEvent&)
-                                                  { ++handled; });
+        [](Host& h) {
+          h.events().on<PingEvent>(&h, [&h](const PingEvent&) { ++h.count; });
         });
     CHECK(host.creates == 1);
     step(registry);
-    CHECK(handled == 0);
+    CHECK(host.count == 0);
     CHECK(!host.hasUnconsumedEvents());
     registry.events().send(PingEvent{1});
     CHECK(host.hasUnconsumedEvents());
     step(registry);
-    CHECK(handled == 1);
+    CHECK(host.count == 1);
     CHECK(!host.hasUnconsumedEvents());
     step(registry);
-    CHECK(handled == 1);
+    CHECK(host.count == 1);
     CHECK(host.creates == 1);
   }
 
@@ -472,37 +535,34 @@ int main()
        "service's changes a system in the same step")
   {
     Registry registry;
-    EventConsumer<PingEvent> pings;
-    EventConsumer<TaskEvent> tasks;
-    std::vector<int> heard;
-    Worker* hookedIn = nullptr;
-    int joinedInHandler = -1;
-    registry.addService<Host>(
-        [&](Host& h)
+    Host& host = registry.addService<Host>(
+        [](Host& h)
         {
-          pings = h.consumer<PingEvent>().onEvent(
-              [&](const PingEvent& ping) { heard.push_back(ping.value); });
-          tasks = h.consumer<TaskEvent>().onEvent(
-              [&](const Entity& entity, const TaskEvent& task)
+          h.events().on<PingEvent>(&h,
+                                   [&h](const PingEvent& ping)
+                                   { h.values.push_back(ping.value); });
+          h.events().on<TaskEvent>(
+              &h,
+              [&h](const Entity& entity, const TaskEvent& task)
               {
                 entity.addComponent<Task>(Task{task.value});
-                joinedInHandler = hookedIn->joined;
+                h.count = *h.watched;
               });
         });
     Worker& worker = registry.addSystem<Worker>();
-    hookedIn = &worker;
+    host.watched = &worker.joined;
     worker.body = [](Worker& w) { w.send(PingEvent{7}); };
     step(registry, {&worker});
-    CHECK(heard.empty());
+    CHECK(host.values.empty());
     step(registry);
-    CHECK((heard == std::vector<int>{7}));
+    CHECK((host.values == std::vector<int>{7}));
 
     const Entity entity = registry.createEntity();
     worker.body = {};
     step(registry, {&worker});
     registry.events().send(entity, TaskEvent{3});
     step(registry, {&worker});
-    CHECK(joinedInHandler == 1);
+    CHECK(host.count == 1);
     CHECK((worker.seen.size() == 1u && worker.seen[0] == entity));
     CHECK(entity.getComponent<const Task>() &&
           entity.getComponent<const Task>()->value == 3);
@@ -512,18 +572,18 @@ int main()
        "the old one, one step between each")
   {
     Registry registry;
-    EventConsumer<GuardIdleEvent> idle;
-    EventConsumer<PatrolFinishedEvent> done;
     registry.addService<Host>(
-        [&](Host& h)
+        [](Host& h)
         {
-          idle = h.consumer<GuardIdleEvent>().onLatest(
+          h.events().onLatest<GuardIdleEvent>(
+              &h,
               [](const Entity& guard, const GuardIdleEvent&)
               {
                 if (const Guard* state = guard.getComponent<const Guard>())
                   guard.addComponent<PatrolTask>(PatrolTask{state->firstRoute});
               });
-          done = h.consumer<PatrolFinishedEvent>().onLatest(
+          h.events().onLatest<PatrolFinishedEvent>(
+              &h,
               [](const Entity& guard, const PatrolFinishedEvent&)
               {
                 const Guard* state = guard.getComponent<const Guard>();
@@ -551,49 +611,11 @@ int main()
        "Responder, a worker's copy, or by entity")
   {
     Registry registry;
-    EventConsumer<SearchRequest> searches;
-    EventConsumer<OrderEvent> orders;
     EventRequester<SearchRequest> asker;
     std::vector<int> found;
     std::vector<int> failed;
     int legs = 0;
-    std::atomic<bool> sawSuperseded{false};
-    std::atomic<int> jobsDone{0};
-    WorkerPool pool(1);
-    registry.addService<Host>(
-        [&](Host& h)
-        {
-          searches = h.consumer<SearchRequest>().onEvent(
-              [&](const Entity&,
-                  const SearchRequest& search,
-                  const Responder<SearchRequest>& responder)
-              {
-                if (search.value == 1)
-                  responder.respond(FoundResponse{1});
-                else if (search.value == 2)
-                  pool.submit(
-                      [responder, &jobsDone]
-                      {
-                        responder.progress(LegResponse{1});
-                        responder.respond(FoundResponse{2});
-                        ++jobsDone;
-                      });
-                else if (search.value == 4)
-                  pool.submit(
-                      [responder, &sawSuperseded, &jobsDone]
-                      {
-                        while (!responder.superseded())
-                          std::this_thread::sleep_for(
-                              std::chrono::milliseconds(1));
-
-                        sawSuperseded = true;
-                        ++jobsDone;
-                      });
-              });
-          orders = h.consumer<OrderEvent>().onEvent(
-              [&](const Entity& entity, const OrderEvent&)
-              { searches.fail(entity, FailedResponse{3}); });
-        });
+    Searcher& searcher = registry.addService<Searcher>();
     Worker& worker = registry.addSystem<Worker>(
         [&](Worker& w)
         {
@@ -618,7 +640,7 @@ int main()
     CHECK((found == std::vector<int>{1}));
     CHECK((failed == std::vector<int>{3}));
 
-    while (jobsDone.load() < 1)
+    while (searcher.jobsDone.load() < 1)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
     registry.events().takeIn();
@@ -627,13 +649,13 @@ int main()
     CHECK(legs == 1);
     asker.cancel(d);
 
-    while (jobsDone.load() < 2)
+    while (searcher.jobsDone.load() < 2)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
-    CHECK(sawSuperseded.load());
+    CHECK(searcher.sawSuperseded.load());
   }
 
-  TEST("a service's handlers should be its member functions: a consumer's, "
+  TEST("a service's handlers should be its member functions: an event's, "
        "a request server's and a requester's by role")
   {
     Registry registry;
@@ -696,22 +718,21 @@ int main()
        "reads in the same step")
   {
     Registry registry;
-    EventConsumer<PingEvent> pings;
-    double readTime = -1.0;
     bool missing = false;
     Host& host = registry.addService<Host>(
         [&](Host& h)
         {
           missing = h.sceneData<const Clock>() == nullptr;
-          pings = h.consumer<PingEvent>().onEvent(
-              [&h, &readTime](const PingEvent&)
+          h.events().on<PingEvent>(
+              &h,
+              [&h](const PingEvent&)
               {
                 static_assert(
                     std::is_same_v<decltype(h.sceneData<const Clock>()),
                                    const Clock*>);
 
                 if (const Clock* clock = h.sceneData<const Clock>())
-                  readTime = clock->time;
+                  h.time = clock->time;
 
                 if (Tally* tally = h.sceneData<Tally>())
                   ++tally->handled;
@@ -729,7 +750,7 @@ int main()
     };
     registry.events().send(PingEvent{1});
     step(registry, {&worker});
-    CHECK(readTime == 4.5);
+    CHECK(host.time == 4.5);
     CHECK(systemRead == 1);
     CHECK(host.sceneData<const Tally>() == &tally);
   }
@@ -738,15 +759,16 @@ int main()
        "data")
   {
     Registry registry;
-    EventConsumer<SpawnEvent> spawns;
-    std::vector<Entity> made;
     Host& host = registry.addService<Host>(
-        [&](Host& h)
+        [](Host& h)
         {
           h.addSceneData<Tally>();
-          spawns = h.consumer<SpawnEvent>().onEvent(
-              [&](const SpawnEvent& spawn)
+          h.events().on<SpawnEvent>(
+              &h,
+              [&h](const SpawnEvent& spawn)
               {
+                std::vector<Entity>& made = h.entities;
+
                 if (spawn.value > 0)
                   made.push_back(
                       h.createEntity().addComponent<Task>(Task{spawn.value}));
@@ -766,8 +788,9 @@ int main()
     // Made in this step's run: it joins at the next flush.
     CHECK(worker.seen.empty());
     step(registry, {&worker});
-    CHECK((worker.seen.size() == 1u && worker.seen[0] == made.front()));
-    const Entity first = made.front();
+    CHECK(
+        (worker.seen.size() == 1u && worker.seen[0] == host.entities.front()));
+    const Entity first = host.entities.front();
     registry.events().send(SpawnEvent{0});
     step(registry, {&worker});
     step(registry, {&worker});
@@ -781,32 +804,29 @@ int main()
   {
     LogCapture log;
     Registry registry;
-    EventConsumer<TaskEvent> every;
-    EventConsumer<TaskEvent> latest;
-    bool valid = true;
-    bool read = true;
-    int latestRuns = 0;
-    registry.addService<Host>(
-        [&](Host& h)
+    Host& host = registry.addService<Host>(
+        [](Host& h)
         {
-          every = h.consumer<TaskEvent>().onEvent(
-              [&](const Entity& entity, const TaskEvent&)
+          // Whether the entity is valid, and whether its component is read.
+          h.events().on<TaskEvent>(
+              &h,
+              [&h](const Entity& entity, const TaskEvent&)
               {
-                valid = entity.isValid();
-                read = entity.getComponent<const Health>() != nullptr;
+                h.values.push_back(entity.isValid() ? 1 : 0);
+                h.values.push_back(
+                    entity.getComponent<const Health>() != nullptr ? 1 : 0);
                 entity.addComponent<Task>();
               });
-          latest = h.consumer<TaskEvent>().onLatest(
-              [&](const Entity&, const TaskEvent&) { ++latestRuns; });
+          h.events().onLatest<TaskEvent>(
+              &h, [&h](const Entity&, const TaskEvent&) { ++h.count; });
         });
     const Entity gone = registry.createEntity();
     gone.addComponent<Health>(Health{1});
     registry.events().send(gone, TaskEvent{1});
     registry.destroyEntity(gone);
     step(registry);
-    CHECK(!valid);
-    CHECK(!read);
-    CHECK(latestRuns == 0);
+    CHECK((host.values == std::vector<int>{0, 0}));
+    CHECK(host.count == 0);
     CHECK(log.count(Logger::Level::ERROR, "addComponent<") == 1);
   }
 
@@ -814,14 +834,15 @@ int main()
        "lead to")
   {
     Registry registry;
-    EventConsumer<LookEvent> looks;
-    std::vector<int> values;
-    registry.addService<Host>(
-        [&](Host& h)
+    Host& host = registry.addService<Host>(
+        [](Host& h)
         {
-          looks = h.consumer<LookEvent>().onEvent(
-              [&](const LookEvent& look)
+          h.events().on<LookEvent>(
+              &h,
+              [&h](const LookEvent& look)
               {
+                std::vector<int>& values = h.values;
+
                 if (const Health* health = look.at.getComponent<const Health>())
                   values.push_back(health->value);
 
@@ -845,21 +866,22 @@ int main()
     hierarchy::setParent(hinge, door);
     registry.events().send(LookEvent{door});
     step(registry);
-    CHECK((values == std::vector<int>{1, 2, 3}));
+    CHECK((host.values == std::vector<int>{1, 2, 3}));
   }
 
   TEST("a handler should walk relationships both ways from a handed entity, "
        "reading what it reaches and changing what it's handed")
   {
     Registry registry;
-    EventConsumer<GuardIdleEvent> idle;
-    std::vector<int> seen;
-    registry.addService<Host>(
-        [&](Host& h)
+    Host& host = registry.addService<Host>(
+        [](Host& h)
         {
-          idle = h.consumer<GuardIdleEvent>().onEvent(
-              [&](const Entity& guard, const GuardIdleEvent&)
+          h.events().on<GuardIdleEvent>(
+              &h,
+              [&h](const Entity& guard, const GuardIdleEvent&)
               {
+                std::vector<int>& seen = h.values;
+
                 const EntityView team = guard.relation<MemberOf>();
 
                 for (const EntityView& member : team.relations<MemberOf>())
@@ -883,7 +905,7 @@ int main()
     registry.events().send(guard, GuardIdleEvent{});
     step(registry);
 
-    CHECK((seen == std::vector<int>{11, 32}));
+    CHECK((host.values == std::vector<int>{11, 32}));
     CHECK(guard.target<MemberOf>() == blue);
     CHECK(guard.getComponent<const MemberOf>()->rank == 9);
     CHECK(*red.relations<MemberOf>().begin() == other);
@@ -893,14 +915,15 @@ int main()
        "change only what it's handed")
   {
     Registry registry;
-    EventConsumer<GuardIdleEvent> idle;
-    std::vector<int> seen;
-    registry.addService<Host>(
-        [&](Host& h)
+    Host& host = registry.addService<Host>(
+        [](Host& h)
         {
-          idle = h.consumer<GuardIdleEvent>().onEvent(
-              [&](const Entity& guard, const GuardIdleEvent&)
+          h.events().on<GuardIdleEvent>(
+              &h,
+              [&h](const Entity& guard, const GuardIdleEvent&)
               {
+                std::vector<int>& seen = h.values;
+
                 const EntityView team = guard.relation<MemberOf>();
                 static_assert(std::is_same_v<decltype(team), const EntityView>);
 
@@ -924,7 +947,7 @@ int main()
     registry.events().send(guard, GuardIdleEvent{});
     step(registry);
 
-    CHECK((seen == std::vector<int>{11, 32}));
+    CHECK((host.values == std::vector<int>{11, 32}));
     CHECK(!guard.hasRelation<MemberOf>());
     CHECK(*red.relations<MemberOf>().begin() == other);
   }
@@ -933,13 +956,12 @@ int main()
        "run it")
   {
     Registry registry;
-    EventConsumer<DisabledEvent> events;
-    std::vector<int> got;
     Host& host = registry.addService<Host>(
-        [&](Host& h)
+        [](Host& h)
         {
-          events = h.consumer<DisabledEvent>().onEvent(
-              [&](const DisabledEvent& e) { got.push_back(e.value); });
+          h.events().on<DisabledEvent>(&h,
+                                       [&h](const DisabledEvent& e)
+                                       { h.values.push_back(e.value); });
         });
     host.setEnabled(false);
 
@@ -949,30 +971,28 @@ int main()
       step(registry);
     }
 
-    CHECK(got.empty());
+    CHECK(host.values.empty());
     host.setEnabled(true);
     registry.setPaused(true);
     step(registry);
-    CHECK((got == std::vector<int>{0, 1, 2}));
+    CHECK((host.values == std::vector<int>{0, 1, 2}));
   }
 
-  TEST("a handle made in a handler, or a handler given in one, should be "
-       "refused and logged")
+  TEST("a handle made in a handler, or a handler registered in one, should "
+       "be refused and logged")
   {
     LogCapture log;
     Registry registry;
-    EventConsumer<LateHandleEvent> triggers;
-    EventConsumer<PingEvent> late;
-    int lateRuns = 0;
-    registry.addService<Host>(
-        [&](Host& h)
+    Host& host = registry.addService<Host>(
+        [](Host& h)
         {
-          triggers = h.consumer<LateHandleEvent>().onEvent(
-              [&](const LateHandleEvent&)
+          h.events().on<LateHandleEvent>(
+              &h,
+              [&h](const LateHandleEvent&)
               {
-                late = h.consumer<PingEvent>().onEvent([&](const PingEvent&)
-                                                       { ++lateRuns; });
-                triggers.onEvent([&](const LateHandleEvent&) { ++lateRuns; });
+                h.late = h.consumer<PingEvent>();
+                h.events().on<PingEvent>(
+                    &h, [&h](const PingEvent&) { ++h.count; });
               });
         });
     registry.events().send(LateHandleEvent{1});
@@ -980,10 +1000,10 @@ int main()
     registry.events().send(PingEvent{1});
     registry.events().send(LateHandleEvent{2});
     step(registry);
-    CHECK(lateRuns == 0);
+    CHECK(host.count == 0);
+    CHECK(!host.late.valid());
     CHECK(log.count(Logger::Level::ERROR, "outside create()") == 1);
-    CHECK(log.count(Logger::Level::ERROR, "while its owner's handlers ran") ==
-          1);
+    CHECK(log.count(Logger::Level::ERROR, "outside its set-up") == 1);
   }
 
   TEST("services should go before the systems and the events, their workers "
@@ -1010,49 +1030,40 @@ int main()
        "added before it in the next")
   {
     Registry registry;
-    EventConsumer<EchoEvent> before;
-    EventConsumer<PingEvent> pings;
-    EventConsumer<EchoEvent> after;
-    int beforeHeard = 0;
-    int afterHeard = 0;
-    registry.addService<HostB>(
-        [&](Host& h)
-        {
-          before = h.consumer<EchoEvent>().onEvent([&](const EchoEvent&)
-                                                   { ++beforeHeard; });
+    HostB& before = registry.addService<HostB>(
+        [](Host& h) {
+          h.events().on<EchoEvent>(&h, [&h](const EchoEvent&) { ++h.count; });
         });
     registry.addService<Host>(
-        [&](Host& h)
+        [](Host& h)
         {
-          pings = h.consumer<PingEvent>().onEvent(
-              [&h](const PingEvent& ping) { h.send(EchoEvent{ping.value}); });
+          h.events().on<PingEvent>(&h,
+                                   [&h](const PingEvent& ping)
+                                   { h.send(EchoEvent{ping.value}); });
         });
-    registry.addService<HostC>(
-        [&](Host& h)
-        {
-          after = h.consumer<EchoEvent>().onEvent([&](const EchoEvent&)
-                                                  { ++afterHeard; });
+    HostC& after = registry.addService<HostC>(
+        [](Host& h) {
+          h.events().on<EchoEvent>(&h, [&h](const EchoEvent&) { ++h.count; });
         });
     registry.events().send(PingEvent{1});
     step(registry);
-    CHECK(afterHeard == 1);
-    CHECK(beforeHeard == 0);
+    CHECK(after.count == 1);
+    CHECK(before.count == 0);
     step(registry);
-    CHECK(beforeHeard == 1);
+    CHECK(before.count == 1);
   }
 
   TEST("cancel should take back entity news from a service and a system")
   {
     Registry registry;
-    EventConsumer<TaskEvent> triggers;
     EventConsumer<OrderEvent> orders;
     std::vector<int> latest;
     registry.addService<Host>(
-        [&](Host& h)
+        [](Host& h)
         {
-          triggers = h.consumer<TaskEvent>().onEvent(
-              [&h](const Entity& entity, const TaskEvent&)
-              { h.cancel<OrderEvent>(entity); });
+          h.events().on<TaskEvent>(&h,
+                                   [&h](const Entity& entity, const TaskEvent&)
+                                   { h.cancel<OrderEvent>(entity); });
         });
     Worker& worker = registry.addSystem<Worker>(
         [&](Worker& w) { orders = w.consumer<OrderEvent>(); });
@@ -1080,39 +1091,33 @@ int main()
   TEST("services should allocate nothing once warm (static build)")
   {
     Registry registry;
-    EventConsumer<PingEvent> pings[4];
-    EventConsumer<TaskEvent> tasks[4];
-    int handled = 0;
-    registry.addService<Host>(
-        [&](Host& h)
+    Host& first = registry.addService<Host>(
+        [](Host& h)
         {
-          pings[0] = h.consumer<PingEvent>().onEvent([&](const PingEvent&)
-                                                     { ++handled; });
-          tasks[0] = h.consumer<TaskEvent>().onLatest(
-              [&](const Entity& e, const TaskEvent& t)
+          h.events().on<PingEvent>(&h, [&h](const PingEvent&) { ++h.count; });
+          h.events().onLatest<TaskEvent>(
+              &h,
+              [](const Entity& e, const TaskEvent& t)
               { e.addComponent<Task>(Task{t.value}); });
         });
-    registry.addService<HostB>(
-        [&](Host& h)
+    HostB& second = registry.addService<HostB>(
+        [](Host& h)
         {
-          pings[1] = h.consumer<PingEvent>().onEvent([&](const PingEvent&)
-                                                     { ++handled; });
-          tasks[1] = h.consumer<TaskEvent>().onEvents(
-              [&](EventRange<TaskEvent> events)
-              { handled += static_cast<int>(events.size()); });
+          h.events().on<PingEvent>(&h, [&h](const PingEvent&) { ++h.count; });
+          h.events().onRange<TaskEvent>(
+              &h,
+              [&h](EventRange<TaskEvent> events)
+              { h.count += static_cast<int>(events.size()); });
         });
     registry.addService<HostC>(
-        [&](Host& h)
+        [](Host& h)
         {
-          pings[2] = h.consumer<PingEvent>().onEvent(
-              [&h](const PingEvent& p) { h.send(EchoEvent{p.value}); });
+          h.events().on<PingEvent>(
+              &h, [&h](const PingEvent& p) { h.send(EchoEvent{p.value}); });
         });
-    EventConsumer<EchoEvent> echoes;
-    registry.addService<Host>(
-        [&](Host& h)
-        {
-          echoes = h.consumer<EchoEvent>().onEvent([&](const EchoEvent&)
-                                                   { ++handled; });
+    Host& echoes = registry.addService<Host>(
+        [](Host& h) {
+          h.events().on<EchoEvent>(&h, [&h](const EchoEvent&) { ++h.count; });
         });
     Worker& worker = registry.addSystem<Worker>();
     const Entity key = registry.createEntity();
@@ -1141,7 +1146,9 @@ int main()
       CHECK(metrics.allocationCount.load() == before);
     }
 
-    CHECK(handled > 0);
+    CHECK(first.count > 0);
+    CHECK(second.count > 0);
+    CHECK(echoes.count > 0);
   }
 
   return testing::report("serviceTests");

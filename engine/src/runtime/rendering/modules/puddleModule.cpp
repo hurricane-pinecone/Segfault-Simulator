@@ -126,17 +126,39 @@ void PuddleModule::finishBakes()
       use(field, field.next.get());
 }
 
-uint64_t PuddleModule::keyOf(const Entity& entity)
-{
-  // Ids are reused once an entity's gone: the generation tells them apart.
-  return (uint64_t(entity.getGeneration()) << 32) | entity.getId();
-}
-
 const TerrainPuddles* PuddleModule::puddles(const Entity& ground) const
 {
   const auto it = m_fields.find(keyOf(ground));
   return it != m_fields.end() && !it->second.sent.empty() ? &it->second.sent
                                                           : nullptr;
+}
+
+void PuddleModule::reshaped(const Entity& ground)
+{
+  if (const auto it = m_fields.find(keyOf(ground));
+      it != m_fields.end() && !it->second.sent.empty())
+    send(it->second);
+}
+
+void PuddleModule::setFillRate(const Entity& ground,
+                               std::shared_ptr<const TextureData> fillRate)
+{
+  const uint64_t key = keyOf(ground);
+  m_fillRates[key] = {ground, fillRate};
+
+  if (const auto it = m_fields.find(key); it != m_fields.end() &&
+                                          !it->second.sent.empty() &&
+                                          it->second.sent.fillRate != fillRate)
+  {
+    it->second.sent.fillRate = std::move(fillRate);
+    send(it->second);
+  }
+}
+
+uint64_t PuddleModule::keyOf(const Entity& entity)
+{
+  // Ids are reused once an entity's gone: the generation tells them apart.
+  return (uint64_t(entity.getGeneration()) << 32) | entity.getId();
 }
 
 void PuddleModule::refresh(const Entity& entity, MeshHandle mesh, Field& field)
@@ -207,13 +229,6 @@ void PuddleModule::refresh(const Entity& entity, MeshHandle mesh, Field& field)
   m_worker->submit([job] { (*job)(); });
 }
 
-void PuddleModule::reshaped(const Entity& ground)
-{
-  if (const auto it = m_fields.find(keyOf(ground));
-      it != m_fields.end() && !it->second.sent.empty())
-    send(it->second);
-}
-
 bool PuddleModule::samePuddles(const TerrainMaterial& a,
                                const TerrainMaterial& b)
 {
@@ -236,21 +251,6 @@ void PuddleModule::send(Field& field)
 
   if (field.material.valid())
     m_renderer.setTerrainPuddles(field.material, field.sent);
-}
-
-void PuddleModule::setFillRate(const Entity& ground,
-                               std::shared_ptr<const TextureData> fillRate)
-{
-  const uint64_t key = keyOf(ground);
-  m_fillRates[key] = {ground, fillRate};
-
-  if (const auto it = m_fields.find(key); it != m_fields.end() &&
-                                          !it->second.sent.empty() &&
-                                          it->second.sent.fillRate != fillRate)
-  {
-    it->second.sent.fillRate = std::move(fillRate);
-    send(it->second);
-  }
 }
 
 void PuddleModule::use(Field& field,

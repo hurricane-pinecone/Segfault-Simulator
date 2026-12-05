@@ -75,10 +75,6 @@ private:
 
   Scene* m_scene = nullptr;
   bool m_destroyed = false;
-  // The owner of the event handles it makes in onCreate
-  // (scene().events().consumer<E>(), requester<R>()): the scene runs their
-  // handlers before its onUpdate.
-  detail::EventOwner m_eventOwner{this};
 };
 
 } // namespace sfs

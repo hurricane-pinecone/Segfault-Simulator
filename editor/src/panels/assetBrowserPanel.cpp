@@ -258,18 +258,6 @@ AssetBrowserPanel::~AssetBrowserPanel()
     g_panel = nullptr;
 }
 
-std::string AssetBrowserPanel::folderLabel(const fs::path& folder) const
-{
-  // The project's own folders (scenes, scripts, prefabs, assets) in title case.
-  std::string name = label(folder);
-
-  if (folder.parent_path() == m_root && !name.empty())
-    name[0] =
-        static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
-
-  return name;
-}
-
 void AssetBrowserPanel::readSetting(const char* line)
 {
   float size = 0.0f;
@@ -287,8 +275,73 @@ std::string AssetBrowserPanel::writeSettings() const
          "\nGrid=" + (m_gridView ? "1" : "0") + "\n";
 }
 
+std::string AssetBrowserPanel::folderLabel(const fs::path& folder) const
+{
+  // The project's own folders (scenes, scripts, prefabs, assets) in title case.
+  std::string name = label(folder);
+
+  if (folder.parent_path() == m_root && !name.empty())
+    name[0] =
+        static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+
+  return name;
+}
+
 // --- helpers
 // ------------------------------------------------------------------------
+
+void AssetBrowserPanel::deleteSelected(EditorContext& context)
+{
+  if (const std::optional<fs::path> selected = selectedPath(context);
+      selected && !isTopFolder(*selected))
+    m_pendingDelete = *selected;
+}
+
+void AssetBrowserPanel::duplicateSelected(EditorContext& context)
+{
+  if (const std::optional<fs::path> selected = selectedPath(context);
+      selected && !isTopFolder(*selected))
+    duplicate(context, *selected);
+}
+
+fs::path AssetBrowserPanel::importFolder() const
+{
+  return inCatalogue(m_open) ? assetRelative(m_open) : fs::path("assets");
+}
+
+void AssetBrowserPanel::redo(EditorContext& context)
+{
+  if (m_redo.empty())
+    return;
+
+  FileOp op = std::move(m_redo.back());
+  m_redo.pop_back();
+
+  if (op.redo(context))
+  {
+    LOG_INFO("Redid " + op.label);
+    m_undo.push_back(std::move(op));
+  }
+  else
+    LOG_ERROR("Couldn't redo " + op.label);
+}
+
+void AssetBrowserPanel::undo(EditorContext& context)
+{
+  if (m_undo.empty())
+    return;
+
+  FileOp op = std::move(m_undo.back());
+  m_undo.pop_back();
+
+  if (op.undo(context))
+  {
+    LOG_INFO("Undid " + op.label);
+    m_redo.push_back(std::move(op));
+  }
+  else
+    LOG_ERROR("Couldn't undo " + op.label);
+}
 
 fs::path AssetBrowserPanel::assetRelative(const fs::path& path) const
 {
@@ -438,13 +491,6 @@ bool AssetBrowserPanel::deleteItem(EditorContext& context, const fs::path& path)
   return true;
 }
 
-void AssetBrowserPanel::deleteSelected(EditorContext& context)
-{
-  if (const std::optional<fs::path> selected = selectedPath(context);
-      selected && !isTopFolder(*selected))
-    m_pendingDelete = *selected;
-}
-
 void AssetBrowserPanel::duplicate(EditorContext& context, const fs::path& item)
 {
   const std::vector<fs::path> made =
@@ -455,13 +501,6 @@ void AssetBrowserPanel::duplicate(EditorContext& context, const fs::path& item)
 
   m_highlighted = made.front();
   recordMade("Duplicate " + item.filename().string(), made);
-}
-
-void AssetBrowserPanel::duplicateSelected(EditorContext& context)
-{
-  if (const std::optional<fs::path> selected = selectedPath(context);
-      selected && !isTopFolder(*selected))
-    duplicate(context, *selected);
 }
 
 void AssetBrowserPanel::healChangedModels(
@@ -501,11 +540,6 @@ void AssetBrowserPanel::healChangedModels(
     LOG_INFO(prefab.path + ": its model changed, so " +
              std::to_string(prefab.fields) + " part field" +
              (prefab.fields == 1 ? " was" : "s were") + " filled again");
-}
-
-fs::path AssetBrowserPanel::importFolder() const
-{
-  return inCatalogue(m_open) ? assetRelative(m_open) : fs::path("assets");
 }
 
 bool AssetBrowserPanel::inCatalogue(const fs::path& path) const
@@ -808,23 +842,6 @@ AssetBrowserPanel::recordOf(const EditorContext& context,
              : nullptr;
 }
 
-void AssetBrowserPanel::redo(EditorContext& context)
-{
-  if (m_redo.empty())
-    return;
-
-  FileOp op = std::move(m_redo.back());
-  m_redo.pop_back();
-
-  if (op.redo(context))
-  {
-    LOG_INFO("Redid " + op.label);
-    m_undo.push_back(std::move(op));
-  }
-  else
-    LOG_ERROR("Couldn't redo " + op.label);
-}
-
 void AssetBrowserPanel::refresh(EditorContext& context)
 {
   m_refreshRequested = false;
@@ -1102,23 +1119,6 @@ AssetBrowserPanel::toTrash(EditorContext& context, const fs::path& path)
 
   requestRefresh();
   return trashed;
-}
-
-void AssetBrowserPanel::undo(EditorContext& context)
-{
-  if (m_undo.empty())
-    return;
-
-  FileOp op = std::move(m_undo.back());
-  m_undo.pop_back();
-
-  if (op.undo(context))
-  {
-    LOG_INFO("Undid " + op.label);
-    m_redo.push_back(std::move(op));
-  }
-  else
-    LOG_ERROR("Couldn't undo " + op.label);
 }
 
 std::vector<fs::path>

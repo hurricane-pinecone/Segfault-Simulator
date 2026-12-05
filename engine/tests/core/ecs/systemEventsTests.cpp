@@ -8,14 +8,16 @@
 
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-// A system's event handles (EventVerbs): consumers made in create(), their
-// handlers run before update(), one span per update, events kept until every
-// consumer has passed them, and the cap (docs/core/events).
+// A system's events (EventVerbs): handlers registered in create() with
+// events().on<E>() and its siblings, run before update() and freed with the
+// system; consumers made in create(), one span per update; events kept until
+// every consumer has passed them, and the cap (docs/core/events).
 
 using namespace sfs;
 
@@ -125,15 +127,7 @@ struct [[sfs::event_entity_news]] HandledKeyedEvent
 {
   int value = 0;
 };
-struct [[sfs::event_news]] SelfRemovedEvent
-{
-  int value = 0;
-};
 struct [[sfs::event_news]] LateHandlerEvent
-{
-  int value = 0;
-};
-struct [[sfs::event_news]] ReusedSlotEvent
 {
   int value = 0;
 };
@@ -145,7 +139,15 @@ struct [[sfs::event_entity_news]] AlertEvent
 {
   int value = 0;
 };
-struct [[sfs::event_news]] LootEvent
+struct [[sfs::event_entity_news]] TwiceEvent
+{
+  int value = 0;
+};
+struct [[sfs::event_news]] GoneOwnerEvent
+{
+  int value = 0;
+};
+struct [[sfs::event_news]] TornDownEvent
 {
   int value = 0;
 };
@@ -205,8 +207,15 @@ public:
   }
 
   using EventVerbs::consumer;
+  using EventVerbs::events;
   using EventVerbs::requester;
   using EventVerbs::send;
+
+  /**
+   * What its handlers saw, by name: they capture only the probe, so a test
+   * checks what they noted here.
+   */
+  std::map<std::string, std::vector<int>> notes;
 
   std::function<void(Probe&)> body;
   std::function<void(Probe&)> late;
@@ -284,13 +293,12 @@ public:
 protected:
   void create() override
   {
-    m_alarms = consumer<AlarmEvent>().onEvent(&GuardPost::onAlarm);
-    m_alarmBatches = consumer<AlarmEvent>().onEvents(&GuardPost::onAlarms);
-    m_looks = consumer<AlarmEvent>().onEvent(&GuardPost::look);
-    m_alerts = consumer<AlertEvent>()
-                   .onEvent(&GuardPost::onAlert)
-                   .onLatest(&GuardPost::onNewestAlert)
-                   .onLatestEvents(&GuardPost::onNewestAlerts);
+    events().on<AlarmEvent>(this, &GuardPost::onAlarm);
+    events().onRange<AlarmEvent>(this, &GuardPost::onAlarms);
+    events().on<AlarmEvent>(this, &GuardPost::look);
+    events().on<AlertEvent>(this, &GuardPost::onAlert);
+    events().onLatest<AlertEvent>(this, &GuardPost::onNewestAlert);
+    events().onLatestRange<AlertEvent>(this, &GuardPost::onNewestAlerts);
   }
   void update(double) override {}
 
@@ -313,37 +321,37 @@ private:
   {
     newestBatches.push_back(batch.size());
   }
-
-  EventConsumer<AlarmEvent> m_alarms;
-  EventConsumer<AlarmEvent> m_alarmBatches;
-  EventConsumer<AlarmEvent> m_looks;
-  EventConsumer<AlertEvent> m_alerts;
 };
 
-// A looter whose loot handler is public, so another system can name it.
-class Looter : public System
+// Registers handlers more than once: a member function, a static member
+// function and a lambda. Only the first of each runs.
+class Twice : public System
 {
 public:
-  int looted = 0;
-
-  void onLoot(const LootEvent&) { ++looted; }
-
-protected:
-  void update(double) override {}
-};
-
-// Gives its consumer a member function of Looter, which it isn't.
-class Thief : public System
-{
-public:
-  EventConsumer<LootEvent> loot;
+  int handled = 0;
+  int lambdas = 0;
+  static inline int statics = 0;
 
 protected:
   void create() override
   {
-    loot = consumer<LootEvent>().onEvent(&Looter::onLoot);
+    events().on<TwiceEvent>(this, &Twice::onTwice);
+    events().on<TwiceEvent>(this, &Twice::onTwice);
+    // As another kind it's the same handler too.
+    events().onLatest<TwiceEvent>(this, &Twice::onTwice);
+
+    for (int i = 0; i < 2; ++i)
+      events().on<TwiceEvent>(
+          this, [this](const Entity&, const TwiceEvent&) { ++lambdas; });
+
+    events().on<TwiceEvent>(this, &Twice::onStatic);
+    events().onLatest<TwiceEvent>(this, &Twice::onStatic);
   }
   void update(double) override {}
+
+private:
+  static void onStatic(const Entity&, const TwiceEvent&) { ++statics; }
+  void onTwice(const Entity&, const TwiceEvent&) { ++handled; }
 };
 
 // A set-up that makes `into` a consumer of TEvent.
@@ -507,58 +515,62 @@ int main()
     CHECK(log.count(Logger::Level::ERROR, "outside create()") == 1);
   }
 
-  TEST("handlers on a consumer with no owner should be logged and never run")
+  TEST("a handler registered outside its owner's set-up should be logged "
+       "and refused")
   {
     Registry registry;
+    Probe& probe = registry.addSystem<Probe>();
     LogCapture log;
-    int ran = 0;
-    EventConsumer<OwnerlessEvent> loose =
-        registry.events().consumer<OwnerlessEvent>().onEvent(
-            [&](const OwnerlessEvent&) { ++ran; });
+    run(registry,
+        probe,
+        [](Probe& p)
+        {
+          p.events().on<OwnerlessEvent>(
+              &p, [&p](const OwnerlessEvent&) { p.notes["ran"].push_back(1); });
+        });
     registry.events().send(OwnerlessEvent{1});
-    frame(registry);
-    CHECK(ran == 0);
-    CHECK(loose.read().size() == 1u);
-    CHECK(log.count(Logger::Level::ERROR, "with no owner") == 1);
+    run(registry, probe);
+    CHECK(probe.notes["ran"].empty());
+    CHECK(statsOf(registry, "::OwnerlessEvent").consumers == 0u);
+    CHECK(log.count(Logger::Level::ERROR, "outside its set-up") == 1);
   }
 
-  TEST("onEvent should run for each new event before update(), and not at "
-       "all when nothing is new")
+  TEST("on<E>() should run for each new event before update(), in the "
+       "owner's span, and not at all when nothing is new")
   {
     Registry registry;
     EventConsumer<HandledEvent> handled;
-    std::vector<int> seen;
-    std::vector<std::string> order;
     Probe& probe = registry.addSystem<Probe>(
-        [&](Probe& p)
+        [&handled](Probe& p)
         {
-          handled = p.consumer<HandledEvent>().onEvent(
-              [&](const HandledEvent& event)
-              {
-                seen.push_back(event.value);
-                order.emplace_back("handler");
-              });
+          handled = p.consumer<HandledEvent>();
+          p.events().on<HandledEvent>(&p,
+                                      [&p](const HandledEvent& event)
+                                      {
+                                        p.notes["seen"].push_back(event.value);
+                                        p.notes["order"].push_back(0);
+                                      });
         });
     registry.events().send(HandledEvent{1});
     registry.events().send(HandledEvent{2});
     std::size_t readInUpdate = 0;
     run(registry,
         probe,
-        [&](Probe&)
+        [&](Probe& p)
         {
-          order.emplace_back("update");
+          p.notes["order"].push_back(1);
           // The same span the handler got.
           readInUpdate = handled.read().size();
         });
-    CHECK((seen == std::vector<int>{1, 2}));
-    CHECK((order == std::vector<std::string>{"handler", "handler", "update"}));
+    CHECK((probe.notes["seen"] == std::vector<int>{1, 2}));
+    CHECK((probe.notes["order"] == std::vector<int>{0, 0, 1}));
     CHECK(readInUpdate == 2u);
     frame(registry);
     run(registry, probe);
-    CHECK(seen.size() == 2u);
+    CHECK(probe.notes["seen"].size() == 2u);
     registry.events().send(HandledEvent{3});
     run(registry, probe);
-    CHECK((seen == std::vector<int>{1, 2, 3}));
+    CHECK((probe.notes["seen"] == std::vector<int>{1, 2, 3}));
   }
 
   TEST("member functions of the owner should handle events as lambdas do, "
@@ -589,45 +601,48 @@ int main()
     CHECK(post.alarmBatches.size() == 1u);
   }
 
-  TEST("a member function of a class that isn't the owner should be logged "
-       "and never run")
+  TEST("a handler registered again should be logged and refused, so it runs "
+       "once")
   {
     LogCapture log;
     Registry registry;
-    Looter& looter = registry.addSystem<Looter>();
-    Thief& thief = registry.addSystem<Thief>();
-    CHECK(log.count(Logger::Level::ERROR, "is a member function of") == 1);
-    CHECK(thief.loot.valid());
-    registry.events().send(LootEvent{1});
-    registry.updateSystem(thief, 0.0);
-    registry.updateSystem(looter, 0.0);
-    CHECK(looter.looted == 0);
+    Twice& twice = registry.addSystem<Twice>();
+    // The logger folds the repeats into one line.
+    CHECK(log.count(Logger::Level::WARN, "registered the same") >= 1);
+    CHECK(statsOf(registry, "::TwiceEvent").consumers == 3u);
+    registry.events().send(registry.createEntity(), TwiceEvent{1});
+    registry.updateSystem(twice, 0.0);
+    CHECK(twice.handled == 1);
+    CHECK(twice.lambdas == 1);
+    CHECK(Twice::statics == 1);
   }
 
-  TEST("onEvents should get each update's events at once, and onLatest and "
-       "onLatestEvents each key's newest")
+  TEST("onRange should get each update's events at once, and onLatest and "
+       "onLatestRange each key's newest")
   {
     Registry registry;
-    EventConsumer<HandledEvent> batch;
-    EventConsumer<HandledKeyedEvent> keyed;
-    std::vector<std::size_t> batches;
-    std::vector<int> newest;
-    std::vector<std::size_t> latestBatches;
-    std::vector<int> all;
     Probe& probe = registry.addSystem<Probe>(
-        [&](Probe& p)
+        [](Probe& p)
         {
-          batch = p.consumer<HandledEvent>().onEvents(
-              [&](EventRange<HandledEvent> events)
-              { batches.push_back(events.size()); });
-          keyed = p.consumer<HandledKeyedEvent>();
-          keyed
-              .onLatest([&](const Entity&, const HandledKeyedEvent& event)
-                        { newest.push_back(event.value); })
-              .onLatestEvents([&](LatestEventRange<HandledKeyedEvent> events)
-                              { latestBatches.push_back(events.size()); })
-              .onEvent([&](const Entity&, const HandledKeyedEvent& event)
-                       { all.push_back(event.value); });
+          p.events().onRange<HandledEvent>(
+              &p,
+              [&p](EventRange<HandledEvent> events) {
+                p.notes["batches"].push_back(static_cast<int>(events.size()));
+              });
+          p.events().onLatest<HandledKeyedEvent>(
+              &p,
+              [&p](const Entity&, const HandledKeyedEvent& event)
+              { p.notes["newest"].push_back(event.value); });
+          p.events().onLatestRange<HandledKeyedEvent>(
+              &p,
+              [&p](LatestEventRange<HandledKeyedEvent> events) {
+                p.notes["latestBatches"].push_back(
+                    static_cast<int>(events.size()));
+              });
+          p.events().on<HandledKeyedEvent>(
+              &p,
+              [&p](const Entity&, const HandledKeyedEvent& event)
+              { p.notes["all"].push_back(event.value); });
         });
     const Entity a = registry.createEntity();
     const Entity b = registry.createEntity();
@@ -639,145 +654,161 @@ int main()
     registry.events().send(b, HandledKeyedEvent{2});
     registry.events().send(a, HandledKeyedEvent{3});
     run(registry, probe);
-    CHECK((batches == std::vector<std::size_t>{3}));
-    CHECK((newest == std::vector<int>{2, 3}));
-    CHECK((latestBatches == std::vector<std::size_t>{2}));
-    CHECK((all == std::vector<int>{1, 2, 3}));
+    CHECK((probe.notes["batches"] == std::vector<int>{3}));
+    CHECK((probe.notes["newest"] == std::vector<int>{2, 3}));
+    CHECK((probe.notes["latestBatches"] == std::vector<int>{2}));
+    CHECK((probe.notes["all"] == std::vector<int>{1, 2, 3}));
     run(registry, probe);
-    CHECK(batches.size() == 1u);
-    CHECK(latestBatches.size() == 1u);
+    CHECK(probe.notes["batches"].size() == 1u);
+    CHECK(probe.notes["latestBatches"].size() == 1u);
   }
 
-  TEST("a moved consumer should keep its place and handlers, and a destroyed "
-       "one stop holding events and running them")
+  TEST("a request handler should answer through its Responder")
+  {
+    Registry registry;
+    Probe& server = registry.addSystem<Probe>(
+        [](Probe& p)
+        {
+          p.events().on<AskedRequest>(
+              &p,
+              [&p](const Entity&,
+                   const AskedRequest& request,
+                   const Responder<AskedRequest>& responder)
+              {
+                p.notes["asked"].push_back(request.value);
+                responder.respond(AskedResponse{request.value * 2});
+              });
+        });
+    EventRequester<AskedRequest> asker;
+    OtherProbe& client = registry.addSystem<OtherProbe>(
+        [&asker](Probe& p)
+        {
+          asker = p.requester<AskedRequest>().onResponse(
+              [&p](const Entity&, const AskedResponse& response)
+              { p.notes["answers"].push_back(response.value); });
+        });
+    const Entity key = registry.createEntity();
+    asker.request(key, AskedRequest{21});
+    run(registry, server);
+    run(registry, client);
+    CHECK((server.notes["asked"] == std::vector<int>{21}));
+    CHECK((client.notes["answers"] == std::vector<int>{42}));
+    CHECK(!asker.waiting(key));
+  }
+
+  TEST("a moved consumer should keep its place, and a destroyed one stop "
+       "holding events")
   {
     Registry registry;
     EventConsumer<HandledEvent> first;
-    int ran = 0;
-    Probe& probe = registry.addSystem<Probe>(
-        [&](Probe& p)
-        {
-          first = p.consumer<HandledEvent>().onEvent([&](const HandledEvent&)
-                                                     { ++ran; });
-        });
+    Probe& probe = registry.addSystem<Probe>(consuming(first));
     registry.events().send(HandledEvent{1});
     EventConsumer<HandledEvent> moved = std::move(first);
     CHECK(!first.valid());
     CHECK(moved.valid());
     CHECK(moved.unread() == 1u);
-    run(registry, probe);
-    CHECK(ran == 1);
+    CHECK(values(registry, probe, moved).size() == 1u);
     moved = EventConsumer<HandledEvent>();
     registry.events().send(HandledEvent{2});
-    run(registry, probe);
-    CHECK(ran == 1);
     frame(registry);
     frame(registry);
     CHECK(statsOf(registry, "::HandledEvent").consumers == 0u);
     CHECK(kept(registry, "::HandledEvent") == 0u);
   }
 
-  TEST("a handler that destroys its consumer should be safe, and one given "
-       "while handlers run refused")
+  TEST("a handler registering another while handlers run should be refused")
   {
     Registry registry;
-    EventConsumer<SelfRemovedEvent> removed;
-    EventConsumer<LateHandlerEvent> late;
-    int ran = 0;
-    int lateRan = 0;
     Probe& probe = registry.addSystem<Probe>(
-        [&](Probe& p)
+        [](Probe& p)
         {
-          removed = p.consumer<SelfRemovedEvent>().onEvent(
-              [&](const SelfRemovedEvent&)
+          p.events().on<LateHandlerEvent>(
+              &p,
+              [&p](const LateHandlerEvent&)
               {
-                ++ran;
-                removed = EventConsumer<SelfRemovedEvent>();
+                p.notes["ran"].push_back(1);
+                p.events().onRange<LateHandlerEvent>(
+                    &p,
+                    [&p](EventRange<LateHandlerEvent>)
+                    { p.notes["late"].push_back(1); });
               });
-          late = p.consumer<LateHandlerEvent>().onEvent(
-              [&](const LateHandlerEvent&)
-              { late.onEvent([&](const LateHandlerEvent&) { ++lateRan; }); });
         });
     LogCapture log;
-    registry.events().send(SelfRemovedEvent{1});
-    registry.events().send(SelfRemovedEvent{2});
     registry.events().send(LateHandlerEvent{1});
-    // The span being handled is finished; nothing after.
     run(registry, probe);
-    CHECK(ran == 2);
-    CHECK(!removed.valid());
-    registry.events().send(SelfRemovedEvent{3});
     registry.events().send(LateHandlerEvent{2});
     run(registry, probe);
-    CHECK(ran == 2);
-    CHECK(lateRan == 0);
-    CHECK(log.count(Logger::Level::ERROR, "while its owner's handlers ran") ==
-          1);
+    CHECK(probe.notes["ran"].size() == 2u);
+    CHECK(probe.notes["late"].empty());
+    CHECK(statsOf(registry, "::LateHandlerEvent").consumers == 1u);
+    CHECK(log.count(Logger::Level::ERROR, "outside its set-up") == 1);
   }
 
-  TEST("consumers going should stop their handlers, few or many, and a slot "
-       "given to another owner's consumer run only its new handler")
+  TEST("an owner going should free its handlers' slots and kept events, and "
+       "a slot reused by another owner run only that owner's handler")
   {
     Registry registry;
-    std::vector<EventConsumer<ReusedSlotEvent>> held;
-    int stayed = 0;
-    int went = 0;
-    int other = 0;
-    Probe& first = registry.addSystem<Probe>(
-        [&](Probe& p)
+    registry.addSystem<Probe>(
+        [](Probe& p)
         {
-          held.push_back(p.consumer<ReusedSlotEvent>().onEvent(
-              [&](const ReusedSlotEvent&) { ++stayed; }));
-
-          for (int i = 0; i < 4; ++i)
-            held.push_back(p.consumer<ReusedSlotEvent>().onEvent(
-                [&](const ReusedSlotEvent&) { ++went; }));
+          p.events().on<GoneOwnerEvent>(&p,
+                                        [&p](const GoneOwnerEvent&)
+                                        { p.notes["first"].push_back(1); });
+          p.events().onRange<GoneOwnerEvent>(
+              &p,
+              [&p](EventRange<GoneOwnerEvent>)
+              { p.notes["firstRange"].push_back(1); });
         });
-    // One of five going leaves its entry to be cleared later; the slot it
-    // freed goes to the other probe's consumer.
-    held.erase(held.begin() + 1);
-    EventConsumer<ReusedSlotEvent> reused;
+    registry.events().send(GoneOwnerEvent{1});
+    CHECK(statsOf(registry, "::GoneOwnerEvent").consumers == 2u);
+    registry.removeSystem<Probe>();
+    CHECK(statsOf(registry, "::GoneOwnerEvent").consumers == 0u);
+    frame(registry);
+    frame(registry);
+    CHECK(kept(registry, "::GoneOwnerEvent") == 0u);
     OtherProbe& second = registry.addSystem<OtherProbe>(
-        [&](Probe& p)
+        [](Probe& p)
         {
-          reused = p.consumer<ReusedSlotEvent>().onEvent(
-              [&](const ReusedSlotEvent&) { ++other; });
+          p.events().on<GoneOwnerEvent>(&p,
+                                        [&p](const GoneOwnerEvent&)
+                                        { p.notes["second"].push_back(1); });
         });
-    registry.events().send(ReusedSlotEvent{1});
-    run(registry, first);
+    registry.events().send(GoneOwnerEvent{2});
     run(registry, second);
-    CHECK(stayed == 1);
-    CHECK(went == 3);
-    CHECK(other == 1);
-    held.erase(held.begin() + 1, held.end());
-    registry.events().send(ReusedSlotEvent{2});
-    run(registry, first);
-    run(registry, second);
-    CHECK(stayed == 2);
-    CHECK(went == 3);
-    CHECK(other == 2);
-    CHECK(statsOf(registry, "::ReusedSlotEvent").consumers == 2u);
+    CHECK(second.notes["second"].size() == 1u);
+    CHECK(statsOf(registry, "::GoneOwnerEvent").consumers == 1u);
+  }
+
+  TEST("handlers should go safely with their registry")
+  {
+    {
+      Registry registry;
+      Probe& probe = registry.addSystem<Probe>(
+          [](Probe& p)
+          {
+            p.events().on<TornDownEvent>(&p,
+                                         [&p](const TornDownEvent&)
+                                         { p.notes["ran"].push_back(1); });
+          });
+      registry.events().send(TornDownEvent{1});
+      run(registry, probe);
+      CHECK(probe.notes["ran"].size() == 1u);
+      registry.events().send(TornDownEvent{2});
+    }
   }
 
   TEST("a read in lateUpdate() should start its own span, which the next "
-       "update's handlers then don't get")
+       "update's reads then don't get")
   {
     Registry registry;
     EventConsumer<LateReadEvent> late;
-    int handled = 0;
-    Probe& probe = registry.addSystem<Probe>(
-        [&](Probe& p)
-        {
-          late = p.consumer<LateReadEvent>().onEvent([&](const LateReadEvent&)
-                                                     { ++handled; });
-        });
+    Probe& probe = registry.addSystem<Probe>(consuming(late));
     std::size_t readLate = 0;
     probe.late = [&](Probe&) { readLate += late.read().size(); };
     registry.events().send(LateReadEvent{1});
     registry.lateUpdateSystem(probe, 0.0);
-    run(registry, probe);
     CHECK(readLate == 1u);
-    CHECK(handled == 0);
+    CHECK(values(registry, probe, late).empty());
     probe.late = {};
   }
 
@@ -785,12 +816,7 @@ int main()
   {
     EventConsumer<OutlivedEvent> outlived;
     Registry registry;
-    registry.addSystem<Probe>(
-        [&](Probe& p)
-        {
-          outlived =
-              p.consumer<OutlivedEvent>().onEvent([](const OutlivedEvent&) {});
-        });
+    registry.addSystem<Probe>(consuming(outlived));
     registry.removeSystem<Probe>();
     registry.events().send(OutlivedEvent{1});
     CHECK(outlived.valid());
@@ -802,12 +828,11 @@ int main()
   TEST("a handler that disables its system should stop that update")
   {
     Registry registry;
-    EventConsumer<StopEvent> stops;
     Probe& probe = registry.addSystem<Probe>(
-        [&](Probe& p)
+        [](Probe& p)
         {
-          stops = p.consumer<StopEvent>().onEvent([&p](const StopEvent&)
-                                                  { p.setEnabled(false); });
+          p.events().on<StopEvent>(
+              &p, [&p](const StopEvent&) { p.setEnabled(false); });
         });
     int updates = 0;
     registry.events().send(StopEvent{1});
@@ -1166,21 +1191,20 @@ int main()
        "ones it sent at the next update")
   {
     Registry registry;
-    EventConsumer<ChainEvent> chain;
-    std::vector<int> seen;
     Probe& probe = registry.addSystem<Probe>(
-        [&](Probe& p)
+        [](Probe& p)
         {
-          chain = p.consumer<ChainEvent>().onEvent(
-              [&](const ChainEvent& event)
-              {
-                seen.push_back(event.depth);
+          p.events().on<ChainEvent>(&p,
+                                    [&p](const ChainEvent& event)
+                                    {
+                                      p.notes["seen"].push_back(event.depth);
 
-                if (event.depth < 2)
-                  for (int i = 0; i < 40; ++i)
-                    p.send(ChainEvent{event.depth + 1});
-              });
+                                      if (event.depth < 2)
+                                        for (int i = 0; i < 40; ++i)
+                                          p.send(ChainEvent{event.depth + 1});
+                                    });
         });
+    const std::vector<int>& seen = probe.notes["seen"];
     registry.events().send(ChainEvent{0});
     registry.events().send(ChainEvent{0});
     run(registry, probe);
@@ -1194,18 +1218,18 @@ int main()
   TEST("a keyed handler sending its own type should keep its rows")
   {
     Registry registry;
-    EventConsumer<KeyedChainEvent> chain;
-    std::vector<std::pair<Entity, int>> seen;
     Probe& probe = registry.addSystem<Probe>(
-        [&](Probe& p)
+        [](Probe& p)
         {
-          chain = p.consumer<KeyedChainEvent>().onEvent(
-              [&](const Entity& entity, const KeyedChainEvent& event)
+          p.events().on<KeyedChainEvent>(
+              &p,
+              [&p](const Entity& entity, const KeyedChainEvent& event)
               {
                 for (int i = 0; i < 64; ++i)
                   p.send(entity, KeyedChainEvent{event.value + 1});
 
-                seen.emplace_back(entity, event.value);
+                p.notes["keys"].push_back(static_cast<int>(entity.getId()));
+                p.notes["values"].push_back(event.value);
               });
         });
     const Entity a = registry.createEntity();
@@ -1213,7 +1237,10 @@ int main()
     registry.events().send(a, KeyedChainEvent{0});
     registry.events().send(b, KeyedChainEvent{5});
     run(registry, probe);
-    CHECK((seen == std::vector<std::pair<Entity, int>>{{a, 0}, {b, 5}}));
+    CHECK(
+        (probe.notes["keys"] == std::vector<int>{static_cast<int>(a.getId()),
+                                                 static_cast<int>(b.getId())}));
+    CHECK((probe.notes["values"] == std::vector<int>{0, 5}));
   }
 
   TEST("an event call on a system outside a registry should log and do "
@@ -1299,20 +1326,20 @@ int main()
   {
     Registry registry;
     EventConsumer<LookupEvent> lookups;
-    EventConsumer<LookupEvent> handled;
-    EventConsumer<LookupLatestEvent> latestLookups;
-    int count = 0;
     int runs = 0;
     Probe& probe = registry.addSystem<Probe>(
-        [&](Probe& p)
+        [&lookups](Probe& p)
         {
           lookups = p.consumer<LookupEvent>();
-          handled = p.consumer<LookupEvent>().onEvent([&](const LookupEvent&)
-                                                      { ++count; });
-          latestLookups = p.consumer<LookupLatestEvent>().onLatestEvents(
-              [&](LatestEventRange<LookupLatestEvent> events)
-              { count += static_cast<int>(events.size()); });
+          p.notes["count"].push_back(0);
+          p.events().on<LookupEvent>(
+              &p, [&p](const LookupEvent&) { ++p.notes["count"][0]; });
+          p.events().onLatestRange<LookupLatestEvent>(
+              &p,
+              [&p](LatestEventRange<LookupLatestEvent> events)
+              { p.notes["count"][0] += static_cast<int>(events.size()); });
         });
+    const int& count = probe.notes["count"][0];
     const Entity key = registry.createEntity();
     const auto once = [&]
     {

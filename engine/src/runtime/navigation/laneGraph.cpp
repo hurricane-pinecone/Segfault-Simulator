@@ -58,70 +58,10 @@ int LaneGraph::addNode(glm::vec2 at)
   return static_cast<int>(m_nodes.size()) - 1;
 }
 
-std::vector<LaneGraph::Spot>
-LaneGraph::near(glm::vec2 p, float reach, float slack) const
-{
-  std::vector<Spot> out;
-  float best = INF;
-
-  for (std::size_t l = 0; l < m_lanes.size(); ++l)
-  {
-    const std::vector<glm::vec2>& line = m_lanes[l].line;
-    Spot s{static_cast<int>(l), 0.0f, INF};
-
-    for (std::size_t i = 0; i + 1 < line.size(); ++i)
-    {
-      const glm::vec2 a = line[i], d = line[i + 1] - a;
-      const float len2 = glm::dot(d, d);
-      const float t = len2 > 0.0f
-                          ? std::clamp(glm::dot(p - a, d) / len2, 0.0f, 1.0f)
-                          : 0.0f;
-      const float dist = glm::distance(p, a + d * t);
-
-      if (dist < s.distance)
-      {
-        s.distance = dist;
-        s.along = m_along[l][i] + t * std::sqrt(len2);
-      }
-    }
-
-    if (s.distance <= reach)
-    {
-      out.push_back(s);
-      best = std::min(best, s.distance);
-    }
-  }
-
-  std::erase_if(out, [&](const Spot& s) { return s.distance > best + slack; });
-  std::sort(out.begin(),
-            out.end(),
-            [](const Spot& a, const Spot& b)
-            {
-              return a.distance != b.distance ? a.distance < b.distance
-                                              : a.lane < b.lane;
-            });
-  return out;
-}
-
 LaneGraph::Spot LaneGraph::nearest(glm::vec2 p, float within) const
 {
   const std::vector<Spot> all = near(p, within, 0.0f);
   return all.empty() ? Spot{} : all.front();
-}
-
-glm::vec2 LaneGraph::pointAt(int lane, float along) const
-{
-  const std::vector<glm::vec2>& line =
-      m_lanes[static_cast<std::size_t>(lane)].line;
-  const std::vector<float>& at = m_along[static_cast<std::size_t>(lane)];
-  along = std::clamp(along, 0.0f, at.back());
-  const auto it = std::upper_bound(at.begin(), at.end(), along);
-  const std::size_t i = std::min<std::size_t>(
-      static_cast<std::size_t>(std::max<std::ptrdiff_t>(it - at.begin(), 1)) -
-          1,
-      line.size() - 2);
-  const float span = std::max(at[i + 1] - at[i], 1.0e-6f);
-  return glm::mix(line[i], line[i + 1], (along - at[i]) / span);
 }
 
 std::optional<std::vector<LaneGraph::Stretch>>
@@ -367,6 +307,66 @@ LaneGraph::route(glm::vec2 from, glm::vec2 to, const Options& o) const
     return std::nullopt;
 
   return out;
+}
+
+std::vector<LaneGraph::Spot>
+LaneGraph::near(glm::vec2 p, float reach, float slack) const
+{
+  std::vector<Spot> out;
+  float best = INF;
+
+  for (std::size_t l = 0; l < m_lanes.size(); ++l)
+  {
+    const std::vector<glm::vec2>& line = m_lanes[l].line;
+    Spot s{static_cast<int>(l), 0.0f, INF};
+
+    for (std::size_t i = 0; i + 1 < line.size(); ++i)
+    {
+      const glm::vec2 a = line[i], d = line[i + 1] - a;
+      const float len2 = glm::dot(d, d);
+      const float t = len2 > 0.0f
+                          ? std::clamp(glm::dot(p - a, d) / len2, 0.0f, 1.0f)
+                          : 0.0f;
+      const float dist = glm::distance(p, a + d * t);
+
+      if (dist < s.distance)
+      {
+        s.distance = dist;
+        s.along = m_along[l][i] + t * std::sqrt(len2);
+      }
+    }
+
+    if (s.distance <= reach)
+    {
+      out.push_back(s);
+      best = std::min(best, s.distance);
+    }
+  }
+
+  std::erase_if(out, [&](const Spot& s) { return s.distance > best + slack; });
+  std::sort(out.begin(),
+            out.end(),
+            [](const Spot& a, const Spot& b)
+            {
+              return a.distance != b.distance ? a.distance < b.distance
+                                              : a.lane < b.lane;
+            });
+  return out;
+}
+
+glm::vec2 LaneGraph::pointAt(int lane, float along) const
+{
+  const std::vector<glm::vec2>& line =
+      m_lanes[static_cast<std::size_t>(lane)].line;
+  const std::vector<float>& at = m_along[static_cast<std::size_t>(lane)];
+  along = std::clamp(along, 0.0f, at.back());
+  const auto it = std::upper_bound(at.begin(), at.end(), along);
+  const std::size_t i = std::min<std::size_t>(
+      static_cast<std::size_t>(std::max<std::ptrdiff_t>(it - at.begin(), 1)) -
+          1,
+      line.size() - 2);
+  const float span = std::max(at[i + 1] - at[i], 1.0e-6f);
+  return glm::mix(line[i], line[i + 1], (along - at[i]) / span);
 }
 
 } // namespace sfs::nav

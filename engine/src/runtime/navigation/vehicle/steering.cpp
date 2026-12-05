@@ -108,6 +108,85 @@ Steering::Steering(float kappa, float sigma)
   cache.emplace(std::pair{m_kappa, m_sigma}, m_elementary);
 }
 
+std::vector<std::vector<Segment>>
+Steering::paths(Pose2 from, Pose2 to, const Words& words) const
+{
+  std::vector<std::vector<Segment>> out;
+  paths(from,
+        to,
+        words,
+        [&](std::span<const Segment> w)
+        { out.emplace_back(w.begin(), w.end()); });
+  return out;
+}
+
+void Steering::paths(Pose2 from,
+                     Pose2 to,
+                     const Words& words,
+                     const Each& each) const
+{
+  // (Each checked, if asked: it really ends at the goal.)
+  const Each verified = [&](std::span<const Segment> w)
+  {
+    const Pose2 e = endOf(from, w);
+
+    if (glm::length(e.position - to.position) > 0.02f ||
+        std::abs(wrapAngle(e.heading - to.heading)) > 0.01f)
+      return;
+
+    each(w);
+  };
+  const Each& out = words.verify ? verified : each;
+  const auto motion = [](Pose2 p, int gear) {
+    return Motion{p.position, gear > 0 ? p.heading : p.heading + kPi};
+  };
+
+  for (int gear : {1, -1})
+  {
+    if ((gear > 0 && !words.forward) || (gear < 0 && !words.reverse))
+      continue;
+
+    csc(motion(from, gear), motion(to, gear), gear, out);
+    ccc(motion(from, gear), motion(to, gear), gear, out);
+  }
+
+  if (words.cusps)
+    for (int gear : {1, -1})
+    {
+      threePoint(motion(from, gear), motion(to, gear), gear, out);
+
+      if (words.cuspSamples <= 0)
+        continue;
+
+      cuspFirst(
+          motion(from, gear), motion(to, -gear), gear, words.cuspSamples, out);
+      // CSC|C: a C|CSC from the goal back to the start, driven the other way.
+      cuspFirst(motion(to, gear),
+                motion(from, -gear),
+                gear,
+                words.cuspSamples,
+                [&](std::span<const Segment> w)
+                {
+                  Word r;
+
+                  for (auto it = w.rbegin(); it != w.rend(); ++it)
+                    r.push_back({-it->gear, it->length, it->k1, it->k0});
+
+                  out(r.view());
+                });
+    }
+}
+
+bool Steering::turn(float deflection,
+                    int sense,
+                    int gear,
+                    bool ccStart,
+                    bool ccEnd,
+                    std::vector<Segment>& out) const
+{
+  return turnInto(deflection, sense, gear, ccStart, ccEnd, out);
+}
+
 void Steering::ccc(Motion a, Motion b, int gear, const Each& out) const
 {
   // (Two CC turns meeting: their centres 2 r apart.)
@@ -254,75 +333,6 @@ void Steering::cuspFirst(Motion a,
   }
 }
 
-std::vector<std::vector<Segment>>
-Steering::paths(Pose2 from, Pose2 to, const Words& words) const
-{
-  std::vector<std::vector<Segment>> out;
-  paths(from,
-        to,
-        words,
-        [&](std::span<const Segment> w)
-        { out.emplace_back(w.begin(), w.end()); });
-  return out;
-}
-
-void Steering::paths(Pose2 from,
-                     Pose2 to,
-                     const Words& words,
-                     const Each& each) const
-{
-  // (Each checked, if asked: it really ends at the goal.)
-  const Each verified = [&](std::span<const Segment> w)
-  {
-    const Pose2 e = endOf(from, w);
-
-    if (glm::length(e.position - to.position) > 0.02f ||
-        std::abs(wrapAngle(e.heading - to.heading)) > 0.01f)
-      return;
-
-    each(w);
-  };
-  const Each& out = words.verify ? verified : each;
-  const auto motion = [](Pose2 p, int gear) {
-    return Motion{p.position, gear > 0 ? p.heading : p.heading + kPi};
-  };
-
-  for (int gear : {1, -1})
-  {
-    if ((gear > 0 && !words.forward) || (gear < 0 && !words.reverse))
-      continue;
-
-    csc(motion(from, gear), motion(to, gear), gear, out);
-    ccc(motion(from, gear), motion(to, gear), gear, out);
-  }
-
-  if (words.cusps)
-    for (int gear : {1, -1})
-    {
-      threePoint(motion(from, gear), motion(to, gear), gear, out);
-
-      if (words.cuspSamples <= 0)
-        continue;
-
-      cuspFirst(
-          motion(from, gear), motion(to, -gear), gear, words.cuspSamples, out);
-      // CSC|C: a C|CSC from the goal back to the start, driven the other way.
-      cuspFirst(motion(to, gear),
-                motion(from, -gear),
-                gear,
-                words.cuspSamples,
-                [&](std::span<const Segment> w)
-                {
-                  Word r;
-
-                  for (auto it = w.rbegin(); it != w.rend(); ++it)
-                    r.push_back({-it->gear, it->length, it->k1, it->k0});
-
-                  out(r.view());
-                });
-    }
-}
-
 void Steering::threePoint(Motion a, Motion b, int gear, const Each& out) const
 {
   const float l = 2.0f * m_R;
@@ -353,16 +363,6 @@ void Steering::threePoint(Motion a, Motion b, int gear, const Each& out) const
         out(w.view());
     }
   }
-}
-
-bool Steering::turn(float deflection,
-                    int sense,
-                    int gear,
-                    bool ccStart,
-                    bool ccEnd,
-                    std::vector<Segment>& out) const
-{
-  return turnInto(deflection, sense, gear, ccStart, ccEnd, out);
 }
 
 template <class Out>

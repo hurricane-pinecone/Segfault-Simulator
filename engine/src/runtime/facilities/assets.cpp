@@ -17,14 +17,6 @@ namespace
 std::atomic<bool> s_warned{false};
 } // namespace
 
-AssetStore* Assets::backend() const
-{
-  if (!m_store)
-    warnAbsent(s_warned, "assets", "AssetStore (a registry with no scene)");
-
-  return m_store;
-}
-
 Assets Assets::in(Registry* registry)
 {
   return Assets(registry ? detail::HostAccess::assetStore(*registry) : nullptr);
@@ -35,6 +27,14 @@ AssetStore::LoadState Assets::requestModel(const AssetId& id,
 {
   AssetStore* store = backend();
   return store ? store->requestModel(id, model) : AssetStore::LoadState::Failed;
+}
+
+AssetStore* Assets::backend() const
+{
+  if (!m_store)
+    warnAbsent(s_warned, "assets", "AssetStore (a registry with no scene)");
+
+  return m_store;
 }
 
 } // namespace sfs::facility

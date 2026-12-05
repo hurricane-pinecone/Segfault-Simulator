@@ -322,6 +322,169 @@ void NavigationSystem::cancel(const Entity& agent)
   m_fleet->cancel(agent.getId());
 }
 
+void NavigationSystem::cooperate(const Entity& a, const Entity& b, bool on)
+{
+  m_fleet->cooperate(a.getId(), b.getId(), on);
+}
+
+void NavigationSystem::handBack(const Entity& agent)
+{
+  m_fleet->handBack(agent.getId());
+}
+
+bool NavigationSystem::handDriven(const Entity& agent) const
+{
+  return m_fleet->handDriven(agent.getId());
+}
+
+std::shared_ptr<const nav::LaneGraph>
+NavigationSystem::laneGraph(const std::string& name) const
+{
+  const auto it = m_laneGraphs.find(name);
+  return it == m_laneGraphs.end() ? nullptr : it->second;
+}
+
+bool NavigationSystem::planAhead(const Entity& agent, nav::PlanAsk ask)
+{
+  syncSpeedCaps();
+  return m_fleet->planAhead(agent.getId(), std::move(ask));
+}
+
+nav::AgentPlan NavigationSystem::planNow(const Entity& agent, nav::PlanAsk ask)
+{
+  syncSpeedCaps();
+  return m_fleet->planNow(agent.getId(), std::move(ask));
+}
+
+void NavigationSystem::refresh(const Entity& agent)
+{
+  const std::optional<Tracked> t = trackedOf(agent);
+  const nav::AgentSpec* given =
+      t && t->inFleet ? m_fleet->spec(agent.getId()) : nullptr;
+
+  if (given)
+    m_fleet->setSpec(agent.getId(), specOf(*t, *given));
+}
+
+uint64_t NavigationSystem::requestGoal(const Entity& agent,
+                                       const nav::AgentGoal& goal)
+{
+  return requestGoals(agent, {goal});
+}
+
+uint64_t NavigationSystem::requestGoals(const Entity& agent,
+                                        std::vector<nav::AgentGoal> goals,
+                                        std::function<bool(nav::Pose2)> test)
+{
+  syncAgents();
+  return m_fleet->requestGoals(
+      agent.getId(), std::move(goals), std::move(test));
+}
+
+void NavigationSystem::setCoarseEdges(std::vector<nav::CoarseGraph::Edge> edges)
+{
+  if (edges == m_coarseEdges)
+    return;
+
+  m_coarseEdges = std::move(edges);
+  m_edgesDirty = true;
+}
+
+void NavigationSystem::setControls(const Entity& agent,
+                                   const nav::Controls& controls)
+{
+  m_fleet->setControls(agent.getId(), controls);
+}
+
+void NavigationSystem::setCostLayer(const std::string& name,
+                                    std::shared_ptr<const nav::CostLayer> layer)
+{
+  if (layer)
+    m_costs[name] = std::move(layer);
+  else
+    m_costs.erase(name);
+
+  m_worldDirty = true;
+}
+
+void NavigationSystem::setGround(std::function<float(glm::vec2)> ground)
+{
+  m_ground = std::move(ground);
+  m_revision = ~0ull; // (rebuilt)
+}
+
+void NavigationSystem::setLaneGraph(const std::string& name,
+                                    std::shared_ptr<const nav::LaneGraph> graph)
+{
+  if (graph)
+    m_laneGraphs[name] = std::move(graph);
+  else
+    m_laneGraphs.erase(name);
+}
+
+void NavigationSystem::setPath(const Entity& agent,
+                               std::shared_ptr<const nav::AgentPath> path)
+{
+  syncAgents();
+  m_fleet->setPath(agent.getId(), std::move(path));
+}
+
+void NavigationSystem::setPlanning(const Entity& agent, bool planning)
+{
+  m_fleet->setPlanning(agent.getId(), planning);
+}
+
+void NavigationSystem::setPriorityProvider(
+    std::function<int(const Entity&)> priority)
+{
+  m_priority = std::move(priority);
+}
+
+void NavigationSystem::setRigProvider(
+    std::function<nav::vehicle::Rig(const Entity&)> rig)
+{
+  m_rig = std::move(rig);
+}
+
+void NavigationSystem::setSpace(std::shared_ptr<const nav::Space> space)
+{
+  m_givenSpace = std::move(space);
+  m_revision = ~0ull;
+}
+
+bool NavigationSystem::solid(const Entity& agent) const
+{
+  const auto id = static_cast<nav::Fleet::AgentId>(agent.getId());
+  const NavAgentComponent* component =
+      agent.getComponent<const NavAgentComponent>();
+  return component ? m_fleet->solid(id, component->speedCap)
+                   : m_fleet->solid(id);
+}
+
+nav::Fleet::State NavigationSystem::state(const Entity& agent) const
+{
+  return m_fleet->state(agent.getId());
+}
+
+bool NavigationSystem::takeWheel(const Entity& agent)
+{
+  // (From where it stands now: put somewhere since the last update, it's
+  // driven from there.)
+  if (const std::optional<Tracked> t = trackedOf(agent);
+      t && t->inFleet && !m_fleet->path(agent.getId()) &&
+      !m_fleet->handDriven(agent.getId()))
+  {
+    const TransformComponent world = hierarchy::worldTransform(agent);
+    const glm::vec3 axle = t->axle;
+    const glm::vec2 at =
+        glm::vec2(world.position) +
+        glm::vec2(glm::vec3(world.rotation * glm::vec3(axle.x, axle.y, 0)));
+    m_fleet->place(agent.getId(), {at, world.yaw()});
+  }
+
+  return m_fleet->takeWheel(agent.getId());
+}
+
 std::shared_ptr<const nav::CostLayer> NavigationSystem::combinedCost() const
 {
   if (m_costs.empty())
@@ -333,11 +496,6 @@ std::shared_ptr<const nav::CostLayer> NavigationSystem::combinedCost() const
     layers.push_back(layer);
 
   return std::make_shared<nav::CombinedCost>(std::move(layers));
-}
-
-void NavigationSystem::cooperate(const Entity& a, const Entity& b, bool on)
-{
-  m_fleet->cooperate(a.getId(), b.getId(), on);
 }
 
 void NavigationSystem::draw()
@@ -465,23 +623,6 @@ void NavigationSystem::forEachTracked(TFn&& fn) const
   m_walkingTracked = nested;
 }
 
-void NavigationSystem::handBack(const Entity& agent)
-{
-  m_fleet->handBack(agent.getId());
-}
-
-bool NavigationSystem::handDriven(const Entity& agent) const
-{
-  return m_fleet->handDriven(agent.getId());
-}
-
-std::shared_ptr<const nav::LaneGraph>
-NavigationSystem::laneGraph(const std::string& name) const
-{
-  const auto it = m_laneGraphs.find(name);
-  return it == m_laneGraphs.end() ? nullptr : it->second;
-}
-
 std::optional<NavigationSystem::Params> NavigationSystem::paramsOf(Tracked& t)
 {
   const Entity& agent = t.entity;
@@ -559,123 +700,6 @@ bool NavigationSystem::partOfAgent(const Entity& e) const
       });
 
   return part;
-}
-
-bool NavigationSystem::planAhead(const Entity& agent, nav::PlanAsk ask)
-{
-  syncSpeedCaps();
-  return m_fleet->planAhead(agent.getId(), std::move(ask));
-}
-
-nav::AgentPlan NavigationSystem::planNow(const Entity& agent, nav::PlanAsk ask)
-{
-  syncSpeedCaps();
-  return m_fleet->planNow(agent.getId(), std::move(ask));
-}
-
-void NavigationSystem::refresh(const Entity& agent)
-{
-  const std::optional<Tracked> t = trackedOf(agent);
-  const nav::AgentSpec* given =
-      t && t->inFleet ? m_fleet->spec(agent.getId()) : nullptr;
-
-  if (given)
-    m_fleet->setSpec(agent.getId(), specOf(*t, *given));
-}
-
-uint64_t NavigationSystem::requestGoal(const Entity& agent,
-                                       const nav::AgentGoal& goal)
-{
-  return requestGoals(agent, {goal});
-}
-
-uint64_t NavigationSystem::requestGoals(const Entity& agent,
-                                        std::vector<nav::AgentGoal> goals,
-                                        std::function<bool(nav::Pose2)> test)
-{
-  syncAgents();
-  return m_fleet->requestGoals(
-      agent.getId(), std::move(goals), std::move(test));
-}
-
-void NavigationSystem::setCoarseEdges(std::vector<nav::CoarseGraph::Edge> edges)
-{
-  if (edges == m_coarseEdges)
-    return;
-
-  m_coarseEdges = std::move(edges);
-  m_edgesDirty = true;
-}
-
-void NavigationSystem::setControls(const Entity& agent,
-                                   const nav::Controls& controls)
-{
-  m_fleet->setControls(agent.getId(), controls);
-}
-
-void NavigationSystem::setCostLayer(const std::string& name,
-                                    std::shared_ptr<const nav::CostLayer> layer)
-{
-  if (layer)
-    m_costs[name] = std::move(layer);
-  else
-    m_costs.erase(name);
-
-  m_worldDirty = true;
-}
-
-void NavigationSystem::setGround(std::function<float(glm::vec2)> ground)
-{
-  m_ground = std::move(ground);
-  m_revision = ~0ull; // (rebuilt)
-}
-
-void NavigationSystem::setLaneGraph(const std::string& name,
-                                    std::shared_ptr<const nav::LaneGraph> graph)
-{
-  if (graph)
-    m_laneGraphs[name] = std::move(graph);
-  else
-    m_laneGraphs.erase(name);
-}
-
-void NavigationSystem::setPath(const Entity& agent,
-                               std::shared_ptr<const nav::AgentPath> path)
-{
-  syncAgents();
-  m_fleet->setPath(agent.getId(), std::move(path));
-}
-
-void NavigationSystem::setPlanning(const Entity& agent, bool planning)
-{
-  m_fleet->setPlanning(agent.getId(), planning);
-}
-
-void NavigationSystem::setPriorityProvider(
-    std::function<int(const Entity&)> priority)
-{
-  m_priority = std::move(priority);
-}
-
-void NavigationSystem::setRigProvider(
-    std::function<nav::vehicle::Rig(const Entity&)> rig)
-{
-  m_rig = std::move(rig);
-}
-
-void NavigationSystem::setSpace(std::shared_ptr<const nav::Space> space)
-{
-  m_givenSpace = std::move(space);
-  m_revision = ~0ull;
-}
-
-bool NavigationSystem::solid(const Entity& agent) const
-{
-  const auto id = static_cast<nav::Fleet::AgentId>(agent.getId());
-  const NavAgentComponent* component =
-      agent.getComponent<const NavAgentComponent>();
-  return component ? m_fleet->solid(id, component->speedCap)
-                   : m_fleet->solid(id);
 }
 
 nav::AgentSpec NavigationSystem::specOf(const Tracked& t,
@@ -782,11 +806,6 @@ nav::AgentSpec NavigationSystem::specOf(const Tracked& t,
   }
 
   return s;
-}
-
-nav::Fleet::State NavigationSystem::state(const Entity& agent) const
-{
-  return m_fleet->state(agent.getId());
 }
 
 void NavigationSystem::syncAgents()
@@ -1009,25 +1028,6 @@ void NavigationSystem::syncWorld()
     m_fleet->setWorld({m_space, combinedCost(), graph});
     m_worldDirty = false;
   }
-}
-
-bool NavigationSystem::takeWheel(const Entity& agent)
-{
-  // (From where it stands now: put somewhere since the last update, it's
-  // driven from there.)
-  if (const std::optional<Tracked> t = trackedOf(agent);
-      t && t->inFleet && !m_fleet->path(agent.getId()) &&
-      !m_fleet->handDriven(agent.getId()))
-  {
-    const TransformComponent world = hierarchy::worldTransform(agent);
-    const glm::vec3 axle = t->axle;
-    const glm::vec2 at =
-        glm::vec2(world.position) +
-        glm::vec2(glm::vec3(world.rotation * glm::vec3(axle.x, axle.y, 0)));
-    m_fleet->place(agent.getId(), {at, world.yaw()});
-  }
-
-  return m_fleet->takeWheel(agent.getId());
 }
 
 std::optional<NavigationSystem::Tracked>

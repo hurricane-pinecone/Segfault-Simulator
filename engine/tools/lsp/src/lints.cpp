@@ -109,18 +109,22 @@ constexpr std::array<std::string_view, 3> OWN_ENTITY_CHANGES = {
 constexpr std::array<std::string_view, 6> CONTAINER_ADDS =
     {"push_back", "emplace_back", "insert", "emplace", "try_emplace", "push"};
 
-// An event consumer's and requester's handler setters: what they're given
-// runs later, before the owner's update.
-constexpr std::array<std::string_view, 10> HANDLER_SETTERS = {"onEvent",
-                                                              "onEvents",
-                                                              "onLatest",
-                                                              "onLatestEvents",
-                                                              "onResponse",
-                                                              "onResponses",
-                                                              "onProgress",
-                                                              "onProgresses",
-                                                              "onFailure",
-                                                              "onFailures"};
+// An Events' handler registrations (on<E>() and its siblings, called with
+// the event type): what they're given runs later, before the owner's update.
+constexpr std::array<std::string_view, 4> HANDLER_REGISTRATIONS = {
+    "on",
+    "onRange",
+    "onLatest",
+    "onLatestRange"};
+
+// A requester's response handler setters: what they're given runs later too.
+constexpr std::array<std::string_view, 6> RESPONSE_HANDLER_SETTERS = {
+    "onResponse",
+    "onResponses",
+    "onProgress",
+    "onProgresses",
+    "onFailure",
+    "onFailures"};
 
 // Game object methods that run once the object is in a scene.
 constexpr std::array<std::string_view, 11> OBJECT_LATE_METHODS = {
@@ -690,6 +694,13 @@ struct Linter::Walk : lint::LintFile
       return;
     }
 
+    if (contains(HANDLER_REGISTRATIONS, name) && hasArguments &&
+        namedCount(arguments) == 1)
+    {
+      checkHandlerRegistration(call, name, namedChild(arguments, 0));
+      return;
+    }
+
     if (name == "respond" || name == "progress" || name == "fail")
     {
       noteResponseSend(call, source, *path, responseSends);
@@ -904,16 +915,7 @@ struct Linter::Walk : lint::LintFile
     if (!own && !eventsReceiver(receiverOf(call)))
       return;
 
-    std::string_view owner;
-    std::string_view method;
-
-    if (!functions.empty())
-    {
-      owner = functions.back().owner;
-      method = functions.back().method;
-    }
-    else if (!classes.empty())
-      owner = classes.back().name; // a member's initialiser
+    const auto [owner, method] = ownerAndMethod();
 
     // A system's and a service's handles follow the same rules.
     const bool service = isServiceClass(owner);
@@ -933,8 +935,7 @@ struct Linter::Walk : lint::LintFile
       report(RuleId::EventHandleOutsideCreate,
              call,
              made + " is made through events(), which gives a " +
-                 std::string(what) +
-                 "'s handle no owner, so its handlers never run. A " +
+                 std::string(what) + "'s handle no owner. A " +
                  std::string(what) + " makes its handles with its own " +
                  handle + " in create().");
       return;
@@ -948,7 +949,7 @@ struct Linter::Walk : lint::LintFile
              call,
              made + " is made in " + later + ", outside " + setup + ", so " +
                  (system ? "it's refused and receives nothing"
-                         : "it has no owner to run its handlers") +
+                         : "it has no owner") +
                  ". Make it in " + setup + " and keep it as a member.");
       return;
     }
@@ -960,6 +961,48 @@ struct Linter::Walk : lint::LintFile
                  std::string(method) + "() returns and receives nothing. " +
                  "Assign it to a data member of the " +
                  (system ? std::string(what) + "." : std::string("object.")));
+  }
+
+  // An on<E>() handler registration, or one of its siblings, on an Events in
+  // a system, service or game object: event-handle-outside-create when it's
+  // registered in code that runs once the class is set up, where it's
+  // refused. It returns nothing, so there's nothing to keep.
+  void checkHandlerRegistration(TSNode call, std::string_view name, TSNode type)
+  {
+    if (!eventsReceiver(receiverOf(call)))
+      return;
+
+    const auto [owner, method] = ownerAndMethod();
+    const bool system = isServiceClass(owner) || isSystemClass(owner);
+
+    if (!system && !isGameObjectClass(owner))
+      return;
+
+    const std::string later = laterCode(call, owner, method, system);
+
+    if (later.empty())
+      return;
+
+    const std::string setup = system ? "create()" : "onCreate()";
+    report(RuleId::EventHandleOutsideCreate,
+           call,
+           "This " + std::string(name) + "<" + tidy(text(type)) +
+               ">() handler is registered in " + later + ", outside " + setup +
+               ", so it's refused and never runs. Register it in " + setup +
+               ".");
+  }
+
+  // The class and method the code being read is in: a member's initialiser
+  // has a class and no method.
+  std::pair<std::string_view, std::string_view> ownerAndMethod() const
+  {
+    if (!functions.empty())
+      return {functions.back().owner, functions.back().method};
+
+    if (!classes.empty())
+      return {classes.back().name, {}};
+
+    return {};
   }
 
   // The code a call is in when that code runs once its class is set up, for
@@ -992,8 +1035,9 @@ struct Linter::Walk : lint::LintFile
     return {};
   }
 
-  // Whether a call is in a lambda given to a handler setter
-  // (`consumer<E>().onEvent([this](...) { ... })`), which runs later.
+  // Whether a call is in a lambda given as a handler
+  // (`events().on<E>(this, [this](...) { ... })`, a requester's
+  // `.onResponse([this](...) { ... })`), which runs later.
   bool inHandler(TSNode call) const
   {
     for (TSNode at = lint::parent(call); !ts_node_is_null(at);
@@ -1009,9 +1053,15 @@ struct Linter::Walk : lint::LintFile
       const TSNode setter = lint::parent(list);
       TSNode templateArguments;
 
-      if (kind(list) == Kind::ArgumentList &&
-          kind(setter) == Kind::CallExpression &&
-          contains(HANDLER_SETTERS, calleeName(setter, templateArguments)))
+      if (kind(list) != Kind::ArgumentList ||
+          kind(setter) != Kind::CallExpression)
+        continue;
+
+      const std::string_view called = calleeName(setter, templateArguments);
+
+      if (contains(RESPONSE_HANDLER_SETTERS, called) ||
+          (contains(HANDLER_REGISTRATIONS, called) &&
+           !ts_node_is_null(templateArguments)))
         return true;
     }
 

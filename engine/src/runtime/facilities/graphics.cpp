@@ -22,14 +22,6 @@ namespace
 std::atomic<bool> s_warned{false};
 } // namespace
 
-RenderModuleHost<RenderContext>* Graphics::backend() const
-{
-  if (!m_host)
-    warnAbsent(s_warned, "graphics", "RenderSystem");
-
-  return m_host;
-}
-
 Graphics Graphics::in(Registry* registry)
 {
   RenderSystem* render =
@@ -51,6 +43,14 @@ void Graphics::updateTexture(const std::shared_ptr<const TextureData>& texture,
   if (RenderModuleHost<RenderContext>* host = backend())
     static_cast<RenderSystem*>(host)->renderer().updateTexture(
         texture, from, to);
+}
+
+RenderModuleHost<RenderContext>* Graphics::backend() const
+{
+  if (!m_host)
+    warnAbsent(s_warned, "graphics", "RenderSystem");
+
+  return m_host;
 }
 
 } // namespace sfs::facility

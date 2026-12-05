@@ -164,16 +164,6 @@ fs::path AssetDatabase::absolutePath(const AssetRecord& record) const
   return m_root / record.path;
 }
 
-void AssetDatabase::addFolders(const fs::path& relative)
-{
-  for (fs::path folder = fs::path(key(relative));
-       !folder.empty() && folder != ".";
-       folder = folder.parent_path())
-    if (std::find(m_folders.begin(), m_folders.end(), folder) ==
-        m_folders.end())
-      m_folders.push_back(folder);
-}
-
 bool AssetDatabase::apply(Scan scan)
 {
   for (const AssetRecord& record : scan.records)
@@ -211,20 +201,6 @@ bool AssetDatabase::apply(Scan scan)
   rebuildIndex();
   ++m_version;
   return true;
-}
-
-void AssetDatabase::catalogueChanged()
-{
-  std::sort(m_records.begin(),
-            m_records.end(),
-            [](const AssetRecord& a, const AssetRecord& b)
-            { return key(a.path) < key(b.path); });
-  std::sort(m_folders.begin(),
-            m_folders.end(),
-            [](const fs::path& a, const fs::path& b)
-            { return key(a) < key(b); });
-  rebuildIndex();
-  ++m_version;
 }
 
 bool AssetDatabase::createFolder(const fs::path& relative)
@@ -294,13 +270,6 @@ std::optional<AssetId> AssetDatabase::import(const fs::path& file,
   addFolders(record.path.parent_path());
   catalogueChanged();
   return record.id;
-}
-
-fs::path AssetDatabase::metaPathFor(const fs::path& file)
-{
-  fs::path meta = file;
-  meta += kMetaExtension;
-  return meta;
 }
 
 bool AssetDatabase::move(const AssetId& id, const fs::path& relative)
@@ -419,54 +388,6 @@ void AssetDatabase::noteWritten(const AssetId& id)
   AssetRecord& record = m_records[it->second];
   record.modified = modifiedTime(absolutePath(record));
   std::erase(m_modified, id);
-}
-
-AssetDatabase::MetaState AssetDatabase::readMeta(const fs::path& file,
-                                                 std::optional<Meta>& meta)
-{
-  meta.reset();
-  std::ifstream in(metaPathFor(file), std::ios::binary);
-
-  if (!in)
-    return MetaState::Missing;
-
-  const std::string text{
-      std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-
-  if (text.find_first_not_of(" \t\r\n") == std::string::npos)
-    return MetaState::Missing; // empty: nothing in it to keep
-
-  const json data = json::parse(text, nullptr, false);
-
-  if (!data.is_object() || !data.contains("id") || !data["id"].is_string())
-    return MetaState::Corrupt;
-
-  const std::optional<AssetId> id =
-      AssetId::parse(data["id"].get<std::string>());
-
-  if (!id || !id->valid())
-    return MetaState::Corrupt;
-
-  meta = Meta{*id, data.value("settings", json::object())};
-
-  if (!meta->settings.is_object())
-    meta->settings = json::object();
-
-  return MetaState::Read;
-}
-
-void AssetDatabase::rebuildIndex()
-{
-  m_byId.clear();
-  m_byPath.clear();
-
-  for (std::size_t i = 0; i < m_records.size(); ++i)
-  {
-    if (m_records[i].id.valid())
-      m_byId.emplace(m_records[i].id, i);
-
-    m_byPath.emplace(key(m_records[i].path), i);
-  }
 }
 
 bool AssetDatabase::refresh() { return apply(scan()); }
@@ -703,6 +624,85 @@ bool AssetDatabase::setSettings(const AssetId& id, json settings)
 std::vector<AssetId> AssetDatabase::takeModified()
 {
   return std::exchange(m_modified, {});
+}
+
+void AssetDatabase::addFolders(const fs::path& relative)
+{
+  for (fs::path folder = fs::path(key(relative));
+       !folder.empty() && folder != ".";
+       folder = folder.parent_path())
+    if (std::find(m_folders.begin(), m_folders.end(), folder) ==
+        m_folders.end())
+      m_folders.push_back(folder);
+}
+
+void AssetDatabase::catalogueChanged()
+{
+  std::sort(m_records.begin(),
+            m_records.end(),
+            [](const AssetRecord& a, const AssetRecord& b)
+            { return key(a.path) < key(b.path); });
+  std::sort(m_folders.begin(),
+            m_folders.end(),
+            [](const fs::path& a, const fs::path& b)
+            { return key(a) < key(b); });
+  rebuildIndex();
+  ++m_version;
+}
+
+fs::path AssetDatabase::metaPathFor(const fs::path& file)
+{
+  fs::path meta = file;
+  meta += kMetaExtension;
+  return meta;
+}
+
+AssetDatabase::MetaState AssetDatabase::readMeta(const fs::path& file,
+                                                 std::optional<Meta>& meta)
+{
+  meta.reset();
+  std::ifstream in(metaPathFor(file), std::ios::binary);
+
+  if (!in)
+    return MetaState::Missing;
+
+  const std::string text{
+      std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+
+  if (text.find_first_not_of(" \t\r\n") == std::string::npos)
+    return MetaState::Missing; // empty: nothing in it to keep
+
+  const json data = json::parse(text, nullptr, false);
+
+  if (!data.is_object() || !data.contains("id") || !data["id"].is_string())
+    return MetaState::Corrupt;
+
+  const std::optional<AssetId> id =
+      AssetId::parse(data["id"].get<std::string>());
+
+  if (!id || !id->valid())
+    return MetaState::Corrupt;
+
+  meta = Meta{*id, data.value("settings", json::object())};
+
+  if (!meta->settings.is_object())
+    meta->settings = json::object();
+
+  return MetaState::Read;
+}
+
+void AssetDatabase::rebuildIndex()
+{
+  m_byId.clear();
+  m_byPath.clear();
+
+  for (std::size_t i = 0; i < m_records.size(); ++i)
+  {
+    if (m_records[i].id.valid())
+      m_byId.emplace(m_records[i].id, i);
+
+    m_byPath.emplace(key(m_records[i].path), i);
+  }
 }
 
 bool AssetDatabase::writable(const char* action) const

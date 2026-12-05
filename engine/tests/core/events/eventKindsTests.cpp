@@ -270,10 +270,15 @@ public:
   }
 
   using EventVerbs::consumer;
+  using EventVerbs::events;
   using EventVerbs::requester;
   using EventVerbs::send;
 
   std::function<void(Probe&)> body;
+  /** The entities a test's handlers record. */
+  std::vector<Entity> keys;
+  /** What a test's handlers record. */
+  std::vector<int> values;
 
 protected:
   void create() override
@@ -289,6 +294,42 @@ protected:
 
 private:
   std::function<void(Probe&)> m_setUp;
+};
+
+// Serves looks and asks for them itself, destroying its own requester while
+// it answers the second.
+class LookServer : public System
+{
+public:
+  std::optional<EventRequester<LookRequest>> asker;
+  int responded = 0;
+  bool respondedAfter = true;
+  bool supersededAfter = false;
+
+protected:
+  void create() override
+  {
+    events().on<LookRequest>(this, &LookServer::onLook);
+    asker = requester<LookRequest>().onResponse(IGNORED);
+  }
+  void update(double) override {}
+
+private:
+  void onLook(const Entity&,
+              const LookRequest& look,
+              const Responder<LookRequest>& responder)
+  {
+    if (look.value == 1)
+    {
+      responded += responder.respond(LookFoundResponse{look.value}) ? 1 : 0;
+      return;
+    }
+
+    // The asking requester goes in the middle of the loop.
+    asker.reset();
+    supersededAfter = responder.superseded();
+    respondedAfter = responder.respond(LookFoundResponse{2});
+  }
 };
 
 // One frame boundary, as Scene::update() makes it.
@@ -1017,7 +1058,6 @@ int main()
     Registry registry;
     EventConsumer<RouteRequest> routes;
     EventConsumer<DetourRequest> detours;
-    EventConsumer<RouteDoneResponse> watched;
     EventRequester<RouteRequest> router;
     EventRequester<DetourRequest> detourer;
     int routed = 0;
@@ -1036,16 +1076,15 @@ int main()
           detourer = self.requester<DetourRequest>().onResponse(
               [&](const Entity&, const RouteDoneResponse&) { ++detoured; });
         });
-    std::vector<int> seen;
-    std::vector<Entity> keys;
     Probe& watcher = registry.addSystem<Probe>(
-        [&](Probe& self)
+        [](Probe& self)
         {
-          watched = self.consumer<RouteDoneResponse>().onEvent(
-              [&](const Entity& key, const RouteDoneResponse& done)
+          self.events().on<RouteDoneResponse>(
+              &self,
+              [&self](const Entity& key, const RouteDoneResponse& done)
               {
-                keys.push_back(key);
-                seen.push_back(done.outcome);
+                self.keys.push_back(key);
+                self.values.push_back(done.outcome);
               });
         });
     const Entity a = registry.createEntity();
@@ -1068,7 +1107,8 @@ int main()
     run(registry, watcher);
     CHECK(routed == 1);
     CHECK(detoured == 1);
-    CHECK((seen == std::vector<int>{1, 2}));
+    CHECK((watcher.values == std::vector<int>{1, 2}));
+    const std::vector<Entity>& keys = watcher.keys;
     CHECK(keys.size() == 2u && keys[0] == a && keys[1] == a);
   }
 
@@ -1114,19 +1154,18 @@ int main()
        "and the copies at the next update")
   {
     Registry registry;
-    EventConsumer<DamageEvent> damage;
-    std::vector<int> seen;
     Probe& probe = registry.addSystem<Probe>(
-        [&](Probe& self)
+        [](Probe& self)
         {
-          damage = self.consumer<DamageEvent>().onEvent(
-              [&](const DamageEvent& event)
+          self.events().on<DamageEvent>(
+              &self,
+              [&self](const DamageEvent& event)
               {
                 if (event.amount < 10)
                   for (int i = 0; i < 64; ++i)
                     self.send(FireDamageEvent{{event.amount + 10}, 1});
 
-                seen.push_back(event.amount);
+                self.values.push_back(event.amount);
               });
         });
 
@@ -1134,6 +1173,7 @@ int main()
       registry.events().send(DamageEvent{i});
 
     run(registry, probe);
+    const std::vector<int>& seen = probe.values;
     CHECK((seen == std::vector<int>{0, 1, 2}));
     run(registry, probe);
     CHECK(seen.size() == 3u + 192u);
@@ -1218,12 +1258,10 @@ int main()
   {
     Registry registry;
     EventConsumer<LookRequest> looks;
-    EventConsumer<LookFoundResponse> watched;
     EventRequester<LookRequest> first;
     EventRequester<LookRequest> second;
     std::vector<int> firstGot;
     std::vector<int> secondGot;
-    std::vector<int> seen;
     Probe& server = registry.addSystem<Probe>(
         [&](Probe& self) { looks = self.consumer<LookRequest>(); });
     Probe& askers = registry.addSystem<Probe>(
@@ -1235,9 +1273,10 @@ int main()
           second = self.requester<LookRequest>().onResponse(
               [&](const Entity&, const LookFoundResponse& found)
               { secondGot.push_back(found.value); });
-          watched = self.consumer<LookFoundResponse>().onEvent(
-              [&](const Entity&, const LookFoundResponse& found)
-              { seen.push_back(found.value); });
+          self.events().on<LookFoundResponse>(
+              &self,
+              [&self](const Entity&, const LookFoundResponse& found)
+              { self.values.push_back(found.value); });
         });
     const Entity a = registry.createEntity();
     first.request(a, LookRequest{1});
@@ -1261,7 +1300,7 @@ int main()
     CHECK((served == std::vector<int>{1, 3}));
     CHECK((firstGot == std::vector<int>{10}));
     CHECK((secondGot == std::vector<int>{30}));
-    CHECK((seen == std::vector<int>{10, 30}));
+    CHECK((askers.values == std::vector<int>{10, 30}));
     CHECK(!first.waiting(a));
     CHECK(!second.waiting(a));
   }
@@ -1450,40 +1489,14 @@ int main()
        "even after destroying the requester")
   {
     Registry registry;
-    EventConsumer<LookRequest> looks;
-    std::optional<EventRequester<LookRequest>> asker;
-    int responded = 0;
-    bool supersededAfter = false;
-    bool respondedAfter = true;
-    Probe& server = registry.addSystem<Probe>(
-        [&](Probe& self)
-        {
-          looks = self.consumer<LookRequest>().onEvent(
-              [&](const Entity&,
-                  const LookRequest& look,
-                  const Responder<LookRequest>& responder)
-              {
-                if (look.value == 1)
-                {
-                  responded +=
-                      responder.respond(LookFoundResponse{look.value}) ? 1 : 0;
-                  return;
-                }
-
-                // The asking object goes in the middle of the loop.
-                asker.reset();
-                supersededAfter = responder.superseded();
-                respondedAfter = responder.respond(LookFoundResponse{2});
-              });
-          asker = self.requester<LookRequest>().onResponse(IGNORED);
-        });
-    asker->request(registry.createEntity(), LookRequest{1});
-    run(registry, server);
-    CHECK(responded == 1);
-    asker->request(registry.createEntity(), LookRequest{2});
-    run(registry, server);
-    CHECK(supersededAfter);
-    CHECK(!respondedAfter);
+    LookServer& server = registry.addSystem<LookServer>();
+    server.asker->request(registry.createEntity(), LookRequest{1});
+    registry.updateSystem(server, 0.0);
+    CHECK(server.responded == 1);
+    server.asker->request(registry.createEntity(), LookRequest{2});
+    registry.updateSystem(server, 0.0);
+    CHECK(server.supersededAfter);
+    CHECK(!server.respondedAfter);
   }
 
   TEST("a requester outliving its events should ask and wait for nothing")

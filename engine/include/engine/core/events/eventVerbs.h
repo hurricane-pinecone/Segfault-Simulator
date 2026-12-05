@@ -21,9 +21,9 @@ namespace detail
 
 /**
  * What a host that runs event handle owners calls: the Registry for its
- * systems and services, the Scene for its game objects. Handles
- * are made only while their owner sets up; each update is one span, with the
- * owner's handlers run first.
+ * systems and services, the Scene for its game objects. Handles are made and
+ * handlers registered only while their owner sets up; each update is one
+ * span, with the owner's handlers run first.
  */
 struct EventHost
 {
@@ -34,19 +34,22 @@ struct EventHost
    */
   static inline void attach(EventVerbs& user, Events* events);
   /**
-   * A system's or service's set-up (create()) starts or ends: it may make
-   * handles only in between.
-   * @param user the system or service
+   * An owner's set-up (a system's or service's create(), an object's
+   * onCreate) starts or ends: it may make handles and register handlers
+   * only in between.
+   * @param user the system, service or object
    * @param on whether set-up is starting
    */
-  static inline void declaring(EventVerbs& user, bool on);
+  static inline void declaring(EventUser& user, bool on);
   /**
-   * A system's or service's handle owner part, which its host runs (begin(),
-   * dispatch(), end()).
-   * @param user the system or service
+   * A system's, service's or object's handle owner part, which its host
+   * runs (begin(), dispatch(), end()).
+   * @param user the system, service or object
    * @return it
    */
-  static inline EventOwner& owner(EventVerbs& user);
+  static inline EventOwner& owner(EventUser& user);
+  /** @copydoc owner(EventUser&) */
+  static inline const EventOwner& owner(const EventUser& user);
   /**
    * The owner of handles made with Events::consumer() and requester() while
    * an object sets up (onCreate); null after.
@@ -64,10 +67,11 @@ struct EventHost
  * What a system or a service sends and receives events with
  * (docs/core/events): send() and send(key, event) to tell others something,
  * cancel<E>(key) to take back entity news, broadcast<E>() for a worker job's
- * news, and the handles it makes in create() and keeps as members:
- * consumer<E>() to read a type (or give it handlers the engine calls before
- * update()), requester<R>() to ask for a request type and receive its
- * responses.
+ * news, events() to register its handlers in create()
+ * (`events().on<E>(this, &Owner::onE)`, run before update()), and the
+ * handles it makes in create() and keeps as members: consumer<E>() to read
+ * a type in update(), requester<R>() to ask for a request type and receive
+ * its responses.
  */
 class EventVerbs : public detail::EventUser
 {
@@ -97,7 +101,7 @@ public:
     m_enabled = enabled;
 
     if (!enabled)
-      m_eventOwner.wasDisabled = true;
+      detail::EventHost::owner(*this).wasDisabled = true;
   }
 
 protected:
@@ -129,10 +133,11 @@ protected:
 
   /**
    * A consumer of TEvent owned by this system or service, made in create()
-   * and kept as a member: registered at once, so nothing sent from then on
-   * is lost, and its handlers run before update() (a service's whenever it
-   * runs). Made elsewhere it is logged and a consumer of nothing is
-   * returned.
+   * and kept as a member to read in update() (read(), readLatest()), or to
+   * answer a request by entity (respond()): registered at once, so nothing
+   * sent from then on is lost. Its reads in an update share that update's
+   * span. Handlers are registered with events().on<E>() instead. Made
+   * elsewhere it is logged and a consumer of nothing is returned.
    * @return the consumer
    */
   template <typename TEvent>
@@ -145,14 +150,26 @@ protected:
 
     detail::EventQueue<TEvent>& queue = events->template queue<TEvent>();
 
-    if (!m_declaring) [[unlikely]]
+    detail::EventOwner& owner = detail::EventHost::owner(*this);
+
+    if (!owner.settingUp) [[unlikely]]
     {
       madeOutsideCreate(queue.name(), "consumer");
       return {};
     }
 
-    return EventConsumer<TEvent>(queue, &m_eventOwner, &typeid(*this));
+    return EventConsumer<TEvent>(queue, &owner, &typeid(*this));
   }
+
+  /**
+   * The scene's events (Registry::events()), which this system or service
+   * registers its handlers with, in create():
+   * `events().on<EnemyDiedEvent>(this, &ScoreSystem::onEnemyDied)`. Before
+   * it's added to a registry it logs an error and gives events of its own
+   * that nothing sends to.
+   * @return the events
+   */
+  Events& events();
 
   /**
    * A requester of TRequest owned by this system or service, made in
@@ -173,14 +190,15 @@ protected:
     if (!events) [[unlikely]]
       return Builder(EventRequester<TRequest>{});
 
-    if (!m_declaring) [[unlikely]]
+    detail::EventOwner& owner = detail::EventHost::owner(*this);
+
+    if (!owner.settingUp) [[unlikely]]
     {
       madeOutsideCreate(events->template queue<TRequest>().name(), "requester");
       return Builder(EventRequester<TRequest>{});
     }
 
-    return Builder(
-        EventRequester<TRequest>(*events, &m_eventOwner, &typeid(*this)));
+    return Builder(EventRequester<TRequest>(*events, &owner, &typeid(*this)));
   }
 
   /**
@@ -227,8 +245,6 @@ private:
   void noEvents() const;
 
   Events* m_events = nullptr;
-  detail::EventOwner m_eventOwner{this};
-  bool m_declaring = false;
   bool m_enabled = true;
   bool m_warnedOutside = false;
   mutable bool m_warnedNoEvents = false;
@@ -242,9 +258,9 @@ inline void EventHost::attach(EventVerbs& user, Events* events)
   user.m_events = events;
 }
 
-inline void EventHost::declaring(EventVerbs& user, bool on)
+inline void EventHost::declaring(EventUser& user, bool on)
 {
-  user.m_declaring = on;
+  user.m_eventOwner.settingUp = on;
 }
 
 inline void EventHost::settingUp(Events& events,
@@ -255,7 +271,12 @@ inline void EventHost::settingUp(Events& events,
   events.m_settingUpType = who;
 }
 
-inline EventOwner& EventHost::owner(EventVerbs& user)
+inline EventOwner& EventHost::owner(EventUser& user)
+{
+  return user.m_eventOwner;
+}
+
+inline const EventOwner& EventHost::owner(const EventUser& user)
 {
   return user.m_eventOwner;
 }

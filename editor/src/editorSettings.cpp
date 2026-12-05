@@ -142,6 +142,36 @@ void EditorSettings::openAllPanels()
       panel->open() = true;
 }
 
+void EditorSettings::update()
+{
+  if (!m_window)
+    return;
+
+  const Uint32 flags = SDL_GetWindowFlags(m_window);
+
+  if (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN))
+    return;
+
+  // Its place and size while not maximised: what it's restored to.
+  WindowState now = m_state;
+  now.maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
+
+  if (!now.maximized || !m_state.known)
+  {
+    SDL_GetWindowPosition(m_window, &now.x, &now.y);
+    SDL_GetWindowSize(m_window, &now.width, &now.height);
+    now.known = true;
+  }
+
+  if (now.x != m_state.x || now.y != m_state.y || now.width != m_state.width ||
+      now.height != m_state.height || now.maximized != m_state.maximized ||
+      now.known != m_state.known)
+  {
+    m_state = now;
+    ImGui::MarkIniSettingsDirty();
+  }
+}
+
 void EditorSettings::readLine(const char* entry, const char* line)
 {
   if (std::strcmp(entry, "Window") == 0)
@@ -227,36 +257,6 @@ void EditorSettings::restoreWindow()
   // its full size).
   if (m_state.maximized)
     SDL_MaximizeWindow(m_window);
-}
-
-void EditorSettings::update()
-{
-  if (!m_window)
-    return;
-
-  const Uint32 flags = SDL_GetWindowFlags(m_window);
-
-  if (flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN))
-    return;
-
-  // Its place and size while not maximised: what it's restored to.
-  WindowState now = m_state;
-  now.maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
-
-  if (!now.maximized || !m_state.known)
-  {
-    SDL_GetWindowPosition(m_window, &now.x, &now.y);
-    SDL_GetWindowSize(m_window, &now.width, &now.height);
-    now.known = true;
-  }
-
-  if (now.x != m_state.x || now.y != m_state.y || now.width != m_state.width ||
-      now.height != m_state.height || now.maximized != m_state.maximized ||
-      now.known != m_state.known)
-  {
-    m_state = now;
-    ImGui::MarkIniSettingsDirty();
-  }
 }
 
 std::string EditorSettings::write() const

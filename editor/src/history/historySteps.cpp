@@ -126,6 +126,21 @@ void HistorySteps::rewrite(const std::function<void(nlohmann::json&)>& edit)
   trim();
 }
 
+std::optional<HistorySteps::Restore> HistorySteps::undo()
+{
+  if (m_undo.empty())
+    return std::nullopt;
+
+  Step step = std::move(m_undo.back());
+  m_undo.pop_back();
+  Restore restore{
+      step.asset ? nlohmann::json() : nlohmann::json::parse(*step.before),
+      step.selectionBefore,
+      step.asset};
+  m_redo.push_back(std::move(step));
+  return restore;
+}
+
 HistorySteps::Text HistorySteps::text(const nlohmann::json& snapshot)
 {
   return std::make_shared<const std::string>(snapshot.dump());
@@ -148,19 +163,4 @@ void HistorySteps::trim()
     m_baseState = m_undo.front().state;
     m_undo.pop_front();
   }
-}
-
-std::optional<HistorySteps::Restore> HistorySteps::undo()
-{
-  if (m_undo.empty())
-    return std::nullopt;
-
-  Step step = std::move(m_undo.back());
-  m_undo.pop_back();
-  Restore restore{
-      step.asset ? nlohmann::json() : nlohmann::json::parse(*step.before),
-      step.selectionBefore,
-      step.asset};
-  m_redo.push_back(std::move(step));
-  return restore;
 }

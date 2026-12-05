@@ -11,6 +11,7 @@
 #include "engine/core/util/typeList.h"
 
 #include <atomic>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -38,7 +39,18 @@ class EventRequesterBuilder;
 namespace detail
 {
 struct EventHost;
-}
+enum class HandlerKind : uint8_t;
+} // namespace detail
+
+/**
+ * What owns the handlers registered with Events::on<E>() and its siblings:
+ * a system, a service or a game object, given as its `this` (a pointer to a
+ * class deriving from sfs::System, sfs::Service or sfs::GameObject, not
+ * const). Anything else, a component's address included, doesn't compile.
+ */
+template <typename T>
+concept EventHandlerOwner =
+    std::derived_from<T, detail::EventUser> && !std::is_const_v<T>;
 
 namespace detail
 {
@@ -84,10 +96,16 @@ int eventTypeId(std::string_view typeKey);
  * `[[sfs::event_request(Success, progress = P, failure = F)]]` a request
  * with its responses by role, or `[[sfs::event_response]]` one of those
  * responses. News that derives from
- * other news is sent to the base's consumers too, as a base. Each consumer
- * reads with read() and readLatest(), or has handlers the engine calls in
- * its owner's slot. A system makes its consumers and requesters in create()
- * (EventVerbs); objects and UI make theirs here.
+ * other news is sent to the base's consumers too, as a base.
+ *
+ * Events are handled by handlers an owner (a system, a service, a game
+ * object) registers in its set-up with on<E>() and its siblings: the engine
+ * runs them in the owner's slot, before its update, and frees them as the
+ * owner goes, so the owner keeps nothing. A consumer (consumer<E>()) is for
+ * pulled reading instead (read(), readLatest()) and answering requests by
+ * entity, kept as a member; a requester (requester<R>()) asks, kept as a
+ * member too. A system or service makes its consumers and requesters in
+ * create() (EventVerbs); objects and UI make theirs here.
  */
 class Events
 {
@@ -155,15 +173,15 @@ public:
   }
 
   /**
-   * A consumer of TEvent for a game object or UI, registered with its queue
-   * at the oldest event kept, so nothing sent while a scene sets up is lost
-   * to the order things are made in. Make it in the object's onCreate and
-   * keep it as a member: its handlers then run before the object's
-   * onUpdate, and its reads in an onUpdate share one span. One made
-   * elsewhere has no owner: its handlers never run, and each read gives
-   * what arrived since the last. A system makes its consumers with its own
-   * consumer<E>(), in create(). Off the owning thread it is logged and a
-   * consumer of nothing is returned (eventConsumer.h).
+   * A consumer of TEvent for a game object or UI to read in its onUpdate,
+   * registered with its queue at the oldest event kept, so nothing sent
+   * while a scene sets up is lost to the order things are made in. Make it
+   * in the object's onCreate and keep it as a member: its reads in an
+   * onUpdate then share one span. One made elsewhere has no owner: each
+   * read gives what arrived since the last. Events handled as they come are
+   * given to a handler instead (on<E>()). A system makes its consumers with
+   * its own consumer<E>(), in create(). Off the owning thread it is logged
+   * and a consumer of nothing is returned (eventConsumer.h).
    * @return the consumer
    */
   template <typename TEvent>
@@ -192,6 +210,62 @@ public:
 
   /** The most events a type keeps (setMaxKept()). */
   inline std::size_t maxKept() const { return m_maxKept; }
+
+  /**
+   * Registers a handler for each new TEvent, run in the owner's slot (before
+   * a system's update(), a service's whenever its events bring it
+   * something, an object's onUpdate) and not at all when nothing is new:
+   * `fn(const E&)`, `fn(const Entity&, const E&)` for entity news, or
+   * `fn(const Entity&, const R&, const Responder<R>&)` for a request (by
+   * value it takes a hold on the responder's block). Register it in the
+   * owner's set-up (create(), onCreate):
+   * `events().on<EnemyDiedEvent>(this, &ScoreSystem::onEnemyDied)`.
+   *
+   * The registration is the owner's: it sees every event sent from then on,
+   * and is freed as the owner is destroyed or its scene ends, so nothing is
+   * kept for it. The handler is a member function of the owner's class (or
+   * a base's), a function (a static member function), or a lambda that
+   * captures nothing but `this`; each is checked as it compiles, a closure
+   * as far as C++20 can see (detail::OnlyThisCaptured). Registered outside the
+   * owner's set-up it is logged and refused; registered again for TEvent (the
+   * same member function, function or lambda, as any kind) it is logged and
+   * refused, so it never runs twice. Off the owning thread it is logged and
+   * refused.
+   * @param owner the system, service or object: its `this`
+   * @param handler the member function, function or lambda
+   */
+  template <typename TEvent, typename TOwner, typename THandler>
+  void on(TOwner* owner, THandler handler);
+
+  /**
+   * As on<E>(), with a handler for each key's newest current event among the
+   * new ones (entity news and requests), unpacked as on<E>()'s:
+   * `fn(const Entity&, const E&)`, or
+   * `fn(const Entity&, const R&, const Responder<R>&)` for a request.
+   * @param owner the system, service or object: its `this`
+   * @param handler the member function, function or lambda
+   */
+  template <typename TEvent, typename TOwner, typename THandler>
+  void onLatest(TOwner* owner, THandler handler);
+
+  /**
+   * As on<E>(), with a handler for each update's newest current events per
+   * key at once (entity news and requests), run when there are some:
+   * `fn(sfs::LatestEventRange<E>)`.
+   * @param owner the system, service or object: its `this`
+   * @param handler the member function, function or lambda
+   */
+  template <typename TEvent, typename TOwner, typename THandler>
+  void onLatestRange(TOwner* owner, THandler handler);
+
+  /**
+   * As on<E>(), with a handler for each update's new events at once, run
+   * when there are some: `fn(sfs::EventRange<E>)`.
+   * @param owner the system, service or object: its `this`
+   * @param handler the member function, function or lambda
+   */
+  template <typename TEvent, typename TOwner, typename THandler>
+  void onRange(TOwner* owner, THandler handler);
 
   /**
    * A requester of TRequest for a game object or UI, made and kept as
@@ -339,6 +413,15 @@ private:
         [[unlikely]]
       requests.logCancelled(key, 0);
   }
+
+  // on<E>() and its siblings: the handler, checked as it compiles, gets a
+  // slot the owner holds, unless the owner isn't setting up or has it
+  // already (logged).
+  template <typename TEvent,
+            detail::HandlerKind kKind,
+            typename TOwner,
+            typename THandler>
+  void hold(TOwner* owner, THandler handler);
 
   // Gives T's queue its event bases' queues, made now if need be, for the
   // copies its sends make.

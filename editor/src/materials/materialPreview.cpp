@@ -54,6 +54,17 @@ void MaterialPreview::draw(float size, float time)
   }
 }
 
+void MaterialPreview::setMaterial(const sfs::MeshMaterial& material)
+{
+  if (!ensureReady())
+    return;
+
+  if (m_material.valid())
+    m_renderer->updateMaterial(m_material, material);
+  else
+    m_material = m_renderer->createMaterial(material);
+}
+
 bool MaterialPreview::ensureReady()
 {
   if (m_initialized || m_failed)
@@ -132,15 +143,4 @@ void MaterialPreview::render(glm::ivec2 size, float time)
                        m_renderer->drawMesh(batch);
                        m_renderer->endFrame();
                      });
-}
-
-void MaterialPreview::setMaterial(const sfs::MeshMaterial& material)
-{
-  if (!ensureReady())
-    return;
-
-  if (m_material.valid())
-    m_renderer->updateMaterial(m_material, material);
-  else
-    m_material = m_renderer->createMaterial(material);
 }

@@ -281,35 +281,6 @@ float PhysicalSky::nightScale(float moonShare)
   return 1.0f + MOON_SKY_GLOW * std::max(moonShare, 0.0f);
 }
 
-glm::vec3 PhysicalSky::opticalDepth(float altitude, float cosZenith) const
-{
-  const float r = kGroundRadius + altitude;
-
-  if (distanceToGround(r, cosZenith) >= 0.0f)
-    return glm::vec3(1e4f); // the ground's in the way
-
-  const float length = distanceToTop(r, cosZenith);
-  constexpr int STEPS = 40;
-  const float step = length / STEPS;
-  float rayleigh = 0.0f;
-  float mie = 0.0f;
-  float ozone = 0.0f;
-
-  for (int i = 0; i < STEPS; ++i)
-  {
-    const float t = (static_cast<float>(i) + 0.5f) * step;
-    const float h =
-        std::sqrt(r * r + t * t + 2.0f * r * cosZenith * t) - kGroundRadius;
-    rayleigh += std::exp(-h / RAYLEIGH_HEIGHT);
-    mie += std::exp(-h / MIE_HEIGHT);
-    ozone += ozoneDensity(h);
-  }
-
-  return (RAYLEIGH * rayleigh + glm::vec3(mieExtinction() * mie) +
-          OZONE * ozone) *
-         step;
-}
-
 glm::vec3 PhysicalSky::ozoneAbsorption() const { return OZONE; }
 
 glm::vec3 PhysicalSky::radiance(const glm::vec3& direction,
@@ -346,6 +317,86 @@ glm::vec3 PhysicalSky::skyLightAbove(const glm::vec3& toSun, float night) const
   }
 
   return sky / PI;
+}
+
+glm::vec3 PhysicalSky::solarIrradiance() const
+{
+  return glm::vec3(SUN_LIGHT * PI * m_settings.intensity);
+}
+
+glm::vec3 PhysicalSky::sunLight(const glm::vec3& toSun) const
+{
+  const float length = glm::length(toSun);
+
+  if (length < 1e-6f)
+    return glm::vec3(0.0f);
+
+  const glm::vec3 sun = toSun / length;
+  return glm::vec3(SUN_LIGHT * m_settings.intensity) *
+         transmittance(kViewerAltitude, std::max(sun.z, 0.0f)) *
+         clearOfHorizon(sun);
+}
+
+glm::vec3 PhysicalSky::transmittance(float altitude, float cosZenith) const
+{
+  const glm::vec2 uv = transmittanceUv(altitude, cosZenith);
+  const float x = std::clamp(uv.x * kTransmittanceAngles - 0.5f,
+                             0.0f,
+                             static_cast<float>(kTransmittanceAngles - 1));
+  const float y = std::clamp(uv.y * kTransmittanceHeights - 0.5f,
+                             0.0f,
+                             static_cast<float>(kTransmittanceHeights - 1));
+  const int x0 = std::min(static_cast<int>(x), kTransmittanceAngles - 2);
+  const int y0 = std::min(static_cast<int>(y), kTransmittanceHeights - 2);
+  const float fx = x - static_cast<float>(x0);
+  const float fy = y - static_cast<float>(y0);
+  const auto at = [&](int ix, int iy)
+  {
+    return glm::vec3(
+        m_transmittance[std::size_t(iy) * kTransmittanceAngles + ix]);
+  };
+  return glm::mix(glm::mix(at(x0, y0), at(x0 + 1, y0), fx),
+                  glm::mix(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx),
+                  fy);
+}
+
+glm::vec2 PhysicalSky::transmittanceUv(float altitude, float cosZenith)
+{
+  const float v = std::sqrt(std::clamp(altitude / TABLE_TOP, 0.0f, 1.0f));
+  const float c = std::clamp(cosZenith, -1.0f, 1.0f);
+  const float u = 0.5f * (std::copysign(std::sqrt(std::abs(c)), c) + 1.0f);
+  // Onto texel centres.
+  return {(u * (kTransmittanceAngles - 1) + 0.5f) / kTransmittanceAngles,
+          (v * (kTransmittanceHeights - 1) + 0.5f) / kTransmittanceHeights};
+}
+
+glm::vec3 PhysicalSky::opticalDepth(float altitude, float cosZenith) const
+{
+  const float r = kGroundRadius + altitude;
+
+  if (distanceToGround(r, cosZenith) >= 0.0f)
+    return glm::vec3(1e4f); // the ground's in the way
+
+  const float length = distanceToTop(r, cosZenith);
+  constexpr int STEPS = 40;
+  const float step = length / STEPS;
+  float rayleigh = 0.0f;
+  float mie = 0.0f;
+  float ozone = 0.0f;
+
+  for (int i = 0; i < STEPS; ++i)
+  {
+    const float t = (static_cast<float>(i) + 0.5f) * step;
+    const float h =
+        std::sqrt(r * r + t * t + 2.0f * r * cosZenith * t) - kGroundRadius;
+    rayleigh += std::exp(-h / RAYLEIGH_HEIGHT);
+    mie += std::exp(-h / MIE_HEIGHT);
+    ozone += ozoneDensity(h);
+  }
+
+  return (RAYLEIGH * rayleigh + glm::vec3(mieExtinction() * mie) +
+          OZONE * ozone) *
+         step;
 }
 
 glm::vec3 PhysicalSky::skyRadiance(const glm::vec3& direction,
@@ -406,57 +457,6 @@ glm::vec3 PhysicalSky::skyRadiance(const glm::vec3& direction,
     light += glm::exp(-depth) * ground;
 
   return light + nightGlow(dir, night);
-}
-
-glm::vec3 PhysicalSky::solarIrradiance() const
-{
-  return glm::vec3(SUN_LIGHT * PI * m_settings.intensity);
-}
-
-glm::vec3 PhysicalSky::sunLight(const glm::vec3& toSun) const
-{
-  const float length = glm::length(toSun);
-
-  if (length < 1e-6f)
-    return glm::vec3(0.0f);
-
-  const glm::vec3 sun = toSun / length;
-  return glm::vec3(SUN_LIGHT * m_settings.intensity) *
-         transmittance(kViewerAltitude, std::max(sun.z, 0.0f)) *
-         clearOfHorizon(sun);
-}
-
-glm::vec3 PhysicalSky::transmittance(float altitude, float cosZenith) const
-{
-  const glm::vec2 uv = transmittanceUv(altitude, cosZenith);
-  const float x = std::clamp(uv.x * kTransmittanceAngles - 0.5f,
-                             0.0f,
-                             static_cast<float>(kTransmittanceAngles - 1));
-  const float y = std::clamp(uv.y * kTransmittanceHeights - 0.5f,
-                             0.0f,
-                             static_cast<float>(kTransmittanceHeights - 1));
-  const int x0 = std::min(static_cast<int>(x), kTransmittanceAngles - 2);
-  const int y0 = std::min(static_cast<int>(y), kTransmittanceHeights - 2);
-  const float fx = x - static_cast<float>(x0);
-  const float fy = y - static_cast<float>(y0);
-  const auto at = [&](int ix, int iy)
-  {
-    return glm::vec3(
-        m_transmittance[std::size_t(iy) * kTransmittanceAngles + ix]);
-  };
-  return glm::mix(glm::mix(at(x0, y0), at(x0 + 1, y0), fx),
-                  glm::mix(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx),
-                  fy);
-}
-
-glm::vec2 PhysicalSky::transmittanceUv(float altitude, float cosZenith)
-{
-  const float v = std::sqrt(std::clamp(altitude / TABLE_TOP, 0.0f, 1.0f));
-  const float c = std::clamp(cosZenith, -1.0f, 1.0f);
-  const float u = 0.5f * (std::copysign(std::sqrt(std::abs(c)), c) + 1.0f);
-  // Onto texel centres.
-  return {(u * (kTransmittanceAngles - 1) + 0.5f) / kTransmittanceAngles,
-          (v * (kTransmittanceHeights - 1) + 0.5f) / kTransmittanceHeights};
 }
 
 const char* skyModelName(SkyModel model)

@@ -175,6 +175,209 @@ void GrassModule::computeCommands(const RenderContext& context)
       ++it;
 }
 
+void GrassModule::cut(const Entity& entity, GrassCut cut)
+{
+  GrassMaps* painted = maps(entity);
+
+  if (!painted)
+    return;
+
+  const glm::mat4& model = m_patches.at(keyOf(entity)).model;
+  const glm::mat4 toOwn = glm::inverse(model);
+  const float height = model[3].z;
+  cut.a = glm::vec2(toOwn * glm::vec4(cut.a, height, 1.0f));
+  cut.b = glm::vec2(toOwn * glm::vec4(cut.b, height, 1.0f));
+  cut.width /= sidewaysScale(model);
+  painted->cut(cut);
+}
+
+void GrassModule::fill(const Entity& entity,
+                       GrassMaps::Channel channel,
+                       float value)
+{
+  if (GrassMaps* painted = maps(entity))
+    painted->fill(channel, value);
+}
+
+void GrassModule::finishWindows()
+{
+  for (auto& [key, patch] : m_patches)
+    if (patch.nextWindow.valid())
+    {
+      patch.nextWindow.wait();
+      useWindow(patch, patch.nextWindow.get());
+    }
+}
+
+void GrassModule::flatten(const Entity& entity,
+                          glm::vec3 center,
+                          float radius,
+                          float to,
+                          float softness)
+{
+  GrassMaps* painted = maps(entity);
+
+  if (!painted)
+    return;
+
+  const glm::mat4& model = m_patches.at(keyOf(entity)).model;
+  const glm::vec3 local(glm::inverse(model) * glm::vec4(center, 1.0f));
+  painted->flatten(
+      glm::vec2(local), radius / sidewaysScale(model), to, softness);
+}
+
+float GrassModule::flattened(const Entity& entity, glm::vec2 point) const
+{
+  const Patch* patch = find(entity);
+  return patch ? patch->trample.flattened(point) : 0.0f;
+}
+
+const GrassGround* GrassModule::ground(const Entity& entity) const
+{
+  const Patch* patch = find(entity);
+  return patch ? &patch->ground : nullptr;
+}
+
+float GrassModule::lengthAt(const Entity& entity, glm::vec3 point) const
+{
+  const Patch* patch = find(entity);
+
+  if (!patch)
+    return 1.0f;
+
+  const glm::vec3 local(glm::inverse(patch->model) * glm::vec4(point, 1.0f));
+  const float vigour =
+      grassVigour(patch->vigourField.get(), patch->vigour, glm::vec2(point));
+  const float most = glm::mix(
+      patch->vigour.on ? patch->vigour.lengthLeast : 1.0f, 1.0f, vigour);
+  const glm::vec2 own(local);
+  return std::min(patch->maps.sampleNow(GrassMaps::Length, own),
+                  patch->maps.sample(GrassMaps::Length, own) * most);
+}
+
+GrassMaps* GrassModule::maps(const Entity& entity)
+{
+  // As of the last frame, if it was drawn then (a game may stamp many times
+  // a frame); else made now.
+  const auto it = m_patches.find(keyOf(entity));
+  Patch* patch = it != m_patches.end() && it->second.gpu.valid() &&
+                         entity.hasComponent<GrassComponent>()
+                     ? &it->second
+                     : refresh(entity);
+
+  if (!patch)
+    return nullptr;
+
+  if (patch->maps.empty())
+    patch->maps = GrassMaps(patch->ground.grid());
+
+  return &patch->maps;
+}
+
+void GrassModule::roll(const Entity& entity, GrassRoll roll)
+{
+  GrassMaps* painted = maps(entity);
+
+  if (!painted)
+    return;
+
+  const glm::mat4& model = m_patches.at(keyOf(entity)).model;
+  const glm::mat4 toOwn = glm::inverse(model);
+  const float height = model[3].z;
+  roll.a = glm::vec2(toOwn * glm::vec4(roll.a, height, 1.0f));
+  roll.b = glm::vec2(toOwn * glm::vec4(roll.b, height, 1.0f));
+  roll.width /= sidewaysScale(model);
+  painted->roll(roll);
+}
+
+float GrassModule::sample(const Entity& entity,
+                          GrassMaps::Channel channel,
+                          glm::vec3 point) const
+{
+  const Patch* patch = find(entity);
+
+  if (!patch)
+    return GrassMaps::defaultValue(channel);
+
+  const glm::vec3 local(glm::inverse(patch->model) * glm::vec4(point, 1.0f));
+  return patch->maps.sample(channel, glm::vec2(local));
+}
+
+void GrassModule::setClock(double growthDays)
+{
+  m_clock = growthDays;
+
+  for (auto& [key, patch] : m_patches)
+    patch.maps.setClock(growthDays);
+}
+
+void GrassModule::setVigour(const Entity& entity,
+                            std::shared_ptr<const GrassVigourField> field,
+                            const GrassVigourSettings& settings)
+{
+  // (Kept for when it's grown, if it isn't yet.)
+  Patch* patch = nullptr;
+
+  if (const auto it = m_patches.find(keyOf(entity)); it != m_patches.end())
+    patch = &it->second;
+  else if (!(patch = refresh(entity)))
+    return;
+
+  patch->vigourField = std::move(field);
+  patch->vigour = settings;
+}
+
+void GrassModule::stamp(const Entity& entity,
+                        GrassMaps::Channel channel,
+                        glm::vec3 center,
+                        float radius,
+                        float value,
+                        GrassMaps::Blend blend,
+                        float strength,
+                        float softness)
+{
+  GrassMaps* painted = maps(entity);
+
+  if (!painted)
+    return;
+
+  const glm::mat4& model = m_patches.at(keyOf(entity)).model;
+  const glm::vec3 local(glm::inverse(model) * glm::vec4(center, 1.0f));
+  painted->stamp(channel,
+                 glm::vec2(local),
+                 radius / sidewaysScale(model),
+                 value,
+                 blend,
+                 strength,
+                 softness);
+}
+
+void GrassModule::terrainPainted(const Entity& entity)
+{
+  const auto it = m_patches.find(keyOf(entity));
+
+  if (it == m_patches.end() || !it->second.terrain)
+    return;
+
+  it->second.coverStale = true; // worked out again next frame
+}
+
+bool GrassModule::windowed(const Entity& entity) const
+{
+  const Patch* patch = find(entity);
+  return patch && patch->windowed;
+}
+
+float GrassModule::windowReach(float drawDistance)
+{
+  return 1.2f * std::max(drawDistance, 1.0f) + windowSlack(drawDistance);
+}
+
+float GrassModule::windowSlack(float drawDistance)
+{
+  return std::max(0.15f * drawDistance, 8.0f);
+}
+
 GrassModule::Window GrassModule::buildWindow(const Source& source,
                                              const glm::mat4& model,
                                              glm::vec2 center,
@@ -326,68 +529,11 @@ void GrassModule::coverRepainted(Patch& patch)
   patch.cover = std::move(cover);
 }
 
-void GrassModule::cut(const Entity& entity, GrassCut cut)
-{
-  GrassMaps* painted = maps(entity);
-
-  if (!painted)
-    return;
-
-  const glm::mat4& model = m_patches.at(keyOf(entity)).model;
-  const glm::mat4 toOwn = glm::inverse(model);
-  const float height = model[3].z;
-  cut.a = glm::vec2(toOwn * glm::vec4(cut.a, height, 1.0f));
-  cut.b = glm::vec2(toOwn * glm::vec4(cut.b, height, 1.0f));
-  cut.width /= sidewaysScale(model);
-  painted->cut(cut);
-}
-
-void GrassModule::fill(const Entity& entity,
-                       GrassMaps::Channel channel,
-                       float value)
-{
-  if (GrassMaps* painted = maps(entity))
-    painted->fill(channel, value);
-}
-
 const GrassModule::Patch* GrassModule::find(const Entity& entity) const
 {
   const auto it = m_patches.find(keyOf(entity));
   return it != m_patches.end() && it->second.gpu.valid() ? &it->second
                                                          : nullptr;
-}
-
-void GrassModule::finishWindows()
-{
-  for (auto& [key, patch] : m_patches)
-    if (patch.nextWindow.valid())
-    {
-      patch.nextWindow.wait();
-      useWindow(patch, patch.nextWindow.get());
-    }
-}
-
-void GrassModule::flatten(const Entity& entity,
-                          glm::vec3 center,
-                          float radius,
-                          float to,
-                          float softness)
-{
-  GrassMaps* painted = maps(entity);
-
-  if (!painted)
-    return;
-
-  const glm::mat4& model = m_patches.at(keyOf(entity)).model;
-  const glm::vec3 local(glm::inverse(model) * glm::vec4(center, 1.0f));
-  painted->flatten(
-      glm::vec2(local), radius / sidewaysScale(model), to, softness);
-}
-
-float GrassModule::flattened(const Entity& entity, glm::vec2 point) const
-{
-  const Patch* patch = find(entity);
-  return patch ? patch->trample.flattened(point) : 0.0f;
 }
 
 void GrassModule::gatherBenders(float seconds)
@@ -502,12 +648,6 @@ void GrassModule::gatherBenders(float seconds)
   m_lastPositions = std::move(positions);
 }
 
-const GrassGround* GrassModule::ground(const Entity& entity) const
-{
-  const Patch* patch = find(entity);
-  return patch ? &patch->ground : nullptr;
-}
-
 GrassModule::MapImages GrassModule::imagesOf(GrassMaps& maps,
                                              const std::vector<uint8_t>& cover)
 {
@@ -538,42 +678,6 @@ uint64_t GrassModule::keyOf(const Entity& entity)
 {
   // Ids are reused once an entity's gone: the generation tells them apart.
   return (uint64_t(entity.getGeneration()) << 32) | entity.getId();
-}
-
-float GrassModule::lengthAt(const Entity& entity, glm::vec3 point) const
-{
-  const Patch* patch = find(entity);
-
-  if (!patch)
-    return 1.0f;
-
-  const glm::vec3 local(glm::inverse(patch->model) * glm::vec4(point, 1.0f));
-  const float vigour =
-      grassVigour(patch->vigourField.get(), patch->vigour, glm::vec2(point));
-  const float most = glm::mix(
-      patch->vigour.on ? patch->vigour.lengthLeast : 1.0f, 1.0f, vigour);
-  const glm::vec2 own(local);
-  return std::min(patch->maps.sampleNow(GrassMaps::Length, own),
-                  patch->maps.sample(GrassMaps::Length, own) * most);
-}
-
-GrassMaps* GrassModule::maps(const Entity& entity)
-{
-  // As of the last frame, if it was drawn then (a game may stamp many times
-  // a frame); else made now.
-  const auto it = m_patches.find(keyOf(entity));
-  Patch* patch = it != m_patches.end() && it->second.gpu.valid() &&
-                         entity.hasComponent<GrassComponent>()
-                     ? &it->second
-                     : refresh(entity);
-
-  if (!patch)
-    return nullptr;
-
-  if (patch->maps.empty())
-    patch->maps = GrassMaps(patch->ground.grid());
-
-  return &patch->maps;
 }
 
 void GrassModule::nowOf(const GrassMaps& maps,
@@ -781,94 +885,6 @@ GrassModule::Patch* GrassModule::refresh(const Entity& entity)
     uploadMaps(patch);
   }
   return patch.gpu.valid() ? &patch : nullptr;
-}
-
-void GrassModule::roll(const Entity& entity, GrassRoll roll)
-{
-  GrassMaps* painted = maps(entity);
-
-  if (!painted)
-    return;
-
-  const glm::mat4& model = m_patches.at(keyOf(entity)).model;
-  const glm::mat4 toOwn = glm::inverse(model);
-  const float height = model[3].z;
-  roll.a = glm::vec2(toOwn * glm::vec4(roll.a, height, 1.0f));
-  roll.b = glm::vec2(toOwn * glm::vec4(roll.b, height, 1.0f));
-  roll.width /= sidewaysScale(model);
-  painted->roll(roll);
-}
-
-float GrassModule::sample(const Entity& entity,
-                          GrassMaps::Channel channel,
-                          glm::vec3 point) const
-{
-  const Patch* patch = find(entity);
-
-  if (!patch)
-    return GrassMaps::defaultValue(channel);
-
-  const glm::vec3 local(glm::inverse(patch->model) * glm::vec4(point, 1.0f));
-  return patch->maps.sample(channel, glm::vec2(local));
-}
-
-void GrassModule::setClock(double growthDays)
-{
-  m_clock = growthDays;
-
-  for (auto& [key, patch] : m_patches)
-    patch.maps.setClock(growthDays);
-}
-
-void GrassModule::setVigour(const Entity& entity,
-                            std::shared_ptr<const GrassVigourField> field,
-                            const GrassVigourSettings& settings)
-{
-  // (Kept for when it's grown, if it isn't yet.)
-  Patch* patch = nullptr;
-
-  if (const auto it = m_patches.find(keyOf(entity)); it != m_patches.end())
-    patch = &it->second;
-  else if (!(patch = refresh(entity)))
-    return;
-
-  patch->vigourField = std::move(field);
-  patch->vigour = settings;
-}
-
-void GrassModule::stamp(const Entity& entity,
-                        GrassMaps::Channel channel,
-                        glm::vec3 center,
-                        float radius,
-                        float value,
-                        GrassMaps::Blend blend,
-                        float strength,
-                        float softness)
-{
-  GrassMaps* painted = maps(entity);
-
-  if (!painted)
-    return;
-
-  const glm::mat4& model = m_patches.at(keyOf(entity)).model;
-  const glm::vec3 local(glm::inverse(model) * glm::vec4(center, 1.0f));
-  painted->stamp(channel,
-                 glm::vec2(local),
-                 radius / sidewaysScale(model),
-                 value,
-                 blend,
-                 strength,
-                 softness);
-}
-
-void GrassModule::terrainPainted(const Entity& entity)
-{
-  const auto it = m_patches.find(keyOf(entity));
-
-  if (it == m_patches.end() || !it->second.terrain)
-    return;
-
-  it->second.coverStale = true; // worked out again next frame
 }
 
 std::shared_ptr<const TerrainMaterial>
@@ -1227,22 +1243,6 @@ void GrassModule::windowAround(Patch& patch, const GrassComponent& grass)
       });
   patch.nextWindow = job->get_future();
   m_worker->submit([job] { (*job)(); });
-}
-
-bool GrassModule::windowed(const Entity& entity) const
-{
-  const Patch* patch = find(entity);
-  return patch && patch->windowed;
-}
-
-float GrassModule::windowReach(float drawDistance)
-{
-  return 1.2f * std::max(drawDistance, 1.0f) + windowSlack(drawDistance);
-}
-
-float GrassModule::windowSlack(float drawDistance)
-{
-  return std::max(0.15f * drawDistance, 8.0f);
 }
 
 void GrassModule::workOutCover(Patch& patch)

@@ -231,29 +231,6 @@ bool Canvas::drawBox(ImDrawList* draw,
   return true;
 }
 
-void Canvas::drawGrid(ImDrawList* draw) const
-{
-  const float step = m_settings.gridStep * m_view.zoom;
-
-  if (step < m_settings.minGridSpacing)
-    return;
-
-  const ImVec2 origin = m_view.origin;
-  const ImVec2 size = m_view.size;
-  const ImVec2 offset(
-      std::fmod(m_view.pan.x, step), std::fmod(m_view.pan.y, step));
-
-  for (float x = offset.x; x < size.x; x += step)
-    draw->AddLine(origin + ImVec2(x, 0),
-                  origin + ImVec2(x, size.y),
-                  m_settings.gridColor);
-
-  for (float y = offset.y; y < size.y; y += step)
-    draw->AddLine(origin + ImVec2(0, y),
-                  origin + ImVec2(size.x, y),
-                  m_settings.gridColor);
-}
-
 void Canvas::drawLink(ImDrawList* draw,
                       ImVec2 from,
                       ImVec2 to,
@@ -573,6 +550,29 @@ void Canvas::selectAlso(BoxId id)
 }
 
 bool Canvas::textShown() const { return fontSize() >= m_style.smallestText; }
+
+void Canvas::drawGrid(ImDrawList* draw) const
+{
+  const float step = m_settings.gridStep * m_view.zoom;
+
+  if (step < m_settings.minGridSpacing)
+    return;
+
+  const ImVec2 origin = m_view.origin;
+  const ImVec2 size = m_view.size;
+  const ImVec2 offset(
+      std::fmod(m_view.pan.x, step), std::fmod(m_view.pan.y, step));
+
+  for (float x = offset.x; x < size.x; x += step)
+    draw->AddLine(origin + ImVec2(x, 0),
+                  origin + ImVec2(x, size.y),
+                  m_settings.gridColor);
+
+  for (float y = offset.y; y < size.y; y += step)
+    draw->AddLine(origin + ImVec2(0, y),
+                  origin + ImVec2(size.x, y),
+                  m_settings.gridColor);
+}
 
 // --- free functions ----------------------------------------------------------
 

@@ -6,7 +6,7 @@
 #include "engine/core/ecs/registry.h"
 #include "engine/core/ecs/service.h"
 #include "engine/core/ecs/system.h"
-#include "engine/core/events/eventConsumer.h"
+#include "engine/core/events/events.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/rendering/camera.h"
 #include "engine/core/util/debugFeatures.h"
@@ -122,23 +122,20 @@ public:
 protected:
   void create() override
   {
-    m_pokes = consumer<PokeEvent>().onEvent(
-        [this](const PokeEvent&)
-        {
-          seen = see(physics(),
-                     navigation(),
-                     graphics(),
-                     meshes(),
-                     cameras(),
-                     debugDraw(),
-                     prefabs(),
-                     animation(),
-                     assets());
-        });
+    events().on<PokeEvent>(this,
+                           [this](const PokeEvent&)
+                           {
+                             seen = see(physics(),
+                                        navigation(),
+                                        graphics(),
+                                        meshes(),
+                                        cameras(),
+                                        debugDraw(),
+                                        prefabs(),
+                                        animation(),
+                                        assets());
+                           });
   }
-
-private:
-  EventConsumer<PokeEvent> m_pokes;
 };
 
 // Looks through its facilities each update.

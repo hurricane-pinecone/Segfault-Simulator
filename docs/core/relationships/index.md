@@ -213,7 +213,8 @@ void RiderSystem::onEntityRemoved(const sfs::Entity& entity)
 - **Game objects and UI:** as systems, with `scene().query<...>()` for lists.
 
 ```cpp
-m_idle = consumer<GuardIdleEvent>().onEvent(
+events().on<GuardIdleEvent>(
+    this,
     [this](const sfs::Entity& guard, const GuardIdleEvent&)
     {
       const sfs::EntityView team = guard.relation<MemberOf>();

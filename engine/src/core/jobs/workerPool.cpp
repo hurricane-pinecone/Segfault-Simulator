@@ -39,6 +39,15 @@ std::size_t WorkerPool::pending() const
   return m_queue.size() + m_running;
 }
 
+void WorkerPool::submit(std::function<void()> job)
+{
+  {
+    const std::lock_guard lock(m_mutex);
+    m_queue.push_back(std::move(job));
+  }
+  m_wake.notify_one();
+}
+
 void WorkerPool::run()
 {
   for (;;)
@@ -72,15 +81,6 @@ void WorkerPool::run()
     const std::lock_guard lock(m_mutex);
     --m_running;
   }
-}
-
-void WorkerPool::submit(std::function<void()> job)
-{
-  {
-    const std::lock_guard lock(m_mutex);
-    m_queue.push_back(std::move(job));
-  }
-  m_wake.notify_one();
 }
 
 } // namespace sfs

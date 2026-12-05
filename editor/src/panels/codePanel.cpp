@@ -308,6 +308,19 @@ int CodePanel::windowFlags() const
          ImGuiWindowFlags_NoScrollWithMouse;
 }
 
+void CodePanel::openFile(const std::filesystem::path& file, int line)
+{
+  open() = true;
+  m_focusRequested = true;
+  m_failed = false; // an explicit request is worth another try
+
+  if (!m_nvim.running())
+    m_started = false; // ...and restarts a Neovim that was quit
+
+  m_pendingFile = file;
+  m_pendingLine = line;
+}
+
 void CodePanel::drawScreen(const ImVec2& origin,
                            float cellWidth,
                            float cellHeight)
@@ -580,17 +593,4 @@ void CodePanel::handleMouse(const ImVec2& origin,
     m_mouseRow = row;
     m_mouseColumn = column;
   }
-}
-
-void CodePanel::openFile(const std::filesystem::path& file, int line)
-{
-  open() = true;
-  m_focusRequested = true;
-  m_failed = false; // an explicit request is worth another try
-
-  if (!m_nvim.running())
-    m_started = false; // ...and restarts a Neovim that was quit
-
-  m_pendingFile = file;
-  m_pendingLine = line;
 }

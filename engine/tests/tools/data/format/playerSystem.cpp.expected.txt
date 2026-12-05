@@ -42,6 +42,8 @@ void PlayerSystem::add(int id, float x)
 
 void PlayerSystem::add(int id) { m_scratch.push_back(id); }
 
+float PlayerSystem::topSpeed() const { return m_speed; }
+
 template <typename T>
 T* PlayerSystem::find(int id)
 {
@@ -75,8 +77,6 @@ void PlayerSystem::step(State& state)
 
   m_count += 1; // one more step
 }
-
-float PlayerSystem::topSpeed() const { return m_speed; }
 
 void PlayerSystem::State::reset()
 {

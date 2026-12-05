@@ -78,39 +78,42 @@ protected:
   {
 #if SFS_COMPILE_FAIL_CASE == 0
     send(HitEvent{1});
-    m_hits = consumer<HitEvent>().onEvent(
-        [this](const HitEvent& hit)
+    events().on<HitEvent>(this,
+                          [this](const HitEvent& hit)
+                          {
+                            const sfs::Entity made = createEntity();
+                            made.addComponent<Health>(Health{hit.value});
+                            broadcast<HitEvent>();
+
+                            if (Score* own = sceneData<Score>())
+                              own->points += hit.value;
+                          });
+    events().onLatest<DiedEvent>(
+        this,
+        [this](const sfs::Entity& entity, const DiedEvent&)
         {
-          const sfs::Entity made = createEntity();
-          made.addComponent<Health>(Health{hit.value});
-          broadcast<HitEvent>();
+          if (!entity)
+            return;
 
-          if (Score* own = sceneData<Score>())
-            own->points += hit.value;
+          entity.addComponent<Health>().addTag<Hidden>();
+
+          // sfs-ignore-next-line(has-then-get)
+          if (entity.hasComponent<Health>() &&
+              // sfs-ignore-next-line(mutable-read)
+              entity.getComponent<Health>())
+            entity.removeComponent<Hidden>();
+
+          send(entity, DiedEvent{1});
+          cancel<DiedEvent>(entity);
+          destroyEntity(entity);
         });
-    m_deaths = consumer<DiedEvent>()
-                   .onLatest(
-                       [this](const sfs::Entity& entity, const DiedEvent&)
-                       {
-                         if (!entity)
-                           return;
-
-                         entity.addComponent<Health>().addTag<Hidden>();
-
-                         // sfs-ignore-next-line(has-then-get)
-                         if (entity.hasComponent<Health>() &&
-                             // sfs-ignore-next-line(mutable-read)
-                             entity.getComponent<Health>())
-                           entity.removeComponent<Hidden>();
-
-                         send(entity, DiedEvent{1});
-                         cancel<DiedEvent>(entity);
-                         destroyEntity(entity);
-                       })
-                   .onEvents([](sfs::EventRange<DiedEvent>){});
-    m_latest = consumer<DiedEvent>().onLatestEvents(
-        [](sfs::LatestEventRange<DiedEvent>){});
-    m_searches = consumer<SearchRequest>().onEvent(
+    events().onRange<DiedEvent>(this, [](sfs::EventRange<DiedEvent>){});
+    events().onLatestRange<DiedEvent>(
+        this, [](sfs::LatestEventRange<DiedEvent>){});
+    // A consumer kept to answer requests by entity.
+    m_searches = consumer<SearchRequest>();
+    events().on<SearchRequest>(
+        this,
         [this](const sfs::Entity& entity,
                const SearchRequest&,
                const sfs::Responder<SearchRequest>& responder)
@@ -132,14 +135,13 @@ protected:
     observe<Health>([](const sfs::Entity&){});
 #elif SFS_COMPILE_FAIL_CASE == 5
     registry->query<Health>();
-#elif SFS_COMPILE_FAIL_CASE == 6
-    m_hits = consumer<HitEvent>();
 #elif SFS_COMPILE_FAIL_CASE == 13
     // A component isn't scene data.
     (void)sceneData<Health>();
 #endif
     // A service reads what it reaches and changes what it's handed.
-    m_mounted = consumer<DiedEvent>().onEvent(
+    events().on<DiedEvent>(
+        this,
         [](const sfs::Entity& rider, const DiedEvent&)
         {
           const sfs::EntityView mount = rider.relation<MountedOn>();
@@ -179,12 +181,8 @@ protected:
 #endif
 
 private:
-  sfs::EventConsumer<HitEvent> m_hits;
-  sfs::EventConsumer<DiedEvent> m_deaths;
-  sfs::EventConsumer<DiedEvent> m_latest;
   sfs::EventConsumer<SearchRequest> m_searches;
   sfs::EventRequester<SearchRequest> m_asks;
-  sfs::EventConsumer<DiedEvent> m_mounted;
 };
 
 // A service with no create(): it would make no handles and never run.

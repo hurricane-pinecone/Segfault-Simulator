@@ -554,8 +554,10 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      false,
      false,
      "An event consumer or requester should be made in `create()` (an "
-     "object's in `onCreate`) and kept as a member. Made anywhere else it "
-     "receives nothing, or has no owner to run its handlers."},
+     "object's in `onCreate`) and kept as a member, and a handler registered "
+     "with `on<E>()`, `onRange<E>()`, `onLatest<E>()` or "
+     "`onLatestRange<E>()` there too. Made anywhere else a handle receives "
+     "nothing or has no owner, and a handler is refused."},
     {ReaderOnComponent,
      "reader-on-component",
      W,

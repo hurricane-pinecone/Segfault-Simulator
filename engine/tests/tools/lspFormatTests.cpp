@@ -417,6 +417,189 @@ int main()
     CHECK(notes.empty());
   }
 
+  TEST("a source's other methods should be grouped by their header's access")
+  {
+    lspTest::writeFile(house / "turret.h",
+                       "class Turret : public sfs::System\n"
+                       "{\n"
+                       "public:\n"
+                       "  explicit Turret(float range);\n"
+                       "  void aim(float angle);\n"
+                       "  float range() const;\n"
+                       "\n"
+                       "protected:\n"
+                       "  void create() override;\n"
+                       "  void update(double deltaTime) override;\n"
+                       "  void reload();\n"
+                       "  void cool();\n"
+                       "\n"
+                       "private:\n"
+                       "  bool canFire() const;\n"
+                       "  void fire();\n"
+                       "\n"
+                       "  float m_range = 0.0f;\n"
+                       "};\n");
+    const std::string text = "#include \"turret.h\"\n"
+                             "\n"
+                             "// Fires once.\n"
+                             "void Turret::fire() {}\n"
+                             "\n"
+                             "void Turret::update(double deltaTime) {}\n"
+                             "\n"
+                             "/** Cools the barrel. */\n"
+                             "void Turret::cool() {}\n"
+                             "\n"
+                             "float Turret::range() const { return m_range; }\n"
+                             "\n"
+                             "bool Turret::canFire() const { return true; } "
+                             "// always ready\n"
+                             "\n"
+                             "void Turret::create() {}\n"
+                             "\n"
+                             "void Turret::reload() {}\n"
+                             "\n"
+                             "Turret::Turret(float range) : m_range(range) {}\n"
+                             "\n"
+                             "void Turret::aim(float angle) {}\n";
+    const std::string expected =
+        "#include \"turret.h\"\n"
+        "\n"
+        "Turret::Turret(float range) : m_range(range) {}\n"
+        "\n"
+        "void Turret::create() {}\n"
+        "\n"
+        "void Turret::update(double deltaTime) {}\n"
+        "\n"
+        "void Turret::aim(float angle) {}\n"
+        "\n"
+        "float Turret::range() const { return m_range; }\n"
+        "\n"
+        "/** Cools the barrel. */\n"
+        "void Turret::cool() {}\n"
+        "\n"
+        "void Turret::reload() {}\n"
+        "\n"
+        "bool Turret::canFire() const { return true; } // always ready\n"
+        "\n"
+        "// Fires once.\n"
+        "void Turret::fire() {}\n";
+    std::vector<std::string> notes;
+    const std::string once = definitionOrder(text, house / "turret.cpp", notes);
+    CHECK(once == expected);
+    showIfDifferent(once, expected);
+    CHECK(notes.empty());
+    CHECK(definitionOrder(once, house / "turret.cpp", notes) == once);
+    CHECK(notes.empty());
+
+    if (identity().empty())
+      break;
+
+    const FormatResult first = formatted(house / "turret.cpp", text);
+    CHECK(first.text == expected);
+    CHECK(formatted(house / "turret.cpp", first.text).text == first.text);
+  }
+
+  TEST("label-less sections should give a struct's methods public access and "
+       "a class's private")
+  {
+    lspTest::writeFile(house / "crate.h",
+                       "struct Crate\n"
+                       "{\n"
+                       "  void open();\n"
+                       "\n"
+                       "private:\n"
+                       "  void check();\n"
+                       "};\n"
+                       "class Barrel\n"
+                       "{\n"
+                       "  void leak();\n"
+                       "\n"
+                       "public:\n"
+                       "  void roll();\n"
+                       "};\n");
+    const std::string text = "#include \"crate.h\"\n"
+                             "\n"
+                             "void Crate::check() {}\n"
+                             "\n"
+                             "void Crate::open() {}\n"
+                             "\n"
+                             "void Barrel::leak() {}\n"
+                             "\n"
+                             "void Barrel::roll() {}\n";
+    std::vector<std::string> notes;
+    CHECK(definitionOrder(text, house / "crate.cpp", notes) ==
+          "#include \"crate.h\"\n"
+          "\n"
+          "void Crate::open() {}\n"
+          "\n"
+          "void Crate::check() {}\n"
+          "\n"
+          "void Barrel::roll() {}\n"
+          "\n"
+          "void Barrel::leak() {}\n");
+    CHECK(notes.empty());
+  }
+
+  TEST("other methods whose access isn't known should keep their order")
+  {
+    // No header: the constructor and the hook still go first.
+    const std::string guessed = "void Spawner::spawn() {}\n"
+                                "\n"
+                                "void Spawner::despawn() {}\n"
+                                "\n"
+                                "Spawner::Spawner() {}\n"
+                                "\n"
+                                "void Spawner::update(double deltaTime) {}\n";
+    std::vector<std::string> notes;
+    const std::string once =
+        definitionOrder(guessed, house / "nothing.cpp", notes);
+    CHECK(once == "Spawner::Spawner() {}\n"
+                  "\n"
+                  "void Spawner::update(double deltaTime) {}\n"
+                  "\n"
+                  "void Spawner::spawn() {}\n"
+                  "\n"
+                  "void Spawner::despawn() {}\n");
+    CHECK(mentions(notes,
+                   "the other methods of Spawner keep their order: no header "
+                   "it can find declares Spawner"));
+    notes.clear();
+    CHECK(definitionOrder(once, house / "nothing.cpp", notes) == once);
+    // Overloads under two accesses, and a method in an #if region.
+    lspTest::writeFile(house / "lamp.h",
+                       "class Lamp\n"
+                       "{\n"
+                       "public:\n"
+                       "  void dim();\n"
+                       "  void light(int level);\n"
+                       "\n"
+                       "private:\n"
+                       "  void light();\n"
+                       "#if defined(DEBUG)\n"
+                       "  void dump();\n"
+                       "#endif\n"
+                       "};\n");
+    const std::string overloads = "#include \"lamp.h\"\n"
+                                  "\n"
+                                  "void Lamp::light(int level) {}\n"
+                                  "\n"
+                                  "void Lamp::light() {}\n"
+                                  "\n"
+                                  "void Lamp::dim() {}\n";
+    notes.clear();
+    CHECK(definitionOrder(overloads, house / "lamp.cpp", notes) == overloads);
+    CHECK(
+        mentions(notes, "Lamp::light is declared under more than one access"));
+    const std::string region = "#include \"lamp.h\"\n"
+                               "\n"
+                               "void Lamp::dump() {}\n"
+                               "\n"
+                               "void Lamp::dim() {}\n";
+    notes.clear();
+    CHECK(definitionOrder(region, house / "lamp.cpp", notes) == region);
+    CHECK(mentions(notes, "Lamp::dump isn't declared plainly in its class"));
+  }
+
   TEST("what no header declares should be worked out or left alone")
   {
     // A constructor in the file makes Spawner a class.

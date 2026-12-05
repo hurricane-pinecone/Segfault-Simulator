@@ -204,25 +204,6 @@ Entity RenderSystem::sceneCamera() const
   return registry ? findActiveCamera(*registry) : Entity{};
 }
 
-const Clouds& RenderSystem::sceneClouds() const
-{
-  const Clouds* clouds =
-      registry ? registry->sceneData<const Clouds>() : nullptr;
-  return clouds ? *clouds : kClearSky;
-}
-
-const Rain& RenderSystem::sceneRain() const
-{
-  const Rain* rain = registry ? registry->sceneData<const Rain>() : nullptr;
-  return rain ? *rain : kDry;
-}
-
-const Wind& RenderSystem::sceneWind() const
-{
-  const Wind* wind = registry ? registry->sceneData<const Wind>() : nullptr;
-  return wind ? *wind : kStillAir;
-}
-
 bool RenderSystem::setVisualStyle(std::string_view name)
 {
   std::string chosen(name); // `name` may be m_styleName itself
@@ -250,6 +231,25 @@ void RenderSystem::setVisualStyle(std::string_view name,
   m_style = style;
   m_meshes.setMaterialVariant(style.materialVariant);
   m_meshes.setMaterialOverrides(style.materials);
+}
+
+const Clouds& RenderSystem::sceneClouds() const
+{
+  const Clouds* clouds =
+      registry ? registry->sceneData<const Clouds>() : nullptr;
+  return clouds ? *clouds : kClearSky;
+}
+
+const Rain& RenderSystem::sceneRain() const
+{
+  const Rain* rain = registry ? registry->sceneData<const Rain>() : nullptr;
+  return rain ? *rain : kDry;
+}
+
+const Wind& RenderSystem::sceneWind() const
+{
+  const Wind* wind = registry ? registry->sceneData<const Wind>() : nullptr;
+  return wind ? *wind : kStillAir;
 }
 
 glm::vec3 RenderSystem::stepCamera()
@@ -600,18 +600,6 @@ void RenderSystem::render()
   m_stats.pointLights = m_pointLights.size();
 }
 
-glm::vec2 RenderSystem::drawnViewportSize() const
-{
-  // The size the scene was last drawn at: between frames a backend may report
-  // another (the window, while the scene draws into an editor viewport).
-  glm::ivec2 size = m_context.viewportSize;
-
-  if (size.x <= 0 || size.y <= 0)
-    size = m_renderer.viewportSize();
-
-  return glm::vec2(std::max(size.x, 1), std::max(size.y, 1));
-}
-
 ContactShadowSettings RenderSystem::effectiveContactShadows() const
 {
   return m_style && m_style->contactShadows ? *m_style->contactShadows
@@ -670,6 +658,18 @@ RenderSystem::worldToScreen(const glm::vec3& point) const
   return m_camera.worldToScreen(point, drawnViewportSize());
 }
 
+glm::vec2 RenderSystem::drawnViewportSize() const
+{
+  // The size the scene was last drawn at: between frames a backend may report
+  // another (the window, while the scene draws into an editor viewport).
+  glm::ivec2 size = m_context.viewportSize;
+
+  if (size.x <= 0 || size.y <= 0)
+    size = m_renderer.viewportSize();
+
+  return glm::vec2(std::max(size.x, 1), std::max(size.y, 1));
+}
+
 namespace
 {
 // A camera feed's picture, at its size.
@@ -678,6 +678,27 @@ std::shared_ptr<RenderTexture> pictureFor(const CameraFeedComponent& feed)
   return std::make_shared<RenderTexture>(glm::ivec2(feed.width, feed.height));
 }
 } // namespace
+
+std::shared_ptr<const RenderTexture> RenderSystem::cameraFeed(Entity entity)
+{
+  CameraFeedComponent* lens = entity.getComponent<CameraFeedComponent>();
+
+  if (!lens)
+    return nullptr;
+
+  if (!lens->picture)
+    lens->picture = pictureFor(*lens);
+
+  return lens->picture;
+}
+
+void RenderSystem::finishSkyWork()
+{
+  if (m_skyJob.valid())
+    m_skyJob.wait();
+
+  m_skyFinished = true;
+}
 
 bool RenderSystem::buildContext(const glm::ivec2& viewport)
 {
@@ -754,19 +775,6 @@ bool RenderSystem::buildContext(const glm::ivec2& viewport)
   m_context.shadowedLights = &m_shadowedLights;
   m_context.meshes = &m_meshes;
   return true;
-}
-
-std::shared_ptr<const RenderTexture> RenderSystem::cameraFeed(Entity entity)
-{
-  CameraFeedComponent* lens = entity.getComponent<CameraFeedComponent>();
-
-  if (!lens)
-    return nullptr;
-
-  if (!lens->picture)
-    lens->picture = pictureFor(*lens);
-
-  return lens->picture;
 }
 
 std::optional<FeedView> RenderSystem::chooseFeed()
@@ -853,14 +861,6 @@ std::optional<FeedView> RenderSystem::chooseFeed()
   m_context.feedOn = true;
   m_context.feedFrustum = Frustum::fromViewProjection(view.viewProjection);
   return view;
-}
-
-void RenderSystem::finishSkyWork()
-{
-  if (m_skyJob.valid())
-    m_skyJob.wait();
-
-  m_skyFinished = true;
 }
 
 void RenderSystem::fitShadows(const ShadowSettings& shadows, float aspect)
@@ -1367,6 +1367,14 @@ std::vector<ModuleSetting> RenderSystem::settings()
   return out;
 }
 
+void RenderSystem::forEachModule(
+    const std::function<void(std::type_index, Module&, const RenderContext&)>&
+        fn)
+{
+  for (auto& [type, module] : m_modules)
+    fn(type, *module, m_context);
+}
+
 void RenderSystem::chooseShadowedLights()
 {
   // Of the lights that cast shadows and reach into view, the ones nearest
@@ -1493,14 +1501,6 @@ void RenderSystem::emitLightning()
       m_commands.push_back(std::move(command));
     }
   }
-}
-
-void RenderSystem::forEachModule(
-    const std::function<void(std::type_index, Module&, const RenderContext&)>&
-        fn)
-{
-  for (auto& [type, module] : m_modules)
-    fn(type, *module, m_context);
 }
 
 void RenderSystem::gatherEmissionLights()

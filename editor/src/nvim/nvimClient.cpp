@@ -65,64 +65,6 @@ NvimClient::~NvimClient()
   stop();
 }
 
-void NvimClient::handle(const Value& message)
-{
-  const Array& parts = message.asArray();
-
-  if (parts.size() < 3)
-    return;
-
-  switch (parts[0].asInt(-1))
-  {
-  case NOTIFICATION:
-    if (parts[1].asString() == "redraw")
-      m_screen.applyRedraw(parts[2].asArray());
-    else if (parts[1].asString() == "sfs_script_saved")
-      m_scriptSaved = true;
-    else if (parts[1].asString() == "sfs_script_focused" && parts.size() >= 3 &&
-             !parts[2].asArray().empty())
-    {
-      m_focusedScript =
-          m_environment.toEditorPath(parts[2].asArray()[0].asString());
-      ++m_focusedRevision;
-    }
-    else if (parts[1].asString() == "sfs_scripts_open" && parts.size() >= 3 &&
-             !parts[2].asArray().empty())
-    {
-      m_openScripts.clear();
-
-      if (parts[2].asArray()[0].isArray())
-        for (const Value& file : parts[2].asArray()[0].asArray())
-          m_openScripts.push_back(m_environment.toEditorPath(file.asString()));
-    }
-
-    break;
-  case RESPONSE: // [1, id, error, result]
-
-    if (parts.size() >= 3 && !parts[2].isNil())
-    {
-      const Array& error = parts[2].asArray();
-      LOG_ERROR("nvim: " + (error.size() >= 2 ? error[1].asString()
-                                              : std::string("request failed")));
-    }
-
-    break;
-  case REQUEST: // [0, id, method, params]: we serve no methods
-  {
-    msgpack::Writer writer;
-    writer.arrayHeader(4)
-        .integer(RESPONSE)
-        .integer(parts[1].asInt())
-        .string("SfsEditor serves no RPC methods")
-        .nil();
-    m_process->write(writer.data());
-    break;
-  }
-  default:
-    break;
-  }
-}
-
 void NvimClient::input(const std::string& keys)
 {
   if (!keys.empty())
@@ -274,54 +216,6 @@ void NvimClient::poll()
     handle(message);
 }
 
-void NvimClient::receive(std::string_view chunk)
-{
-  const std::lock_guard lock(m_incomingMutex);
-  m_incomingBytes += chunk;
-
-  std::string_view pending = m_incomingBytes;
-
-  for (;;)
-  {
-    Value message;
-    std::size_t consumed = 0;
-    const msgpack::DecodeStatus status =
-        msgpack::decode(pending, consumed, message);
-
-    if (status == msgpack::DecodeStatus::NeedMore)
-      break;
-
-    if (status == msgpack::DecodeStatus::Error)
-    {
-      // Something other than RPC on stdout (e.g. a shell profile echoing):
-      // nothing after it can be trusted.
-      LOG_ERROR("nvim: unexpected output; is something in the shell profile "
-                "printing?");
-      pending = {};
-      break;
-    }
-
-    m_incoming.push_back(std::move(message));
-    pending.remove_prefix(consumed);
-  }
-
-  m_incomingBytes.erase(0, m_incomingBytes.size() - pending.size());
-}
-
-void NvimClient::request(const std::string& method, const Array& params)
-{
-  if (!m_process)
-    return;
-
-  msgpack::Writer writer;
-  writer.arrayHeader(4)
-      .integer(REQUEST)
-      .integer(m_nextRequestId++)
-      .string(method);
-  writer.value(Value(params));
-  m_process->write(writer.data());
-}
-
 void NvimClient::resize(int columns, int rows)
 {
   columns = std::max(columns, 1);
@@ -425,4 +319,110 @@ void NvimClient::stop()
 
   m_process.reset(); // kills it if it's still running, and joins the readers
   m_openScripts.clear();
+}
+
+void NvimClient::handle(const Value& message)
+{
+  const Array& parts = message.asArray();
+
+  if (parts.size() < 3)
+    return;
+
+  switch (parts[0].asInt(-1))
+  {
+  case NOTIFICATION:
+    if (parts[1].asString() == "redraw")
+      m_screen.applyRedraw(parts[2].asArray());
+    else if (parts[1].asString() == "sfs_script_saved")
+      m_scriptSaved = true;
+    else if (parts[1].asString() == "sfs_script_focused" && parts.size() >= 3 &&
+             !parts[2].asArray().empty())
+    {
+      m_focusedScript =
+          m_environment.toEditorPath(parts[2].asArray()[0].asString());
+      ++m_focusedRevision;
+    }
+    else if (parts[1].asString() == "sfs_scripts_open" && parts.size() >= 3 &&
+             !parts[2].asArray().empty())
+    {
+      m_openScripts.clear();
+
+      if (parts[2].asArray()[0].isArray())
+        for (const Value& file : parts[2].asArray()[0].asArray())
+          m_openScripts.push_back(m_environment.toEditorPath(file.asString()));
+    }
+
+    break;
+  case RESPONSE: // [1, id, error, result]
+
+    if (parts.size() >= 3 && !parts[2].isNil())
+    {
+      const Array& error = parts[2].asArray();
+      LOG_ERROR("nvim: " + (error.size() >= 2 ? error[1].asString()
+                                              : std::string("request failed")));
+    }
+
+    break;
+  case REQUEST: // [0, id, method, params]: we serve no methods
+  {
+    msgpack::Writer writer;
+    writer.arrayHeader(4)
+        .integer(RESPONSE)
+        .integer(parts[1].asInt())
+        .string("SfsEditor serves no RPC methods")
+        .nil();
+    m_process->write(writer.data());
+    break;
+  }
+  default:
+    break;
+  }
+}
+
+void NvimClient::receive(std::string_view chunk)
+{
+  const std::lock_guard lock(m_incomingMutex);
+  m_incomingBytes += chunk;
+
+  std::string_view pending = m_incomingBytes;
+
+  for (;;)
+  {
+    Value message;
+    std::size_t consumed = 0;
+    const msgpack::DecodeStatus status =
+        msgpack::decode(pending, consumed, message);
+
+    if (status == msgpack::DecodeStatus::NeedMore)
+      break;
+
+    if (status == msgpack::DecodeStatus::Error)
+    {
+      // Something other than RPC on stdout (e.g. a shell profile echoing):
+      // nothing after it can be trusted.
+      LOG_ERROR("nvim: unexpected output; is something in the shell profile "
+                "printing?");
+      pending = {};
+      break;
+    }
+
+    m_incoming.push_back(std::move(message));
+    pending.remove_prefix(consumed);
+  }
+
+  m_incomingBytes.erase(0, m_incomingBytes.size() - pending.size());
+}
+
+void NvimClient::request(const std::string& method, const Array& params)
+{
+  if (!m_process)
+    return;
+
+  msgpack::Writer writer;
+  writer.arrayHeader(4)
+      .integer(REQUEST)
+      .integer(m_nextRequestId++)
+      .string(method);
+  writer.value(Value(params));
+  m_process->write(writer.data());
 }

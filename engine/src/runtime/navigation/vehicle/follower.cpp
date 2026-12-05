@@ -23,43 +23,7 @@ namespace
 constexpr float AT_STOP = 1.0e-3f;
 } // namespace
 
-PathPoint Follower::at(float s) const
-{
-  const std::vector<PathPoint>& p = m_path.points;
-
-  if (p.empty())
-    return {};
-
-  std::size_t i = m_index;
-
-  while (i + 1 < p.size() && p[i + 1].s <= s)
-    ++i;
-
-  if (i + 1 >= p.size())
-    return p.back();
-
-  const PathPoint& a = p[i];
-  const PathPoint& b = p[i + 1];
-  const float t =
-      b.s > a.s ? std::clamp((s - a.s) / (b.s - a.s), 0.0f, 1.0f) : 0.0f;
-  PathPoint out = a;
-  out.s = s;
-  out.pose.position = a.pose.position + t * (b.pose.position - a.pose.position);
-  out.pose.heading =
-      a.pose.heading + t * wrapAngle(b.pose.heading - a.pose.heading);
-  out.curvature = a.curvature + t * (b.curvature - a.curvature);
-  out.hitch = a.hitch + t * wrapAngle(b.hitch - a.hitch);
-  out.speed = a.speed + t * (b.speed - a.speed);
-  return out;
-}
-
 float Follower::curvature() const { return at(m_s).curvature; }
-
-const PathPoint& Follower::here() const
-{
-  static const PathPoint none;
-  return m_path.points.empty() ? none : m_path.points[m_index];
-}
 
 float Follower::hitch() const { return at(m_s).hitch; }
 
@@ -171,6 +135,42 @@ float Follower::stopSpeed(float distance, float brake, float dt)
   const float b = std::max(brake, kLeastRate);
   const float bt = b * std::max(dt, 0.0f);
   return -bt + std::sqrt(bt * bt + 2.0f * b * std::max(distance, 0.0f));
+}
+
+PathPoint Follower::at(float s) const
+{
+  const std::vector<PathPoint>& p = m_path.points;
+
+  if (p.empty())
+    return {};
+
+  std::size_t i = m_index;
+
+  while (i + 1 < p.size() && p[i + 1].s <= s)
+    ++i;
+
+  if (i + 1 >= p.size())
+    return p.back();
+
+  const PathPoint& a = p[i];
+  const PathPoint& b = p[i + 1];
+  const float t =
+      b.s > a.s ? std::clamp((s - a.s) / (b.s - a.s), 0.0f, 1.0f) : 0.0f;
+  PathPoint out = a;
+  out.s = s;
+  out.pose.position = a.pose.position + t * (b.pose.position - a.pose.position);
+  out.pose.heading =
+      a.pose.heading + t * wrapAngle(b.pose.heading - a.pose.heading);
+  out.curvature = a.curvature + t * (b.curvature - a.curvature);
+  out.hitch = a.hitch + t * wrapAngle(b.hitch - a.hitch);
+  out.speed = a.speed + t * (b.speed - a.speed);
+  return out;
+}
+
+const PathPoint& Follower::here() const
+{
+  static const PathPoint none;
+  return m_path.points.empty() ? none : m_path.points[m_index];
 }
 
 float Bicycle::radius(float steer, float wheelbase)

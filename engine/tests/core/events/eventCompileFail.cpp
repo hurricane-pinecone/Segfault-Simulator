@@ -8,6 +8,7 @@
 #include "engine/core/events/responder.h"
 
 #include <memory>
+#include <string>
 
 #ifndef SFS_COMPILE_FAIL_CASE
   #define SFS_COMPILE_FAIL_CASE 0
@@ -92,6 +93,14 @@ struct Unrelated
   void onNews(const NewsEvent&) {}
 };
 
+// A component: not an owner of handlers.
+struct Position
+{
+  float x = 0.0f;
+};
+
+[[maybe_unused]] void freeDamage(const DamageEvent&) {}
+
 class Uses : public sfs::System
 {
 protected:
@@ -99,11 +108,14 @@ protected:
   {
 #if SFS_COMPILE_FAIL_CASE == 0
     m_news = consumer<NewsEvent>();
-    m_keyed = consumer<KeyedEvent>().onLatest(
-        [](const sfs::Entity&, const KeyedEvent&){});
-    m_found = consumer<FoundResponse>().onEvent(
-        [](const sfs::Entity&, const FoundResponse&){});
-    m_searches = consumer<SearchRequest>().onEvent(
+    m_keyed = consumer<KeyedEvent>();
+    m_searches = consumer<SearchRequest>();
+    events().onLatest<KeyedEvent>(
+        this, [](const sfs::Entity&, const KeyedEvent&){});
+    events().on<FoundResponse>(
+        this, [](const sfs::Entity&, const FoundResponse&){});
+    events().on<SearchRequest>(
+        this,
         [](const sfs::Entity&,
            const SearchRequest&,
            const sfs::Responder<SearchRequest>& responder)
@@ -115,7 +127,12 @@ protected:
           else
             responder.respond(FoundResponse{});
         });
-    m_damage = consumer<DamageEvent>();
+    // A lambda capturing `this` alone, a static member function, and a free
+    // function.
+    events().on<DamageEvent>(
+        this, [this](const DamageEvent&) { m_count += 1; });
+    events().on<FoundResponse>(this, &Uses::onAnyFound);
+    events().on<DamageEvent>(this, &freeDamage);
     m_search = requester<SearchRequest>()
                    .onResponse([](const sfs::Entity&, const FoundResponse&){})
                    .onProgress([](const sfs::Entity&, const StepResponse&){})
@@ -125,13 +142,11 @@ protected:
     m_door = requester<DoorRequest>().onResponse(
         [](const sfs::Entity&, const OpenedResponse&){});
     // Member functions of the owner, const, noexcept or neither.
-    m_news =
-        consumer<NewsEvent>().onEvent(&Uses::onNews).onEvents(&Uses::onAllNews);
-    m_keyed = consumer<KeyedEvent>()
-                  .onEvent(&Uses::onKeyed)
-                  .onLatest(&Uses::onKeyed)
-                  .onLatestEvents(&Uses::onNewestKeyed);
-    m_searches = consumer<SearchRequest>().onEvent(&Uses::onSearch);
+    events().on<NewsEvent>(this, &Uses::onNews);
+    events().onRange<NewsEvent>(this, &Uses::onAllNews);
+    events().on<KeyedEvent>(this, &Uses::onKeyed);
+    events().onLatestRange<KeyedEvent>(this, &Uses::onNewestKeyed);
+    events().on<SearchRequest>(this, &Uses::onSearch);
     m_search = requester<SearchRequest>()
                    .onResponse(&Uses::onFound)
                    .onProgress(&Uses::onStep)
@@ -152,7 +167,7 @@ protected:
                    .ignoreFailure()
                    .onResponse([](const sfs::Entity&, const FoundResponse&){});
 #elif SFS_COMPILE_FAIL_CASE == 4
-    m_keyed = consumer<KeyedEvent>().onEvent([](const KeyedEvent&){});
+    events().on<KeyedEvent>(this, [](const KeyedEvent&){});
 #elif SFS_COMPILE_FAIL_CASE == 20
     m_door = requester<DoorRequest>()
                  .onResponse([](const sfs::Entity&, const OpenedResponse&){})
@@ -168,13 +183,25 @@ protected:
 #elif SFS_COMPILE_FAIL_CASE == 27
     auto news = requester<NewsEvent>();
 #elif SFS_COMPILE_FAIL_CASE == 29
-    m_news = consumer<NewsEvent>().onEvent(&Unrelated::onNews);
+    events().on<NewsEvent>(this, &Unrelated::onNews);
 #elif SFS_COMPILE_FAIL_CASE == 30
-    m_keyed = consumer<KeyedEvent>().onEvent(&Uses::onNews);
+    events().on<KeyedEvent>(this, &Uses::onNews);
 #elif SFS_COMPILE_FAIL_CASE == 31
-    m_news = consumer<NewsEvent>().onEvent(&Uses::m_count);
+    events().on<NewsEvent>(this, &Uses::m_count);
 #elif SFS_COMPILE_FAIL_CASE == 32
     m_door = requester<DoorRequest>().onResponse(&Uses::onFound);
+#elif SFS_COMPILE_FAIL_CASE == 33
+    // The owner is a system, service or object, not a component.
+    events().on<NewsEvent>(&m_position, [](const NewsEvent&){});
+#elif SFS_COMPILE_FAIL_CASE == 34
+    // A handler captures nothing but `this`.
+    events().on<NewsEvent>(
+        this, [this, &other = m_count](const NewsEvent&) { other += m_count; });
+#elif SFS_COMPILE_FAIL_CASE == 35
+    const std::string name = "news";
+    events().on<NewsEvent>(this, [name](const NewsEvent&) { (void)name; });
+#elif SFS_COMPILE_FAIL_CASE == 36
+    events().onLatest<NewsEvent>(this, &Uses::onNews);
 #endif
   }
 
@@ -252,6 +279,7 @@ protected:
   }
 
 private:
+  static void onAnyFound(const sfs::Entity&, const FoundResponse&) {}
   void onAllNews(sfs::EventRange<NewsEvent>) {}
   void onFailed(const sfs::Entity&, const FailedResponse&) {}
   void onFailures(sfs::ResponseRange<SearchRequest, FailedResponse>) const {}
@@ -269,11 +297,10 @@ private:
   void onSteps(sfs::ResponseRange<SearchRequest, StepResponse>) {}
 
   int m_count = 0;
+  Position m_position;
   sfs::EventConsumer<NewsEvent> m_news;
   sfs::EventConsumer<KeyedEvent> m_keyed;
-  sfs::EventConsumer<FoundResponse> m_found;
   sfs::EventConsumer<SearchRequest> m_searches;
-  sfs::EventConsumer<DamageEvent> m_damage;
   sfs::EventRequester<SearchRequest> m_search;
   sfs::EventRequester<SearchRequest> m_both;
   sfs::EventRequester<DoorRequest> m_door;

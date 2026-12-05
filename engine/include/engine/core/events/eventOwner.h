@@ -6,24 +6,21 @@
 #include <string_view>
 #include <vector>
 
-// What owns event handles: a system, a service or a game object.
+// What owns event handles and handlers: a system, a service or a game
+// object.
+namespace sfs
+{
+class Events;
+}
+
 namespace sfs::detail
 {
 
 class EventQueueBase;
 struct EventQueueLink;
 
-/**
- * What owns event handles: a system or a service (through EventVerbs) or a
- * game object. A handler given as a member function is called on it.
- */
-class EventUser
-{
-public:
-  // Defined out of line, so its vtable and type info live once, in the
-  // engine, rather than in every module.
-  virtual ~EventUser();
-};
+struct EventHost;
+class EventUser;
 
 /** A consumer an owner made: its queue's link and its slot there. */
 struct ConsumerRef
@@ -34,11 +31,17 @@ struct ConsumerRef
   uint32_t slot = 0;
   /** The slot's generation when the owner took it (EventOwner::add()). */
   uint32_t generation = 0;
+  /**
+   * Whether the owner holds the slot itself (a handler registered with
+   * Events::on<E>() and its siblings), so it frees the slot as it goes.
+   */
+  bool held = false;
 };
 
 /**
- * A handler one of the owner's consumers was given: run with the consumer's
- * span when it has something new.
+ * A handler the owner runs in its slot with its consumer's span, when that
+ * has something new: one registered with Events::on<E>() and its siblings,
+ * or a requester's response handler.
  */
 struct EventHandler
 {
@@ -53,12 +56,13 @@ struct EventHandler
 };
 
 /**
- * What an owner of event handles keeps for them (a system, a service, a game
- * object): its update stamp, so each of its updates is one span for
- * all its consumers; whether it's in one; its consumers, which are what wakes
- * it; and their handlers, which its host runs in its slot (dispatch()). Its
- * handles point at it through their slots, so it outlives them: they're its
- * members.
+ * What an owner of event handles and handlers keeps for them (a system, a
+ * service, a game object): its update stamp, so each of its updates is one
+ * span for all its consumers; whether it's in one; its consumers, which are
+ * what wakes it; and their handlers, which its host runs in its slot
+ * (dispatch()). Its handles point at it through their slots, so it outlives
+ * them: they're its members. The slots of the handlers registered with
+ * Events::on<E>() and its siblings are its own, freed as it goes.
  */
 struct EventOwner
 {
@@ -71,8 +75,9 @@ struct EventOwner
   explicit EventOwner(EventUser* user) : user(user) {}
   EventOwner(const EventOwner&) = delete;
   /**
-   * Lets go of its consumers' slots, so a handle that outlives it (moved
-   * into longer-lived storage) finds no owner to tell when it goes.
+   * Frees the slots it holds, and lets go of its handles' slots, so a
+   * handle that outlives it (moved into longer-lived storage) finds no owner
+   * to tell when it goes.
    */
   ~EventOwner();
   EventOwner& operator=(const EventOwner&) = delete;
@@ -120,11 +125,27 @@ struct EventOwner
    * @return whether it has unconsumed events
    */
   bool hasUnconsumed() const;
+  /**
+   * Adds a slot it holds itself, with its handler: a handler registered with
+   * Events::on<E>() and its siblings, freed as the owner goes.
+   * @param link the slot's queue link
+   * @param slot the slot
+   * @param run the handler's body
+   */
+  void hold(const std::shared_ptr<EventQueueLink>& link,
+            uint32_t slot,
+            std::function<void(EventQueueBase&, uint32_t)> run);
 
   /** Goes up as each update begins and ends. */
   uint32_t stamp = 0;
   /** Whether an update (its handlers' dispatch included) is running. */
   bool updating = false;
+  /**
+   * Whether its set-up is running (a system's or a service's create(), an
+   * object's onCreate): the only time it may make handles and register
+   * handlers.
+   */
+  bool settingUp = false;
   /** Whether the owner was disabled since its last update. */
   bool wasDisabled = false;
   /** Whether a consuming call outside an update was logged. */
@@ -150,6 +171,29 @@ struct EventOwner
    * member functions are called on (null: none).
    */
   EventUser* user = nullptr;
+};
+
+/**
+ * What owns event handles and handlers: a system or a service (through
+ * EventVerbs) or a game object. It carries its EventOwner, which its host
+ * runs and the engine reaches through EventHost; a handler given as a member
+ * function is called on it.
+ */
+class EventUser
+{
+public:
+  EventUser() = default;
+  EventUser(const EventUser&) = delete;
+  // Defined out of line, so its vtable and type info live once, in the
+  // engine, rather than in every module.
+  virtual ~EventUser();
+  EventUser& operator=(const EventUser&) = delete;
+
+private:
+  friend struct EventHost;
+  friend class sfs::Events;
+
+  EventOwner m_eventOwner{this};
 };
 
 } // namespace sfs::detail

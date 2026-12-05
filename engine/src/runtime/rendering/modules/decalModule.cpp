@@ -233,17 +233,17 @@ void DecalModule::computeCommands(const RenderContext& context)
   }
 }
 
+void DecalModule::setCoverage(float cellSize, int perCell)
+{
+  m_cellSize = cellSize;
+  m_perCell = perCell;
+}
+
 long long DecalModule::cellOf(glm::vec2 position) const
 {
   const auto x = static_cast<long long>(std::floor(position.x / m_cellSize));
   const auto y = static_cast<long long>(std::floor(position.y / m_cellSize));
   return x * 73856093LL ^ y * 19349663LL;
-}
-
-void DecalModule::setCoverage(float cellSize, int perCell)
-{
-  m_cellSize = cellSize;
-  m_perCell = perCell;
 }
 
 } // namespace sfs

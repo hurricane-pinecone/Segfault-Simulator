@@ -1158,6 +1158,14 @@ void MaterialGraphCanvas::paste(Graph& graph)
   pasteJson(graph, text, placement());
 }
 
+void MaterialGraphCanvas::selectAll(const Graph& graph)
+{
+  m_board.clearSelection();
+
+  for (const mg::Node& node : graph.nodes)
+    m_board.selectAlso(node.id);
+}
+
 void MaterialGraphCanvas::pasteJson(Graph& graph,
                                     const std::string& text,
                                     ImVec2 at)
@@ -1243,12 +1251,4 @@ void MaterialGraphCanvas::pasteJson(Graph& graph,
     if (ids.contains(link.fromNode) && ids.contains(link.toNode))
       graph.connect(
           ids[link.fromNode], link.fromOutput, ids[link.toNode], link.toInput);
-}
-
-void MaterialGraphCanvas::selectAll(const Graph& graph)
-{
-  m_board.clearSelection();
-
-  for (const mg::Node& node : graph.nodes)
-    m_board.selectAlso(node.id);
 }

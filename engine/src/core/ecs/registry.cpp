@@ -52,70 +52,6 @@ Registry::~Registry()
     system.reset();
 }
 
-void Registry::attach(System& system)
-{
-  // Observers' signatures are canonical as made; the registered one only
-  // now, as registerComponent() must still see a second Any group as one.
-  system.m_signature = system.m_signature.canonical();
-  const std::size_t lists = system.listCount();
-  system.m_lists.clear();
-  system.m_lists.reserve(lists);
-
-  for (std::size_t i = 0; i < lists; ++i)
-  {
-    const uint32_t index = listOf(system.signatureOf(i));
-    m_queryFollowed[index] = 1;
-    system.m_lists.push_back(&m_queryLists[index]);
-  }
-
-  for (Entity::EntityId id = 0; id < entityCount; ++id)
-  {
-    if (!alive(id) || isPending(id))
-      continue;
-
-    const Entity entity = getEntity(id);
-    const Signature components = entityComponentSignatures[id];
-
-    for (std::size_t i = 0; i < lists; ++i)
-      if (system.signatureOf(i).matches(components))
-        system.tellJoined(i, entity);
-  }
-}
-
-void Registry::cascadeDeletes()
-{
-  std::vector<Entity::EntityId>& work = m_relationScratch;
-  work.clear();
-
-  for (const Entity::EntityId id : m_marked)
-    if (alive(id) &&
-        (entityComponentSignatures[id] & m_deleteTargetedBits).any())
-      work.push_back(id);
-
-  // A source taken by a `delete` policy goes with its branch, as a branch
-  // destroy takes it; whatever joins that's a `delete`-policy target takes
-  // its own sources in turn, each once, so a cycle ends where it began.
-  const auto take = [&](Entity::EntityId id)
-  {
-    if (!alive(id))
-      return;
-
-    const bool added = entitiesToBeRemoved.insert(getEntity(id)).second;
-    markRemoving(id);
-
-    if (added && (entityComponentSignatures[id] & m_deleteTargetedBits).any())
-      work.push_back(id);
-  };
-
-  while (!work.empty())
-  {
-    const Entity::EntityId id = work.back();
-    work.pop_back();
-    forEachDeleteSource(
-        id, [&](Entity::EntityId source) { forEachInBranch(source, take); });
-  }
-}
-
 void Registry::clearRelations(const Entity& entity, std::size_t relation)
 {
   removeRelation(entity, relation);
@@ -126,57 +62,6 @@ void Registry::clearSceneData()
 {
   for (std::unique_ptr<void, void (*)(void*)>& data : m_sceneData)
     data.reset();
-}
-
-void Registry::clearSources(const Entity& target, std::size_t relation)
-{
-  RelationTable* table =
-      relation < m_relationOf.size() ? m_relationOf[relation] : nullptr;
-
-  if (!table || !isValid(target))
-    return;
-
-  // A copy, as each removal changes the list; taken from the reused scratch,
-  // which a nested clear (from a hook) finds empty.
-  std::vector<Entity::EntityId> sources;
-  sources.swap(m_relationScratch);
-  sources.clear();
-  const LinkNode* node = table->links.find(target.getId());
-
-  for (Entity::EntityId id = node ? node->first : NO_LINK; id != NO_LINK;
-       id = table->links.find(id)->next)
-    sources.push_back(id);
-
-  for (const Entity::EntityId id : sources)
-    if (alive(id))
-      unrelate(getEntity(id), *table);
-
-  sources.clear();
-
-  if (sources.capacity() > m_relationScratch.capacity())
-    m_relationScratch.swap(sources);
-}
-
-void Registry::componentsChanged(const Entity& entity,
-                                 const Signature& before,
-                                 std::size_t componentId)
-{
-  const Entity::EntityId id = entity.getId();
-  const Signature& after = entityComponentSignatures[id];
-  ++m_componentChanges[componentId];
-
-  // No list names it, or the entity is in no query yet (it joins them, as it
-  // is then, at the next flush): nothing to sync.
-  if (m_queriesNaming[componentId].empty() || isPending(id))
-    return;
-
-  syncQueries(id, before, true, after, true, &m_queriesNaming[componentId]);
-}
-
-void Registry::countChanges(const Signature& before, const Signature& after)
-{
-  forEachBit(
-      before ^ after, [this](std::size_t id) { ++m_componentChanges[id]; });
 }
 
 Entity Registry::createEntity()
@@ -264,12 +149,6 @@ std::vector<Entity> Registry::entities()
   return result;
 }
 
-void Registry::findOnDead(Entity::EntityId id, std::string_view type) const
-{
-  LOG_ERROR("find<" + detail::readableTypeName(type) + ">: entity " +
-            std::to_string(id) + " isn't alive; giving null");
-}
-
 void Registry::flushEntities()
 {
   if (!m_relations.empty())
@@ -335,6 +214,242 @@ void Registry::flushEntities()
     const Signature& components = entityComponentSignatures[entity.getId()];
     syncQueries(entity.getId(), components, false, components, true);
   }
+}
+
+Entity Registry::getEntity(const EntityView& view)
+{
+  const Entity entity = detail::EntityAccess::entity(view);
+  return entity.registryOf() == this && isValid(entity) ? entity : Entity();
+}
+
+void Registry::lateUpdateSystem(System& system, double deltaTime)
+{
+  detail::EventOwner& owner = detail::EventHost::owner(system);
+  owner.begin();
+  system.lateUpdate(deltaTime);
+  owner.end();
+}
+
+const std::vector<HierarchyLinks::Placed>& Registry::preorder()
+{
+  constexpr Entity::EntityId NONE = HierarchyLinks::kNone;
+  const uint64_t now = m_links.linkVersion + m_entitySetVersion;
+  std::vector<HierarchyLinks::Placed>& out = m_links.preorder;
+
+  if (m_links.preorderBuiltAt == now)
+    return out;
+
+  m_links.preorderBuiltAt = now;
+  out.clear();
+  out.reserve(entityCount);
+  const DenseLinks& nodes = m_links.nodes;
+
+  for (Entity::EntityId root = 0; root < entityCount; ++root)
+  {
+    if (!alive(root) || nodes[root].to != NONE)
+      continue;
+
+    // Down to the first child, else across to the next sibling of the
+    // nearest entity on the way back up that has one.
+    out.push_back({root, NONE});
+    Entity::EntityId at = root;
+    uint32_t atPos = static_cast<uint32_t>(out.size() - 1);
+
+    while (true)
+    {
+      if (const Entity::EntityId child = nodes[at].first; child != NONE)
+      {
+        out.push_back({child, atPos});
+        at = child;
+        atPos = static_cast<uint32_t>(out.size() - 1);
+        continue;
+      }
+
+      while (at != root && nodes[at].next == NONE)
+      {
+        atPos = out[atPos].parentPos;
+        at = out[atPos].id;
+      }
+
+      if (at == root)
+        break;
+
+      at = nodes[at].next;
+      out.push_back({at, out[atPos].parentPos});
+      atPos = static_cast<uint32_t>(out.size() - 1);
+    }
+  }
+
+  return out;
+}
+
+void Registry::removeRelation(const Entity& source, std::size_t relation)
+{
+  RelationTable* table =
+      relation < m_relationOf.size() ? m_relationOf[relation] : nullptr;
+
+  if (table && table->relation == relation && isValid(source))
+    unrelate(source, *table);
+}
+
+void Registry::runServices()
+{
+  if (m_services.empty())
+    return;
+
+  ZoneScopedN("services");
+
+  // By index, and only those there now: a hook run from a service's change
+  // may add a service (which grows the list), and it runs from the next run.
+  for (std::size_t i = 0, count = m_services.size(); i < count; ++i)
+  {
+    Service& service = *m_services[i];
+
+    if (!service.enabled() || !service.hasUnconsumedEvents())
+      continue;
+
+    const cpuTiming::Scope timed(
+        cpuTiming::enabled() ? cpuTiming::label("service/", typeid(service))
+                             : nullptr);
+    detail::EventOwner& owner = detail::EventHost::owner(service);
+    owner.begin();
+    owner.dispatch();
+    owner.end();
+  }
+}
+
+void Registry::updateSystem(System& system, double deltaTime)
+{
+  detail::EventOwner& owner = detail::EventHost::owner(system);
+  owner.begin();
+  owner.dispatch();
+
+  // A handler may have disabled it.
+  if (system.enabled())
+    system.update(deltaTime);
+
+  owner.end();
+}
+
+void Registry::attach(System& system)
+{
+  // Observers' signatures are canonical as made; the registered one only
+  // now, as registerComponent() must still see a second Any group as one.
+  system.m_signature = system.m_signature.canonical();
+  const std::size_t lists = system.listCount();
+  system.m_lists.clear();
+  system.m_lists.reserve(lists);
+
+  for (std::size_t i = 0; i < lists; ++i)
+  {
+    const uint32_t index = listOf(system.signatureOf(i));
+    m_queryFollowed[index] = 1;
+    system.m_lists.push_back(&m_queryLists[index]);
+  }
+
+  for (Entity::EntityId id = 0; id < entityCount; ++id)
+  {
+    if (!alive(id) || isPending(id))
+      continue;
+
+    const Entity entity = getEntity(id);
+    const Signature components = entityComponentSignatures[id];
+
+    for (std::size_t i = 0; i < lists; ++i)
+      if (system.signatureOf(i).matches(components))
+        system.tellJoined(i, entity);
+  }
+}
+
+void Registry::cascadeDeletes()
+{
+  std::vector<Entity::EntityId>& work = m_relationScratch;
+  work.clear();
+
+  for (const Entity::EntityId id : m_marked)
+    if (alive(id) &&
+        (entityComponentSignatures[id] & m_deleteTargetedBits).any())
+      work.push_back(id);
+
+  // A source taken by a `delete` policy goes with its branch, as a branch
+  // destroy takes it; whatever joins that's a `delete`-policy target takes
+  // its own sources in turn, each once, so a cycle ends where it began.
+  const auto take = [&](Entity::EntityId id)
+  {
+    if (!alive(id))
+      return;
+
+    const bool added = entitiesToBeRemoved.insert(getEntity(id)).second;
+    markRemoving(id);
+
+    if (added && (entityComponentSignatures[id] & m_deleteTargetedBits).any())
+      work.push_back(id);
+  };
+
+  while (!work.empty())
+  {
+    const Entity::EntityId id = work.back();
+    work.pop_back();
+    forEachDeleteSource(
+        id, [&](Entity::EntityId source) { forEachInBranch(source, take); });
+  }
+}
+
+void Registry::clearSources(const Entity& target, std::size_t relation)
+{
+  RelationTable* table =
+      relation < m_relationOf.size() ? m_relationOf[relation] : nullptr;
+
+  if (!table || !isValid(target))
+    return;
+
+  // A copy, as each removal changes the list; taken from the reused scratch,
+  // which a nested clear (from a hook) finds empty.
+  std::vector<Entity::EntityId> sources;
+  sources.swap(m_relationScratch);
+  sources.clear();
+  const LinkNode* node = table->links.find(target.getId());
+
+  for (Entity::EntityId id = node ? node->first : NO_LINK; id != NO_LINK;
+       id = table->links.find(id)->next)
+    sources.push_back(id);
+
+  for (const Entity::EntityId id : sources)
+    if (alive(id))
+      unrelate(getEntity(id), *table);
+
+  sources.clear();
+
+  if (sources.capacity() > m_relationScratch.capacity())
+    m_relationScratch.swap(sources);
+}
+
+void Registry::componentsChanged(const Entity& entity,
+                                 const Signature& before,
+                                 std::size_t componentId)
+{
+  const Entity::EntityId id = entity.getId();
+  const Signature& after = entityComponentSignatures[id];
+  ++m_componentChanges[componentId];
+
+  // No list names it, or the entity is in no query yet (it joins them, as it
+  // is then, at the next flush): nothing to sync.
+  if (m_queriesNaming[componentId].empty() || isPending(id))
+    return;
+
+  syncQueries(id, before, true, after, true, &m_queriesNaming[componentId]);
+}
+
+void Registry::countChanges(const Signature& before, const Signature& after)
+{
+  forEachBit(
+      before ^ after, [this](std::size_t id) { ++m_componentChanges[id]; });
+}
+
+void Registry::findOnDead(Entity::EntityId id, std::string_view type) const
+{
+  LOG_ERROR("find<" + detail::readableTypeName(type) + ">: entity " +
+            std::to_string(id) + " isn't alive; giving null");
 }
 
 void Registry::follow(System& system, std::size_t index)
@@ -410,12 +525,6 @@ void Registry::forgetSystemLookups()
     type.store(nullptr, std::memory_order_relaxed);
 }
 
-Entity Registry::getEntity(const EntityView& view)
-{
-  const Entity entity = detail::EntityAccess::entity(view);
-  return entity.registryOf() == this && isValid(entity) ? entity : Entity();
-}
-
 bool Registry::isPending(Entity::EntityId id) const
 {
   if (entitiesToBeAdded.empty())
@@ -437,14 +546,6 @@ RelationTable& Registry::keepRelationTable(std::unique_ptr<RelationTable> made)
     m_deleteTargetedBits.set(table.targeted);
 
   return table;
-}
-
-void Registry::lateUpdateSystem(System& system, double deltaTime)
-{
-  detail::EventOwner& owner = detail::EventHost::owner(system);
-  owner.begin();
-  system.lateUpdate(deltaTime);
-  owner.end();
 }
 
 Registry::Linked Registry::linkRelation(const Entity& source,
@@ -605,59 +706,6 @@ void Registry::misreadRelation(const RelationTable& table,
   LOG_ERROR(what + "; giving an invalid view (" + at + ")");
 }
 
-const std::vector<HierarchyLinks::Placed>& Registry::preorder()
-{
-  constexpr Entity::EntityId NONE = HierarchyLinks::kNone;
-  const uint64_t now = m_links.linkVersion + m_entitySetVersion;
-  std::vector<HierarchyLinks::Placed>& out = m_links.preorder;
-
-  if (m_links.preorderBuiltAt == now)
-    return out;
-
-  m_links.preorderBuiltAt = now;
-  out.clear();
-  out.reserve(entityCount);
-  const DenseLinks& nodes = m_links.nodes;
-
-  for (Entity::EntityId root = 0; root < entityCount; ++root)
-  {
-    if (!alive(root) || nodes[root].to != NONE)
-      continue;
-
-    // Down to the first child, else across to the next sibling of the
-    // nearest entity on the way back up that has one.
-    out.push_back({root, NONE});
-    Entity::EntityId at = root;
-    uint32_t atPos = static_cast<uint32_t>(out.size() - 1);
-
-    while (true)
-    {
-      if (const Entity::EntityId child = nodes[at].first; child != NONE)
-      {
-        out.push_back({child, atPos});
-        at = child;
-        atPos = static_cast<uint32_t>(out.size() - 1);
-        continue;
-      }
-
-      while (at != root && nodes[at].next == NONE)
-      {
-        atPos = out[atPos].parentPos;
-        at = out[atPos].id;
-      }
-
-      if (at == root)
-        break;
-
-      at = nodes[at].next;
-      out.push_back({at, out[atPos].parentPos});
-      atPos = static_cast<uint32_t>(out.size() - 1);
-    }
-  }
-
-  return out;
-}
-
 void Registry::refuseAdd(const Entity& entity,
                          const char* action,
                          std::string_view type)
@@ -787,44 +835,9 @@ void Registry::relink(Entity::EntityId child, Entity::EntityId parent)
     links::link(m_links.nodes, child, parent);
 }
 
-void Registry::removeRelation(const Entity& source, std::size_t relation)
-{
-  RelationTable* table =
-      relation < m_relationOf.size() ? m_relationOf[relation] : nullptr;
-
-  if (table && table->relation == relation && isValid(source))
-    unrelate(source, *table);
-}
-
 bool Registry::removing(Entity::EntityId id) const
 {
   return !alive(id) || (id < m_removing.size() && m_removing[id] != 0);
-}
-
-void Registry::runServices()
-{
-  if (m_services.empty())
-    return;
-
-  ZoneScopedN("services");
-
-  // By index, and only those there now: a hook run from a service's change
-  // may add a service (which grows the list), and it runs from the next run.
-  for (std::size_t i = 0, count = m_services.size(); i < count; ++i)
-  {
-    Service& service = *m_services[i];
-
-    if (!service.enabled() || !service.hasUnconsumedEvents())
-      continue;
-
-    const cpuTiming::Scope timed(
-        cpuTiming::enabled() ? cpuTiming::label("service/", typeid(service))
-                             : nullptr);
-    detail::EventOwner& owner = detail::EventHost::owner(service);
-    owner.begin();
-    owner.dispatch();
-    owner.end();
-  }
 }
 
 void Registry::sceneDataExists(std::string_view type)
@@ -1036,19 +1049,6 @@ void Registry::unrelate(const Entity& source, RelationTable& table)
 
   if (target != NO_LINK && alive(target))
     settleEnd(target, table);
-}
-
-void Registry::updateSystem(System& system, double deltaTime)
-{
-  detail::EventOwner& owner = detail::EventHost::owner(system);
-  owner.begin();
-  owner.dispatch();
-
-  // A handler may have disabled it.
-  if (system.enabled())
-    system.update(deltaTime);
-
-  owner.end();
 }
 
 } // namespace sfs

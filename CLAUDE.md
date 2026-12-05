@@ -161,6 +161,10 @@ it. The standard engine approach is the baseline; do better where the data allow
   (wider builds freeze WSL). Only one build at a time.
 - Format the C++ files you change with `sfs-lsp --format` (clang-format 17.0.6, then the house passes), and only
   those; never md, yml, wgsl or CMake. The pre-commit hook fixes and formats what's committed.
+- Member order: headers go public, then protected, then private; within each, methods (constructors, the destructor
+  and `operator=` first) then member variables, each alphabetical. Sources follow the header: constructors first,
+  then the overrides, then the other methods grouped public, then protected, then private, each alphabetical (never
+  one mixed run). The formatter keeps this; write code in that order.
 - WebGPU's headers are `<webgpu/webgpu.h>` and `<webgpu/wgpu.h>`. The native build's include path also offers
   `<webgpu.h>` (clangd may suggest it), which the web build doesn't have.
 - Screenshots: only the game's or editor's own windows, never the desktop.

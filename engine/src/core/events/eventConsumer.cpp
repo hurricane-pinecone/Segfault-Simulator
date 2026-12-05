@@ -23,9 +23,9 @@ void handlersWithoutOwner(std::string_view type)
 
   logged.emplace_back(type);
   LOG_ERROR("Events: handlers were given to a " + std::string(type) +
-            " consumer or requester with no owner, so they never run. Make "
-            "it in a system's create() or an object's onCreate, and keep it "
-            "as a member.");
+            " requester with no owner, so they never run. Make it in a "
+            "system's create() or an object's onCreate, and keep it as a "
+            "member.");
 }
 
 void handlerOfOtherClass(std::string_view type,
@@ -36,11 +36,11 @@ void handlerOfOtherClass(std::string_view type,
                                       : std::string("no system, service or "
                                                     "object");
   LOG_ERROR("Events: a handler given to a " + std::string(type) +
-            " consumer or requester is a member function of " +
-            readableTypeName(handlerClass) + ", but the handle's owner is " +
+            " requester is a member function of " +
+            readableTypeName(handlerClass) + ", but the requester's owner is " +
             ownerName +
             ", so it never runs. Give it a member function of "
-            "the class that makes the handle.");
+            "the class that makes the requester.");
 }
 
 } // namespace sfs::detail

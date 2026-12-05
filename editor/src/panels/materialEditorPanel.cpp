@@ -138,6 +138,80 @@ int MaterialEditorPanel::windowFlags() const
          (unsaved() ? ImGuiWindowFlags_UnsavedDocument : 0);
 }
 
+bool MaterialEditorPanel::load(EditorContext& context)
+{
+  const sfs::AssetRecord* record =
+      context.assets ? context.assets->find(m_material) : nullptr;
+  const std::optional<sfs::MaterialAsset> asset =
+      record ? materialFiles::read(*context.assets, *record) : std::nullopt;
+
+  if (!asset || !asset->graph)
+  {
+    LOG_ERROR("Can't open " + m_name + " as a node-graph material");
+    return false;
+  }
+
+  m_asset = m_saved = m_committed = *asset;
+  m_undo.clear();
+  m_redo.clear();
+  m_applied = {}; // compile it next frame
+  m_canvas.frame();
+  return true;
+}
+
+void MaterialEditorPanel::redo()
+{
+  if (m_redo.empty())
+    return;
+
+  m_undo.push_back(m_asset);
+  m_asset = m_committed = m_redo.back();
+  m_redo.pop_back();
+}
+
+void MaterialEditorPanel::revertScene(EditorContext& context) const
+{
+  if (context.scene)
+    context.scene->assetStore().forgetMaterial(m_material);
+
+  if (context.render)
+    context.render->meshes().reloadMaterial("asset:" + m_material.toString());
+}
+
+bool MaterialEditorPanel::save(EditorContext& context)
+{
+  const sfs::AssetRecord* record =
+      context.assets ? context.assets->find(m_material) : nullptr;
+
+  if (!record || !materialFiles::write(*context.assets, *record, m_asset))
+  {
+    LOG_ERROR("Can't save " + m_name);
+    return false;
+  }
+
+  m_saved = m_asset;
+  context.assetFilesChanged = true; // its preview in the Assets panel
+
+  if (context.scene)
+    context.scene->assetStore().forgetMaterial(m_material);
+
+  if (context.render)
+    context.render->meshes().reloadMaterial("asset:" + m_material.toString());
+
+  LOG_INFO("Saved the material " + m_name);
+  return true;
+}
+
+void MaterialEditorPanel::undo()
+{
+  if (m_undo.empty())
+    return;
+
+  m_redo.push_back(m_asset);
+  m_asset = m_committed = m_undo.back();
+  m_undo.pop_back();
+}
+
 void MaterialEditorPanel::applyChanges(EditorContext& context)
 {
   // A different scene (Stop, another scene opened, a prefab's tab) loaded the
@@ -537,27 +611,6 @@ void MaterialEditorPanel::handleKeys(EditorContext& context)
     m_canvas.openAddMenu();
 }
 
-bool MaterialEditorPanel::load(EditorContext& context)
-{
-  const sfs::AssetRecord* record =
-      context.assets ? context.assets->find(m_material) : nullptr;
-  const std::optional<sfs::MaterialAsset> asset =
-      record ? materialFiles::read(*context.assets, *record) : std::nullopt;
-
-  if (!asset || !asset->graph)
-  {
-    LOG_ERROR("Can't open " + m_name + " as a node-graph material");
-    return false;
-  }
-
-  m_asset = m_saved = m_committed = *asset;
-  m_undo.clear();
-  m_redo.clear();
-  m_applied = {}; // compile it next frame
-  m_canvas.frame();
-  return true;
-}
-
 void MaterialEditorPanel::recordUndo()
 {
   // Mid-gesture (dragging nodes, a link, a slider), the edit isn't finished.
@@ -567,57 +620,4 @@ void MaterialEditorPanel::recordUndo()
   m_undo.push_back(m_committed);
   m_redo.clear();
   m_committed = m_asset;
-}
-
-void MaterialEditorPanel::redo()
-{
-  if (m_redo.empty())
-    return;
-
-  m_undo.push_back(m_asset);
-  m_asset = m_committed = m_redo.back();
-  m_redo.pop_back();
-}
-
-void MaterialEditorPanel::revertScene(EditorContext& context) const
-{
-  if (context.scene)
-    context.scene->assetStore().forgetMaterial(m_material);
-
-  if (context.render)
-    context.render->meshes().reloadMaterial("asset:" + m_material.toString());
-}
-
-bool MaterialEditorPanel::save(EditorContext& context)
-{
-  const sfs::AssetRecord* record =
-      context.assets ? context.assets->find(m_material) : nullptr;
-
-  if (!record || !materialFiles::write(*context.assets, *record, m_asset))
-  {
-    LOG_ERROR("Can't save " + m_name);
-    return false;
-  }
-
-  m_saved = m_asset;
-  context.assetFilesChanged = true; // its preview in the Assets panel
-
-  if (context.scene)
-    context.scene->assetStore().forgetMaterial(m_material);
-
-  if (context.render)
-    context.render->meshes().reloadMaterial("asset:" + m_material.toString());
-
-  LOG_INFO("Saved the material " + m_name);
-  return true;
-}
-
-void MaterialEditorPanel::undo()
-{
-  if (m_undo.empty())
-    return;
-
-  m_redo.push_back(m_asset);
-  m_asset = m_committed = m_undo.back();
-  m_undo.pop_back();
 }

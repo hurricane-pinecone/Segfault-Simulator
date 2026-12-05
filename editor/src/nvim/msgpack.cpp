@@ -395,12 +395,6 @@ Writer& Writer::arrayHeader(std::size_t count)
   return *this;
 }
 
-void Writer::bigEndian(uint64_t value, int bytes)
-{
-  for (int i = bytes - 1; i >= 0; --i)
-    m_out += static_cast<char>((value >> (i * 8)) & 0xff);
-}
-
 Writer& Writer::boolean(bool value)
 {
   m_out += static_cast<char>(value ? 0xc3 : 0xc2);
@@ -536,6 +530,12 @@ Writer& Writer::value(const Value& value)
       },
       value.storage());
   return *this;
+}
+
+void Writer::bigEndian(uint64_t value, int bytes)
+{
+  for (int i = bytes - 1; i >= 0; --i)
+    m_out += static_cast<char>((value >> (i * 8)) & 0xff);
 }
 
 } // namespace msgpack

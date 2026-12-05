@@ -142,13 +142,12 @@ struct Project
           "override;\n\nprivate:\n  sfs::EventRequester<PathRequest> "
           "m_paths;\n};\n");
     write("scripts/systems/MoveSystem.cpp", kMoveSystem);
-    write(
-        "scripts/services/SpawnService.h",
-        "#pragma once\nclass SpawnService : public sfs::Service\n{\n"
-        "protected:\n  void create() override\n  {\n    m_died = "
-        "consumer<EnemyDiedEvent>().onEvent(\n        [this](const "
-        "EnemyDiedEvent&) { createEntity().addComponent<Health>(); });\n"
-        "  }\n\nprivate:\n  sfs::EventConsumer<EnemyDiedEvent> m_died;\n};\n");
+    write("scripts/services/SpawnService.h",
+          "#pragma once\nclass SpawnService : public sfs::Service\n{\n"
+          "protected:\n  void create() override\n  {\n    events()."
+          "on<EnemyDiedEvent>(\n        this, [this](const "
+          "EnemyDiedEvent&) { createEntity().addComponent<Health>(); });\n"
+          "  }\n};\n");
     write("scripts/objects/Player.h",
           "#pragma once\nclass Player : public sfs::GameObject\n{\npublic:\n"
           "  void onUpdate(double) override\n  {\n    "

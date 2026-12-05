@@ -2,7 +2,7 @@
 
 A **service** (`sfs::Service`) is logic that runs only when its events bring
 it something. It has no update and never looks through the registry: it
-reacts, in the handlers of the consumers and requesters it makes, to what
+reacts, in the handlers it registers and the requesters it makes, to what
 arrives, and works on the entities those events hand it.
 
 Where a [system](../ecs/index.md#systems) is the logic that goes over a list
@@ -46,7 +46,7 @@ class ScoreService : public sfs::Service
 protected:
   void create() override
   {
-    m_deaths = consumer<EnemyDiedEvent>().onEvent(&ScoreService::onEnemyDied);
+    events().on<EnemyDiedEvent>(this, &ScoreService::onEnemyDied);
   }
 
 private:
@@ -55,29 +55,29 @@ private:
     if (Score* score = sceneData<Score>())
       ++score->kills;
   }
-
-  sfs::EventConsumer<EnemyDiedEvent> m_deaths;
 };
 ```
 
-- `create()` runs once, as the service is added. It makes the service's
-  consumers and requesters, which it keeps as members, and builds what it
-  builds once (a scheduler it owns). Handles made anywhere else are refused
+- `create()` runs once, as the service is added. It registers the service's
+  handlers (`events().on<E>(this, ...)`, `onRange<E>()`, `onLatest<E>()`,
+  `onLatestRange<E>()`), which the service keeps nothing for, makes its
+  requesters, kept as members, and builds what it builds once (a scheduler
+  it owns). Handlers registered and handles made anywhere else are refused
   and logged. A service must have a `create()`: one without would never run,
   so it doesn't compile.
-- Each consumer needs a handler (`onEvent()`, `onEvents()`, `onLatest()` or
-  `onLatestEvents()`): a service has no update to read it in, so a consumer
-  without one doesn't compile. A handler may `read()` the service's other
-  consumers.
 - A handler is best a member function of the service,
   `&ScoreService::onEnemyDied`, so `create()` reads as a list of what handles
-  what. A lambda is fine for a one-liner. See
-  [member functions as handlers](../events/index.md#member-functions-as-handlers).
+  what. A lambda capturing only `this` is fine for a one-liner. See
+  [handlers](../events/index.md#receiving-handlers).
+- A service has no update, so it keeps a consumer only to read in a handler
+  (another type's events, at once) or to answer a request by entity later;
+  one it never reads holds its queue, so `skip()` it once its events are
+  noted.
 - A requester is made as a system's is, `requester<R>()`, with its response
   handlers.
 - It sends with `send(e)`, `send(entity, e)`, `cancel<E>(entity)` and
   `broadcast<E>()`, as a system does.
-- `setEnabled(false)` stops it running (debug toggling); its consumers keep
+- `setEnabled(false)` stops it running (debug toggling); its handlers keep
   their places, so it misses nothing.
 
 ## What it can reach
@@ -113,7 +113,7 @@ void create() override
 {
   if (!sceneData<Score>())
     addSceneData<Score>();
-  // ... its consumers
+  // ... its handlers
 }
 ```
 
@@ -156,12 +156,13 @@ or leave, so no hook or observer runs; a system polling it sees the new value.
 ### Dead entities
 
 News about an entity that has since gone is still news: a dying enemy's own
-`EnemyDiedEvent` must reach its consumers. So a handler that changes the
-row's entity checks it first, or uses `onLatest()`, which skips entities
+`EnemyDiedEvent` must reach its handlers. So a handler that changes the
+row's entity checks it first, or uses `onLatest<E>()`, which skips entities
 destroyed since:
 
 ```cpp
-m_hits = consumer<HitEvent>().onEvent(
+events().on<HitEvent>(
+    this,
     [](const sfs::Entity& target, const HitEvent& hit)
     {
       if (!target)
@@ -187,9 +188,9 @@ class SquadService : public sfs::Service
 protected:
   void create() override
   {
-    m_idle = consumer<GuardIdleEvent>().onLatest(&SquadService::onIdle);
-    m_done = consumer<PatrolFinishedEvent>().onLatest(
-        &SquadService::onPatrolFinished);
+    events().onLatest<GuardIdleEvent>(this, &SquadService::onIdle);
+    events().onLatest<PatrolFinishedEvent>(this,
+                                           &SquadService::onPatrolFinished);
   }
 
 private:
@@ -209,9 +210,6 @@ private:
     // sees the new route and fresh progress.
     guard.addComponent<PatrolTask>(PatrolTask{state->nextRoute});
   }
-
-  sfs::EventConsumer<GuardIdleEvent> m_idle;
-  sfs::EventConsumer<PatrolFinishedEvent> m_done;
 };
 ```
 
@@ -235,8 +233,7 @@ protected:
   void create() override
   {
     m_scheduler = std::make_unique<sfs::nav::PlanScheduler>();
-    m_requests =
-        consumer<PathRequest>().onEvent(&PathPlannerService::onPathRequest);
+    events().on<PathRequest>(this, &PathPlannerService::onPathRequest);
   }
 
 private:
@@ -257,7 +254,6 @@ private:
     m_scheduler->submit(std::move(job));
   }
 
-  sfs::EventConsumer<PathRequest> m_requests;
   // Last: destroyed first, so its workers are joined before anything a job
   // holds goes.
   std::unique_ptr<sfs::nav::PlanScheduler> m_scheduler;
@@ -282,9 +278,8 @@ doesn't compile: the compiler says the name isn't declared.
 | `query<T>()`, `registry->...` | `query`, `registry` not declared | Take what you need from the event, or move the work to a System. |
 | `getEntities()`, `registerComponent<T>()` | `getEntities`, `registerComponent` not declared | A System. |
 | `observe<T>(...)` | `observe` not declared | A System, or news the system that changes it sends. |
-| `m_x = consumer<E>();` | "A Service's consumer needs a handler" | Give it `onEvent()` (or another handler) as it's made. |
 | `void update(double) override` | "does not override" | Do the work in a handler, or make it a System. |
-| no `create()` | "abstract" | Make its handles in `create()`. |
+| no `create()` | "abstract" | Register its handlers in `create()`. |
 
 A service has no timers and doesn't run by itself: work that needs time to
 pass is a System's, with the delay as state on a component (a `RespawnTimer`
@@ -294,8 +289,8 @@ that news.
 ## When services run
 
 Every step, at its start, after the step's game time is advanced and before
-the systems' updates. A service runs only when one of its handles has
-something new, and once a step at most.
+the systems' updates. A service runs only when one of its handlers or
+handles has something new, and once a step at most.
 
 | Who sent it | A service hears it |
 | --- | --- |
@@ -341,8 +336,9 @@ systems.
 
 | Call | Where | |
 | --- | --- | --- |
-| `create()` | Service | Makes its handles, once. |
-| `consumer<E>()` | Service `create()` | A consumer, given a handler (a callable, or `&Service::member`), kept as a member. |
+| `create()` | Service | Registers its handlers and makes its handles, once. |
+| `events().on<E>(this, fn)`, `onRange<E>()`, `onLatest<E>()`, `onLatestRange<E>()` | Service `create()` | A handler (`&Service::member`, or a lambda capturing only `this`), freed with the service. |
+| `consumer<E>()` | Service `create()` | A consumer to read in a handler or answer requests by entity with, kept as a member. |
 | `requester<R>()` | Service `create()` | A requester's builder. |
 | `send(e)`, `send(entity, e)`, `cancel<E>(entity)`, `broadcast<E>()` | Service | As a system's. |
 | `sceneData<T>()` | Service | The scene's one T, or null. |

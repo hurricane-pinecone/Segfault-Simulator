@@ -51,6 +51,209 @@ bool collinear(const ImVec2& a, const ImVec2& b, const ImVec2& c)
 
 } // namespace
 
+void Router::route(std::span<const ImRect> boxes,
+                   std::span<const RouteLink> links,
+                   Routes& out)
+{
+  out.cornerStart.assign(1, 0);
+  out.corners.clear();
+  out.spread.clear();
+  out.bounds.clear();
+  out.routed.clear();
+  out.pieces.clear();
+  out.pieceLinks.clear();
+
+  if (boxes.empty())
+    return;
+
+  buildChannels(boxes);
+  findExits(boxes);
+
+  const std::size_t count = boxes.size();
+  m_words = (count + 63) / 64;
+  const std::size_t segments = m_clear.size() + count * 4;
+  m_shared.assign(segments * m_words, 0);
+  m_load.assign(segments, 0);
+
+  // The lanes each segment has room for; a box's exit isn't counted.
+  const std::size_t v = m_xs.size(), h = m_ys.size();
+  const std::size_t verticals = v * (h - 1);
+  m_capacity.assign(segments, FLT_MAX);
+
+  for (std::size_t i = 0; i < verticals; ++i)
+    m_capacity[i] = 1.0f + 2.0f * m_xs[i / (h - 1)].room / m_settings.laneGap;
+
+  for (std::size_t i = verticals; i < m_clear.size(); ++i)
+    m_capacity[i] =
+        1.0f + 2.0f * m_ys[(i - verticals) / (v - 1)].room / m_settings.laneGap;
+
+  // Each box's links in a row, the box with the most first, each one's
+  // furthest first: the long trunks are laid and the rest branch off them.
+  std::vector<uint32_t>& order = m_order;
+  order.resize(links.size());
+  std::vector<float>& leaving = m_laneEnds;
+  leaving.assign(count, 0.0f);
+
+  for (uint32_t i = 0; i < links.size(); ++i)
+  {
+    order[i] = i;
+    leaving[links[i].from] += 1.0f;
+  }
+
+  const auto distance = [&](const RouteLink& link)
+  {
+    const ImVec2 a = boxes[link.from].GetCenter();
+    const ImVec2 b = boxes[link.to].GetCenter();
+    return std::abs(a.x - b.x) + std::abs(a.y - b.y);
+  };
+
+  std::sort(
+      order.begin(),
+      order.end(),
+      [&](uint32_t a, uint32_t b)
+      {
+        const RouteLink& la = links[a];
+        const RouteLink& lb = links[b];
+        return std::make_tuple(-leaving[la.from], la.from, -distance(la), a) <
+               std::make_tuple(-leaving[lb.from], lb.from, -distance(lb), b);
+      });
+
+  m_points.clear();
+  m_pointRange.assign(links.size(), {0, 0});
+
+  for (const uint32_t link : order)
+  {
+    const auto first = static_cast<uint32_t>(m_points.size());
+    routeOne(boxes, links[link]);
+    m_pointRange[link] = {first, static_cast<uint32_t>(m_points.size())};
+  }
+
+  // Each route's corners: its turns, and always where it leaves and meets
+  // the gutters by its boxes, so a link's port and lane can differ.
+  out.routed.assign(links.size(), 0);
+  m_legs.clear();
+  m_legStart.assign(1, 0);
+  std::vector<Point>& kept = m_kept;
+
+  for (uint32_t link = 0; link < links.size(); ++link)
+  {
+    const auto [first, last] = m_pointRange[link];
+    const std::span<const Point> points(m_points.data() + first, last - first);
+    const std::size_t n = points.size();
+    out.routed[link] = n >= 4 ? 1 : 0;
+    kept.clear();
+
+    for (std::size_t k = 0; k < n; ++k)
+    {
+      const bool end = k < 2 || k + 2 >= n;
+
+      if (!end && collinear(kept.back().at, points[k].at, points[k + 1].at))
+        continue;
+
+      kept.push_back(points[k]);
+    }
+
+    for (const Point& point : kept)
+      out.corners.push_back(point.at);
+
+    out.cornerStart.push_back(static_cast<uint32_t>(out.corners.size()));
+
+    // Its legs: along an x line, a y line, or a stub at a box's side. The
+    // first half go with the box it leaves, the rest with the one it enters.
+    const std::size_t legs = kept.size() - 1;
+
+    for (std::size_t k = 0; k < legs; ++k)
+    {
+      const Point& a = kept[k];
+      const Point& b = kept[k + 1];
+      Leg leg;
+      leg.link = link;
+
+      if (a.xLine >= 0 && a.xLine == b.xLine)
+      {
+        leg.channel = a.xLine;
+        leg.lo = std::min(a.at.y, b.at.y);
+        leg.hi = std::max(a.at.y, b.at.y);
+      }
+      else
+      {
+        if (a.yLine >= 0 && a.yLine == b.yLine)
+          leg.channel = static_cast<int>(m_xs.size()) + a.yLine;
+
+        leg.lo = std::min(a.at.x, b.at.x);
+        leg.hi = std::max(a.at.x, b.at.x);
+      }
+
+      leg.group = k * 2 < legs ? links[link].from
+                               : links[link].to + static_cast<uint32_t>(count);
+
+      // The legs before and after turn off it one way or the other.
+      const bool vertical =
+          leg.channel >= 0 && leg.channel < static_cast<int>(m_xs.size());
+      const auto across = [&](const ImVec2& from, const ImVec2& to)
+      {
+        const float d = vertical ? to.x - from.x : to.y - from.y;
+        return static_cast<float>((d > 0.0f) - (d < 0.0f));
+      };
+
+      if (k > 0)
+        leg.bias += across(a.at, kept[k - 1].at);
+
+      if (k + 2 < kept.size())
+        leg.bias += across(b.at, kept[k + 2].at);
+
+      m_legs.push_back(leg);
+    }
+
+    m_legStart.push_back(static_cast<uint32_t>(m_legs.size()));
+  }
+
+  assignLanes();
+  assignPorts(boxes, links, out);
+
+  // Each corner moves with the lanes of the legs either side of it: an x
+  // line's lane moves it across, a y line's or a port's up or down.
+  out.spread.assign(out.corners.size(), ImVec2(0.0f, 0.0f));
+  out.bounds.resize(links.size());
+
+  for (uint32_t link = 0; link < links.size(); ++link)
+  {
+    const uint32_t first = out.cornerStart[link];
+    const uint32_t last = out.cornerStart[link + 1];
+    const uint32_t legs = m_legStart[link];
+    ImRect bounds(out.corners[first], out.corners[first]);
+
+    for (uint32_t c = first; c < last; ++c)
+    {
+      const uint32_t k = c - first;
+      ImVec2& spread = out.spread[c];
+
+      for (const uint32_t leg : {k - 1, k})
+      {
+        if (leg == UINT32_MAX || leg >= last - first - 1)
+          continue;
+
+        const Leg& along = m_legs[legs + leg];
+        const bool vertical =
+            along.channel >= 0 && along.channel < static_cast<int>(m_xs.size());
+
+        if (vertical)
+          spread.x = along.offset;
+        else
+          spread.y = along.offset;
+      }
+
+      bounds.Add(out.corners[c]);
+      bounds.Add(
+          ImVec2(out.corners[c].x + spread.x, out.corners[c].y + spread.y));
+    }
+
+    out.bounds[link] = bounds;
+  }
+
+  buildPieces(out);
+}
+
 void Router::assignLanes()
 {
   std::vector<uint32_t>& order = m_order;
@@ -607,209 +810,6 @@ void Router::markShared(uint32_t from, uint32_t to)
     bits[from >> 6] |= uint64_t{1} << (from & 63);
     bits[to >> 6] |= uint64_t{1} << (to & 63);
   }
-}
-
-void Router::route(std::span<const ImRect> boxes,
-                   std::span<const RouteLink> links,
-                   Routes& out)
-{
-  out.cornerStart.assign(1, 0);
-  out.corners.clear();
-  out.spread.clear();
-  out.bounds.clear();
-  out.routed.clear();
-  out.pieces.clear();
-  out.pieceLinks.clear();
-
-  if (boxes.empty())
-    return;
-
-  buildChannels(boxes);
-  findExits(boxes);
-
-  const std::size_t count = boxes.size();
-  m_words = (count + 63) / 64;
-  const std::size_t segments = m_clear.size() + count * 4;
-  m_shared.assign(segments * m_words, 0);
-  m_load.assign(segments, 0);
-
-  // The lanes each segment has room for; a box's exit isn't counted.
-  const std::size_t v = m_xs.size(), h = m_ys.size();
-  const std::size_t verticals = v * (h - 1);
-  m_capacity.assign(segments, FLT_MAX);
-
-  for (std::size_t i = 0; i < verticals; ++i)
-    m_capacity[i] = 1.0f + 2.0f * m_xs[i / (h - 1)].room / m_settings.laneGap;
-
-  for (std::size_t i = verticals; i < m_clear.size(); ++i)
-    m_capacity[i] =
-        1.0f + 2.0f * m_ys[(i - verticals) / (v - 1)].room / m_settings.laneGap;
-
-  // Each box's links in a row, the box with the most first, each one's
-  // furthest first: the long trunks are laid and the rest branch off them.
-  std::vector<uint32_t>& order = m_order;
-  order.resize(links.size());
-  std::vector<float>& leaving = m_laneEnds;
-  leaving.assign(count, 0.0f);
-
-  for (uint32_t i = 0; i < links.size(); ++i)
-  {
-    order[i] = i;
-    leaving[links[i].from] += 1.0f;
-  }
-
-  const auto distance = [&](const RouteLink& link)
-  {
-    const ImVec2 a = boxes[link.from].GetCenter();
-    const ImVec2 b = boxes[link.to].GetCenter();
-    return std::abs(a.x - b.x) + std::abs(a.y - b.y);
-  };
-
-  std::sort(
-      order.begin(),
-      order.end(),
-      [&](uint32_t a, uint32_t b)
-      {
-        const RouteLink& la = links[a];
-        const RouteLink& lb = links[b];
-        return std::make_tuple(-leaving[la.from], la.from, -distance(la), a) <
-               std::make_tuple(-leaving[lb.from], lb.from, -distance(lb), b);
-      });
-
-  m_points.clear();
-  m_pointRange.assign(links.size(), {0, 0});
-
-  for (const uint32_t link : order)
-  {
-    const auto first = static_cast<uint32_t>(m_points.size());
-    routeOne(boxes, links[link]);
-    m_pointRange[link] = {first, static_cast<uint32_t>(m_points.size())};
-  }
-
-  // Each route's corners: its turns, and always where it leaves and meets
-  // the gutters by its boxes, so a link's port and lane can differ.
-  out.routed.assign(links.size(), 0);
-  m_legs.clear();
-  m_legStart.assign(1, 0);
-  std::vector<Point>& kept = m_kept;
-
-  for (uint32_t link = 0; link < links.size(); ++link)
-  {
-    const auto [first, last] = m_pointRange[link];
-    const std::span<const Point> points(m_points.data() + first, last - first);
-    const std::size_t n = points.size();
-    out.routed[link] = n >= 4 ? 1 : 0;
-    kept.clear();
-
-    for (std::size_t k = 0; k < n; ++k)
-    {
-      const bool end = k < 2 || k + 2 >= n;
-
-      if (!end && collinear(kept.back().at, points[k].at, points[k + 1].at))
-        continue;
-
-      kept.push_back(points[k]);
-    }
-
-    for (const Point& point : kept)
-      out.corners.push_back(point.at);
-
-    out.cornerStart.push_back(static_cast<uint32_t>(out.corners.size()));
-
-    // Its legs: along an x line, a y line, or a stub at a box's side. The
-    // first half go with the box it leaves, the rest with the one it enters.
-    const std::size_t legs = kept.size() - 1;
-
-    for (std::size_t k = 0; k < legs; ++k)
-    {
-      const Point& a = kept[k];
-      const Point& b = kept[k + 1];
-      Leg leg;
-      leg.link = link;
-
-      if (a.xLine >= 0 && a.xLine == b.xLine)
-      {
-        leg.channel = a.xLine;
-        leg.lo = std::min(a.at.y, b.at.y);
-        leg.hi = std::max(a.at.y, b.at.y);
-      }
-      else
-      {
-        if (a.yLine >= 0 && a.yLine == b.yLine)
-          leg.channel = static_cast<int>(m_xs.size()) + a.yLine;
-
-        leg.lo = std::min(a.at.x, b.at.x);
-        leg.hi = std::max(a.at.x, b.at.x);
-      }
-
-      leg.group = k * 2 < legs ? links[link].from
-                               : links[link].to + static_cast<uint32_t>(count);
-
-      // The legs before and after turn off it one way or the other.
-      const bool vertical =
-          leg.channel >= 0 && leg.channel < static_cast<int>(m_xs.size());
-      const auto across = [&](const ImVec2& from, const ImVec2& to)
-      {
-        const float d = vertical ? to.x - from.x : to.y - from.y;
-        return static_cast<float>((d > 0.0f) - (d < 0.0f));
-      };
-
-      if (k > 0)
-        leg.bias += across(a.at, kept[k - 1].at);
-
-      if (k + 2 < kept.size())
-        leg.bias += across(b.at, kept[k + 2].at);
-
-      m_legs.push_back(leg);
-    }
-
-    m_legStart.push_back(static_cast<uint32_t>(m_legs.size()));
-  }
-
-  assignLanes();
-  assignPorts(boxes, links, out);
-
-  // Each corner moves with the lanes of the legs either side of it: an x
-  // line's lane moves it across, a y line's or a port's up or down.
-  out.spread.assign(out.corners.size(), ImVec2(0.0f, 0.0f));
-  out.bounds.resize(links.size());
-
-  for (uint32_t link = 0; link < links.size(); ++link)
-  {
-    const uint32_t first = out.cornerStart[link];
-    const uint32_t last = out.cornerStart[link + 1];
-    const uint32_t legs = m_legStart[link];
-    ImRect bounds(out.corners[first], out.corners[first]);
-
-    for (uint32_t c = first; c < last; ++c)
-    {
-      const uint32_t k = c - first;
-      ImVec2& spread = out.spread[c];
-
-      for (const uint32_t leg : {k - 1, k})
-      {
-        if (leg == UINT32_MAX || leg >= last - first - 1)
-          continue;
-
-        const Leg& along = m_legs[legs + leg];
-        const bool vertical =
-            along.channel >= 0 && along.channel < static_cast<int>(m_xs.size());
-
-        if (vertical)
-          spread.x = along.offset;
-        else
-          spread.y = along.offset;
-      }
-
-      bounds.Add(out.corners[c]);
-      bounds.Add(
-          ImVec2(out.corners[c].x + spread.x, out.corners[c].y + spread.y));
-    }
-
-    out.bounds[link] = bounds;
-  }
-
-  buildPieces(out);
 }
 
 void Router::routeOne(std::span<const ImRect> boxes, const RouteLink& link)

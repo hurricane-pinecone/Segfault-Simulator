@@ -13,6 +13,11 @@
 namespace sfs
 {
 
+const QuerySignature& System::getComponentSignature() const
+{
+  return m_signature;
+}
+
 void System::addObserver(const QuerySignature& signature,
                          EntityCallback added,
                          EntityCallback removed)
@@ -21,11 +26,6 @@ void System::addObserver(const QuerySignature& signature,
 
   if (registry && !m_lists.empty())
     registry->follow(*this, m_observers.size());
-}
-
-const QuerySignature& System::getComponentSignature() const
-{
-  return m_signature;
 }
 
 const QuerySignature& System::signatureOf(std::size_t index) const

@@ -39,8 +39,9 @@ int systemLookupId()
  * on the entities its registered terms list (getEntities()), reacts as other
  * kinds join and leave (observe()), and talks to other systems through
  * events with what it inherits from EventVerbs: send() and send(key, event),
- * and the consumers and requesters it makes in create() (consumer<E>(),
- * requester<R>()), whose handlers run before its update(). It reaches the
+ * the handlers it registers in create() (events().on<E>()), which run
+ * before its update(), and the consumers and requesters it makes there
+ * (consumer<E>(), requester<R>()). It reaches the
  * engine's features through its facilities (physics(), navigation(), ...:
  * docs/runtime/facilities), never by looking another system up.
  */

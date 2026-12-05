@@ -24,6 +24,54 @@ std::optional<uint32_t> color(const Value& value)
 }
 } // namespace
 
+void NvimScreen::applyRedraw(const Array& events)
+{
+  // Each event is [name, args...] where every args is one call's arguments.
+  for (const Value& event : events)
+  {
+    const Array& parts = event.asArray();
+
+    if (parts.empty())
+      continue;
+
+    const std::string& name = parts.front().asString();
+
+    for (std::size_t i = 1; i < parts.size(); ++i)
+      apply(name, parts[i].asArray());
+  }
+}
+
+const NvimScreen::Cell& NvimScreen::cell(int row, int column) const
+{
+  static const Cell blank;
+
+  if (row < 0 || row >= m_front.rows || column < 0 || column >= m_front.columns)
+    return blank;
+
+  return m_front
+      .cells[static_cast<std::size_t>(row * m_front.columns + column)];
+}
+
+NvimScreen::Colors NvimScreen::colorsOf(const Cell& cell) const
+{
+  const Highlight& hl = highlight(cell.highlight);
+  Colors colors{hl.foreground.value_or(m_defaultForeground),
+                hl.background.value_or(m_defaultBackground),
+                hl.special.value_or(m_defaultSpecial)};
+
+  if (hl.reverse)
+    std::swap(colors.foreground, colors.background);
+
+  return colors;
+}
+
+const NvimScreen::Highlight& NvimScreen::highlight(int id) const
+{
+  static const Highlight none;
+  const auto it = m_highlights.find(id);
+  return it != m_highlights.end() ? it->second : none;
+}
+
 void NvimScreen::apply(const std::string& name, const Array& args)
 {
   const auto arg = [&](std::size_t i) -> const Value&
@@ -125,47 +173,6 @@ void NvimScreen::apply(const std::string& name, const Array& args)
   // drawn.
 }
 
-void NvimScreen::applyRedraw(const Array& events)
-{
-  // Each event is [name, args...] where every args is one call's arguments.
-  for (const Value& event : events)
-  {
-    const Array& parts = event.asArray();
-
-    if (parts.empty())
-      continue;
-
-    const std::string& name = parts.front().asString();
-
-    for (std::size_t i = 1; i < parts.size(); ++i)
-      apply(name, parts[i].asArray());
-  }
-}
-
-const NvimScreen::Cell& NvimScreen::cell(int row, int column) const
-{
-  static const Cell blank;
-
-  if (row < 0 || row >= m_front.rows || column < 0 || column >= m_front.columns)
-    return blank;
-
-  return m_front
-      .cells[static_cast<std::size_t>(row * m_front.columns + column)];
-}
-
-NvimScreen::Colors NvimScreen::colorsOf(const Cell& cell) const
-{
-  const Highlight& hl = highlight(cell.highlight);
-  Colors colors{hl.foreground.value_or(m_defaultForeground),
-                hl.background.value_or(m_defaultBackground),
-                hl.special.value_or(m_defaultSpecial)};
-
-  if (hl.reverse)
-    std::swap(colors.foreground, colors.background);
-
-  return colors;
-}
-
 void NvimScreen::gridLine(const Array& args)
 {
   if (args.size() < 4)
@@ -221,11 +228,4 @@ void NvimScreen::gridScroll(const Array& args)
   else if (rows < 0)
     for (int r = bottom - 1; r >= top - rows; --r)
       copyRow(r, r + rows);
-}
-
-const NvimScreen::Highlight& NvimScreen::highlight(int id) const
-{
-  static const Highlight none;
-  const auto it = m_highlights.find(id);
-  return it != m_highlights.end() ? it->second : none;
 }

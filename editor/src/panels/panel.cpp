@@ -9,19 +9,6 @@
 #include <span>
 #include <utility>
 
-void Panel::dockNewBesideViewport()
-{
-  if (std::exchange(m_dockChecked, true))
-    return;
-
-  const ImGuiWindow* viewport = ImGui::FindWindowByName("Viewport");
-  const ImGuiWindowSettings* settings =
-      ImGui::FindWindowSettingsByID(ImHashStr(title()));
-
-  if (viewport && viewport->DockId && !settings)
-    ImGui::SetNextWindowDockID(viewport->DockId);
-}
-
 void Panel::draw(EditorContext& context)
 {
   if (!m_open)
@@ -40,6 +27,19 @@ void Panel::draw(EditorContext& context)
     drawContents(context);
 
   ImGui::End();
+}
+
+void Panel::dockNewBesideViewport()
+{
+  if (std::exchange(m_dockChecked, true))
+    return;
+
+  const ImGuiWindow* viewport = ImGui::FindWindowByName("Viewport");
+  const ImGuiWindowSettings* settings =
+      ImGui::FindWindowSettingsByID(ImHashStr(title()));
+
+  if (viewport && viewport->DockId && !settings)
+    ImGui::SetNextWindowDockID(viewport->DockId);
 }
 
 Panel* editFocusPanel(std::span<const std::unique_ptr<Panel>> panels)

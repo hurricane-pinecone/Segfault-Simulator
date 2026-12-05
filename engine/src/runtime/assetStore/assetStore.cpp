@@ -708,6 +708,59 @@ AssetStore::imageTexture(const std::string& assetId)
   return m_imageTextures.emplace(assetId, std::move(texture)).first->second;
 }
 
+void AssetStore::removeFont(const std::string& fontId)
+{
+  m_fonts.erase(fontId);
+}
+
+void AssetStore::removeTexture(const std::string& assetId)
+{
+  m_surfaces.erase(assetId);
+  m_imageTextures.erase(assetId);
+}
+
+std::optional<AssetStore::SpriteFrame>
+AssetStore::spriteFrame(const std::string& image, int frame)
+{
+  SpriteFrame out;
+  out.sheet = imageTexture(image);
+
+  if (!out.sheet || out.sheet->empty())
+    return std::nullopt;
+
+  const glm::vec2 texels(out.sheet->width, out.sheet->height);
+  out.pixels = texels;
+
+  // A texture asset may be a grid of frames, and have its own scale.
+  glm::ivec2 cell{0, 0};
+
+  if (image.starts_with("asset:") && m_database)
+    if (const std::optional<AssetId> id = AssetId::parse(image.substr(6)))
+      if (const AssetRecord* record = m_database->find(*id))
+      {
+        const TextureImportSettings settings =
+            TextureImportSettings::fromJson(record->settings);
+        cell = settings.spriteCell;
+        out.pixelsPerUnit = settings.pixelsPerUnit;
+      }
+
+  const glm::ivec2 grid(cell.x > 0 ? int(texels.x) / cell.x : 0,
+                        cell.y > 0 ? int(texels.y) / cell.y : 0);
+
+  if (grid.x <= 0 || grid.y <= 0)
+    return out;
+
+  const int count = grid.x * grid.y;
+  const int index = ((frame % count) + count) % count;
+  const glm::vec2 size(cell);
+  out.pixels = size;
+  out.uvRect = glm::vec4(float(index % grid.x) * size.x / texels.x,
+                         float(index / grid.x) * size.y / texels.y,
+                         size.x / texels.x,
+                         size.y / texels.y);
+  return out;
+}
+
 nlohmann::json AssetStore::modelPrefab(const std::vector<ModelNode>& nodes,
                                        const AssetId& id,
                                        const std::string& name)
@@ -775,59 +828,6 @@ nlohmann::json AssetStore::modelPrefab(const std::vector<ModelNode>& nodes,
   return {{"formatVersion", SceneSerializer::kPrefabFormatVersion},
           {"model", true},
           {"root", std::move(root)}};
-}
-
-void AssetStore::removeFont(const std::string& fontId)
-{
-  m_fonts.erase(fontId);
-}
-
-void AssetStore::removeTexture(const std::string& assetId)
-{
-  m_surfaces.erase(assetId);
-  m_imageTextures.erase(assetId);
-}
-
-std::optional<AssetStore::SpriteFrame>
-AssetStore::spriteFrame(const std::string& image, int frame)
-{
-  SpriteFrame out;
-  out.sheet = imageTexture(image);
-
-  if (!out.sheet || out.sheet->empty())
-    return std::nullopt;
-
-  const glm::vec2 texels(out.sheet->width, out.sheet->height);
-  out.pixels = texels;
-
-  // A texture asset may be a grid of frames, and have its own scale.
-  glm::ivec2 cell{0, 0};
-
-  if (image.starts_with("asset:") && m_database)
-    if (const std::optional<AssetId> id = AssetId::parse(image.substr(6)))
-      if (const AssetRecord* record = m_database->find(*id))
-      {
-        const TextureImportSettings settings =
-            TextureImportSettings::fromJson(record->settings);
-        cell = settings.spriteCell;
-        out.pixelsPerUnit = settings.pixelsPerUnit;
-      }
-
-  const glm::ivec2 grid(cell.x > 0 ? int(texels.x) / cell.x : 0,
-                        cell.y > 0 ? int(texels.y) / cell.y : 0);
-
-  if (grid.x <= 0 || grid.y <= 0)
-    return out;
-
-  const int count = grid.x * grid.y;
-  const int index = ((frame % count) + count) % count;
-  const glm::vec2 size(cell);
-  out.pixels = size;
-  out.uvRect = glm::vec4(float(index % grid.x) * size.x / texels.x,
-                         float(index / grid.x) * size.y / texels.y,
-                         size.x / texels.x,
-                         size.y / texels.y);
-  return out;
 }
 
 } // namespace sfs

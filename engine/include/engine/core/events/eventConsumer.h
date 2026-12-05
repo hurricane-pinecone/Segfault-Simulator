@@ -33,15 +33,15 @@ namespace detail
 {
 
 /**
- * Logs, once per call site's type, handlers given to a handle with no owner:
- * one made outside create() or onCreate, whose handlers never run.
+ * Logs, once per call site's type, handlers given to a requester with no
+ * owner: one made outside create() or onCreate, whose handlers never run.
  * @param type the event type's name
  */
 void handlersWithoutOwner(std::string_view type);
 
 /**
- * Logs a handler given as a member function of a class its handle's owner
- * isn't: it never runs.
+ * Logs a handler given to a requester as a member function of a class its
+ * owner isn't: it never runs.
  * @param type the event type's name
  * @param handlerClass the member function's class
  * @param owner the handle's owner; null: none of a known type
@@ -92,35 +92,12 @@ responseRange(EventQueue<ResponseTo<TRequest, TResponse>>& queue,
                                             &queue);
 }
 
-// Calls a per-event handler with a row, unpacked: (event), (entity, event)
-// or (entity, request, responder).
-template <typename TEvent, typename TFunction, typename TRow>
-void callWithRow(TFunction& function, TRow&& row)
-{
-  if constexpr (kRequest<TEvent>)
-    function(row.entity, row.request, row.responder);
-  else if constexpr (kKeyed<TEvent>)
-    function(row.entity, row.event);
-  else
-    function(row);
-}
-
-// Whether a per-event handler takes a TEvent row, unpacked.
-template <typename TEvent, typename TFunction>
-concept RowHandler =
-    (kRequest<TEvent> && std::invocable<TFunction&,
-                                        const Entity&,
-                                        const TEvent&,
-                                        Responder<TEvent>&>) ||
-    (!kRequest<TEvent> && kKeyed<TEvent> &&
-     std::invocable<TFunction&, const Entity&, const TEvent&>) ||
-    (!kKeyed<TEvent> && std::invocable<TFunction&, const TEvent&>);
-
 /**
- * A handler given as a member function of its handle's owner, bound to it:
- * calls the member function on the owner with the handler's arguments, as a
- * lambda capturing `this` would. It takes what the member function takes, so
- * the handle checks it as it checks any handler.
+ * A handler given as a member function of its owner (a requester's, or the
+ * owner given to Events::on<E>()), bound to it: calls the member function on
+ * the owner with the handler's arguments, as a lambda capturing `this` would.
+ * It takes what the member function takes, so it's checked as any handler
+ * is.
  */
 template <typename TClass, typename TMember>
 struct MemberHandler
@@ -130,8 +107,8 @@ struct MemberHandler
                 "function");
   static_assert(std::derived_from<TClass, EventUser>,
                 "A handler given as a member function must be a member of "
-                "the handle's owner: a class deriving from sfs::System, "
-                "sfs::Service or sfs::GameObject");
+                "its owner: a class deriving from sfs::System, sfs::Service "
+                "or sfs::GameObject");
 
   /** Calls the member function on the owner. */
   template <typename... TArgs>
@@ -142,8 +119,8 @@ struct MemberHandler
   }
 
   /**
-   * The handle's owner, as the member function's class; null when there's
-   * none of that class to call it on, and the handler is dropped.
+   * The owner, as the member function's class; null when there's none of
+   * that class to call it on, and the handler is dropped.
    */
   TClass* object = nullptr;
   /** The member function. */
@@ -151,9 +128,9 @@ struct MemberHandler
 };
 
 /**
- * Binds a member function to a handle's owner, once, as the handler is
+ * Binds a member function to a requester's owner, once, as the handler is
  * given: the owner must be a TClass, checked as it's bound.
- * @param owner the handle's owner; null: none
+ * @param owner the requester's owner; null: none
  * @param member the member function
  * @param type the handle's event type's name, for the log
  * @return the handler; its object null when the owner isn't a TClass, or
@@ -208,19 +185,20 @@ bool bound(const MemberHandler<TClass, TMember>& handler)
 } // namespace detail
 
 /**
- * A consumer of one event type: a place in its queue, which keeps every
- * event until each of its consumers has passed it. A system makes one in
- * create() with consumer<E>() and keeps it as a member; an object makes one
- * in onCreate with scene().events().consumer<E>(). Every consumer sees every
- * event once: nothing is consumed or removed for the others.
+ * A consumer of one event type, for pulled reading: a place in its queue,
+ * which keeps every event until each of its consumers has passed it. A
+ * system makes one in create() with consumer<E>() and keeps it as a member;
+ * an object makes one in onCreate with scene().events().consumer<E>(). Every
+ * consumer sees every event once: nothing is consumed or removed for the
+ * others.
  *
- * Read the events in update() (read(), readLatest()), or give the consumer
- * handlers once, as it's made (onEvent(), onEvents(), onLatest(),
- * onLatestEvents()): the engine calls them in its owner's slot, before a
- * system's update() or an object's onUpdate(), and not at all when nothing
- * is new. A read in an update gives the same span its handlers got: what
- * arrived since the last update. A consumer with no owner (made elsewhere)
- * runs no handlers, and each read gives what arrived since the last.
+ * It's read in its owner's update (read(), readLatest(), skip()), and a
+ * request type's consumer answers requests by entity later (open(),
+ * respond(), progress(), fail()). Events handled as they come are given to a
+ * handler instead (Events::on<E>()), which needs no member. A read in an
+ * update gives what arrived since the last update, the same span the
+ * owner's handlers got. A consumer with no owner (made elsewhere) reads what
+ * arrived since its last read.
  *
  * It's registered when it's made, so nothing sent from then on is lost
  * however late it's first read; one never read holds the queue (warned at
@@ -238,10 +216,8 @@ public:
 
   /** Takes over `other`'s place, leaving it a consumer of nothing. */
   EventConsumer(EventConsumer&& other) noexcept
-      : m_link(std::move(other.m_link)), m_owner(other.m_owner),
-        m_slot(other.m_slot)
+      : m_link(std::move(other.m_link)), m_slot(other.m_slot)
   {
-    other.m_owner = nullptr;
   }
 
   /** Deregisters: the queue no longer keeps events for it. */
@@ -256,9 +232,7 @@ public:
     {
       release();
       m_link = std::move(other.m_link);
-      m_owner = other.m_owner;
       m_slot = other.m_slot;
-      other.m_owner = nullptr;
     }
 
     return *this;
@@ -276,172 +250,6 @@ public:
   bool fail(const Entity& key, const TResponse& response)
   {
     return respondOpen<detail::ResponseRole::Failure>(key, response);
-  }
-
-  /**
-   * Gives it a handler for each new event, called in its owner's slot:
-   * `fn(const E&)`, `fn(const Entity&, const E&)` for a keyed type, or
-   * `fn(const Entity&, const R&, const Responder<R>&)` for a request (by
-   * value it takes a hold on the responder's block). Chain it as the
-   * consumer is made: `m_kills = consumer<EnemyDiedEvent>().onEvent(...);`.
-   * @param fn the handler
-   * @return this consumer, for more
-   */
-  template <typename TFunction>
-  EventConsumer& onEvent(TFunction fn) &
-  {
-    addEventHandler(std::move(fn));
-    return *this;
-  }
-  /** As onEvent() on a consumer just made, to be assigned. */
-  template <typename TFunction>
-  EventConsumer&& onEvent(TFunction fn) &&
-  {
-    addEventHandler(std::move(fn));
-    return std::move(*this);
-  }
-
-  /**
-   * As onEvent(), with a member function of the consumer's owner (the
-   * system, service or object that made it) as the handler, taking what
-   * onEvent()'s takes, const or not:
-   * `m_kills = consumer<EnemyDiedEvent>().onEvent(&ScoreSystem::onKill);`.
-   * @param member the owner's member function
-   * @return this consumer, for more
-   */
-  template <typename TClass, typename TMember>
-  EventConsumer& onEvent(TMember TClass::*member) &
-  {
-    addEventHandler(bindToOwner(member));
-    return *this;
-  }
-  /** As onEvent(member) on a consumer just made, to be assigned. */
-  template <typename TClass, typename TMember>
-  EventConsumer&& onEvent(TMember TClass::*member) &&
-  {
-    addEventHandler(bindToOwner(member));
-    return std::move(*this);
-  }
-
-  /**
-   * Gives it a handler for each update's new events at once, called in its
-   * owner's slot when there are some: `fn(sfs::EventRange<E>)`.
-   * @param fn the handler
-   * @return this consumer, for more
-   */
-  template <typename TFunction>
-  EventConsumer& onEvents(TFunction fn) &
-  {
-    addEventsHandler(std::move(fn));
-    return *this;
-  }
-  /** As onEvents() on a consumer just made, to be assigned. */
-  template <typename TFunction>
-  EventConsumer&& onEvents(TFunction fn) &&
-  {
-    addEventsHandler(std::move(fn));
-    return std::move(*this);
-  }
-
-  /**
-   * As onEvents(), with a member function of the consumer's owner as the
-   * handler: `void Owner::fn(sfs::EventRange<E>)`, const or not.
-   * @param member the owner's member function
-   * @return this consumer, for more
-   */
-  template <typename TClass, typename TMember>
-  EventConsumer& onEvents(TMember TClass::*member) &
-  {
-    addEventsHandler(bindToOwner(member));
-    return *this;
-  }
-  /** As onEvents(member) on a consumer just made, to be assigned. */
-  template <typename TClass, typename TMember>
-  EventConsumer&& onEvents(TMember TClass::*member) &&
-  {
-    addEventsHandler(bindToOwner(member));
-    return std::move(*this);
-  }
-
-  /**
-   * Gives it a handler for each key's newest current event among the new
-   * ones (keyed types), called in its owner's slot, unpacked as onEvent()'s.
-   * @param fn the handler
-   * @return this consumer, for more
-   */
-  template <typename TFunction>
-  EventConsumer& onLatest(TFunction fn) &
-  {
-    addLatestHandler(std::move(fn));
-    return *this;
-  }
-  /** As onLatest() on a consumer just made, to be assigned. */
-  template <typename TFunction>
-  EventConsumer&& onLatest(TFunction fn) &&
-  {
-    addLatestHandler(std::move(fn));
-    return std::move(*this);
-  }
-
-  /**
-   * As onLatest(), with a member function of the consumer's owner as the
-   * handler, taking what onLatest()'s takes, const or not.
-   * @param member the owner's member function
-   * @return this consumer, for more
-   */
-  template <typename TClass, typename TMember>
-  EventConsumer& onLatest(TMember TClass::*member) &
-  {
-    addLatestHandler(bindToOwner(member));
-    return *this;
-  }
-  /** As onLatest(member) on a consumer just made, to be assigned. */
-  template <typename TClass, typename TMember>
-  EventConsumer&& onLatest(TMember TClass::*member) &&
-  {
-    addLatestHandler(bindToOwner(member));
-    return std::move(*this);
-  }
-
-  /**
-   * Gives it a handler for each update's newest current events per key at
-   * once (keyed types), called in its owner's slot when there are some:
-   * `fn(sfs::LatestEventRange<E>)`.
-   * @param fn the handler
-   * @return this consumer, for more
-   */
-  template <typename TFunction>
-  EventConsumer& onLatestEvents(TFunction fn) &
-  {
-    addLatestEventsHandler(std::move(fn));
-    return *this;
-  }
-  /** As onLatestEvents() on a consumer just made, to be assigned. */
-  template <typename TFunction>
-  EventConsumer&& onLatestEvents(TFunction fn) &&
-  {
-    addLatestEventsHandler(std::move(fn));
-    return std::move(*this);
-  }
-
-  /**
-   * As onLatestEvents(), with a member function of the consumer's owner as
-   * the handler: `void Owner::fn(sfs::LatestEventRange<E>)`, const or not.
-   * @param member the owner's member function
-   * @return this consumer, for more
-   */
-  template <typename TClass, typename TMember>
-  EventConsumer& onLatestEvents(TMember TClass::*member) &
-  {
-    addLatestEventsHandler(bindToOwner(member));
-    return *this;
-  }
-  /** As onLatestEvents(member) on a consumer just made, to be assigned. */
-  template <typename TClass, typename TMember>
-  EventConsumer&& onLatestEvents(TMember TClass::*member) &&
-  {
-    addLatestEventsHandler(bindToOwner(member));
-    return std::move(*this);
   }
 
   /**
@@ -589,157 +397,10 @@ private:
   EventConsumer(detail::EventQueue<TEvent>& queue,
                 detail::EventOwner* owner,
                 const std::type_info* who)
-      : m_link(queue.link()), m_owner(owner),
-        m_slot(queue.addConsumer(owner, who))
+      : m_link(queue.link()), m_slot(queue.addConsumer(owner, who))
   {
-    if (m_owner)
-      m_owner->add(m_link, m_slot);
-  }
-
-  // The handlers' bodies, run by the owner over the consumer's span.
-  template <typename TFunction>
-  void addEventHandler(TFunction fn)
-  {
-    static_assert(detail::RowHandler<TEvent, TFunction>,
-                  "onEvent() takes fn(const E&), fn(const Entity&, const E&) "
-                  "for a keyed type, or fn(const Entity&, const R&, "
-                  "const Responder<R>&) for a request");
-
-    // One that can't be called (logged as it was bound) passes its events
-    // unread, so it doesn't hold its type's queue.
-    if (!detail::bound(fn))
-    {
-      addHandler([](detail::EventQueueBase&, uint32_t) {});
-      return;
-    }
-
-    addHandler(
-        [fn = std::move(fn)](
-            detail::EventQueueBase& base, uint32_t slot) mutable
-        {
-          auto& queue = static_cast<detail::EventQueue<TEvent>&>(base);
-
-          for (auto&& row : detail::spanRange<TEvent, false>(queue, slot))
-            detail::callWithRow<TEvent>(fn, row);
-        });
-  }
-
-  template <typename TFunction>
-  void addEventsHandler(TFunction fn)
-  {
-    static_assert(std::invocable<TFunction&, EventRange<TEvent>>,
-                  "onEvents() takes fn(sfs::EventRange<E>)");
-
-    // One that can't be called (logged as it was bound) passes its events
-    // unread, so it doesn't hold its type's queue.
-    if (!detail::bound(fn))
-    {
-      addHandler([](detail::EventQueueBase&, uint32_t) {});
-      return;
-    }
-
-    addHandler(
-        [fn = std::move(fn)](
-            detail::EventQueueBase& base, uint32_t slot) mutable
-        {
-          auto& queue = static_cast<detail::EventQueue<TEvent>&>(base);
-          EventRange<TEvent> events =
-              detail::spanRange<TEvent, false>(queue, slot);
-
-          if (!events.empty())
-            fn(events);
-        });
-  }
-
-  // Hands a handler to the owner, which runs it in its slot.
-  void addHandler(std::function<void(detail::EventQueueBase&, uint32_t)> run)
-  {
-    if (!m_link)
-      return;
-
-    if (!m_owner) [[unlikely]]
-    {
-      if (const detail::EventQueueBase* queue = queueBase())
-        detail::handlersWithoutOwner(queue->name());
-
-      return;
-    }
-
-    m_owner->addHandler({m_link, m_slot, std::move(run)});
-  }
-
-  template <typename TFunction>
-  void addLatestEventsHandler(TFunction fn)
-  {
-    static_assert(detail::kOwnChannel<TEvent>,
-                  "onLatestEvents() takes an [[sfs::event_entity_news]] or a "
-                  "request");
-    static_assert(std::invocable<TFunction&, LatestEventRange<TEvent>>,
-                  "onLatestEvents() takes fn(sfs::LatestEventRange<E>)");
-
-    // One that can't be called (logged as it was bound) passes its events
-    // unread, so it doesn't hold its type's queue.
-    if (!detail::bound(fn))
-    {
-      addHandler([](detail::EventQueueBase&, uint32_t) {});
-      return;
-    }
-
-    addHandler(
-        [fn = std::move(fn)](
-            detail::EventQueueBase& base, uint32_t slot) mutable
-        {
-          auto& queue = static_cast<detail::EventQueue<TEvent>&>(base);
-          LatestEventRange<TEvent> events =
-              detail::spanRange<TEvent, true>(queue, slot);
-
-          if (!events.empty())
-            fn(events);
-        });
-  }
-
-  template <typename TFunction>
-  void addLatestHandler(TFunction fn)
-  {
-    static_assert(detail::kOwnChannel<TEvent>,
-                  "onLatest() takes [[sfs::event_entity_news]] or a "
-                  "request");
-    static_assert(detail::RowHandler<TEvent, TFunction>,
-                  "onLatest() takes fn(const Entity&, const E&), or "
-                  "fn(const Entity&, const R&, const Responder<R>&) for a "
-                  "request");
-
-    // One that can't be called (logged as it was bound) passes its events
-    // unread, so it doesn't hold its type's queue.
-    if (!detail::bound(fn))
-    {
-      addHandler([](detail::EventQueueBase&, uint32_t) {});
-      return;
-    }
-
-    addHandler(
-        [fn = std::move(fn)](
-            detail::EventQueueBase& base, uint32_t slot) mutable
-        {
-          auto& queue = static_cast<detail::EventQueue<TEvent>&>(base);
-
-          for (auto&& row : detail::spanRange<TEvent, true>(queue, slot))
-            detail::callWithRow<TEvent>(fn, row);
-        });
-  }
-
-  // A member function of the consumer's owner, bound to it; one with no
-  // owner to call it on (a consumer of nothing has none) is dropped.
-  template <typename TClass, typename TMember>
-  detail::MemberHandler<TClass, TMember>
-  bindToOwner(TMember TClass::*member) const
-  {
-    const detail::EventQueueBase* queue = queueBase();
-
-    if (!queue)
-      return {nullptr, member};
-
-    return detail::bindMember(m_owner, member, queue->name());
+    if (owner)
+      owner->add(m_link, m_slot);
   }
 
   detail::EventQueue<TEvent>* queue() const
@@ -769,7 +430,6 @@ private:
     }
 
     m_link.reset();
-    m_owner = nullptr;
   }
 
   // respond(), progress() and fail(): the response to each open request
@@ -836,97 +496,7 @@ private:
   }
 
   std::shared_ptr<detail::EventQueueLink> m_link;
-  detail::EventOwner* m_owner = nullptr;
   uint32_t m_slot = 0;
-};
-
-/**
- * What a service's consumer<E>() gives: an EventConsumer<E> being built,
- * which becomes the consumer it's assigned to only once it has a handler
- * (onEvent(), onEvents(), onLatest(), onLatestEvents(), each as the
- * consumer's, a callable or a member function of the service), checked as it
- * compiles: an owner with no update to read in runs only its handlers. It is
- * moved, never copied.
- */
-template <typename TEvent, bool kHandled = false>
-class [[nodiscard]] EventConsumerBuilder
-{
-public:
-  /**
-   * Builds on a consumer just made.
-   * @param consumer the consumer, moved in
-   */
-  explicit EventConsumerBuilder(EventConsumer<TEvent>&& consumer)
-      : m_consumer(std::move(consumer))
-  {
-  }
-
-  /**
-   * Gives it a handler for each new event (EventConsumer::onEvent()).
-   * @param fn the handler
-   * @return the builder, handled
-   */
-  template <typename TFunction>
-  EventConsumerBuilder<TEvent, true> onEvent(TFunction fn) &&
-  {
-    m_consumer.onEvent(std::move(fn));
-    return EventConsumerBuilder<TEvent, true>(std::move(m_consumer));
-  }
-
-  /**
-   * Gives it a handler for each run's new events at once
-   * (EventConsumer::onEvents()).
-   * @param fn the handler
-   * @return the builder, handled
-   */
-  template <typename TFunction>
-  EventConsumerBuilder<TEvent, true> onEvents(TFunction fn) &&
-  {
-    m_consumer.onEvents(std::move(fn));
-    return EventConsumerBuilder<TEvent, true>(std::move(m_consumer));
-  }
-
-  /**
-   * Gives it a handler for each key's newest current event among the new
-   * ones (EventConsumer::onLatest()).
-   * @param fn the handler
-   * @return the builder, handled
-   */
-  template <typename TFunction>
-  EventConsumerBuilder<TEvent, true> onLatest(TFunction fn) &&
-  {
-    m_consumer.onLatest(std::move(fn));
-    return EventConsumerBuilder<TEvent, true>(std::move(m_consumer));
-  }
-
-  /**
-   * Gives it a handler for each run's newest current events per key at once
-   * (EventConsumer::onLatestEvents()).
-   * @param fn the handler
-   * @return the builder, handled
-   */
-  template <typename TFunction>
-  EventConsumerBuilder<TEvent, true> onLatestEvents(TFunction fn) &&
-  {
-    m_consumer.onLatestEvents(std::move(fn));
-    return EventConsumerBuilder<TEvent, true>(std::move(m_consumer));
-  }
-
-  /**
-   * The consumer built, once it has a handler.
-   * @return the consumer
-   */
-  operator EventConsumer<TEvent>() &&
-  {
-    static_assert(kHandled,
-                  "A Service's consumer needs a handler (onEvent(), "
-                  "onEvents(), onLatest() or onLatestEvents()): a Service "
-                  "has no update() to read it in");
-    return std::move(m_consumer);
-  }
-
-private:
-  EventConsumer<TEvent> m_consumer;
 };
 
 namespace detail
@@ -1583,3 +1153,5 @@ EventRequesterBuilder<TRequest> Events::requester()
 }
 
 } // namespace sfs
+
+#include "engine/core/events/eventHandlers.h" // IWYU pragma: export

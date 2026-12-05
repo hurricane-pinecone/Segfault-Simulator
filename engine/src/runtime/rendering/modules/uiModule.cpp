@@ -377,36 +377,6 @@ void UiModule::handleInput(Input& input)
     mouse.block(); // (the wheel too: a scroll view's, or nothing's)
 }
 
-UiModule::Found UiModule::helpAt(glm::vec2 point) const
-{
-  // The front one with help: a button's, or a view's it's inside.
-  for (auto layer = m_drawn.rbegin(); layer != m_drawn.rend(); ++layer)
-  {
-    const std::vector<ui::Hit>& hits = layer->second->cache.hits();
-
-    for (auto hit = hits.rbegin(); hit != hits.rend(); ++hit)
-      if (!hit->help.empty() && hit->rect.contains(point))
-        return {layer->first, &*hit};
-  }
-
-  return {};
-}
-
-UiModule::Found UiModule::hitAt(glm::vec2 point) const
-{
-  // The front one: the last laid out there.
-  for (auto layer = m_drawn.rbegin(); layer != m_drawn.rend(); ++layer)
-  {
-    const std::vector<ui::Hit>& hits = layer->second->cache.hits();
-
-    for (auto hit = hits.rbegin(); hit != hits.rend(); ++hit)
-      if (hit->rect.contains(point))
-        return {layer->first, &*hit};
-  }
-
-  return {};
-}
-
 const std::vector<ui::Hit>& UiModule::hits()
 {
   m_allHits.clear();
@@ -516,6 +486,36 @@ bool UiModule::pointer(glm::vec2 position,
     m_captured = false;
 
   return theUis;
+}
+
+UiModule::Found UiModule::helpAt(glm::vec2 point) const
+{
+  // The front one with help: a button's, or a view's it's inside.
+  for (auto layer = m_drawn.rbegin(); layer != m_drawn.rend(); ++layer)
+  {
+    const std::vector<ui::Hit>& hits = layer->second->cache.hits();
+
+    for (auto hit = hits.rbegin(); hit != hits.rend(); ++hit)
+      if (!hit->help.empty() && hit->rect.contains(point))
+        return {layer->first, &*hit};
+  }
+
+  return {};
+}
+
+UiModule::Found UiModule::hitAt(glm::vec2 point) const
+{
+  // The front one: the last laid out there.
+  for (auto layer = m_drawn.rbegin(); layer != m_drawn.rend(); ++layer)
+  {
+    const std::vector<ui::Hit>& hits = layer->second->cache.hits();
+
+    for (auto hit = hits.rbegin(); hit != hits.rend(); ++hit)
+      if (hit->rect.contains(point))
+        return {layer->first, &*hit};
+  }
+
+  return {};
 }
 
 ui::Pointer UiModule::pointerFor(const ui::Layer* layer) const

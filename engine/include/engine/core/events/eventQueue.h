@@ -166,9 +166,10 @@ enum class Consuming : uint8_t
 };
 
 /**
- * One consumer of a queue: an EventConsumer, or a requester's consumer of an
- * response type. The queue keeps an event until every consumer has passed it.
- * Its span lives here, beside its place, so its handle is just a slot.
+ * One consumer of a queue: an EventConsumer, a handler an owner registered
+ * (Events::on<E>()), or a requester's consumer of a response type. The queue
+ * keeps an event until every consumer has passed it. Its span lives here,
+ * beside its place, so its handle is just a slot.
  */
 struct ConsumerSlot
 {

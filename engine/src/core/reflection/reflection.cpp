@@ -78,6 +78,19 @@ const TypeInfo* TypeRegistry::find(std::string_view name) const
   return it != m_types.end() ? &*it : nullptr;
 }
 
+bool TypeRegistry::isA(std::string_view type, std::string_view base) const
+{
+  const std::vector<std::string> names = chain(type);
+  return std::find(names.begin(), names.end(), base) != names.end();
+}
+
+void TypeRegistry::removeModule(std::string_view module)
+{
+  std::erase_if(
+      m_types, [&](const TypeInfo& type) { return type.module == module; });
+  resolve();
+}
+
 void TypeRegistry::inheritFields()
 {
   // Nothing derives (the usual case): nothing to do.
@@ -123,19 +136,6 @@ void TypeRegistry::inheritFields()
 
     type.fields = std::move(fields);
   }
-}
-
-bool TypeRegistry::isA(std::string_view type, std::string_view base) const
-{
-  const std::vector<std::string> names = chain(type);
-  return std::find(names.begin(), names.end(), base) != names.end();
-}
-
-void TypeRegistry::removeModule(std::string_view module)
-{
-  std::erase_if(
-      m_types, [&](const TypeInfo& type) { return type.module == module; });
-  resolve();
 }
 
 void TypeRegistry::resolve()

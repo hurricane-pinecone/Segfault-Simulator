@@ -571,6 +571,22 @@ void CollisionSpace::raster(glm::vec2 origin,
            out);
 }
 
+std::vector<BoxSpace::Solid> CollisionSpace::footprints() const
+{
+  std::call_once(
+      m_footOnce,
+      [this]
+      {
+        for (const auto& w : m_worlds)
+        {
+          std::vector<BoxSpace::Solid> each = nav::footprints(
+              *w, m_options.layers, m_options.ignore, m_options.ground);
+          m_foot.insert(m_foot.end(), each.begin(), each.end());
+        }
+      });
+  return m_foot;
+}
+
 const std::vector<std::shared_ptr<const CollisionSpace::Clearance>>&
 CollisionSpace::clearances() const
 {
@@ -627,22 +643,6 @@ CollisionSpace::clearances() const
         m_clearMade.store(true, std::memory_order_release);
       });
   return m_clear;
-}
-
-std::vector<BoxSpace::Solid> CollisionSpace::footprints() const
-{
-  std::call_once(
-      m_footOnce,
-      [this]
-      {
-        for (const auto& w : m_worlds)
-        {
-          std::vector<BoxSpace::Solid> each = nav::footprints(
-              *w, m_options.layers, m_options.ignore, m_options.ground);
-          m_foot.insert(m_foot.end(), each.begin(), each.end());
-        }
-      });
-  return m_foot;
 }
 
 Span spanOf(std::span<const Box3> boxes)

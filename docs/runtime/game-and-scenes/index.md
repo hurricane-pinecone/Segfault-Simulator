@@ -130,9 +130,10 @@ scene's), `getSystem<T>()` / `tryGetSystem<T>()` / `hasSystem<T>()` (for hosts
 and tools: game code never looks a system up),
 `addService<T>()` / `forEachService(fn)` ([services](../../core/services/index.md)),
 `events()` (the
-scene's [events](../../core/events/index.md): `events().send(E{...})`, and
-consumers and requesters made in an object's `onCreate` and kept, whose
-handlers run before its `onUpdate`; not SDL's `Game::onEvent`),
+scene's [events](../../core/events/index.md): `events().send(E{...})`,
+handlers an object registers in its `onCreate` with `events().on<E>(this,
+...)`, which run before its `onUpdate`, and the consumers and requesters it
+makes there and keeps; not SDL's `Game::onEvent`),
 `query<Ts...>()` (see
 [ECS](../../core/ecs/index.md#queries-lists-of-entities-by-component)),
 `sceneData<T>()`, `addSceneData<T>()` and `removeSceneData<T>()` (the

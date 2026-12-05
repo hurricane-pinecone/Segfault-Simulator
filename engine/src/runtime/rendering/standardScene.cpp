@@ -151,6 +151,38 @@ MeshHandle StandardScene::builtinMesh(BuiltinMesh mesh) const
   return {};
 }
 
+bool StandardScene::play(const std::filesystem::path& file)
+{
+  for (const Entity& entity : entities())
+    destroyEntity(entity);
+
+  flushEntities();
+
+  if (!serializer().loadFile(file, *this, &m_scripts))
+    return false;
+
+  flushEntities();
+  // Scriptable objects load into this scene's meshes (afresh, if another's were
+  // used).
+  detail::scriptableObjects().setMeshes(&m_render->meshes());
+  startScripts(*this, m_scripts, &m_render->meshes());
+  return true;
+}
+
+SceneSerializer StandardScene::serializer()
+{
+  SceneSerializer out(reflect::types(), &m_render->meshes());
+  AssetStore& store = assetStore();
+  out.setPrefabSource(
+      [&store](std::string_view name) -> std::optional<nlohmann::json>
+      {
+        const std::optional<AssetMeshName> asset = parseAssetMeshName(name);
+        return asset && asset->part.empty() ? store.prefab(asset->model)
+                                            : std::nullopt;
+      });
+  return out;
+}
+
 MeshLibrary::Provider StandardScene::modelMeshes()
 {
   // Model assets, through the asset store (which imports each file once, for
@@ -277,38 +309,6 @@ MeshLibrary::Provider StandardScene::modelMeshes()
     return out;
   };
   return provider;
-}
-
-bool StandardScene::play(const std::filesystem::path& file)
-{
-  for (const Entity& entity : entities())
-    destroyEntity(entity);
-
-  flushEntities();
-
-  if (!serializer().loadFile(file, *this, &m_scripts))
-    return false;
-
-  flushEntities();
-  // Scriptable objects load into this scene's meshes (afresh, if another's were
-  // used).
-  detail::scriptableObjects().setMeshes(&m_render->meshes());
-  startScripts(*this, m_scripts, &m_render->meshes());
-  return true;
-}
-
-SceneSerializer StandardScene::serializer()
-{
-  SceneSerializer out(reflect::types(), &m_render->meshes());
-  AssetStore& store = assetStore();
-  out.setPrefabSource(
-      [&store](std::string_view name) -> std::optional<nlohmann::json>
-      {
-        const std::optional<AssetMeshName> asset = parseAssetMeshName(name);
-        return asset && asset->part.empty() ? store.prefab(asset->model)
-                                            : std::nullopt;
-      });
-  return out;
 }
 
 } // namespace sfs

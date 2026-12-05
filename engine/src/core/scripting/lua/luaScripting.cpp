@@ -309,14 +309,6 @@ LuaScripting::~LuaScripting()
     lua_close(m_state);
 }
 
-void LuaScripting::armExecutionGuard()
-{
-  if (m_instructionLimit > 0)
-    lua_sethook(m_state, &instructionGuard, LUA_MASKCOUNT, m_instructionLimit);
-  else
-    lua_sethook(m_state, nullptr, 0, 0);
-}
-
 void LuaScripting::bind(const std::string& name, std::function<void()> fn)
 {
   if (!m_state)
@@ -352,20 +344,6 @@ void LuaScripting::bind(const std::string& name,
   lua_pushlightuserdata(m_state, m_number2Callbacks.back().get());
   lua_pushcclosure(m_state, &callNumber2, 1);
   lua_setglobal(m_state, name.c_str());
-}
-
-std::string LuaScripting::cappedOutput(std::string text)
-{
-  if (m_outputLimit > 0 && text.size() > m_outputLimit)
-  {
-    text.resize(m_outputLimit);
-    m_outputTruncated = true;
-  }
-
-  if (m_outputTruncated)
-    text += "\n...[output truncated]";
-
-  return text;
 }
 
 std::string LuaScripting::eval(const std::string& source)
@@ -637,6 +615,28 @@ void LuaScripting::unregisterConfig(ILuaConfigurable& config)
 
   lua_pushnil(m_state);
   lua_setglobal(m_state, config.luaConfigName().c_str());
+}
+
+void LuaScripting::armExecutionGuard()
+{
+  if (m_instructionLimit > 0)
+    lua_sethook(m_state, &instructionGuard, LUA_MASKCOUNT, m_instructionLimit);
+  else
+    lua_sethook(m_state, nullptr, 0, 0);
+}
+
+std::string LuaScripting::cappedOutput(std::string text)
+{
+  if (m_outputLimit > 0 && text.size() > m_outputLimit)
+  {
+    text.resize(m_outputLimit);
+    m_outputTruncated = true;
+  }
+
+  if (m_outputTruncated)
+    text += "\n...[output truncated]";
+
+  return text;
 }
 
 } // namespace sfs

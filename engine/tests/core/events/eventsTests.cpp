@@ -354,7 +354,8 @@ int main()
     CHECK(consumer.read().empty());
     CHECK(consumer.unread() == 0u);
     consumer.skip();
-    CHECK(sizeof(EventConsumer<PingEvent>) == 32u);
+    // Its queue's link and its slot: nothing else.
+    CHECK(sizeof(EventConsumer<PingEvent>) == 24u);
   }
 
   TEST("events should move in and keep what they hold")

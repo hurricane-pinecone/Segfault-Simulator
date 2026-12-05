@@ -22,22 +22,6 @@ void EditorHistory::amendLast()
   m_steps.amendLast(m_context.document->snapshot(), currentSelection());
 }
 
-void EditorHistory::apply(const nlohmann::json& snapshot, Selection selection)
-{
-  if (!m_context.document || !m_context.scene)
-    return;
-
-  // Undo is about the scene, not where you were looking at it from.
-  const sfs::Camera camera = m_context.render->camera();
-  m_context.document->restore(snapshot);
-  m_context.render->camera() = camera;
-
-  m_context.selection = {};
-
-  if (selection)
-    m_context.selection = m_context.scene->atSaveOrder(*selection);
-}
-
 void EditorHistory::beginChange()
 {
   if (!m_enabled || m_pendingBefore || !m_context.document)
@@ -51,14 +35,6 @@ void EditorHistory::clear()
 {
   m_steps.clear();
   m_pendingBefore.reset();
-}
-
-EditorHistory::Selection EditorHistory::currentSelection() const
-{
-  if (!m_context.hasSelection() || !m_context.scene)
-    return std::nullopt;
-
-  return m_context.scene->saveOrderOf(m_context.selection);
 }
 
 void EditorHistory::endChange()
@@ -127,4 +103,28 @@ void EditorHistory::undo()
     else
       apply(restore->snapshot, restore->selection);
   }
+}
+
+void EditorHistory::apply(const nlohmann::json& snapshot, Selection selection)
+{
+  if (!m_context.document || !m_context.scene)
+    return;
+
+  // Undo is about the scene, not where you were looking at it from.
+  const sfs::Camera camera = m_context.render->camera();
+  m_context.document->restore(snapshot);
+  m_context.render->camera() = camera;
+
+  m_context.selection = {};
+
+  if (selection)
+    m_context.selection = m_context.scene->atSaveOrder(*selection);
+}
+
+EditorHistory::Selection EditorHistory::currentSelection() const
+{
+  if (!m_context.hasSelection() || !m_context.scene)
+    return std::nullopt;
+
+  return m_context.scene->saveOrderOf(m_context.selection);
 }

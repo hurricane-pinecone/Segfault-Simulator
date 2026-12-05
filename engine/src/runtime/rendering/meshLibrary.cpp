@@ -140,127 +140,6 @@ const Aabb* MeshLibrary::bounds(MeshHandle mesh) const
                                                      : nullptr;
 }
 
-MaterialHandle MeshLibrary::drawnFor(const std::string& name)
-{
-  const MaterialHandle own = m_materials.at(name).own;
-  MaterialHandle drawn = own;
-
-  if (const auto it = m_overrides.find(name); it != m_overrides.end())
-  {
-    const MaterialHandle stand = loadMaterial(it->second);
-
-    if (stand.valid())
-      drawn = stand;
-  }
-  else
-    drawn = variantOf(own);
-
-  // A terrain standing in for a textured material: drawn tinted by that
-  // texture (a copy of it, kept in the slot), so what a game paints on its
-  // ground still shows; and with its layers as the game paints them.
-  MaterialSlot& slot = m_materials.at(name); // loading may have rehashed
-  const MeshMaterial* ownData = materialData(own);
-  const MeshMaterial* drawnData = drawn != own ? materialData(drawn) : nullptr;
-
-  if (drawnData && drawnData->terrain && ownData &&
-      (ownData->baseTexture || ownData->terrainTint || ownData->terrainPaint))
-  {
-    MeshMaterial standIn = *drawnData;
-    auto terrain = std::make_shared<TerrainMaterial>(*drawnData->terrain);
-    terrain->tint =
-        ownData->terrainTint ? ownData->terrainTint : ownData->baseTexture;
-    terrain->paint = ownData->terrainPaint;
-    standIn.terrain = std::move(terrain);
-    standIn.variants.clear();
-
-    if (slot.standIn.valid())
-      m_renderer.updateMaterial(slot.standIn, standIn);
-    else
-      slot.standIn = m_renderer.createMaterial(standIn);
-
-    if (slot.standIn.valid())
-    {
-      m_materialData[slot.standIn.id] =
-          std::make_shared<const MeshMaterial>(std::move(standIn));
-      return slot.standIn;
-    }
-
-    return drawn;
-  }
-
-  if (slot.standIn.valid())
-  {
-    m_renderer.destroyMaterial(slot.standIn);
-    m_materialData.erase(slot.standIn.id);
-    slot.standIn = {};
-  }
-
-  return drawn;
-}
-
-bool MeshLibrary::fill(Entry& entry, const MeshData& mesh)
-{
-  const MeshHandle gpu = m_renderer.createMesh(mesh);
-
-  if (!gpu.valid())
-  {
-    LOG_ERROR("MeshLibrary::add: renderer failed to upload mesh");
-    return false;
-  }
-
-  entry.gpu = gpu;
-  entry.missing = false;
-  entry.pending = false;
-  entry.bounds = mesh.bounds();
-  entry.sections = mesh.sections;
-  entry.indices = mesh.indices;
-  entry.positions.clear();
-  entry.positions.reserve(mesh.vertices.size());
-  entry.uvs.clear();
-  entry.uvs.reserve(mesh.vertices.size());
-
-  for (const MeshVertex& vertex : mesh.vertices)
-  {
-    entry.positions.push_back(vertex.position);
-    entry.uvs.push_back(vertex.uv);
-  }
-
-  if (g_keepVertices)
-    entry.vertices = mesh.vertices;
-
-  entry.skin = mesh.skinned() ? mesh.skin : nullptr;
-  entry.skinWeights =
-      entry.skin ? mesh.skinWeights : std::vector<SkinWeights>();
-
-  // Each section's surface samples (all the indices for a mesh without
-  // sections, which draws as one).
-  entry.samples.clear();
-  const auto sample = [&](std::span<const uint32_t> indices)
-  {
-    float area = 0.0f;
-
-    for (std::size_t i = 0; i + 2 < indices.size(); i += 3)
-    {
-      const glm::vec3& a = mesh.vertices[indices[i]].position;
-      area += 0.5f * glm::length(glm::cross(
-                         mesh.vertices[indices[i + 1]].position - a,
-                         mesh.vertices[indices[i + 2]].position - a));
-    }
-
-    entry.samples.push_back(
-        sampleSurface(mesh.vertices, indices, surfaceSampleCount(area)));
-  };
-
-  if (mesh.sections.empty())
-    sample(mesh.indices);
-
-  for (const MeshSection& section : mesh.sections)
-    sample(std::span<const uint32_t>(mesh.indices)
-               .subspan(section.firstIndex, section.indexCount));
-
-  return true;
-}
-
 MeshHandle MeshLibrary::find(std::string_view name) const
 {
   if (name.empty())
@@ -334,23 +213,6 @@ std::string MeshLibrary::label(std::string_view name) const
       return text;
 
   return std::string(name);
-}
-
-MaterialHandle MeshLibrary::loadMaterial(std::string_view name)
-{
-  if (const auto it = m_materials.find(name); it != m_materials.end())
-    return it->second.own;
-
-  const std::shared_ptr<const MeshMaterial> data =
-      m_provider.loadMaterial ? m_provider.loadMaterial(name) : nullptr;
-  const MaterialHandle handle =
-      data ? m_renderer.createMaterial(*data) : MaterialHandle{};
-  m_materials.emplace(std::string(name), MaterialSlot{handle, handle, {}});
-
-  if (handle.valid())
-    m_materialData[handle.id] = data;
-
-  return handle;
 }
 
 void MeshLibrary::markSkinDrawn(MeshHandle mesh, uint32_t owner)
@@ -659,20 +521,6 @@ void MeshLibrary::remove(MeshHandle mesh)
     m_renderer.destroyMesh(gpu);
 }
 
-void MeshLibrary::removeSkins(MeshHandle mesh)
-{
-  for (auto it = m_skins.begin(); it != m_skins.end();)
-    if ((it->first >> 32) == mesh.id)
-    {
-      if (it->second.pose.gpu.valid())
-        m_renderer.destroyMesh(it->second.pose.gpu);
-
-      it = m_skins.erase(it);
-    }
-    else
-      ++it;
-}
-
 MeshHandle MeshLibrary::resolve(std::string_view name)
 {
   // Anything already under this name (a stand-in included: entities hold its
@@ -684,22 +532,6 @@ MeshHandle MeshLibrary::resolve(std::string_view name)
     return {};
 
   return m_provider.load(*this, name);
-}
-
-void MeshLibrary::resolveVariants()
-{
-  // Resolving may load variants (new slots), so by name, not iterator.
-  std::vector<std::string> names;
-  names.reserve(m_materials.size());
-
-  for (const auto& [name, slot] : m_materials)
-    names.push_back(name);
-
-  for (const std::string& name : names)
-  {
-    const MaterialHandle drawn = drawnFor(name);
-    m_materials.at(name).drawn = drawn;
-  }
 }
 
 std::size_t MeshLibrary::sectionCount(MeshHandle mesh) const
@@ -870,6 +702,174 @@ std::span<const glm::vec2> MeshLibrary::uvs(MeshHandle mesh) const
   const auto it = m_meshes.find(mesh.id);
   return it != m_meshes.end() ? std::span<const glm::vec2>(it->second.uvs)
                               : std::span<const glm::vec2>();
+}
+
+MaterialHandle MeshLibrary::drawnFor(const std::string& name)
+{
+  const MaterialHandle own = m_materials.at(name).own;
+  MaterialHandle drawn = own;
+
+  if (const auto it = m_overrides.find(name); it != m_overrides.end())
+  {
+    const MaterialHandle stand = loadMaterial(it->second);
+
+    if (stand.valid())
+      drawn = stand;
+  }
+  else
+    drawn = variantOf(own);
+
+  // A terrain standing in for a textured material: drawn tinted by that
+  // texture (a copy of it, kept in the slot), so what a game paints on its
+  // ground still shows; and with its layers as the game paints them.
+  MaterialSlot& slot = m_materials.at(name); // loading may have rehashed
+  const MeshMaterial* ownData = materialData(own);
+  const MeshMaterial* drawnData = drawn != own ? materialData(drawn) : nullptr;
+
+  if (drawnData && drawnData->terrain && ownData &&
+      (ownData->baseTexture || ownData->terrainTint || ownData->terrainPaint))
+  {
+    MeshMaterial standIn = *drawnData;
+    auto terrain = std::make_shared<TerrainMaterial>(*drawnData->terrain);
+    terrain->tint =
+        ownData->terrainTint ? ownData->terrainTint : ownData->baseTexture;
+    terrain->paint = ownData->terrainPaint;
+    standIn.terrain = std::move(terrain);
+    standIn.variants.clear();
+
+    if (slot.standIn.valid())
+      m_renderer.updateMaterial(slot.standIn, standIn);
+    else
+      slot.standIn = m_renderer.createMaterial(standIn);
+
+    if (slot.standIn.valid())
+    {
+      m_materialData[slot.standIn.id] =
+          std::make_shared<const MeshMaterial>(std::move(standIn));
+      return slot.standIn;
+    }
+
+    return drawn;
+  }
+
+  if (slot.standIn.valid())
+  {
+    m_renderer.destroyMaterial(slot.standIn);
+    m_materialData.erase(slot.standIn.id);
+    slot.standIn = {};
+  }
+
+  return drawn;
+}
+
+bool MeshLibrary::fill(Entry& entry, const MeshData& mesh)
+{
+  const MeshHandle gpu = m_renderer.createMesh(mesh);
+
+  if (!gpu.valid())
+  {
+    LOG_ERROR("MeshLibrary::add: renderer failed to upload mesh");
+    return false;
+  }
+
+  entry.gpu = gpu;
+  entry.missing = false;
+  entry.pending = false;
+  entry.bounds = mesh.bounds();
+  entry.sections = mesh.sections;
+  entry.indices = mesh.indices;
+  entry.positions.clear();
+  entry.positions.reserve(mesh.vertices.size());
+  entry.uvs.clear();
+  entry.uvs.reserve(mesh.vertices.size());
+
+  for (const MeshVertex& vertex : mesh.vertices)
+  {
+    entry.positions.push_back(vertex.position);
+    entry.uvs.push_back(vertex.uv);
+  }
+
+  if (g_keepVertices)
+    entry.vertices = mesh.vertices;
+
+  entry.skin = mesh.skinned() ? mesh.skin : nullptr;
+  entry.skinWeights =
+      entry.skin ? mesh.skinWeights : std::vector<SkinWeights>();
+
+  // Each section's surface samples (all the indices for a mesh without
+  // sections, which draws as one).
+  entry.samples.clear();
+  const auto sample = [&](std::span<const uint32_t> indices)
+  {
+    float area = 0.0f;
+
+    for (std::size_t i = 0; i + 2 < indices.size(); i += 3)
+    {
+      const glm::vec3& a = mesh.vertices[indices[i]].position;
+      area += 0.5f * glm::length(glm::cross(
+                         mesh.vertices[indices[i + 1]].position - a,
+                         mesh.vertices[indices[i + 2]].position - a));
+    }
+
+    entry.samples.push_back(
+        sampleSurface(mesh.vertices, indices, surfaceSampleCount(area)));
+  };
+
+  if (mesh.sections.empty())
+    sample(mesh.indices);
+
+  for (const MeshSection& section : mesh.sections)
+    sample(std::span<const uint32_t>(mesh.indices)
+               .subspan(section.firstIndex, section.indexCount));
+
+  return true;
+}
+
+MaterialHandle MeshLibrary::loadMaterial(std::string_view name)
+{
+  if (const auto it = m_materials.find(name); it != m_materials.end())
+    return it->second.own;
+
+  const std::shared_ptr<const MeshMaterial> data =
+      m_provider.loadMaterial ? m_provider.loadMaterial(name) : nullptr;
+  const MaterialHandle handle =
+      data ? m_renderer.createMaterial(*data) : MaterialHandle{};
+  m_materials.emplace(std::string(name), MaterialSlot{handle, handle, {}});
+
+  if (handle.valid())
+    m_materialData[handle.id] = data;
+
+  return handle;
+}
+
+void MeshLibrary::removeSkins(MeshHandle mesh)
+{
+  for (auto it = m_skins.begin(); it != m_skins.end();)
+    if ((it->first >> 32) == mesh.id)
+    {
+      if (it->second.pose.gpu.valid())
+        m_renderer.destroyMesh(it->second.pose.gpu);
+
+      it = m_skins.erase(it);
+    }
+    else
+      ++it;
+}
+
+void MeshLibrary::resolveVariants()
+{
+  // Resolving may load variants (new slots), so by name, not iterator.
+  std::vector<std::string> names;
+  names.reserve(m_materials.size());
+
+  for (const auto& [name, slot] : m_materials)
+    names.push_back(name);
+
+  for (const std::string& name : names)
+  {
+    const MaterialHandle drawn = drawnFor(name);
+    m_materials.at(name).drawn = drawn;
+  }
 }
 
 MaterialHandle MeshLibrary::variantOf(MaterialHandle own)

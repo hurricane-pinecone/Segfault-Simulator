@@ -47,14 +47,6 @@ float Navigation::along(const EntityView& agent) const
   return navigation ? navigation->fleet().along(idOf(agent)) : 0.0f;
 }
 
-NavigationSystem* Navigation::backend() const
-{
-  if (!m_navigation)
-    warnAbsent(s_warned, "navigation", "NavigationSystem");
-
-  return m_navigation;
-}
-
 void Navigation::cancel(const Entity& agent) const
 {
   if (NavigationSystem* navigation = backend())
@@ -117,11 +109,6 @@ float Navigation::hitchAngle(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().hitch(idOf(agent)) : 0.0f;
-}
-
-nav::Fleet::AgentId Navigation::idOf(const EntityView& agent)
-{
-  return static_cast<nav::Fleet::AgentId>(agent.getId());
 }
 
 Navigation Navigation::in(Registry* registry)
@@ -314,6 +301,19 @@ bool Navigation::takeWheel(const Entity& agent) const
 {
   NavigationSystem* navigation = backend();
   return navigation && navigation->takeWheel(agent);
+}
+
+NavigationSystem* Navigation::backend() const
+{
+  if (!m_navigation)
+    warnAbsent(s_warned, "navigation", "NavigationSystem");
+
+  return m_navigation;
+}
+
+nav::Fleet::AgentId Navigation::idOf(const EntityView& agent)
+{
+  return static_cast<nav::Fleet::AgentId>(agent.getId());
 }
 
 } // namespace sfs::facility

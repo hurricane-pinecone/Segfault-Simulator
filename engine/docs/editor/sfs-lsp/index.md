@@ -40,6 +40,10 @@ The calls checked:
   `sfs::EventVerbs::consumer<E>()`; and the same calls on an Events, which
   are always reported in a system (`Events::consumer()` gives a system's
   handle no owner);
+- in a system, service or game object: `on<E>()`, `onRange<E>()`,
+  `onLatest<E>()` and `onLatestRange<E>()` on an Events, reported only when
+  made in code that runs once the class is set up (a registration returns
+  nothing, so it's never "not kept");
 - in a game object: `consumer<E>()` and `requester<R>()` on an Events.
 
 An Events receiver is an `events()` call (`scene().events()`,
@@ -58,11 +62,11 @@ Code that runs once the class is set up, where a handle is reported:
   `onEntityRemoved`;
 - game objects: `onUpdate`, `onDestroy`, `onProcessInput` and the collision
   and trigger callbacks (2D too);
-- both: an `observe` callback, a lambda given to a handler setter
-  (`onEvent`, `onEvents`, `onLatest`, `onLatestEvents`, `onResponse`,
-  `onResponses`, `onProgress`, `onProgresses`, `onFailure`, `onFailures`),
-  the constructor (its initialiser list included), the
-  destructor, and a default member initialiser.
+- both: an `observe` callback, a lambda given as a handler (to `on`,
+  `onRange`, `onLatest` or `onLatestRange` called with an event type, or to
+  a requester's `onResponse`, `onResponses`, `onProgress`, `onProgresses`,
+  `onFailure`, `onFailures`), the constructor (its initialiser list
+  included), the destructor, and a default member initialiser.
 
 Any other method counts as set-up (`create()`, `onCreate()` or a helper they
 call), and there the handle must be kept. The value is followed up from the
@@ -359,14 +363,27 @@ The headers come from `headersOf()`: the file's stem with a header extension
 beside it, then each quoted include resolved against the file's folder, each
 folder above it and that folder's `include/` (as `engine/src/x.cpp` finds
 `engine/include/...`), at most 16. `collectDeclared()` reads each one's
-classes (their nesting path, and the methods with a virtual specifier), the
-namespaces and the free function declarations, then the source's own.
+classes (their nesting path, the methods with a virtual specifier, and each
+method name's accesses, a bit per access, from the labels before it and the
+class's default), the namespaces and the free function declarations, then the
+source's own. Members inside a class body's `#if` region aren't read.
 
 A qualified definition's scope is matched against the classes by the longest
 path suffix (`sfs::lsp::Server::run` matches `Server`). A scope that's a
 namespace a header declares holds free functions; a scope with a constructor,
 destructor or engine hook defined in the file is taken as a class (overrides
 are then the known hooks); anything else makes the file keep its order.
+
+A member's sort key is its class's rank, then its category (constructor,
+destructor, `operator=`, override, other), then for an override its hook rank
+(`create`, `onCreate`, `update`, `onUpdate`, then the rest), and for an other
+method its access and then its name. An other method's access is known when its
+name has exactly one access bit in its class; a guessed class, a name the
+header doesn't have (a macro, an `#if` region) or overloads under different
+accesses leave it unknown. A class with two or more other methods in a segment,
+one of them unknown, keeps them in their order (their key compares equal, and
+the sort is stable) and adds a note; its constructors and overrides still move
+first. Static data member definitions are head entries and don't move.
 
 Barriers split a body into segments: preprocessor lines, divider comments,
 namespaces (ordered on their own), linkage blocks, using-declarations and directives, namespace

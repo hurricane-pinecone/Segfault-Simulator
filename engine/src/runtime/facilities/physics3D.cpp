@@ -48,14 +48,6 @@ glm::vec3 Physics3D::angularVelocity(const EntityView& entity) const
              : glm::vec3(0.0f);
 }
 
-PhysicsSystem3D* Physics3D::backend() const
-{
-  if (!m_physics)
-    warnAbsent(s_warned, "physics", "PhysicsSystem3D");
-
-  return m_physics;
-}
-
 glm::vec3 Physics3D::gravity() const
 {
   const PhysicsSystem3D* physics = backend();
@@ -146,6 +138,14 @@ glm::vec3 Physics3D::velocity(const EntityView& entity) const
   const PhysicsSystem3D* physics = backend();
   return physics ? physics->velocity(detail::EntityAccess::entity(entity))
                  : glm::vec3(0.0f);
+}
+
+PhysicsSystem3D* Physics3D::backend() const
+{
+  if (!m_physics)
+    warnAbsent(s_warned, "physics", "PhysicsSystem3D");
+
+  return m_physics;
 }
 
 } // namespace sfs::facility

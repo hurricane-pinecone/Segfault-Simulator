@@ -98,6 +98,109 @@ void ScriptableObjects::clearModule(std::string_view module)
   dropLists();
 }
 
+nlohmann::json ScriptableObjects::fileContents(const std::string& type,
+                                               const nlohmann::json& fields)
+{
+  return {{"formatVersion", 1}, {"type", type}, {"fields", fields}};
+}
+
+void ScriptableObjects::forget(const AssetId& asset)
+{
+  if (std::find(m_forgotten.begin(), m_forgotten.end(), asset) ==
+      m_forgotten.end())
+    m_forgotten.push_back(asset);
+}
+
+const ScriptableObject* ScriptableObjects::get(const AssetId& asset)
+{
+  const std::lock_guard lock(m_mutex);
+  return load(asset);
+}
+
+const ScriptableObject* ScriptableObjects::get(std::string_view reference)
+{
+  const std::optional<AssetId> asset = AssetId::parseReference(reference);
+
+  if (!asset)
+  {
+    if (m_catalogue && !reference.empty())
+      LOG_ERROR("No scriptable object " + std::string(reference));
+
+    return nullptr;
+  }
+
+  return get(*asset);
+}
+
+std::vector<ScriptableObjects::Entry>
+ScriptableObjects::list(std::string_view type)
+{
+  const std::lock_guard lock(m_mutex);
+  std::vector<Entry> entries;
+
+  for (const detail::ScriptableRecord& record : index())
+    // A type's own assets and those of the types derived from it (a
+    // TruckSpec is a VehicleSpec).
+    if (type.empty() || record.type == type ||
+        reflect::types().isA(record.type, type))
+      entries.push_back({record.asset, record.name, record.type});
+
+  return entries;
+}
+
+void ScriptableObjects::setCatalogue(const AssetDatabase* catalogue)
+{
+  clear();
+  m_catalogue = catalogue;
+  m_catalogueVersion = catalogue ? catalogue->version() : 0;
+}
+
+void ScriptableObjects::setMeshes(MeshLibrary* meshes)
+{
+  if (meshes == m_meshes)
+    return;
+
+  clear();
+  m_meshes = meshes;
+}
+
+void ScriptableObjects::sync()
+{
+  const bool catalogueChanged =
+      m_catalogue && m_catalogue->version() != m_catalogueVersion;
+
+  // Held while the editor plays: planning jobs read assets across frames, and
+  // an in-place reload or delete would free what a job is still reading.
+  // What waited applies once Play stops.
+  if (m_held || (m_forgotten.empty() && !catalogueChanged))
+    return;
+
+  const std::lock_guard lock(m_mutex);
+  bool changed = false;
+
+  if (catalogueChanged)
+  {
+    m_catalogueVersion = m_catalogue->version();
+    changed |= reindex();
+  }
+
+  for (const AssetId& asset : m_forgotten)
+    changed |= reload(asset);
+
+  m_forgotten.clear();
+
+  if (changed)
+    detail::ScriptableStamp::bump();
+}
+
+void ScriptableObjects::typesChanged()
+{
+  const std::lock_guard lock(m_mutex);
+  std::erase_if(
+      m_loaded, [](const auto& entry) { return !entry.second.object; });
+  dropLists();
+}
+
 void ScriptableObjects::destroy(Loaded& loaded)
 {
   if (loaded.object && loaded.destroy)
@@ -111,12 +214,6 @@ void ScriptableObjects::dropLists()
   m_lists.clear();
   m_retired.clear();
   detail::ScriptableStamp::bump();
-}
-
-nlohmann::json ScriptableObjects::fileContents(const std::string& type,
-                                               const nlohmann::json& fields)
-{
-  return {{"formatVersion", 1}, {"type", type}, {"fields", fields}};
 }
 
 void ScriptableObjects::fill(detail::ScriptableList& list,
@@ -153,34 +250,6 @@ void ScriptableObjects::fill(detail::ScriptableList& list,
                "' (" + first.path + ", " + second.path +
                "): finding it by name gives the first");
   }
-}
-
-void ScriptableObjects::forget(const AssetId& asset)
-{
-  if (std::find(m_forgotten.begin(), m_forgotten.end(), asset) ==
-      m_forgotten.end())
-    m_forgotten.push_back(asset);
-}
-
-const ScriptableObject* ScriptableObjects::get(const AssetId& asset)
-{
-  const std::lock_guard lock(m_mutex);
-  return load(asset);
-}
-
-const ScriptableObject* ScriptableObjects::get(std::string_view reference)
-{
-  const std::optional<AssetId> asset = AssetId::parseReference(reference);
-
-  if (!asset)
-  {
-    if (m_catalogue && !reference.empty())
-      LOG_ERROR("No scriptable object " + std::string(reference));
-
-    return nullptr;
-  }
-
-  return get(*asset);
 }
 
 const ScriptableObjects::Index& ScriptableObjects::index()
@@ -237,22 +306,6 @@ ScriptableObjects::indexOf(const Index* previous, const AssetId* reread) const
       { return a.name != b.name ? a.name < b.name : a.path < b.path; });
 
   return made;
-}
-
-std::vector<ScriptableObjects::Entry>
-ScriptableObjects::list(std::string_view type)
-{
-  const std::lock_guard lock(m_mutex);
-  std::vector<Entry> entries;
-
-  for (const detail::ScriptableRecord& record : index())
-    // A type's own assets and those of the types derived from it (a
-    // TruckSpec is a VehicleSpec).
-    if (type.empty() || record.type == type ||
-        reflect::types().isA(record.type, type))
-      entries.push_back({record.asset, record.name, record.type});
-
-  return entries;
 }
 
 const detail::ScriptableList*
@@ -425,51 +478,6 @@ bool ScriptableObjects::reload(const AssetId& asset)
   return changed;
 }
 
-void ScriptableObjects::setCatalogue(const AssetDatabase* catalogue)
-{
-  clear();
-  m_catalogue = catalogue;
-  m_catalogueVersion = catalogue ? catalogue->version() : 0;
-}
-
-void ScriptableObjects::setMeshes(MeshLibrary* meshes)
-{
-  if (meshes == m_meshes)
-    return;
-
-  clear();
-  m_meshes = meshes;
-}
-
-void ScriptableObjects::sync()
-{
-  const bool catalogueChanged =
-      m_catalogue && m_catalogue->version() != m_catalogueVersion;
-
-  // Held while the editor plays: planning jobs read assets across frames, and
-  // an in-place reload or delete would free what a job is still reading.
-  // What waited applies once Play stops.
-  if (m_held || (m_forgotten.empty() && !catalogueChanged))
-    return;
-
-  const std::lock_guard lock(m_mutex);
-  bool changed = false;
-
-  if (catalogueChanged)
-  {
-    m_catalogueVersion = m_catalogue->version();
-    changed |= reindex();
-  }
-
-  for (const AssetId& asset : m_forgotten)
-    changed |= reload(asset);
-
-  m_forgotten.clear();
-
-  if (changed)
-    detail::ScriptableStamp::bump();
-}
-
 std::string ScriptableObjects::typeOf(const AssetId& asset) const
 {
   const AssetRecord* record = m_catalogue ? m_catalogue->find(asset) : nullptr;
@@ -480,14 +488,6 @@ std::string ScriptableObjects::typeOf(const AssetId& asset) const
   const std::optional<nlohmann::json> contents =
       readFile(*m_catalogue, *record);
   return contents ? contents->value("type", std::string()) : std::string();
-}
-
-void ScriptableObjects::typesChanged()
-{
-  const std::lock_guard lock(m_mutex);
-  std::erase_if(
-      m_loaded, [](const auto& entry) { return !entry.second.object; });
-  dropLists();
 }
 
 ScriptableObjects& detail::scriptableObjects()

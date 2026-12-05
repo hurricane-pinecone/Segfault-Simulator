@@ -28,14 +28,6 @@ EntityView Cameras::active() const
   return cameras ? cameras->activeCamera() : Entity{};
 }
 
-CameraSystem* Cameras::cameraBackend() const
-{
-  if (!m_cameras)
-    warnAbsent(s_cameraWarned, "cameras", "CameraSystem");
-
-  return m_cameras;
-}
-
 Cameras Cameras::in(Registry* registry)
 {
   if (!registry)
@@ -43,14 +35,6 @@ Cameras Cameras::in(Registry* registry)
 
   return Cameras(registry->tryGetSystem<CameraSystem>(),
                  registry->tryGetSystem<RenderSystem>());
-}
-
-RenderSystem* Cameras::renderBackend() const
-{
-  if (!m_render)
-    warnAbsent(s_renderWarned, "cameras", "RenderSystem");
-
-  return m_render;
 }
 
 const Camera& Cameras::rendered() const
@@ -70,6 +54,22 @@ std::optional<glm::vec2> Cameras::worldToScreen(const glm::vec3& point) const
 {
   const RenderSystem* render = renderBackend();
   return render ? render->worldToScreen(point) : std::nullopt;
+}
+
+CameraSystem* Cameras::cameraBackend() const
+{
+  if (!m_cameras)
+    warnAbsent(s_cameraWarned, "cameras", "CameraSystem");
+
+  return m_cameras;
+}
+
+RenderSystem* Cameras::renderBackend() const
+{
+  if (!m_render)
+    warnAbsent(s_renderWarned, "cameras", "RenderSystem");
+
+  return m_render;
 }
 
 } // namespace sfs::facility

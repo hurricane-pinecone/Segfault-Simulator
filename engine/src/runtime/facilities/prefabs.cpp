@@ -20,14 +20,6 @@ namespace
 std::atomic<bool> s_warned{false};
 } // namespace
 
-PrefabSystem* Prefabs::backend() const
-{
-  if (!m_prefabs)
-    warnAbsent(s_warned, "prefabs", "PrefabSystem");
-
-  return m_prefabs;
-}
-
 void Prefabs::despawn(const Entity& root) const
 {
   if (PrefabSystem* prefabs = backend())
@@ -58,6 +50,14 @@ Entity Prefabs::spawn(const PrefabRef& prefab,
   }
 
   return spawn(prefab.asset().reference(), transform, parent);
+}
+
+PrefabSystem* Prefabs::backend() const
+{
+  if (!m_prefabs)
+    warnAbsent(s_warned, "prefabs", "PrefabSystem");
+
+  return m_prefabs;
 }
 
 } // namespace sfs::facility

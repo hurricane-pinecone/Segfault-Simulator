@@ -39,13 +39,16 @@ std::string orderClassBodies(std::string_view text,
  * Orders a source file's definitions in each scope (the file, each namespace
  * body): constants, variables, types and declarations first, in their order;
  * then each class's member definitions (constructors, the destructor,
- * assignment operators, the overrides, then the other methods alphabetically),
- * classes in the order their headers declare them; then free functions, in
- * their order. Preprocessor lines, namespaces, using-directives and the like
- * stay where they are, and nothing moves across them. A helper that something
- * moving above it uses, and that isn't declared earlier, stays with the
- * constants. A file whose order can't be changed safely keeps it, and `notes`
- * says why.
+ * assignment operators, the overrides, then the other methods grouped by the
+ * access their header declares them under, public, protected, private, each
+ * alphabetically), classes in the order their headers declare them; then free
+ * functions, in their order. A class with an other method whose access isn't
+ * known (no header declares it, or not plainly) keeps its other methods in
+ * their order, and `notes` says why. Preprocessor lines, namespaces,
+ * using-directives and the like stay where they are, and nothing moves across
+ * them. A helper that something moving above it uses, and that isn't declared
+ * earlier, stays with the constants. A file whose order can't be changed safely
+ * keeps it, and `notes` says why.
  *
  * @param text the source, ending in a line break
  * @param tree its syntax tree

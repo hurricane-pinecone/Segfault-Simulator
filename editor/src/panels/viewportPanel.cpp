@@ -394,6 +394,14 @@ int ViewportPanel::windowFlags() const
          (m_unsaved ? ImGuiWindowFlags_UnsavedDocument : 0);
 }
 
+void ViewportPanel::setActive(bool active)
+{
+  m_active = active;
+
+  if (active && m_target)
+    m_backend.setSceneTarget(m_target.get());
+}
+
 std::optional<sfs::Aabb>
 ViewportPanel::branchBounds(const EditorContext& context,
                             const sfs::Entity& entity) const
@@ -1801,14 +1809,6 @@ void ViewportPanel::saveSplat(EditorContext& context,
 
   if (!sfs::saveTexturePng(splat, context.assets->absolutePath(*record)))
     LOG_ERROR("Can't save the splat map " + record->path.generic_string());
-}
-
-void ViewportPanel::setActive(bool active)
-{
-  m_active = active;
-
-  if (active && m_target)
-    m_backend.setSceneTarget(m_target.get());
 }
 
 std::optional<ImVec2> ViewportPanel::toScreen(const View& view,

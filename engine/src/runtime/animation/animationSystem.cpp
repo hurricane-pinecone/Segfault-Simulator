@@ -153,6 +153,90 @@ void AnimationSystem::update(double deltaTime)
   m_meshes.releaseUnusedSkins();
 }
 
+std::vector<std::string>
+AnimationSystem::clipNames(const Entity& animator) const
+{
+  std::vector<std::string> names;
+
+  if (const AnimationSet* set = clips(animator))
+    for (const AnimationClip& clip : set->clips)
+      names.push_back(clip.name);
+
+  return names;
+}
+
+const AnimationSet* AnimationSystem::clips(const Entity& animator) const
+{
+  const Binding* binding = bindingOf(animator);
+  return binding ? binding->clips.get() : nullptr;
+}
+
+float AnimationSystem::length(const Entity& animator,
+                              std::string_view clip) const
+{
+  const AnimationSet* set = clips(animator);
+  const AnimatorComponent* component =
+      animator.getComponent<const AnimatorComponent>();
+
+  if (!set || !component)
+    return 0.0f;
+
+  const AnimationClip* found =
+      set->find(clip.empty() ? std::string_view(component->clip) : clip);
+  return found ? found->duration : 0.0f;
+}
+
+void AnimationSystem::play(const Entity& entity,
+                           std::string_view clip,
+                           float fade)
+{
+  AnimatorComponent* animator = animatorOf(entity);
+
+  if (!animator)
+    return;
+
+  animator->playing = true;
+
+  if (clip == animator->clip && animator->started)
+    return;
+
+  animator->clip = std::string(clip);
+  animator->fadeRequest = fade;
+  animator->restart = true;
+}
+
+bool AnimationSystem::previewing(const Entity& animator) const
+{
+  const Binding* binding = bindingOf(animator);
+  return binding && binding->preview;
+}
+
+void AnimationSystem::rebind(const Entity& animator)
+{
+  for (auto [entity, binding] : getEntities<AnimatorComponent>())
+    if (animator == Entity{} || entity == animator)
+      binding.stale = true;
+}
+
+void AnimationSystem::restart(const Entity& entity)
+{
+  AnimatorComponent* animator = animatorOf(entity);
+
+  if (!animator)
+    return;
+
+  animator->playing = true;
+  animator->time = 0.0f;
+  animator->restart = true;
+  animator->fadeRequest = 0.0f;
+}
+
+void AnimationSystem::setPreview(const Entity& animator, bool preview)
+{
+  if (Binding* binding = bindingOf(animator))
+    binding->preview = preview;
+}
+
 void AnimationSystem::advance(Binding& binding,
                               AnimatorComponent& animator,
                               float seconds,
@@ -323,24 +407,6 @@ AnimationSystem::bindingOf(const Entity& animator) const
   return animator.getComponent<AnimatorComponent>();
 }
 
-std::vector<std::string>
-AnimationSystem::clipNames(const Entity& animator) const
-{
-  std::vector<std::string> names;
-
-  if (const AnimationSet* set = clips(animator))
-    for (const AnimationClip& clip : set->clips)
-      names.push_back(clip.name);
-
-  return names;
-}
-
-const AnimationSet* AnimationSystem::clips(const Entity& animator) const
-{
-  const Binding* binding = bindingOf(animator);
-  return binding ? binding->clips.get() : nullptr;
-}
-
 std::shared_ptr<const AnimationSet>
 AnimationSystem::clipsFor(const Binding& binding,
                           const AnimatorComponent& animator,
@@ -374,40 +440,6 @@ AnimationSystem::clipsFor(const Binding& binding,
   const AssetStore::LoadState state = m_assets.requestModel(*model, &data);
   waiting = state == AssetStore::LoadState::Loading;
   return data ? data->animations : nullptr;
-}
-
-float AnimationSystem::length(const Entity& animator,
-                              std::string_view clip) const
-{
-  const AnimationSet* set = clips(animator);
-  const AnimatorComponent* component =
-      animator.getComponent<const AnimatorComponent>();
-
-  if (!set || !component)
-    return 0.0f;
-
-  const AnimationClip* found =
-      set->find(clip.empty() ? std::string_view(component->clip) : clip);
-  return found ? found->duration : 0.0f;
-}
-
-void AnimationSystem::play(const Entity& entity,
-                           std::string_view clip,
-                           float fade)
-{
-  AnimatorComponent* animator = animatorOf(entity);
-
-  if (!animator)
-    return;
-
-  animator->playing = true;
-
-  if (clip == animator->clip && animator->started)
-    return;
-
-  animator->clip = std::string(clip);
-  animator->fadeRequest = fade;
-  animator->restart = true;
 }
 
 void AnimationSystem::pose(Binding& binding, AnimatorComponent& animator)
@@ -522,38 +554,6 @@ void AnimationSystem::pose(Binding& binding, AnimatorComponent& animator)
                          skinnedBounds(*meshSkin, m_palette));
     ++m_stats.skins;
   }
-}
-
-bool AnimationSystem::previewing(const Entity& animator) const
-{
-  const Binding* binding = bindingOf(animator);
-  return binding && binding->preview;
-}
-
-void AnimationSystem::rebind(const Entity& animator)
-{
-  for (auto [entity, binding] : getEntities<AnimatorComponent>())
-    if (animator == Entity{} || entity == animator)
-      binding.stale = true;
-}
-
-void AnimationSystem::restart(const Entity& entity)
-{
-  AnimatorComponent* animator = animatorOf(entity);
-
-  if (!animator)
-    return;
-
-  animator->playing = true;
-  animator->time = 0.0f;
-  animator->restart = true;
-  animator->fadeRequest = 0.0f;
-}
-
-void AnimationSystem::setPreview(const Entity& animator, bool preview)
-{
-  if (Binding* binding = bindingOf(animator))
-    binding->preview = preview;
 }
 
 const std::vector<int>& AnimationSystem::targetsFor(Binding& binding,

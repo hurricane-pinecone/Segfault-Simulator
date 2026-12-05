@@ -33,17 +33,6 @@ MeshHandle Meshes::add(const MeshData& mesh, std::string name) const
   return meshes ? meshes->add(mesh, std::move(name)) : MeshHandle{};
 }
 
-MeshLibrary* Meshes::backend() const
-{
-  if (!m_render)
-  {
-    warnAbsent(s_warned, "meshes", "RenderSystem");
-    return nullptr;
-  }
-
-  return &m_render->meshes();
-}
-
 const Aabb* Meshes::bounds(MeshHandle mesh) const
 {
   const MeshLibrary* meshes = backend();
@@ -112,6 +101,17 @@ MaterialHandle Meshes::setMaterial(std::string_view name,
 {
   MeshLibrary* meshes = backend();
   return meshes ? meshes->setMaterial(name, material) : MaterialHandle{};
+}
+
+MeshLibrary* Meshes::backend() const
+{
+  if (!m_render)
+  {
+    warnAbsent(s_warned, "meshes", "RenderSystem");
+    return nullptr;
+  }
+
+  return &m_render->meshes();
 }
 
 } // namespace sfs::facility

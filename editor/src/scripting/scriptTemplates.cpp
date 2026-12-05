@@ -228,9 +228,8 @@ class $ : public sfs::Service
 protected:
   void create() override
   {
-    // Make a consumer for each event it reacts to, with its handler, and keep
-    // it as a member:
-    // m_opened = consumer<DoorOpenedEvent>().onEvent(&$::onDoorOpened);
+    // Register a handler for each event it reacts to:
+    // events().on<DoorOpenedEvent>(this, &$::onDoorOpened);
   }
 };
 )",

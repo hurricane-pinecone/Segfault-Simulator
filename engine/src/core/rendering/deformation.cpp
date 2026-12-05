@@ -168,12 +168,6 @@ glm::vec2 DeformationMap::centerOf(glm::ivec2 texel) const
   return (glm::vec2(texel) + 0.5f) * m_texel;
 }
 
-int64_t DeformationMap::keyOf(glm::ivec2 tile)
-{
-  return (static_cast<int64_t>(tile.y) << 32) ^
-         static_cast<int64_t>(static_cast<uint32_t>(tile.x));
-}
-
 glm::ivec2 DeformationMap::texelOf(glm::vec2 point) const
 {
   return glm::ivec2(glm::floor(point / m_texel));
@@ -182,6 +176,12 @@ glm::ivec2 DeformationMap::texelOf(glm::vec2 point) const
 glm::ivec2 DeformationMap::tileOf(glm::ivec2 texel)
 {
   return {floorDiv(texel.x, kTile), floorDiv(texel.y, kTile)};
+}
+
+int64_t DeformationMap::keyOf(glm::ivec2 tile)
+{
+  return (static_cast<int64_t>(tile.y) << 32) ^
+         static_cast<int64_t>(static_cast<uint32_t>(tile.x));
 }
 
 namespace

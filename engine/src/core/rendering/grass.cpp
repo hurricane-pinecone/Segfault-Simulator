@@ -653,21 +653,6 @@ void GrassMaps::cutPixels(glm::ivec2 from,
     }
 }
 
-float GrassMaps::fastestRate(const GrassAnchor& anchor, float scale) const
-{
-  const GrassRates& coverRates = m_rates[anchor.classes & 15];
-  const GrassRates& lengthRates = m_rates[anchor.classes >> 4];
-  float fastest = std::max({coverRates.coverUp * scale,
-                            coverRates.coverDown,
-                            lengthRates.lengthUp * scale,
-                            lengthRates.lengthDown});
-
-  if (anchor.flat != 255)
-    fastest = std::max(fastest, m_standUp);
-
-  return fastest;
-}
-
 void GrassMaps::fill(Channel channel, float value)
 {
   if (empty())
@@ -782,73 +767,6 @@ GrassMaps GrassMaps::fromJson(const nlohmann::json& json)
   }
 }
 
-void GrassMaps::growingChanged(int tile)
-{
-  // It and those round it: whether any round each is growing.
-  const glm::ivec2 tiles = m_anchors.tiles();
-  const glm::ivec2 at(tile % tiles.x, tile / tiles.x);
-
-  for (int dy = -1; dy <= 1; ++dy)
-    for (int dx = -1; dx <= 1; ++dx)
-    {
-      const glm::ivec2 n = at + glm::ivec2(dx, dy);
-
-      if (n.x < 0 || n.y < 0 || n.x >= tiles.x || n.y >= tiles.y)
-        continue;
-
-      uint8_t any = 0;
-
-      for (int ey = -1; ey <= 1 && !any; ++ey)
-        for (int ex = -1; ex <= 1 && !any; ++ex)
-        {
-          const glm::ivec2 m = n + glm::ivec2(ex, ey);
-
-          if (m.x >= 0 && m.y >= 0 && m.x < tiles.x && m.y < tiles.y)
-            any = m_growingTile[std::size_t(m.y) * tiles.x + m.x];
-        }
-
-      uint8_t& active = m_active[std::size_t(n.y) * tiles.x + n.x];
-
-      if (active != any)
-      {
-        active = any;
-        m_activeChanged = true;
-      }
-    }
-}
-
-GrassMaps::Grown GrassMaps::grownAt(int x, int y) const
-{
-  const GrassAnchor anchor = m_anchors.at(x, y);
-  const float cover = at(Coverage, x, y);
-  const float length = at(Length, x, y);
-
-  if (anchor.settled())
-    return {cover, length, 2.0f};
-
-  const uint32_t ticks = m_now - anchor.time;
-  // (Before it was changed: the clock set back. As it was then.)
-  const float days =
-      ticks > 0x80000000u ? 0.0f : float(double(ticks) / kTicksPerDay);
-  const float scale = growthScale(x, y);
-  const GrassRates& coverRates = m_rates[anchor.classes & 15];
-  const GrassRates& lengthRates = m_rates[anchor.classes >> 4];
-  Grown grown;
-  grown.cover = toward(anchor.cover / 255.0f,
-                       cover,
-                       coverRates.coverUp * scale,
-                       coverRates.coverDown,
-                       days);
-  grown.length = toward(anchor.length / 255.0f,
-                        length,
-                        lengthRates.lengthUp * scale,
-                        lengthRates.lengthDown,
-                        days);
-  grown.flat =
-      anchor.flat == 255 ? 2.0f : anchor.flat / 255.0f + m_standUp * days;
-  return grown;
-}
-
 void GrassMaps::keepBand(glm::ivec2 from,
                          glm::ivec2 to,
                          std::span<const uint8_t> shape)
@@ -883,17 +801,6 @@ void GrassMaps::markAllChanged()
   m_shapeChanged = !empty();
   m_activeChanged = true;
   markAllGrown();
-}
-
-void GrassMaps::markAllGrown() { m_allGrown = m_anyGrown = !empty(); }
-
-void GrassMaps::markTileNow(int tile)
-{
-  if (m_tileNow[tile])
-    return;
-
-  m_tileNow[tile] = 1;
-  m_tilesNow.push_back(tile);
 }
 
 std::string_view GrassMaps::name(Channel channel)
@@ -991,68 +898,9 @@ void GrassMaps::pixels(glm::ivec2 from,
     }
 }
 
-void GrassMaps::putAnchor(int x, int y, const GrassAnchor& anchor)
-{
-  const GrassAnchor old = m_anchors.at(x, y);
-
-  if (old == anchor)
-    return;
-
-  m_anchors.set(x, y, anchor);
-  const int tile = m_anchors.tileOf(x, y);
-  markTileNow(tile);
-
-  if (anchor.settled())
-    return;
-
-  const float scale = growthScale(x, y);
-  const uint32_t settleAt =
-      anchor.time +
-      ticksToSettle(anchor, at(Coverage, x, y), at(Length, x, y), scale);
-  const float fastest = fastestRate(anchor, scale);
-
-  if (!m_growingTile[tile])
-  {
-    m_growingTile[tile] = 1;
-    ++m_growingTiles;
-    m_settleAt[tile] = settleAt;
-    m_fastest[tile] = fastest;
-    growingChanged(tile);
-    schedule(tile);
-    return;
-  }
-
-  if (after(settleAt, m_settleAt[tile]))
-    m_settleAt[tile] = settleAt;
-
-  m_fastest[tile] = std::max(m_fastest[tile], fastest);
-
-  if (m_dueAt[tile] == GrassAnchor::kSettled)
-    schedule(tile);
-}
-
 const GrassRates& GrassMaps::rates(int rateClass) const
 {
   return m_rates[std::clamp(rateClass, 0, kRateClasses - 1)];
-}
-
-template <class Change>
-void GrassMaps::reanchor(int x, int y, Change&& change)
-{
-  const Grown grown = grownAt(x, y);
-  GrassAnchor anchor = m_anchors.at(x, y);
-  anchor.time = m_now;
-  anchor.cover = toByte(grown.cover);
-  anchor.length = toByte(grown.length);
-  anchor.flat = grown.flat < grown.length ? toByte(grown.flat) : 255;
-  change(anchor);
-
-  // Grown to its maps already: nothing to grow.
-  if (anchor.cover == m_values[Coverage].at(x, y) &&
-      anchor.length == m_values[Length].at(x, y) && anchor.flat == 255)
-    anchor.time = GrassAnchor::kSettled;
-
-  putAnchor(x, y, anchor);
 }
 
 void GrassMaps::roll(const GrassRoll& roll)
@@ -1178,26 +1026,6 @@ float GrassMaps::sampleNow(Channel channel, glm::vec2 point) const
   return glm::mix(a, b, t.y);
 }
 
-void GrassMaps::schedule(int tile)
-{
-  // When it's next changed by a step (of the GPU's: 1/255) at its fastest,
-  // or done growing if sooner.
-  const float fastest = std::max(m_fastest[tile], 1e-3f);
-  const double step = std::clamp(
-      std::ceil(kTicksPerDay / (255.0 * double(fastest))), 1.0, kTicksPerDay);
-  uint32_t due = m_now + uint32_t(step);
-
-  if (after(due, m_settleAt[tile]))
-    due = m_settleAt[tile];
-
-  if (due == GrassAnchor::kSettled)
-    --due;
-
-  m_dueAt[tile] = due;
-  m_due.emplace_back(due, tile);
-  std::push_heap(m_due.begin(), m_due.end(), laterDue);
-}
-
 void GrassMaps::set(Channel channel, int x, int y, float value)
 {
   if (x < 0 || y < 0 || x >= m_grid.size.x || y >= m_grid.size.y)
@@ -1307,94 +1135,6 @@ void GrassMaps::settle()
   m_cut.fill(0);
   m_lean.fill(0u);
   markAllChanged();
-}
-
-bool GrassMaps::settledRound(int tile) const
-{
-  const glm::ivec2 tiles = m_anchors.tiles();
-  const glm::ivec2 at(tile % tiles.x, tile / tiles.x);
-
-  for (int dy = -1; dy <= 1; ++dy)
-    for (int dx = -1; dx <= 1; ++dx)
-    {
-      const glm::ivec2 n = at + glm::ivec2(dx, dy);
-
-      if (n.x >= 0 && n.y >= 0 && n.x < tiles.x && n.y < tiles.y &&
-          m_growingTile[std::size_t(n.y) * tiles.x + n.x])
-        return false;
-    }
-
-  return true;
-}
-
-void GrassMaps::settleTile(int tile)
-{
-  // Every texel of it grown: kept as settled (with its classes).
-  if (m_anchors.isUniform(tile))
-  {
-    GrassAnchor anchor = m_anchors.uniform(tile);
-    m_anchors.setTile(
-        tile, GrassAnchor{GrassAnchor::kSettled, 0, 0, 255, anchor.classes});
-  }
-  else
-  {
-    const glm::ivec2 tiles = m_anchors.tiles();
-    const glm::ivec2 from =
-        glm::ivec2(tile % tiles.x, tile / tiles.x) * kGrassMapTile;
-    const glm::ivec2 to = glm::min(from + kGrassMapTile, m_grid.size);
-
-    for (int y = from.y; y < to.y; ++y)
-      for (int x = from.x; x < to.x; ++x)
-        m_anchors.set(
-            x,
-            y,
-            GrassAnchor{
-                GrassAnchor::kSettled, 0, 0, 255, m_anchors.at(x, y).classes});
-
-    m_anchors.compact(tile);
-  }
-
-  m_growingTile[tile] = 0;
-  --m_growingTiles;
-  m_dueAt[tile] = GrassAnchor::kSettled;
-  growingChanged(tile);
-  markTileNow(tile);
-  // Cuts' edges forgotten once all round them has grown back.
-  const glm::ivec2 tiles = m_cut.tiles();
-  const glm::ivec2 at(tile % tiles.x, tile / tiles.x);
-
-  for (int dy = -1; dy <= 1; ++dy)
-    for (int dx = -1; dx <= 1; ++dx)
-    {
-      const glm::ivec2 n = at + glm::ivec2(dx, dy);
-
-      if (n.x < 0 || n.y < 0 || n.x >= tiles.x || n.y >= tiles.y)
-        continue;
-
-      const int index = n.y * tiles.x + n.x;
-
-      if ((m_cut.isUniform(index) && m_cut.uniform(index) == 0) ||
-          m_growingTile[index] || !settledRound(index))
-        continue;
-
-      m_cut.setTile(index, 0);
-      m_lean.setTile(index, 0u);
-      markTileNow(index);
-    }
-}
-
-void GrassMaps::snap(int x, int y)
-{
-  GrassAnchor anchor = m_anchors.at(x, y);
-
-  if (anchor.settled())
-    return;
-
-  anchor.time = GrassAnchor::kSettled;
-  anchor.cover = anchor.length = 0;
-  anchor.flat = 255;
-  m_anchors.set(x, y, anchor);
-  markTileNow(m_anchors.tileOf(x, y));
 }
 
 void GrassMaps::stamp(Channel channel,
@@ -1551,33 +1291,6 @@ void GrassMaps::tear(int x, int y, int coverClass)
            });
 }
 
-uint32_t GrassMaps::ticksToSettle(const GrassAnchor& anchor,
-                                  float cover,
-                                  float length,
-                                  float scale) const
-{
-  const GrassRates& coverRates = m_rates[anchor.classes & 15];
-  const GrassRates& lengthRates = m_rates[anchor.classes >> 4];
-  float days = std::max(daysToward(anchor.cover / 255.0f,
-                                   cover,
-                                   coverRates.coverUp * scale,
-                                   coverRates.coverDown),
-                        daysToward(anchor.length / 255.0f,
-                                   length,
-                                   lengthRates.lengthUp * scale,
-                                   lengthRates.lengthDown));
-
-  if (anchor.flat != 255)
-    days =
-        std::max(days,
-                 m_standUp > 1e-6f
-                     ? std::max(length - anchor.flat / 255.0f, 0.0f) / m_standUp
-                     : 1.0e6f);
-
-  const double ticks = std::ceil(double(days) * kTicksPerDay) + 1.0;
-  return uint32_t(std::min(ticks, double(LONGEST_GROWTH)));
-}
-
 nlohmann::json GrassMaps::toJson() const
 {
   if (empty())
@@ -1610,36 +1323,6 @@ nlohmann::json GrassMaps::toJson() const
   return json;
 }
 
-void GrassMaps::touch(Channel channel, int x, int y)
-{
-  if (shapesBlades(channel))
-    m_shapeChanged = true;
-
-  if (shapesBlades(channel) && !m_allGrown)
-  {
-    const int blocks = (m_grid.size.x + kGrownBlock - 1) / kGrownBlock;
-
-    if (m_grownBlocks.empty())
-      m_grownBlocks.assign(
-          std::size_t(blocks) *
-              ((m_grid.size.y + kGrownBlock - 1) / kGrownBlock),
-          0);
-
-    m_grownBlocks[std::size_t(y / kGrownBlock) * blocks + x / kGrownBlock] = 1;
-    m_anyGrown = true;
-  }
-
-  if (m_changedMin.x >= m_changedMax.x || m_changedMin.y >= m_changedMax.y)
-  {
-    m_changedMin = {x, y};
-    m_changedMax = {x + 1, y + 1};
-    return;
-  }
-
-  m_changedMin = glm::min(m_changedMin, glm::ivec2(x, y));
-  m_changedMax = glm::max(m_changedMax, glm::ivec2(x + 1, y + 1));
-}
-
 void GrassMaps::update(int mostTiles)
 {
   int done = 0;
@@ -1668,6 +1351,323 @@ void GrassMaps::update(int mostTiles)
       schedule(tile);
     }
   }
+}
+
+float GrassMaps::fastestRate(const GrassAnchor& anchor, float scale) const
+{
+  const GrassRates& coverRates = m_rates[anchor.classes & 15];
+  const GrassRates& lengthRates = m_rates[anchor.classes >> 4];
+  float fastest = std::max({coverRates.coverUp * scale,
+                            coverRates.coverDown,
+                            lengthRates.lengthUp * scale,
+                            lengthRates.lengthDown});
+
+  if (anchor.flat != 255)
+    fastest = std::max(fastest, m_standUp);
+
+  return fastest;
+}
+
+void GrassMaps::growingChanged(int tile)
+{
+  // It and those round it: whether any round each is growing.
+  const glm::ivec2 tiles = m_anchors.tiles();
+  const glm::ivec2 at(tile % tiles.x, tile / tiles.x);
+
+  for (int dy = -1; dy <= 1; ++dy)
+    for (int dx = -1; dx <= 1; ++dx)
+    {
+      const glm::ivec2 n = at + glm::ivec2(dx, dy);
+
+      if (n.x < 0 || n.y < 0 || n.x >= tiles.x || n.y >= tiles.y)
+        continue;
+
+      uint8_t any = 0;
+
+      for (int ey = -1; ey <= 1 && !any; ++ey)
+        for (int ex = -1; ex <= 1 && !any; ++ex)
+        {
+          const glm::ivec2 m = n + glm::ivec2(ex, ey);
+
+          if (m.x >= 0 && m.y >= 0 && m.x < tiles.x && m.y < tiles.y)
+            any = m_growingTile[std::size_t(m.y) * tiles.x + m.x];
+        }
+
+      uint8_t& active = m_active[std::size_t(n.y) * tiles.x + n.x];
+
+      if (active != any)
+      {
+        active = any;
+        m_activeChanged = true;
+      }
+    }
+}
+
+GrassMaps::Grown GrassMaps::grownAt(int x, int y) const
+{
+  const GrassAnchor anchor = m_anchors.at(x, y);
+  const float cover = at(Coverage, x, y);
+  const float length = at(Length, x, y);
+
+  if (anchor.settled())
+    return {cover, length, 2.0f};
+
+  const uint32_t ticks = m_now - anchor.time;
+  // (Before it was changed: the clock set back. As it was then.)
+  const float days =
+      ticks > 0x80000000u ? 0.0f : float(double(ticks) / kTicksPerDay);
+  const float scale = growthScale(x, y);
+  const GrassRates& coverRates = m_rates[anchor.classes & 15];
+  const GrassRates& lengthRates = m_rates[anchor.classes >> 4];
+  Grown grown;
+  grown.cover = toward(anchor.cover / 255.0f,
+                       cover,
+                       coverRates.coverUp * scale,
+                       coverRates.coverDown,
+                       days);
+  grown.length = toward(anchor.length / 255.0f,
+                        length,
+                        lengthRates.lengthUp * scale,
+                        lengthRates.lengthDown,
+                        days);
+  grown.flat =
+      anchor.flat == 255 ? 2.0f : anchor.flat / 255.0f + m_standUp * days;
+  return grown;
+}
+
+void GrassMaps::markAllGrown() { m_allGrown = m_anyGrown = !empty(); }
+
+void GrassMaps::markTileNow(int tile)
+{
+  if (m_tileNow[tile])
+    return;
+
+  m_tileNow[tile] = 1;
+  m_tilesNow.push_back(tile);
+}
+
+void GrassMaps::putAnchor(int x, int y, const GrassAnchor& anchor)
+{
+  const GrassAnchor old = m_anchors.at(x, y);
+
+  if (old == anchor)
+    return;
+
+  m_anchors.set(x, y, anchor);
+  const int tile = m_anchors.tileOf(x, y);
+  markTileNow(tile);
+
+  if (anchor.settled())
+    return;
+
+  const float scale = growthScale(x, y);
+  const uint32_t settleAt =
+      anchor.time +
+      ticksToSettle(anchor, at(Coverage, x, y), at(Length, x, y), scale);
+  const float fastest = fastestRate(anchor, scale);
+
+  if (!m_growingTile[tile])
+  {
+    m_growingTile[tile] = 1;
+    ++m_growingTiles;
+    m_settleAt[tile] = settleAt;
+    m_fastest[tile] = fastest;
+    growingChanged(tile);
+    schedule(tile);
+    return;
+  }
+
+  if (after(settleAt, m_settleAt[tile]))
+    m_settleAt[tile] = settleAt;
+
+  m_fastest[tile] = std::max(m_fastest[tile], fastest);
+
+  if (m_dueAt[tile] == GrassAnchor::kSettled)
+    schedule(tile);
+}
+
+template <class Change>
+void GrassMaps::reanchor(int x, int y, Change&& change)
+{
+  const Grown grown = grownAt(x, y);
+  GrassAnchor anchor = m_anchors.at(x, y);
+  anchor.time = m_now;
+  anchor.cover = toByte(grown.cover);
+  anchor.length = toByte(grown.length);
+  anchor.flat = grown.flat < grown.length ? toByte(grown.flat) : 255;
+  change(anchor);
+
+  // Grown to its maps already: nothing to grow.
+  if (anchor.cover == m_values[Coverage].at(x, y) &&
+      anchor.length == m_values[Length].at(x, y) && anchor.flat == 255)
+    anchor.time = GrassAnchor::kSettled;
+
+  putAnchor(x, y, anchor);
+}
+
+void GrassMaps::schedule(int tile)
+{
+  // When it's next changed by a step (of the GPU's: 1/255) at its fastest,
+  // or done growing if sooner.
+  const float fastest = std::max(m_fastest[tile], 1e-3f);
+  const double step = std::clamp(
+      std::ceil(kTicksPerDay / (255.0 * double(fastest))), 1.0, kTicksPerDay);
+  uint32_t due = m_now + uint32_t(step);
+
+  if (after(due, m_settleAt[tile]))
+    due = m_settleAt[tile];
+
+  if (due == GrassAnchor::kSettled)
+    --due;
+
+  m_dueAt[tile] = due;
+  m_due.emplace_back(due, tile);
+  std::push_heap(m_due.begin(), m_due.end(), laterDue);
+}
+
+bool GrassMaps::settledRound(int tile) const
+{
+  const glm::ivec2 tiles = m_anchors.tiles();
+  const glm::ivec2 at(tile % tiles.x, tile / tiles.x);
+
+  for (int dy = -1; dy <= 1; ++dy)
+    for (int dx = -1; dx <= 1; ++dx)
+    {
+      const glm::ivec2 n = at + glm::ivec2(dx, dy);
+
+      if (n.x >= 0 && n.y >= 0 && n.x < tiles.x && n.y < tiles.y &&
+          m_growingTile[std::size_t(n.y) * tiles.x + n.x])
+        return false;
+    }
+
+  return true;
+}
+
+void GrassMaps::settleTile(int tile)
+{
+  // Every texel of it grown: kept as settled (with its classes).
+  if (m_anchors.isUniform(tile))
+  {
+    GrassAnchor anchor = m_anchors.uniform(tile);
+    m_anchors.setTile(
+        tile, GrassAnchor{GrassAnchor::kSettled, 0, 0, 255, anchor.classes});
+  }
+  else
+  {
+    const glm::ivec2 tiles = m_anchors.tiles();
+    const glm::ivec2 from =
+        glm::ivec2(tile % tiles.x, tile / tiles.x) * kGrassMapTile;
+    const glm::ivec2 to = glm::min(from + kGrassMapTile, m_grid.size);
+
+    for (int y = from.y; y < to.y; ++y)
+      for (int x = from.x; x < to.x; ++x)
+        m_anchors.set(
+            x,
+            y,
+            GrassAnchor{
+                GrassAnchor::kSettled, 0, 0, 255, m_anchors.at(x, y).classes});
+
+    m_anchors.compact(tile);
+  }
+
+  m_growingTile[tile] = 0;
+  --m_growingTiles;
+  m_dueAt[tile] = GrassAnchor::kSettled;
+  growingChanged(tile);
+  markTileNow(tile);
+  // Cuts' edges forgotten once all round them has grown back.
+  const glm::ivec2 tiles = m_cut.tiles();
+  const glm::ivec2 at(tile % tiles.x, tile / tiles.x);
+
+  for (int dy = -1; dy <= 1; ++dy)
+    for (int dx = -1; dx <= 1; ++dx)
+    {
+      const glm::ivec2 n = at + glm::ivec2(dx, dy);
+
+      if (n.x < 0 || n.y < 0 || n.x >= tiles.x || n.y >= tiles.y)
+        continue;
+
+      const int index = n.y * tiles.x + n.x;
+
+      if ((m_cut.isUniform(index) && m_cut.uniform(index) == 0) ||
+          m_growingTile[index] || !settledRound(index))
+        continue;
+
+      m_cut.setTile(index, 0);
+      m_lean.setTile(index, 0u);
+      markTileNow(index);
+    }
+}
+
+void GrassMaps::snap(int x, int y)
+{
+  GrassAnchor anchor = m_anchors.at(x, y);
+
+  if (anchor.settled())
+    return;
+
+  anchor.time = GrassAnchor::kSettled;
+  anchor.cover = anchor.length = 0;
+  anchor.flat = 255;
+  m_anchors.set(x, y, anchor);
+  markTileNow(m_anchors.tileOf(x, y));
+}
+
+uint32_t GrassMaps::ticksToSettle(const GrassAnchor& anchor,
+                                  float cover,
+                                  float length,
+                                  float scale) const
+{
+  const GrassRates& coverRates = m_rates[anchor.classes & 15];
+  const GrassRates& lengthRates = m_rates[anchor.classes >> 4];
+  float days = std::max(daysToward(anchor.cover / 255.0f,
+                                   cover,
+                                   coverRates.coverUp * scale,
+                                   coverRates.coverDown),
+                        daysToward(anchor.length / 255.0f,
+                                   length,
+                                   lengthRates.lengthUp * scale,
+                                   lengthRates.lengthDown));
+
+  if (anchor.flat != 255)
+    days =
+        std::max(days,
+                 m_standUp > 1e-6f
+                     ? std::max(length - anchor.flat / 255.0f, 0.0f) / m_standUp
+                     : 1.0e6f);
+
+  const double ticks = std::ceil(double(days) * kTicksPerDay) + 1.0;
+  return uint32_t(std::min(ticks, double(LONGEST_GROWTH)));
+}
+
+void GrassMaps::touch(Channel channel, int x, int y)
+{
+  if (shapesBlades(channel))
+    m_shapeChanged = true;
+
+  if (shapesBlades(channel) && !m_allGrown)
+  {
+    const int blocks = (m_grid.size.x + kGrownBlock - 1) / kGrownBlock;
+
+    if (m_grownBlocks.empty())
+      m_grownBlocks.assign(
+          std::size_t(blocks) *
+              ((m_grid.size.y + kGrownBlock - 1) / kGrownBlock),
+          0);
+
+    m_grownBlocks[std::size_t(y / kGrownBlock) * blocks + x / kGrownBlock] = 1;
+    m_anyGrown = true;
+  }
+
+  if (m_changedMin.x >= m_changedMax.x || m_changedMin.y >= m_changedMax.y)
+  {
+    m_changedMin = {x, y};
+    m_changedMax = {x + 1, y + 1};
+    return;
+  }
+
+  m_changedMin = glm::min(m_changedMin, glm::ivec2(x, y));
+  m_changedMax = glm::max(m_changedMax, glm::ivec2(x + 1, y + 1));
 }
 
 // --- vigour ------------------------------------------------------------------
@@ -1936,20 +1936,6 @@ float GrassTrample::flattened(glm::vec2 point) const
   return i >= 0 ? m_amount[i] : 0.0f;
 }
 
-int GrassTrample::indexOf(glm::vec2 point) const
-{
-  if (m_size.x <= 0)
-    return -1;
-
-  const glm::ivec2 texel(
-      glm::floor((point - m_min) / (m_max - m_min) * glm::vec2(m_size)));
-
-  if (texel.x < 0 || texel.y < 0 || texel.x >= m_size.x || texel.y >= m_size.y)
-    return -1;
-
-  return texel.y * m_size.x + texel.x;
-}
-
 void GrassTrample::markAllChanged()
 {
   m_changedMin = glm::ivec2(0);
@@ -2152,6 +2138,20 @@ bool GrassTrample::update(float seconds,
     }
 
   return changed;
+}
+
+int GrassTrample::indexOf(glm::vec2 point) const
+{
+  if (m_size.x <= 0)
+    return -1;
+
+  const glm::ivec2 texel(
+      glm::floor((point - m_min) / (m_max - m_min) * glm::vec2(m_size)));
+
+  if (texel.x < 0 || texel.y < 0 || texel.x >= m_size.x || texel.y >= m_size.y)
+    return -1;
+
+  return texel.y * m_size.x + texel.x;
 }
 
 } // namespace sfs

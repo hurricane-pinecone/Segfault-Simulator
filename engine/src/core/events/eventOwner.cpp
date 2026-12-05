@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -13,8 +14,6 @@
 namespace sfs::detail
 {
 
-EventUser::~EventUser() = default;
-
 EventOwner::~EventOwner()
 {
   for (const ConsumerRef& ref : consumers)
@@ -22,10 +21,17 @@ EventOwner::~EventOwner()
     {
       ConsumerSlot& slot = queue->consumer(ref.slot);
 
-      if (slot.owner == this)
-        slot.owner = nullptr;
+      if (slot.owner != this)
+        continue;
+
+      slot.owner = nullptr;
+
+      if (ref.held && slot.live && slot.generation == ref.generation)
+        queue->removeConsumer(ref.slot);
     }
 }
+
+EventUser::~EventUser() = default;
 
 namespace
 {
@@ -82,9 +88,9 @@ void EventOwner::addHandler(EventHandler handler)
     if (!warnedLateHandler)
     {
       warnedLateHandler = true;
-      LOG_ERROR("Events: a handler was given to a consumer while its owner's "
-                "handlers ran, so it was ignored. Give handlers as the "
-                "consumer is made, in create() or onCreate.");
+      LOG_ERROR("Events: a handler was given to a requester while its "
+                "owner's handlers ran, so it was ignored. Give handlers as "
+                "the requester is made, in create() or onCreate.");
     }
 
     return;
@@ -109,7 +115,7 @@ void EventOwner::consumedOutside(std::string_view type, std::string_view who)
   LOG_ERROR("Events: " + std::string(who) + " read " + std::string(type) +
             " events outside its update (in a hook, a callback, render() or "
             "create()). That read gets what arrived since its last; read in "
-            "update(), or give the consumer a handler.");
+            "update(), or register a handler (events().on<E>()).");
 }
 
 void EventOwner::dispatch()
@@ -170,6 +176,19 @@ bool EventOwner::hasUnconsumed() const
   }
 
   return false;
+}
+
+void EventOwner::hold(const std::shared_ptr<EventQueueLink>& link,
+                      uint32_t slot,
+                      std::function<void(EventQueueBase&, uint32_t)> run)
+{
+  const uint32_t generation = generationOf(link.get(), slot);
+  consumers.push_back(
+      {.link = link, .slot = slot, .generation = generation, .held = true});
+  handlers.push_back({.link = link,
+                      .slot = slot,
+                      .run = std::move(run),
+                      .generation = generation});
 }
 
 } // namespace sfs::detail

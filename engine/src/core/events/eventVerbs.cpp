@@ -11,7 +11,17 @@ namespace sfs
 
 bool EventVerbs::hasUnconsumedEvents() const
 {
-  return m_eventOwner.hasUnconsumed();
+  return detail::EventHost::owner(*this).hasUnconsumed();
+}
+
+Events& EventVerbs::events()
+{
+  if (Events* events = eventsOrLog()) [[likely]]
+    return *events;
+
+  // Main thread only, like every event call: no lock.
+  static Events none;
+  return none;
 }
 
 void EventVerbs::madeOutsideCreate(std::string_view type, const char* kind)

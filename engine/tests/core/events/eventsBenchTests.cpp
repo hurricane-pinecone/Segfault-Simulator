@@ -49,8 +49,8 @@
 // - keyed: 10,000 keyed sends a round, to 10,000 keys and all to one key (each
 //   superseding the last), and 10,000 requests from a requester, in ns per
 //   send.
-// - handles: 10,000 events through a read loop, an onEvent handler and an
-//   onEvents one, readLatest of 10,000 keyed events, a read of 10,000
+// - handles: 10,000 events through a read loop, an on<E>() handler and an
+//   onRange<E>() one, readLatest of 10,000 keyed events, a read of 10,000
 //   requests from a requester responding to each, a requester's onResponse
 //   over 10,000 responses, a worker's response, and 10,000 open requests
 //   answered later by entity, in ns per event.
@@ -178,9 +178,12 @@ public:
   }
 
   using EventVerbs::consumer;
+  using EventVerbs::events;
   using EventVerbs::requester;
 
   std::function<void(Bencher&)> body = [](Bencher&) {};
+  /** What a bench's handlers add up. */
+  uint64_t sum = 0;
 
 protected:
   void create() override { m_setUp(*this); }
@@ -871,7 +874,7 @@ double benchUpdate(const std::function<void(Bencher&)>& setUp,
     registry.events().update();
   }
 
-  g_sink = g_sink + sum;
+  g_sink = g_sink + sum + bencher.sum;
   return best;
 }
 
@@ -899,28 +902,26 @@ double benchReadLoop()
                      });
 }
 
-// The same events through an onEvent handler, or a batch onEvents one.
+// The same events through an on<E>() handler, or a batch onRange<E>() one.
 double benchHandler(bool batch)
 {
-  EventConsumer<HandledEvent> handled;
-  uint64_t sum = 0;
-  const double best = benchUpdate(
-      [&](Bencher& self)
+  return benchUpdate(
+      [batch](Bencher& self)
       {
         if (batch)
-          handled = self.consumer<HandledEvent>().onEvents(
-              [&](EventRange<HandledEvent> events)
+          self.events().onRange<HandledEvent>(
+              &self,
+              [&self](EventRange<HandledEvent> events)
               {
                 for (const HandledEvent& event : events)
-                  sum += event.id;
+                  self.sum += event.id;
               });
         else
-          handled = self.consumer<HandledEvent>().onEvent(
-              [&](const HandledEvent& event) { sum += event.id; });
+          self.events().on<HandledEvent>(&self,
+                                         [&self](const HandledEvent& event)
+                                         { self.sum += event.id; });
       },
       sendHandled);
-  g_sink = g_sink + sum;
-  return best;
 }
 
 // readLatest of EVENTS keyed events, one per key.
@@ -1148,8 +1149,6 @@ long long benchTraffic()
   EventConsumer<AskRequest> asks;
   EventConsumer<WorkAskRequest> workAsks;
   EventConsumer<KeyedTickEvent> ticks;
-  EventConsumer<HandledEvent> handled;
-  EventConsumer<DamageEvent> damage;
   EventRequester<AskRequest> asker;
   EventRequester<WorkAskRequest> workAsker;
   Bencher& bencher = registry.addSystem<Bencher>(
@@ -1158,10 +1157,11 @@ long long benchTraffic()
         asks = self.consumer<AskRequest>();
         workAsks = self.consumer<WorkAskRequest>();
         ticks = self.consumer<KeyedTickEvent>();
-        handled = self.consumer<HandledEvent>().onEvent(
-            [&](const HandledEvent& event) { sum += event.id; });
-        damage = self.consumer<DamageEvent>().onEvent(
-            [&](const DamageEvent& event) { sum += event.id; });
+        self.events().on<HandledEvent>(&self,
+                                       [&self](const HandledEvent& event)
+                                       { self.sum += event.id; });
+        self.events().on<DamageEvent>(
+            &self, [&self](const DamageEvent& event) { self.sum += event.id; });
         asker = self.requester<AskRequest>().onResponse(
             [&](const Entity&, const ToldResponse& told) { sum += told.id; });
         workAsker = self.requester<WorkAskRequest>().onResponses(
@@ -1254,7 +1254,7 @@ long long benchTraffic()
   const std::size_t after = metrics.allocationCount.load();
   phase.store(2);
   worker.join();
-  g_sink = g_sink + sum;
+  g_sink = g_sink + sum + bencher.sum;
   return static_cast<long long>(after - before);
 }
 
@@ -1375,8 +1375,8 @@ int main()
     print("worker-response", EVENTS, worker);
     // A handler is a call through std::function per event; the batch one
     // a single call for the span.
-    gate("onEvent <= a read loop + 1.5 ns an event", handler, loop + 1.5);
-    gate("onEvents <= a read loop + 0.5 ns an event", batch, loop + 0.5);
+    gate("on<E>() <= a read loop + 1.5 ns an event", handler, loop + 1.5);
+    gate("onRange<E>() <= a read loop + 0.5 ns an event", batch, loop + 0.5);
     gate("readLatest <= 4 ns an event", readLatest, 4.0);
     // A row's responder borrows the request type's channel (no reference
     // count); each response is four appends, a ticket check, closing the

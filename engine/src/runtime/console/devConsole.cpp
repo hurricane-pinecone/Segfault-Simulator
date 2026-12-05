@@ -126,6 +126,23 @@ bool DevConsole::handleEvent(const SDL_Event& event)
   return false;
 }
 
+void DevConsole::toggle()
+{
+  m_open = !m_open;
+  m_layer.visible = m_open;
+
+  if (m_open)
+  {
+    SDL_StartTextInput();
+  }
+  else
+  {
+    SDL_StopTextInput();
+    m_input.clear();
+    m_cursor = 0;
+  }
+}
+
 void DevConsole::recallNewer()
 {
   if (m_historyPos >= m_history.size())
@@ -163,23 +180,6 @@ void DevConsole::submit()
 
   m_input.clear();
   m_cursor = 0;
-}
-
-void DevConsole::toggle()
-{
-  m_open = !m_open;
-  m_layer.visible = m_open;
-
-  if (m_open)
-  {
-    SDL_StartTextInput();
-  }
-  else
-  {
-    SDL_StopTextInput();
-    m_input.clear();
-    m_cursor = 0;
-  }
 }
 
 ui::View DevConsole::view() const

@@ -26,26 +26,6 @@ uint32_t RequestTickets::addRequester()
   return static_cast<uint32_t>(m_requesterHeads.size());
 }
 
-uint32_t RequestTickets::allocate()
-{
-  if (m_freeHead != 0)
-  {
-    const uint32_t ticket = m_freeHead - 1;
-    m_freeHead = at(ticket).entityNext;
-    return ticket;
-  }
-
-  if (m_made >= kTickets) [[unlikely]]
-    return std::numeric_limits<uint32_t>::max();
-
-  std::unique_ptr<RequestTicket[]>& block = m_blocks[m_made >> kBlockBits];
-
-  if (!block)
-    block = std::make_unique<RequestTicket[]>(kBlockSize);
-
-  return m_made++;
-}
-
 bool RequestTickets::ask(uint32_t requester,
                          uint32_t entity,
                          uint32_t& ticket,
@@ -159,6 +139,90 @@ void RequestTickets::entityRemoved(uint32_t entity)
   }
 }
 
+bool RequestTickets::open(uint32_t entity) const
+{
+  const Head* head = m_entityHeads.find(entity);
+
+  if (!head || head->first == 0)
+    return false;
+
+  const RequestTicket& first = *find(head->first - 1);
+  return isOpen(first, first.word.load(std::memory_order_relaxed));
+}
+
+void RequestTickets::removeRequester(uint32_t requester)
+{
+  if (requester == 0 || requester > m_requesterHeads.size())
+    return;
+
+  uint32_t next = m_requesterHeads[requester - 1].first;
+
+  while (next != 0)
+  {
+    const uint32_t ticket = next - 1;
+    RequestTicket& held = at(ticket);
+    next = held.requesterNext;
+    superseded += held.word.load(std::memory_order_relaxed) & 1u;
+    unlinkEntity(ticket);
+    free(ticket);
+  }
+
+  m_requesterHeads[requester - 1] = {};
+  m_freeNumbers.push_back(requester);
+}
+
+void RequestTickets::responded(uint32_t ticket, uint32_t generation)
+{
+  if (!current(ticket, generation) || closed(ticket, generation))
+    return;
+
+  RequestTicket& held = at(ticket);
+  held.responded = generation;
+
+  // Closed: behind the entity's open tickets (unless it's last).
+  if (held.entityNext == 0)
+    return;
+
+  if (Head* head = m_entityHeads.find(held.entity))
+  {
+    unlinkEntity(ticket);
+    ++head->count;
+    linkEntityLast(ticket, *head);
+  }
+}
+
+bool RequestTickets::waiting(uint32_t requester, uint32_t entity) const
+{
+  const uint32_t found = lookup(requester, entity);
+
+  if (found == 0)
+    return false;
+
+  const RequestTicket& held = *find(found - 1);
+  const uint32_t word = held.word.load(std::memory_order_relaxed);
+  return (word & 1u) && held.responded != (word >> 1);
+}
+
+uint32_t RequestTickets::allocate()
+{
+  if (m_freeHead != 0)
+  {
+    const uint32_t ticket = m_freeHead - 1;
+    m_freeHead = at(ticket).entityNext;
+    return ticket;
+  }
+
+  if (m_made >= kTickets) [[unlikely]]
+    return std::numeric_limits<uint32_t>::max();
+
+  std::unique_ptr<RequestTicket[]>& block = m_blocks[m_made >> kBlockBits];
+
+  if (!block)
+    block = std::make_unique<RequestTicket[]>(kBlockSize);
+
+  return m_made++;
+}
+
 void RequestTickets::free(uint32_t ticket)
 {
   RequestTicket& held = at(ticket);
@@ -236,58 +300,6 @@ uint32_t RequestTickets::lookup(uint32_t requester, uint32_t entity) const
   return 0;
 }
 
-bool RequestTickets::open(uint32_t entity) const
-{
-  const Head* head = m_entityHeads.find(entity);
-
-  if (!head || head->first == 0)
-    return false;
-
-  const RequestTicket& first = *find(head->first - 1);
-  return isOpen(first, first.word.load(std::memory_order_relaxed));
-}
-
-void RequestTickets::removeRequester(uint32_t requester)
-{
-  if (requester == 0 || requester > m_requesterHeads.size())
-    return;
-
-  uint32_t next = m_requesterHeads[requester - 1].first;
-
-  while (next != 0)
-  {
-    const uint32_t ticket = next - 1;
-    RequestTicket& held = at(ticket);
-    next = held.requesterNext;
-    superseded += held.word.load(std::memory_order_relaxed) & 1u;
-    unlinkEntity(ticket);
-    free(ticket);
-  }
-
-  m_requesterHeads[requester - 1] = {};
-  m_freeNumbers.push_back(requester);
-}
-
-void RequestTickets::responded(uint32_t ticket, uint32_t generation)
-{
-  if (!current(ticket, generation) || closed(ticket, generation))
-    return;
-
-  RequestTicket& held = at(ticket);
-  held.responded = generation;
-
-  // Closed: behind the entity's open tickets (unless it's last).
-  if (held.entityNext == 0)
-    return;
-
-  if (Head* head = m_entityHeads.find(held.entity))
-  {
-    unlinkEntity(ticket);
-    ++head->count;
-    linkEntityLast(ticket, *head);
-  }
-}
-
 void RequestTickets::unlinkEntity(uint32_t ticket)
 {
   RequestTicket& held = at(ticket);
@@ -324,18 +336,6 @@ void RequestTickets::unlinkRequester(uint32_t ticket)
 
   --head.count;
   held.requesterPrev = held.requesterNext = 0;
-}
-
-bool RequestTickets::waiting(uint32_t requester, uint32_t entity) const
-{
-  const uint32_t found = lookup(requester, entity);
-
-  if (found == 0)
-    return false;
-
-  const RequestTicket& held = *find(found - 1);
-  const uint32_t word = held.word.load(std::memory_order_relaxed);
-  return (word & 1u) && held.responded != (word >> 1);
 }
 
 } // namespace sfs::detail

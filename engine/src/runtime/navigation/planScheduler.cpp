@@ -96,24 +96,6 @@ void PlanScheduler::cancel(JobId id)
   cancelLocked(id);
 }
 
-void PlanScheduler::cancelLocked(JobId id)
-{
-  m_queue.erase(std::remove_if(m_queue.begin(),
-                               m_queue.end(),
-                               [&](const std::shared_ptr<Task>& t)
-                               { return t->job->id == id; }),
-                m_queue.end());
-  const auto it = m_jobs.find(id);
-
-  if (it == m_jobs.end())
-    return;
-
-  it->second->cancel = true;
-  m_releases.push_back(std::move(it->second));
-  m_jobs.erase(it);
-  m_wake.notify_one();
-}
-
 PlanScheduler::Collected PlanScheduler::collect(JobId id)
 {
   Collected out;
@@ -146,6 +128,121 @@ unsigned PlanScheduler::defaultThreads()
 {
   const unsigned hw = std::thread::hardware_concurrency();
   return hw > 4 ? hw - 2 : 2u;
+}
+
+std::size_t PlanScheduler::pending() const
+{
+  const std::lock_guard lock(m_mutex);
+  return m_queue.size() + m_busy;
+}
+
+void PlanScheduler::release(std::shared_ptr<const void> object)
+{
+  if (!object)
+    return;
+
+  {
+    const std::lock_guard lock(m_mutex);
+    m_releases.push_back(std::move(object));
+  }
+  m_wake.notify_one();
+}
+
+void PlanScheduler::setDeadline(JobId id, Clock::time_point deadline)
+{
+  {
+    const std::lock_guard lock(m_mutex);
+    const auto it = m_jobs.find(id);
+
+    if (it == m_jobs.end())
+      return;
+
+    it->second->request.deadline = deadline;
+  }
+  m_wake.notify_all();
+}
+
+PlanScheduler::State PlanScheduler::state(JobId id) const
+{
+  const std::lock_guard lock(m_mutex);
+  const auto it = m_jobs.find(id);
+  return it == m_jobs.end() ? State::Unknown : it->second->state;
+}
+
+PlanScheduler::Stats PlanScheduler::stats() const
+{
+  const std::lock_guard lock(m_mutex);
+  return m_stats;
+}
+
+PlanScheduler::JobId PlanScheduler::submit(Request request)
+{
+  auto job = std::make_shared<Job>();
+  job->asked = now();
+  job->estimate = std::max(request.estimate, 0.0f);
+  job->request = std::move(request);
+
+  if (!job->request.step)
+  {
+    LOG_ERROR("Planning: a job with nothing to do ('" + job->request.label +
+              "'): dropped");
+    return 0;
+  }
+
+  {
+    const std::lock_guard lock(m_mutex);
+    job->id = m_next++;
+    m_jobs.emplace(job->id, job);
+    auto task = std::make_shared<Task>();
+    task->job = job;
+    task->order = m_order++;
+    m_queue.push_back(std::move(task));
+    ++m_stats.jobs;
+  }
+  m_wake.notify_one();
+  return job->id;
+}
+
+PlanScheduler::JobId
+PlanScheduler::submitOne(uint64_t owner,
+                         std::string label,
+                         Clock::time_point deadline,
+                         std::function<std::any(const std::atomic<bool>&)> work,
+                         bool lookAhead)
+{
+  Request r;
+  r.owner = owner;
+  r.label = std::move(label);
+  r.deadline = deadline;
+  r.lookAhead = lookAhead;
+  r.step = [work = std::move(work)](Context& ctx)
+  {
+    std::any leg = work(ctx.cancelFlag());
+
+    if (!ctx.cancelled())
+      ctx.publish(std::move(leg));
+
+    return Step::Done;
+  };
+  return submit(std::move(r));
+}
+
+void PlanScheduler::cancelLocked(JobId id)
+{
+  m_queue.erase(std::remove_if(m_queue.begin(),
+                               m_queue.end(),
+                               [&](const std::shared_ptr<Task>& t)
+                               { return t->job->id == id; }),
+                m_queue.end());
+  const auto it = m_jobs.find(id);
+
+  if (it == m_jobs.end())
+    return;
+
+  it->second->cancel = true;
+  m_releases.push_back(std::move(it->second));
+  m_jobs.erase(it);
+  m_wake.notify_one();
 }
 
 void PlanScheduler::fail(Job& job, const std::string& what)
@@ -237,12 +334,6 @@ void PlanScheduler::fork(Job& job,
 PlanScheduler::Clock::time_point PlanScheduler::now() const
 {
   return m_settings.now ? m_settings.now() : Clock::now();
-}
-
-std::size_t PlanScheduler::pending() const
-{
-  const std::lock_guard lock(m_mutex);
-  return m_queue.size() + m_busy;
 }
 
 std::shared_ptr<PlanScheduler::Task>
@@ -366,18 +457,6 @@ void PlanScheduler::publish(Job& job, std::any leg)
   }
 }
 
-void PlanScheduler::release(std::shared_ptr<const void> object)
-{
-  if (!object)
-    return;
-
-  {
-    const std::lock_guard lock(m_mutex);
-    m_releases.push_back(std::move(object));
-  }
-  m_wake.notify_one();
-}
-
 void PlanScheduler::run()
 {
   // (Planning may take every core it's given, never the game's or the
@@ -496,85 +575,6 @@ void PlanScheduler::run()
     }
     m_wake.notify_all(); // (a freed worker: deferred work may go now)
   }
-}
-
-void PlanScheduler::setDeadline(JobId id, Clock::time_point deadline)
-{
-  {
-    const std::lock_guard lock(m_mutex);
-    const auto it = m_jobs.find(id);
-
-    if (it == m_jobs.end())
-      return;
-
-    it->second->request.deadline = deadline;
-  }
-  m_wake.notify_all();
-}
-
-PlanScheduler::State PlanScheduler::state(JobId id) const
-{
-  const std::lock_guard lock(m_mutex);
-  const auto it = m_jobs.find(id);
-  return it == m_jobs.end() ? State::Unknown : it->second->state;
-}
-
-PlanScheduler::Stats PlanScheduler::stats() const
-{
-  const std::lock_guard lock(m_mutex);
-  return m_stats;
-}
-
-PlanScheduler::JobId PlanScheduler::submit(Request request)
-{
-  auto job = std::make_shared<Job>();
-  job->asked = now();
-  job->estimate = std::max(request.estimate, 0.0f);
-  job->request = std::move(request);
-
-  if (!job->request.step)
-  {
-    LOG_ERROR("Planning: a job with nothing to do ('" + job->request.label +
-              "'): dropped");
-    return 0;
-  }
-
-  {
-    const std::lock_guard lock(m_mutex);
-    job->id = m_next++;
-    m_jobs.emplace(job->id, job);
-    auto task = std::make_shared<Task>();
-    task->job = job;
-    task->order = m_order++;
-    m_queue.push_back(std::move(task));
-    ++m_stats.jobs;
-  }
-  m_wake.notify_one();
-  return job->id;
-}
-
-PlanScheduler::JobId
-PlanScheduler::submitOne(uint64_t owner,
-                         std::string label,
-                         Clock::time_point deadline,
-                         std::function<std::any(const std::atomic<bool>&)> work,
-                         bool lookAhead)
-{
-  Request r;
-  r.owner = owner;
-  r.label = std::move(label);
-  r.deadline = deadline;
-  r.lookAhead = lookAhead;
-  r.step = [work = std::move(work)](Context& ctx)
-  {
-    std::any leg = work(ctx.cancelFlag());
-
-    if (!ctx.cancelled())
-      ctx.publish(std::move(leg));
-
-    return Step::Done;
-  };
-  return submit(std::move(r));
 }
 
 bool PlanScheduler::wanted(const Job& job)

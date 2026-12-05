@@ -189,7 +189,7 @@ struct FileWalk : lint::LintFile
 };
 
 // The SFS API calls the export reads, which are a site's "via".
-constexpr std::array<std::string_view, 37> API_NAMES = {"addComponent",
+constexpr std::array<std::string_view, 41> API_NAMES = {"addComponent",
                                                         "addRelation",
                                                         "addSceneData",
                                                         "addTag",
@@ -209,6 +209,10 @@ constexpr std::array<std::string_view, 37> API_NAMES = {"addComponent",
                                                         "hasSystem",
                                                         "matches",
                                                         "observe",
+                                                        "on",
+                                                        "onLatest",
+                                                        "onLatestRange",
+                                                        "onRange",
                                                         "progress",
                                                         "query",
                                                         "registerComponent",
@@ -226,6 +230,33 @@ constexpr std::array<std::string_view, 37> API_NAMES = {"addComponent",
                                                         "target",
                                                         "tryGetComponent",
                                                         "tryGetSystem"};
+
+// An Events' handler registrations, on<E>() and its siblings: what they're
+// given an event type for, the owner consumes.
+constexpr std::array<std::string_view, 4> HANDLER_REGISTRATIONS = {
+    "on",
+    "onLatest",
+    "onLatestRange",
+    "onRange"};
+
+// A call's receiver as written, in lower case, so names match whatever
+// their case.
+std::string lowerReceiver(const FileWalk& walk, TSNode call)
+{
+  std::string lower(walk.text(walk.receiverOf(call)));
+
+  for (char& c : lower)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+  return lower;
+}
+
+// Whether a receiver (lowerReceiver()) reads as an Events: `events()`,
+// `scene().events()`, `registry->events()` or a name ending in events.
+bool eventsReceiver(std::string_view lower)
+{
+  return lower.ends_with("events") || lower.ends_with("events()");
+}
 
 // `name` as API_NAMES holds it, which outlives the file it's read from;
 // empty for a name that isn't one of them.
@@ -388,6 +419,63 @@ private:
   std::map<std::filesystem::path, uint32_t> m_siteFileIndex;
   std::vector<Include> m_includes;
 };
+
+Json GraphBuilder::run()
+{
+  const ParserPtr parser = makeCppParser();
+  m_index.start(m_root);
+  m_index.addFiles(m_files);
+  m_total = m_files.size() + m_index.pendingCount() + m_files.size() + 1;
+  step("scan");
+
+  // Each exported file is parsed once, its tree indexed and kept for its
+  // edges, which need every file indexed first.
+  std::vector<ParsedFile> parsed(m_files.begin(), m_files.end());
+  parseAll(parsed);
+
+  for (const ParsedFile& file : parsed)
+  {
+    if (file.tree)
+      m_index.indexFile(file.path, file.tree.get(), file.source);
+
+    ++m_done;
+    step("index");
+  }
+
+  while (m_index.pending())
+  {
+    m_index.indexSlice(parser.get(), 1);
+    ++m_done;
+    step("index");
+  }
+
+  for (const ParsedFile& file : parsed)
+  {
+    if (file.tree)
+      exportFile(file);
+
+    ++m_done;
+    step("edges");
+  }
+
+  // Every type the exported files declare is a node, touched or not.
+  for (const ScriptFile* file : m_index.files())
+  {
+    for (const IndexEntry& entry : file->entries)
+      if (isExported(entry.header))
+        declaredNode(entry);
+
+    for (const codegen::EventModel& event : file->events)
+      if (isExported(event.header))
+        eventNode(event);
+  }
+
+  resolveIncludes();
+  Json json = toJson();
+  m_done = m_total;
+  step("write");
+  return json;
+}
 
 std::string GraphBuilder::actorId(std::string_view name)
 {
@@ -907,10 +995,6 @@ void GraphBuilder::readCall(FileWalk& walk, TSNode call)
         count > 0 ? first : sentType(call, walk.source);
     const BareType bare = bareType(spelled);
     const TSNode receiver = walk.receiverOf(call);
-    std::string events(walk.text(receiver));
-
-    for (char& c : events)
-      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 
     // Another library's send() sends no event: a send is taken when it's a
     // system's, service's or game object's own, an Events' or a broadcast's,
@@ -918,9 +1002,9 @@ void GraphBuilder::readCall(FileWalk& walk, TSNode call)
     const bool own =
         (ts_node_is_null(receiver) || walk.kind(receiver) == Kind::This) &&
         !fromId(walk, call).starts_with("utils:");
-    const bool eventsSend = own || events.ends_with("events") ||
-                            events.ends_with("events()") ||
-                            events.find("broadcast") != std::string::npos;
+    const std::string lower = lowerReceiver(walk, call);
+    const bool eventsSend = own || eventsReceiver(lower) ||
+                            lower.find("broadcast") != std::string::npos;
 
     if (!bare.name.empty() &&
         (eventsSend || m_index.findEvent(lastName(bare.name)) ||
@@ -975,7 +1059,11 @@ void GraphBuilder::readCall(FileWalk& walk, TSNode call)
   else if (name == "removeSceneData")
     addTypeEdge(
         walk, call, first, NodeKind::SceneData, EdgeKind::Removes, name);
-  else if (name == "consumer")
+  else if (name == "consumer" ||
+           (std::find(HANDLER_REGISTRATIONS.begin(),
+                      HANDLER_REGISTRATIONS.end(),
+                      name) != HANDLER_REGISTRATIONS.end() &&
+            eventsReceiver(lowerReceiver(walk, call))))
     addTypeEdge(walk, call, first, NodeKind::Event, EdgeKind::Consumes, name);
   else if (name == "requester")
     addTypeEdge(walk, call, first, NodeKind::Event, EdgeKind::Requests, name);
@@ -1124,63 +1212,6 @@ void GraphBuilder::resolveIncludes()
       addEdge(
           from, to, EdgeKind::UsesUtil, include.file, include.line, "include");
   }
-}
-
-Json GraphBuilder::run()
-{
-  const ParserPtr parser = makeCppParser();
-  m_index.start(m_root);
-  m_index.addFiles(m_files);
-  m_total = m_files.size() + m_index.pendingCount() + m_files.size() + 1;
-  step("scan");
-
-  // Each exported file is parsed once, its tree indexed and kept for its
-  // edges, which need every file indexed first.
-  std::vector<ParsedFile> parsed(m_files.begin(), m_files.end());
-  parseAll(parsed);
-
-  for (const ParsedFile& file : parsed)
-  {
-    if (file.tree)
-      m_index.indexFile(file.path, file.tree.get(), file.source);
-
-    ++m_done;
-    step("index");
-  }
-
-  while (m_index.pending())
-  {
-    m_index.indexSlice(parser.get(), 1);
-    ++m_done;
-    step("index");
-  }
-
-  for (const ParsedFile& file : parsed)
-  {
-    if (file.tree)
-      exportFile(file);
-
-    ++m_done;
-    step("edges");
-  }
-
-  // Every type the exported files declare is a node, touched or not.
-  for (const ScriptFile* file : m_index.files())
-  {
-    for (const IndexEntry& entry : file->entries)
-      if (isExported(entry.header))
-        declaredNode(entry);
-
-    for (const codegen::EventModel& event : file->events)
-      if (isExported(event.header))
-        eventNode(event);
-  }
-
-  resolveIncludes();
-  Json json = toJson();
-  m_done = m_total;
-  step("write");
-  return json;
 }
 
 void GraphBuilder::step(std::string_view phase)

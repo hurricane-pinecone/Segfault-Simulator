@@ -3,7 +3,6 @@
 #include "engine/core/ecs/entityDeclaration.h"
 #include "engine/core/ecs/facilityAccess.h"
 #include "engine/core/ecs/moduleSettings.h"
-#include "engine/core/events/eventConsumer.h"
 #include "engine/core/events/eventVerbs.h"
 
 #include <vector>
@@ -18,8 +17,8 @@ class Registry;
 /**
  * A service (docs/core/services): logic that runs only when its events bring
  * it something. It has no update and never looks through the registry: it
- * sends events, and reacts in its handlers to the events its consumers and
- * requesters receive, reading and changing the components of the entities
+ * sends events, and reacts in its handlers to the events and responses it
+ * receives, reading and changing the components of the entities
  * those events hand it and the scene's data (it may be a field's one
  * writer, its own scene data included), and it may create and destroy
  * entities. Its handlers may use the engine's facilities (physics(),
@@ -27,9 +26,12 @@ class Registry;
  * order, a spawn. What it reaches it reads, and it changes only the entities
  * its events hand it and those it makes: a relationship's other side and a
  * facility's answers about entities (a raycast's hit) are EntityViews, which
- * can't be written through. It makes its handles in create(), each consumer
- * with a handler, and keeps them as members. Its host runs it at the start of
- * each step, before the systems, when one of its handles has something new.
+ * can't be written through. It registers its handlers in create()
+ * (`events().on<E>(this, &Owner::onE)`) and makes its requesters there, kept
+ * as members; a consumer (consumer<E>()) it keeps only to read in a handler
+ * or to answer a request by entity. Its host runs it at the start of each
+ * step, before the systems, when one of its handlers or handles has
+ * something new.
  */
 class Service : public EventVerbs
 {
@@ -58,23 +60,10 @@ protected:
   inline facility::Cameras cameras() const;
 
   /**
-   * A consumer of TEvent, made in create(): a builder that becomes an
-   * EventConsumer<TEvent> once given a handler (onEvent(), onEvents(),
-   * onLatest(), onLatestEvents()), since a service has no update to read it
-   * in. Its handlers may read() other consumers of the service.
-   * @return the consumer's builder
-   */
-  template <typename TEvent>
-  EventConsumerBuilder<TEvent> consumer()
-  {
-    return EventConsumerBuilder<TEvent>(EventVerbs::consumer<TEvent>());
-  }
-
-  /**
-   * Sets the service up, once, as it's added, with its events set: makes its
-   * consumers (each with its handler) and requesters, kept as members, and
-   * builds what it builds once (a scheduler it owns). A service makes no
-   * handles anywhere else.
+   * Sets the service up, once, as it's added, with its events set: registers
+   * its handlers (events().on<E>()), makes its requesters, kept as members,
+   * and builds what it builds once (a scheduler it owns). A service
+   * registers no handlers and makes no handles anywhere else.
    */
   virtual void create() = 0;
 

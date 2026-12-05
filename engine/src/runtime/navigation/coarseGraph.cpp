@@ -126,135 +126,6 @@ float CoarseGraph::clearance(glm::vec2 p) const
   return i < 0 ? 0.0f : (*m_clear)[static_cast<std::size_t>(i)];
 }
 
-void CoarseGraph::findNarrows(const std::vector<int>& cells,
-                              float halfWidth,
-                              float tight,
-                              std::vector<Pose2>& out) const
-{
-  const float c = m_options.cell;
-  const auto at = [&](std::size_t k)
-  {
-    const int i = cells[k];
-    return m_area.lo + (glm::vec2(static_cast<float>(i % m_w),
-                                  static_cast<float>(i / m_w)) +
-                        0.5f) *
-                           c;
-  };
-  const std::size_t n = cells.size();
-  const std::size_t span =
-      std::max<std::size_t>(1, static_cast<std::size_t>(1.5f / c));
-  const std::size_t every =
-      std::max<std::size_t>(1, static_cast<std::size_t>(5.0f / c));
-  const auto clearAt = [&](std::size_t k)
-  { return (*m_clear)[static_cast<std::size_t>(cells[k])]; };
-  // A pose in the gap's middle at cell k: along the way's normal there to
-  // where the clearance peaks, facing along the way.
-  const auto place = [&](std::size_t k)
-  {
-    const glm::vec2 d =
-        at(std::min(k + span, n - 1)) - at(k >= span ? k - span : 0);
-
-    if (glm::dot(d, d) < 1e-6f)
-      return;
-
-    const float heading = std::atan2(d.y, d.x);
-    const glm::vec2 nrm{-std::sin(heading), std::cos(heading)};
-    float best = -1.0f, lo = 0.0f, hi = 0.0f;
-
-    for (float o = -1.5f; o <= 1.5f + 1e-4f; o += 0.05f)
-    {
-      const float v = clearance(at(k) + nrm * o);
-
-      if (v > best + 1e-4f)
-      {
-        best = v;
-        lo = hi = o;
-      }
-      else if (v >= best - 1e-4f && o - hi <= 0.051f)
-        hi = o;
-    }
-
-    if (best >= halfWidth - 0.71f * c)
-      out.push_back({at(k) + nrm * (0.5f * (lo + hi)), heading});
-  };
-  // Each tight stretch: one at its tightest, then every few metres out
-  // from there both ways (the ends of the way left out: start and goal
-  // are the search's own).
-  std::size_t k = span;
-
-  while (k + span < n)
-  {
-    if (clearAt(k) - halfWidth > tight)
-    {
-      ++k;
-      continue;
-    }
-
-    std::size_t end = k;
-
-    while (end + 1 + span < n && clearAt(end + 1) - halfWidth <= tight)
-      ++end;
-
-    std::size_t least = k;
-
-    for (std::size_t j = k; j <= end; ++j)
-      if (clearAt(j) < clearAt(least))
-        least = j;
-
-    std::vector<std::size_t> at_;
-
-    for (std::size_t j = least; j >= k + every && j >= every; j -= every)
-      at_.push_back(j - every);
-
-    std::reverse(at_.begin(), at_.end());
-    at_.push_back(least);
-
-    for (std::size_t j = least + every; j <= end; j += every)
-      at_.push_back(j);
-
-    for (std::size_t j : at_)
-      place(j);
-
-    k = end + 1;
-  }
-}
-
-int CoarseGraph::index(glm::vec2 p) const
-{
-  const glm::ivec2 c = glm::ivec2(glm::floor((p - m_area.lo) / m_options.cell));
-
-  if (c.x < 0 || c.y < 0 || c.x >= m_w || c.y >= m_h)
-    return -1;
-
-  return c.y * m_w + c.x;
-}
-
-void CoarseGraph::paint(const Edge& e)
-{
-  const float c = m_options.cell;
-  const glm::vec2 d = e.b - e.a;
-  const float dd = std::max(glm::dot(d, d), 1e-6f);
-  const glm::ivec2 lo = glm::ivec2(
-      glm::floor((glm::min(e.a, e.b) - 0.5f * e.width - m_area.lo) / c));
-  const glm::ivec2 hi = glm::ivec2(
-      glm::floor((glm::max(e.a, e.b) + 0.5f * e.width - m_area.lo) / c));
-
-  for (int y = std::max(lo.y, 0); y <= std::min(hi.y, m_h - 1); ++y)
-    for (int x = std::max(lo.x, 0); x <= std::min(hi.x, m_w - 1); ++x)
-    {
-      const glm::vec2 p = m_area.lo + (glm::vec2(x, y) + 0.5f) * c;
-      const float t = std::clamp(glm::dot(p - e.a, d) / dd, 0.0f, 1.0f);
-
-      if (glm::length(e.a + t * d - p) <= 0.5f * e.width)
-      {
-        float& f = m_factor[static_cast<std::size_t>(y) * m_w + x];
-        f = std::min(f, e.factor);
-      }
-    }
-
-  m_least = std::min(m_least, e.factor);
-}
-
 std::vector<glm::vec2> CoarseGraph::route(glm::vec2 from,
                                           glm::vec2 to,
                                           float halfWidth,
@@ -528,6 +399,135 @@ CoarseGraph::withEdges(const std::vector<Edge>& edges) const
   }
 
   return g;
+}
+
+void CoarseGraph::findNarrows(const std::vector<int>& cells,
+                              float halfWidth,
+                              float tight,
+                              std::vector<Pose2>& out) const
+{
+  const float c = m_options.cell;
+  const auto at = [&](std::size_t k)
+  {
+    const int i = cells[k];
+    return m_area.lo + (glm::vec2(static_cast<float>(i % m_w),
+                                  static_cast<float>(i / m_w)) +
+                        0.5f) *
+                           c;
+  };
+  const std::size_t n = cells.size();
+  const std::size_t span =
+      std::max<std::size_t>(1, static_cast<std::size_t>(1.5f / c));
+  const std::size_t every =
+      std::max<std::size_t>(1, static_cast<std::size_t>(5.0f / c));
+  const auto clearAt = [&](std::size_t k)
+  { return (*m_clear)[static_cast<std::size_t>(cells[k])]; };
+  // A pose in the gap's middle at cell k: along the way's normal there to
+  // where the clearance peaks, facing along the way.
+  const auto place = [&](std::size_t k)
+  {
+    const glm::vec2 d =
+        at(std::min(k + span, n - 1)) - at(k >= span ? k - span : 0);
+
+    if (glm::dot(d, d) < 1e-6f)
+      return;
+
+    const float heading = std::atan2(d.y, d.x);
+    const glm::vec2 nrm{-std::sin(heading), std::cos(heading)};
+    float best = -1.0f, lo = 0.0f, hi = 0.0f;
+
+    for (float o = -1.5f; o <= 1.5f + 1e-4f; o += 0.05f)
+    {
+      const float v = clearance(at(k) + nrm * o);
+
+      if (v > best + 1e-4f)
+      {
+        best = v;
+        lo = hi = o;
+      }
+      else if (v >= best - 1e-4f && o - hi <= 0.051f)
+        hi = o;
+    }
+
+    if (best >= halfWidth - 0.71f * c)
+      out.push_back({at(k) + nrm * (0.5f * (lo + hi)), heading});
+  };
+  // Each tight stretch: one at its tightest, then every few metres out
+  // from there both ways (the ends of the way left out: start and goal
+  // are the search's own).
+  std::size_t k = span;
+
+  while (k + span < n)
+  {
+    if (clearAt(k) - halfWidth > tight)
+    {
+      ++k;
+      continue;
+    }
+
+    std::size_t end = k;
+
+    while (end + 1 + span < n && clearAt(end + 1) - halfWidth <= tight)
+      ++end;
+
+    std::size_t least = k;
+
+    for (std::size_t j = k; j <= end; ++j)
+      if (clearAt(j) < clearAt(least))
+        least = j;
+
+    std::vector<std::size_t> at_;
+
+    for (std::size_t j = least; j >= k + every && j >= every; j -= every)
+      at_.push_back(j - every);
+
+    std::reverse(at_.begin(), at_.end());
+    at_.push_back(least);
+
+    for (std::size_t j = least + every; j <= end; j += every)
+      at_.push_back(j);
+
+    for (std::size_t j : at_)
+      place(j);
+
+    k = end + 1;
+  }
+}
+
+int CoarseGraph::index(glm::vec2 p) const
+{
+  const glm::ivec2 c = glm::ivec2(glm::floor((p - m_area.lo) / m_options.cell));
+
+  if (c.x < 0 || c.y < 0 || c.x >= m_w || c.y >= m_h)
+    return -1;
+
+  return c.y * m_w + c.x;
+}
+
+void CoarseGraph::paint(const Edge& e)
+{
+  const float c = m_options.cell;
+  const glm::vec2 d = e.b - e.a;
+  const float dd = std::max(glm::dot(d, d), 1e-6f);
+  const glm::ivec2 lo = glm::ivec2(
+      glm::floor((glm::min(e.a, e.b) - 0.5f * e.width - m_area.lo) / c));
+  const glm::ivec2 hi = glm::ivec2(
+      glm::floor((glm::max(e.a, e.b) + 0.5f * e.width - m_area.lo) / c));
+
+  for (int y = std::max(lo.y, 0); y <= std::min(hi.y, m_h - 1); ++y)
+    for (int x = std::max(lo.x, 0); x <= std::min(hi.x, m_w - 1); ++x)
+    {
+      const glm::vec2 p = m_area.lo + (glm::vec2(x, y) + 0.5f) * c;
+      const float t = std::clamp(glm::dot(p - e.a, d) / dd, 0.0f, 1.0f);
+
+      if (glm::length(e.a + t * d - p) <= 0.5f * e.width)
+      {
+        float& f = m_factor[static_cast<std::size_t>(y) * m_w + x];
+        f = std::min(f, e.factor);
+      }
+    }
+
+  m_least = std::min(m_least, e.factor);
 }
 
 std::vector<float>

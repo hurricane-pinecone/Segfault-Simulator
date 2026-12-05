@@ -98,7 +98,7 @@ ignored; everything else is a warning.
 | `unused-row-component` | sfs-lsp | warning | A query loop should not bind a component it never uses. Require it with `sfs::With<T>`, which lists the same entities, and drop the binding. |
 | `row-component-copy` | sfs-lsp | warning | A query loop should not copy a row's component only to read it. Read it in place with `const T&`, or, for a copy it changes, keep it as scratch or use `T&`. |
 | `mutable-read` | sfs-lsp | warning | Code that only reads a component or scene data should take it as const: `getComponent<const T>()`, `sceneData<const T>()`, a query's `const T` term. Then taking it mutably says the code changes it. |
-| `event-handle-outside-create` | sfs-lsp | warning | An event consumer or requester should be made in `create()` (an object's in `onCreate`) and kept as a member. Made anywhere else it receives nothing, or has no owner to run its handlers. |
+| `event-handle-outside-create` | sfs-lsp | warning | An event consumer or requester should be made in `create()` (an object's in `onCreate`) and kept as a member, and a handler registered with `on<E>()`, `onRange<E>()`, `onLatest<E>()` or `onLatestRange<E>()` there too. Made anywhere else a handle receives nothing or has no owner, and a handler is refused. |
 | `reader-on-component` | sfs-lsp | warning | A component should not hold an `sfs::EventConsumer`, `sfs::EventRequester`, `sfs::EventBroadcast` or `sfs::Responder`, which belong to whoever reads, asks, sends or responds. Keep it in that system, object or job. |
 | `response-sent-twice` | sfs-lsp | warning | A response type should be sent by one system or service, the one that consumes its request. Give each one's responses a type of their own. |
 | `service-reaches-registry` | sfs-lsp | warning | A Service works on the entities its events hand it and never reaches the registry, the scene or a list of entities. Do work over lists of entities in a System. |
@@ -243,10 +243,11 @@ and so is responding with a type the request doesn't name in that role.
   so make sure every event is a struct. Your editor shows the problems within
   one header as you type; the build checks all of a module's headers
   together.
-- `event-handle-outside-create`: a consumer or requester made where it can't
-  work. A system or a service makes its handles once, in `create()` (or a
-  helper that `create()` calls), with its own `consumer<E>()` and
-  `requester<R>()`, and keeps them as members:
+- `event-handle-outside-create`: a consumer or requester made, or a handler
+  registered, where it can't work. A system or a service registers its
+  handlers and makes its handles once, in `create()` (or a helper that
+  `create()` calls): handlers with `events().on<E>()` and its siblings, and
+  its own `consumer<E>()` and `requester<R>()`, kept as members:
 
   ```cpp
   void DamageSystem::update(double dt)
@@ -265,19 +266,22 @@ and so is responding with a type the request doesn't name in that role.
   }
   ```
 
-  It's reported when a system makes a handle in `update()`, `lateUpdate()`,
-  `render()`, `onEntityAdded()`, `onEntityRemoved()`, an `observe` callback,
-  an event handler (a lambda given to `onEvent()`, `onResponse()` and the
-  like), its constructor, its destructor or a member's initialiser: there
-  the engine refuses it. It's reported too when a system makes one through
-  `registry->events()`, which gives it no owner, so its handlers never run.
-  A game object makes its handles with `scene().events()` in `onCreate()`;
-  made in `onUpdate()`, `onDestroy()` or another callback, a handle has no
-  owner to run its handlers. A service's handles are checked as a system's:
+  It's reported when a system makes a handle or registers a handler in
+  `update()`, `lateUpdate()`, `render()`, `onEntityAdded()`,
+  `onEntityRemoved()`, an `observe` callback, an event handler (a lambda
+  given to `on<E>()`, `onResponse()` and the like), its constructor, its
+  destructor or a member's initialiser: there the engine refuses it. It's
+  reported too when a system makes a consumer or requester through
+  `registry->events()`, which gives it no owner (a handler registered through
+  `events()` is right: it names its owner). A game object makes its handles
+  and registers its handlers with `scene().events()` in `onCreate()`; made in
+  `onUpdate()`, `onDestroy()` or another callback, a handle has no owner and
+  a handler is refused. A service's handles are checked as a system's:
   one made in an event handler, its constructor, its destructor or a member's
   initialiser is reported. And a handle made in the right place but not
   kept (held by a local, or never stored) is dropped when the function
-  returns, so it receives nothing.
+  returns, so it receives nothing. A handler registration returns nothing:
+  its owner keeps it, so there's nothing to store.
 - `reader-on-component`: a component that holds an `sfs::EventConsumer`,
   `sfs::EventRequester`, `sfs::EventBroadcast` or `sfs::Responder`, even
   inside a container. A component is an entity's state; the handle belongs to
@@ -988,12 +992,17 @@ The passes, after clang-format:
   declaration moves with the comments above it and the one beside it, and its
   attributes.
 - **Sources: definition order.** In each scope (the file, each namespace):
-  constants, variables, types and declarations first, in their order; then each
-  class's member definitions (the constructors, the destructor, `operator=`,
-  the overrides with `create()` and `update()` first, then the other methods
-  alphabetically), classes in the order their headers declare them; then the
-  free functions. Overrides are read from the class's header (`override`,
-  `final`). Includes, preprocessor lines, namespaces, `using` directives,
+  constants, variables, types and declarations first, in their order (static
+  data member definitions among them); then each class's member definitions
+  (the constructors, the destructor, `operator=`, the overrides with `create()`
+  and `update()` first, then the other methods grouped as the header declares
+  them, public, then protected, then private, each alphabetically), classes in
+  the order their headers declare them; then the free functions. Overrides and
+  each method's access are read from the class's header (`override`, `final`,
+  the access labels). When a class's other methods include one whose access
+  can't be told (no header declares the class, the header declares it only
+  inside an `#if` region or a macro, or overloads of it sit under different
+  accesses), those methods keep their order, and the log says why. Includes, preprocessor lines, namespaces, `using` directives,
   explicit specialisations and divider comments (`// --- Name ---`) stay where
   they are, and nothing moves across them: a file divided into parts is
   ordered part by part.

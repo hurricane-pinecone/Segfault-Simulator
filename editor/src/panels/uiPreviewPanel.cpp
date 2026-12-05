@@ -303,6 +303,49 @@ void UiPreviewPanel::drawContents(EditorContext& context)
            true);
 }
 
+void UiPreviewPanel::dropObjects()
+{
+  // The module before the scene: it lays the copy out.
+  m_copy = nullptr;
+  m_copyOf.clear();
+  m_ui.reset();
+  m_scene.reset();
+}
+
+void UiPreviewPanel::dropPreviewModule()
+{
+  // Nothing made by it may outlive it: the views laid out last frame hold
+  // its code (bodies, actions).
+  m_ui.reset();
+  m_modulePreviews.clear();
+  m_moduleStyles.clear();
+  m_previewModule.unload();
+}
+
+void UiPreviewPanel::loadPreviewModule(const std::filesystem::path& module)
+{
+  dropPreviewModule();
+  m_previewModule.setQuiet(true);
+  // Its previews (and styles) are the ones made as it loads.
+  const std::vector<const sfs::ui::Preview*> before = sfs::ui::previews();
+  const std::vector<const sfs::ui::PreviewStyle*> stylesBefore =
+      sfs::ui::previewStyles();
+
+  if (!m_previewModule.load(
+          module, module.stem().string(), sfs::ModuleHost::Load::FromCopy))
+    return;
+
+  for (const sfs::ui::Preview* preview : sfs::ui::previews())
+    if (std::ranges::find(before, preview) == before.end())
+      m_modulePreviews.push_back(preview);
+
+  for (const sfs::ui::PreviewStyle* style : sfs::ui::previewStyles())
+    if (std::ranges::find(stylesBefore, style) == stylesBefore.end())
+      m_moduleStyles.push_back(style);
+
+  ++m_previewLoads;
+}
+
 std::vector<const sfs::ui::Preview*> UiPreviewPanel::allPreviews() const
 {
   return withOthers(m_modulePreviews, sfs::ui::previews());
@@ -536,25 +579,6 @@ void UiPreviewPanel::drawUi(EditorContext& context,
       ImVec2(at.x + 3.0f, at.y + 1.0f), colour(255, 220, 140), label.c_str());
 }
 
-void UiPreviewPanel::dropObjects()
-{
-  // The module before the scene: it lays the copy out.
-  m_copy = nullptr;
-  m_copyOf.clear();
-  m_ui.reset();
-  m_scene.reset();
-}
-
-void UiPreviewPanel::dropPreviewModule()
-{
-  // Nothing made by it may outlive it: the views laid out last frame hold
-  // its code (bodies, actions).
-  m_ui.reset();
-  m_modulePreviews.clear();
-  m_moduleStyles.clear();
-  m_previewModule.unload();
-}
-
 void UiPreviewPanel::followCode()
 {
   const std::filesystem::path& file = m_code.focusedScript();
@@ -649,30 +673,6 @@ sfs::ui::Layer* UiPreviewPanel::layer(EditorContext& context)
     return nullptr;
   }
   return dynamic_cast<sfs::ui::Layer*>(m_copy);
-}
-
-void UiPreviewPanel::loadPreviewModule(const std::filesystem::path& module)
-{
-  dropPreviewModule();
-  m_previewModule.setQuiet(true);
-  // Its previews (and styles) are the ones made as it loads.
-  const std::vector<const sfs::ui::Preview*> before = sfs::ui::previews();
-  const std::vector<const sfs::ui::PreviewStyle*> stylesBefore =
-      sfs::ui::previewStyles();
-
-  if (!m_previewModule.load(
-          module, module.stem().string(), sfs::ModuleHost::Load::FromCopy))
-    return;
-
-  for (const sfs::ui::Preview* preview : sfs::ui::previews())
-    if (std::ranges::find(before, preview) == before.end())
-      m_modulePreviews.push_back(preview);
-
-  for (const sfs::ui::PreviewStyle* style : sfs::ui::previewStyles())
-    if (std::ranges::find(stylesBefore, style) == stylesBefore.end())
-      m_moduleStyles.push_back(style);
-
-  ++m_previewLoads;
 }
 
 void UiPreviewPanel::returnTab()

@@ -19,14 +19,6 @@ namespace
 std::atomic<bool> s_warned{false};
 } // namespace
 
-AnimationSystem* Animation::backend() const
-{
-  if (!m_animation)
-    warnAbsent(s_warned, "animation", "AnimationSystem");
-
-  return m_animation;
-}
-
 std::vector<std::string> Animation::clipNames(const EntityView& animator) const
 {
   const AnimationSystem* animation = backend();
@@ -68,6 +60,14 @@ void Animation::restart(const Entity& animator) const
 {
   if (AnimationSystem* animation = backend())
     animation->restart(animator);
+}
+
+AnimationSystem* Animation::backend() const
+{
+  if (!m_animation)
+    warnAbsent(s_warned, "animation", "AnimationSystem");
+
+  return m_animation;
 }
 
 } // namespace sfs::facility

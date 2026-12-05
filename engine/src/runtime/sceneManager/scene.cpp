@@ -143,9 +143,6 @@ const std::vector<Entity>& Scene::holdersOf(const reflect::TypeInfo& type)
 SceneId Scene::id() const { return m_id; }
 const std::string& Scene::name() const { return m_name; }
 
-Registry& Scene::registry() { return m_registry; }
-const Registry& Scene::registry() const { return m_registry; }
-
 void Scene::removeSceneData(const reflect::TypeInfo& type)
 {
   if (type.sceneData.remove)
@@ -161,6 +158,9 @@ void* Scene::sceneDataOf(const reflect::TypeInfo& type)
 {
   return type.sceneData.get ? type.sceneData.get(m_registry) : nullptr;
 }
+
+Registry& Scene::registry() { return m_registry; }
+const Registry& Scene::registry() const { return m_registry; }
 
 namespace
 {
@@ -182,40 +182,6 @@ GameObject& Scene::adoptObject(std::unique_ptr<GameObject> object,
   return ref;
 }
 
-void Scene::create(GameObject& object)
-{
-  const ObjectCalls calls(*this); // not deleted under its own onCreate
-  // The handles it makes in onCreate are its own (an onCreate may make
-  // other objects, so the one before is put back after).
-  Events& events = m_registry.events();
-  detail::EventOwner* const before = events.settingUpOwner();
-  const std::type_info* const beforeType = events.settingUpType();
-  detail::EventHost::settingUp(events, &object.m_eventOwner, &typeid(object));
-  object.onCreate(*this);
-  detail::EventHost::settingUp(events, before, beforeType);
-}
-
-void Scene::deleteDestroyedObjects()
-{
-  // An onDestroy may destroy more: they're deleted in the next round.
-  while (m_objectsDestroyed && m_objectCalls == 0)
-  {
-    m_objectsDestroyed = false;
-    std::vector<std::unique_ptr<GameObject>> doomed;
-
-    for (std::unique_ptr<GameObject>& object : m_gameObjects)
-      if (object->m_destroyed)
-        doomed.push_back(std::move(object));
-
-    std::erase(m_gameObjects, nullptr);
-
-    const ObjectCalls calls(*this);
-
-    for (const std::unique_ptr<GameObject>& object : doomed)
-      object->onDestroy();
-  }
-}
-
 void Scene::destroyObject(GameObject* object)
 {
   if (!object || object->m_destroyed || object->m_scene != this)
@@ -234,17 +200,6 @@ void Scene::destroyObjects()
 
   m_objectsDestroyed = !m_gameObjects.empty();
   deleteDestroyedObjects();
-}
-
-void Scene::destroyObjectsOfDeadEntities()
-{
-  for (const std::unique_ptr<GameObject>& object : m_gameObjects)
-    if (!object->m_destroyed && object->m_entity != Entity{} &&
-        !object->m_entity.isValid())
-    {
-      object->m_destroyed = true;
-      m_objectsDestroyed = true;
-    }
 }
 
 std::vector<Entity> Scene::findEntities(std::string_view name)
@@ -460,6 +415,55 @@ void Scene::update(double deltaTime)
   deleteDestroyedObjects();
 }
 
+void Scene::create(GameObject& object)
+{
+  const ObjectCalls calls(*this); // not deleted under its own onCreate
+  // The handles it makes and the handlers it registers in onCreate are its
+  // own (an onCreate may make other objects, so the one before is put back
+  // after).
+  Events& events = m_registry.events();
+  detail::EventOwner* const before = events.settingUpOwner();
+  const std::type_info* const beforeType = events.settingUpType();
+  detail::EventHost::settingUp(
+      events, &detail::EventHost::owner(object), &typeid(object));
+  detail::EventHost::declaring(object, true);
+  object.onCreate(*this);
+  detail::EventHost::declaring(object, false);
+  detail::EventHost::settingUp(events, before, beforeType);
+}
+
+void Scene::deleteDestroyedObjects()
+{
+  // An onDestroy may destroy more: they're deleted in the next round.
+  while (m_objectsDestroyed && m_objectCalls == 0)
+  {
+    m_objectsDestroyed = false;
+    std::vector<std::unique_ptr<GameObject>> doomed;
+
+    for (std::unique_ptr<GameObject>& object : m_gameObjects)
+      if (object->m_destroyed)
+        doomed.push_back(std::move(object));
+
+    std::erase(m_gameObjects, nullptr);
+
+    const ObjectCalls calls(*this);
+
+    for (const std::unique_ptr<GameObject>& object : doomed)
+      object->onDestroy();
+  }
+}
+
+void Scene::destroyObjectsOfDeadEntities()
+{
+  for (const std::unique_ptr<GameObject>& object : m_gameObjects)
+    if (!object->m_destroyed && object->m_entity != Entity{} &&
+        !object->m_entity.isValid())
+    {
+      object->m_destroyed = true;
+      m_objectsDestroyed = true;
+    }
+}
+
 void Scene::updateObjects(double deltaTime)
 {
   // The frame's game time, in as many steps as the Stepped systems need
@@ -528,7 +532,7 @@ void Scene::updateObjects(double deltaTime)
         cpuTiming::enabled() ? cpuTiming::label("update/", typeid(object))
                              : nullptr);
     // Its event handlers run first, with the span its onUpdate reads.
-    detail::EventOwner& owner = object.m_eventOwner;
+    detail::EventOwner& owner = detail::EventHost::owner(object);
     owner.begin();
     owner.dispatch();
 

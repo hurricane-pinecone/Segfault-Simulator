@@ -166,37 +166,6 @@ void GrassChunkPool::release(uint32_t first, uint32_t chunks)
 
 // --- GrassTileCache ----------------------------------------------------------
 
-bool GrassTileCache::activeOver(glm::vec2 low, glm::vec2 high) const
-{
-  if (m_activeGrid.empty() || m_activeTiles.x <= 0 || m_activeTiles.y <= 0)
-    return false;
-
-  // (A texel more round it: blades are grown from the maps between texels.)
-  const glm::ivec2 from =
-      glm::clamp(glm::ivec2(glm::floor((m_activeGrid.toTexels(low) - 1.0f) /
-                                       float(kGrassMapTile))),
-                 glm::ivec2(0),
-                 m_activeTiles - 1);
-  const glm::ivec2 to =
-      glm::clamp(glm::ivec2(glm::floor((m_activeGrid.toTexels(high) + 1.0f) /
-                                       float(kGrassMapTile))),
-                 glm::ivec2(0),
-                 m_activeTiles - 1);
-
-  if (m_activeGrid.toTexels(high).x < -1.0f ||
-      m_activeGrid.toTexels(high).y < -1.0f ||
-      m_activeGrid.toTexels(low).x > float(m_activeGrid.size.x) + 1.0f ||
-      m_activeGrid.toTexels(low).y > float(m_activeGrid.size.y) + 1.0f)
-    return false;
-
-  for (int y = from.y; y <= to.y; ++y)
-    for (int x = from.x; x <= to.x; ++x)
-      if (m_active[std::size_t(y) * m_activeTiles.x + x])
-        return true;
-
-  return false;
-}
-
 bool GrassTileCache::built(int lattice, glm::ivec2 origin) const
 {
   const Grid& grid = m_grids[lattice];
@@ -242,75 +211,6 @@ void GrassTileCache::clear()
       drop(slot);
 
   m_grids = {};
-}
-
-void GrassTileCache::drop(uint32_t slot)
-{
-  Tile& tile = m_tiles[slot];
-  m_pool.free(tile.first, tile.chunks);
-
-  if (tile.index >= 0 && !m_grids[tile.lattice].slot.empty())
-    m_grids[tile.lattice].slot[tile.index] = -1;
-
-  if (tile.index >= 0)
-    --m_built;
-
-  tile = Tile();
-  m_freeSlots.push_back(slot);
-}
-
-glm::vec2 GrassTileCache::heightsUnder(int lattice, glm::ivec2 tile, int index)
-{
-  Grid& grid = m_grids[lattice];
-  glm::vec2& under = grid.under[index];
-
-  if (!std::isnan(under.x))
-    return under;
-
-  // Its texels, and one more round them (a blade's height is between its
-  // texel's and those beside it).
-  const GrassGrid& ground = m_heights.grid();
-  const glm::vec2 low = glm::vec2(tile) * grid.side;
-  const glm::vec2 texel = ground.texelSize();
-  const glm::ivec2 from(glm::floor((low - ground.min) / texel) - 1.0f);
-  const glm::ivec2 to(glm::floor((low + grid.side - ground.min) / texel) +
-                      2.0f);
-  under = m_heights.range(from, to);
-  return under;
-}
-
-int GrassTileCache::levelAt(const std::array<float, kTileLevels>& from,
-                            int lattice,
-                            float away)
-{
-  const int most = lattice < 3 ? 3 : kTileLevels - 1;
-  int level = 0;
-
-  while (level < most && away >= from[level + 1])
-    ++level;
-
-  return level;
-}
-
-void GrassTileCache::makeGrids(float cell)
-{
-  const GrassGrid& ground = m_heights.grid();
-
-  if (ground.empty() || !(cell > 0.0f))
-    return;
-
-  for (int lattice = 0; lattice < 4; ++lattice)
-  {
-    Grid& grid = m_grids[lattice];
-    grid.side = cell * static_cast<float>(1 << lattice) *
-                static_cast<float>(kGrassTileCells);
-    grid.from = glm::ivec2(glm::floor(ground.min / grid.side));
-    grid.size = glm::ivec2(glm::floor(ground.max / grid.side)) - grid.from + 1;
-    const std::size_t count = std::size_t(grid.size.x) * grid.size.y;
-    grid.under.assign(count, glm::vec2(std::nanf("")));
-    grid.slot.assign(count, -1);
-    grid.edited.assign(count, 0);
-  }
 }
 
 const GrassTileCache::Frame&
@@ -629,6 +529,128 @@ GrassTileCache::plan(const GrassGrowUniforms& grow, uint64_t frame, bool debug)
   return m_frame;
 }
 
+void GrassTileCache::setActive(const GrassGrid& grid,
+                               glm::ivec2 tiles,
+                               std::span<const uint8_t> active)
+{
+  m_activeGrid = grid;
+  m_activeTiles = tiles;
+  m_active.assign(active.begin(), active.end());
+  m_anyActive = std::any_of(
+      m_active.begin(), m_active.end(), [](uint8_t a) { return a != 0; });
+
+  if (m_active.size() <
+      std::size_t(std::max(tiles.x, 0)) * std::max(tiles.y, 0))
+    m_anyActive = false;
+}
+
+void GrassTileCache::setGround(const GrassHeights& heights)
+{
+  m_heights = heights;
+  m_lowest = heights.range(glm::ivec2(0), heights.grid().size);
+  clear();
+}
+
+bool GrassTileCache::activeOver(glm::vec2 low, glm::vec2 high) const
+{
+  if (m_activeGrid.empty() || m_activeTiles.x <= 0 || m_activeTiles.y <= 0)
+    return false;
+
+  // (A texel more round it: blades are grown from the maps between texels.)
+  const glm::ivec2 from =
+      glm::clamp(glm::ivec2(glm::floor((m_activeGrid.toTexels(low) - 1.0f) /
+                                       float(kGrassMapTile))),
+                 glm::ivec2(0),
+                 m_activeTiles - 1);
+  const glm::ivec2 to =
+      glm::clamp(glm::ivec2(glm::floor((m_activeGrid.toTexels(high) + 1.0f) /
+                                       float(kGrassMapTile))),
+                 glm::ivec2(0),
+                 m_activeTiles - 1);
+
+  if (m_activeGrid.toTexels(high).x < -1.0f ||
+      m_activeGrid.toTexels(high).y < -1.0f ||
+      m_activeGrid.toTexels(low).x > float(m_activeGrid.size.x) + 1.0f ||
+      m_activeGrid.toTexels(low).y > float(m_activeGrid.size.y) + 1.0f)
+    return false;
+
+  for (int y = from.y; y <= to.y; ++y)
+    for (int x = from.x; x <= to.x; ++x)
+      if (m_active[std::size_t(y) * m_activeTiles.x + x])
+        return true;
+
+  return false;
+}
+
+void GrassTileCache::drop(uint32_t slot)
+{
+  Tile& tile = m_tiles[slot];
+  m_pool.free(tile.first, tile.chunks);
+
+  if (tile.index >= 0 && !m_grids[tile.lattice].slot.empty())
+    m_grids[tile.lattice].slot[tile.index] = -1;
+
+  if (tile.index >= 0)
+    --m_built;
+
+  tile = Tile();
+  m_freeSlots.push_back(slot);
+}
+
+glm::vec2 GrassTileCache::heightsUnder(int lattice, glm::ivec2 tile, int index)
+{
+  Grid& grid = m_grids[lattice];
+  glm::vec2& under = grid.under[index];
+
+  if (!std::isnan(under.x))
+    return under;
+
+  // Its texels, and one more round them (a blade's height is between its
+  // texel's and those beside it).
+  const GrassGrid& ground = m_heights.grid();
+  const glm::vec2 low = glm::vec2(tile) * grid.side;
+  const glm::vec2 texel = ground.texelSize();
+  const glm::ivec2 from(glm::floor((low - ground.min) / texel) - 1.0f);
+  const glm::ivec2 to(glm::floor((low + grid.side - ground.min) / texel) +
+                      2.0f);
+  under = m_heights.range(from, to);
+  return under;
+}
+
+int GrassTileCache::levelAt(const std::array<float, kTileLevels>& from,
+                            int lattice,
+                            float away)
+{
+  const int most = lattice < 3 ? 3 : kTileLevels - 1;
+  int level = 0;
+
+  while (level < most && away >= from[level + 1])
+    ++level;
+
+  return level;
+}
+
+void GrassTileCache::makeGrids(float cell)
+{
+  const GrassGrid& ground = m_heights.grid();
+
+  if (ground.empty() || !(cell > 0.0f))
+    return;
+
+  for (int lattice = 0; lattice < 4; ++lattice)
+  {
+    Grid& grid = m_grids[lattice];
+    grid.side = cell * static_cast<float>(1 << lattice) *
+                static_cast<float>(kGrassTileCells);
+    grid.from = glm::ivec2(glm::floor(ground.min / grid.side));
+    grid.size = glm::ivec2(glm::floor(ground.max / grid.side)) - grid.from + 1;
+    const std::size_t count = std::size_t(grid.size.x) * grid.size.y;
+    grid.under.assign(count, glm::vec2(std::nanf("")));
+    grid.slot.assign(count, -1);
+    grid.edited.assign(count, 0);
+  }
+}
+
 std::optional<uint32_t> GrassTileCache::roomFor(uint32_t chunks, uint64_t frame)
 {
   if (const auto first = m_pool.allocate(chunks))
@@ -675,28 +697,6 @@ std::optional<uint32_t> GrassTileCache::roomFor(uint32_t chunks, uint64_t frame)
   }
 
   return more(m_limits.mostChunks);
-}
-
-void GrassTileCache::setActive(const GrassGrid& grid,
-                               glm::ivec2 tiles,
-                               std::span<const uint8_t> active)
-{
-  m_activeGrid = grid;
-  m_activeTiles = tiles;
-  m_active.assign(active.begin(), active.end());
-  m_anyActive = std::any_of(
-      m_active.begin(), m_active.end(), [](uint8_t a) { return a != 0; });
-
-  if (m_active.size() <
-      std::size_t(std::max(tiles.x, 0)) * std::max(tiles.y, 0))
-    m_anyActive = false;
-}
-
-void GrassTileCache::setGround(const GrassHeights& heights)
-{
-  m_heights = heights;
-  m_lowest = heights.range(glm::ivec2(0), heights.grid().size);
-  clear();
 }
 
 void GrassTileCache::workOutLevels(const GrassGrowUniforms& grow)

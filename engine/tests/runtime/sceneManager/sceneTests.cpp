@@ -10,6 +10,8 @@
 #include "engine/core/ecs/service.h"
 #include "engine/core/ecs/system.h"
 #include "engine/core/events/eventConsumer.h"
+#include "engine/core/events/eventQueue.h"
+#include "engine/core/events/events.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/particles/particleEffect.h"
 #include "engine/core/particles/particleEngine.h"
@@ -205,16 +207,14 @@ class TurnService : public Service
 protected:
   void create() override
   {
-    m_turns = consumer<TurnEvent>().onLatest(
+    events().onLatest<TurnEvent>(
+        this,
         [](const Entity& entity, const TurnEvent& turn)
         {
           if (entity)
             entity.addComponent<Turn>(Turn{turn.number});
         });
   }
-
-private:
-  EventConsumer<TurnEvent> m_turns;
 };
 
 // Each step notes its entity's turn and asks for the next.
@@ -310,17 +310,28 @@ public:
 protected:
   void onCreate(Scene& scene) override
   {
-    m_beats = scene.events().consumer<BeatEvent>().onEvent(
-        [this](const BeatEvent&) { this->scene().destroyObject(this); });
+    scene.events().on<BeatEvent>(
+        this, [this](const BeatEvent&) { this->scene().destroyObject(this); });
   }
   void onUpdate(double) override
   {
     if (updates)
       ++*updates;
   }
+};
 
-private:
-  EventConsumer<BeatEvent> m_beats;
+// Registers a beat handler in onUpdate, outside its set-up: refused.
+class LateBeats : public GameObject
+{
+public:
+  int handled = 0;
+
+protected:
+  void onUpdate(double) override
+  {
+    scene().events().on<BeatEvent>(
+        this, [this](const BeatEvent&) { ++handled; });
+  }
 };
 
 // Counts beats with a handler, its member function (before its onUpdate),
@@ -334,8 +345,8 @@ public:
 protected:
   void onCreate(Scene& scene) override
   {
-    m_beats =
-        scene.events().consumer<BeatEvent>().onEvent(&BeatCounter::onBeat);
+    m_beats = scene.events().consumer<BeatEvent>();
+    scene.events().on<BeatEvent>(this, &BeatCounter::onBeat);
   }
   void onUpdate(double) override
   {
@@ -399,6 +410,19 @@ private:
   std::vector<std::string>& m_order;
   std::string m_name;
 };
+
+// How many handlers and consumers the scene's BeatEvent has.
+std::size_t beatConsumers(Scene& scene)
+{
+  std::vector<EventConsumerStats> rows;
+  scene.events().consumerStats(rows);
+  std::size_t count = 0;
+
+  for (const EventConsumerStats& row : rows)
+    count += row.type.ends_with("BeatEvent") ? 1u : 0u;
+
+  return count;
+}
 
 // Space and Up pressed this frame.
 Input spaceAndUp()
@@ -981,12 +1005,44 @@ int main()
     int updates = 0;
     world.scene.attachObject<BeatQuitter>(world.scene.createEntity()).updates =
         &updates;
+    CHECK(beatConsumers(world.scene) == 1u);
     world.scene.update(0.1);
     CHECK(updates == 0);
+    // Deleted once the frame's updates were done, its handler with it.
+    CHECK(beatConsumers(world.scene) == 0u);
   }
 
-  TEST("an object's consumer made in onCreate should run its handlers before "
-       "onUpdate, which reads the same span")
+  TEST("an object's handlers should go with it, and with its scene")
+  {
+    {
+      World world;
+      world.scene.addSystem<BeatWriter>(System::TimeStep::Frame);
+      BeatCounter& first =
+          world.scene.attachObject<BeatCounter>(world.scene.createEntity());
+      world.scene.attachObject<BeatCounter>(world.scene.createEntity());
+      // Each a handler and a consumer.
+      CHECK(beatConsumers(world.scene) == 4u);
+      world.scene.update(0.1);
+      world.scene.destroyObject(&first);
+      CHECK(beatConsumers(world.scene) == 2u);
+      world.scene.update(0.1);
+    }
+  }
+
+  TEST("an object's handler registered outside onCreate should be refused")
+  {
+    World world;
+    world.scene.addSystem<BeatWriter>(System::TimeStep::Frame);
+    LateBeats& late =
+        world.scene.attachObject<LateBeats>(world.scene.createEntity());
+    world.scene.update(0.1);
+    world.scene.update(0.1);
+    CHECK(late.handled == 0);
+    CHECK(beatConsumers(world.scene) == 0u);
+  }
+
+  TEST("an object's handler registered in onCreate should run before "
+       "onUpdate, whose consumer reads the same span")
   {
     World world;
     BeatWriter& writer =

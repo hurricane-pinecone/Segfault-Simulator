@@ -10,7 +10,6 @@
 #include <cstdlib>
 #include <functional>
 #include <limits>
-#include <memory>
 #include <ratio>
 #include <string>
 #include <utility>
@@ -21,9 +20,9 @@
 // gates are always printed, but checked only when SFS_BENCH_GATES is set (and
 // never in an unoptimised build), so a loaded machine can't fail the run:
 //
-// - idle: runServices() over 16 services with 4 handles each and nothing new,
+// - idle: runServices() over 16 services with 4 handlers each and nothing new,
 //   in ns per handle.
-// - woken: a service handling 1,000 news events with onEvent(), against the
+// - woken: a service handling 1,000 news events with on<E>(), against the
 //   same handler run through a System's updateSystem(), in ns per run.
 // - swap: a task swap per event (remove one component, add another, on the
 //   handed entity, a system following both lists), against the same swap in
@@ -74,7 +73,10 @@ class Host : public Service
 public:
   explicit Host(std::function<void(Host&)> setUp) : m_setUp(std::move(setUp)) {}
 
-  using Service::consumer;
+  using Service::events;
+
+  /** What a bench's handler adds up. */
+  int64_t sum = 0;
 
 protected:
   void create() override { m_setUp(*this); }
@@ -93,9 +95,12 @@ public:
   }
 
   using EventVerbs::consumer;
+  using EventVerbs::events;
   using System::observe;
 
   std::function<void(Runner&)> body;
+  /** What a bench's handler adds up. */
+  int64_t sum = 0;
 
 protected:
   void create() override { m_setUp(*this); }
@@ -144,6 +149,29 @@ void gate(const std::string& what, double now, double limit)
     CHECK(met);
 }
 
+// Swaps TaskA and TaskB on an entity.
+void swapTasks(const Entity& entity)
+{
+  if (entity.hasComponent<TaskA>())
+  {
+    entity.removeComponent<TaskA>();
+    entity.addComponent<TaskB>();
+    return;
+  }
+
+  entity.removeComponent<TaskB>();
+  entity.addComponent<TaskA>();
+}
+
+// Registers one of a service's idle handlers: each index is a handler of its
+// own, since registering the same one again is refused.
+template <int kIndex>
+void handleIdle(Host& h)
+{
+  h.events().on<IdleEvent>(
+      &h, [](const IdleEvent& e) { g_sink = g_sink + e.value + kIndex; });
+}
+
 // Whether allocations are counted in this build (a static engine build).
 bool tracking()
 {
@@ -160,16 +188,15 @@ bool tracking()
 double benchIdle()
 {
   Registry registry;
-  std::vector<std::unique_ptr<EventConsumer<IdleEvent>>> handles;
 
   for (int s = 0; s < 16; ++s)
     registry.addService<Host>(
-        [&](Host& h)
+        [](Host& h)
         {
-          for (int c = 0; c < 4; ++c)
-            handles.push_back(std::make_unique<EventConsumer<IdleEvent>>(
-                h.consumer<IdleEvent>().onEvent(
-                    [](const IdleEvent& e) { g_sink = g_sink + e.value; })));
+          handleIdle<0>(h);
+          handleIdle<1>(h);
+          handleIdle<2>(h);
+          handleIdle<3>(h);
         });
 
   constexpr int RUNS = 100000;
@@ -185,26 +212,31 @@ double benchIdle()
     best = std::min(best, nsSince(start) / (RUNS * 64.0));
   }
 
-  handles.clear();
   return best;
 }
 
-// One run handling EVENTS news events with onEvent(): through a service
+// One run handling EVENTS news events with on<E>(): through a service
 // (service true) or a system's updateSystem().
 double benchWoken(bool service)
 {
   Registry registry;
-  EventConsumer<WorkEvent> handle;
-  int64_t sum = 0;
-  const auto handler = [&sum](const WorkEvent& e) { sum += e.value; };
+  Host* host = nullptr;
   Runner* runner = nullptr;
 
   if (service)
-    registry.addService<Host>(
-        [&](Host& h) { handle = h.consumer<WorkEvent>().onEvent(handler); });
+    host = &registry.addService<Host>(
+        [](Host& h)
+        {
+          h.events().on<WorkEvent>(
+              &h, [&h](const WorkEvent& e) { h.sum += e.value; });
+        });
   else
     runner = &registry.addSystem<Runner>(
-        [&](Runner& r) { handle = r.consumer<WorkEvent>().onEvent(handler); });
+        [](Runner& r)
+        {
+          r.events().on<WorkEvent>(
+              &r, [&r](const WorkEvent& e) { r.sum += e.value; });
+        });
 
   double best = std::numeric_limits<double>::max();
 
@@ -224,7 +256,7 @@ double benchWoken(bool service)
     registry.events().update();
   }
 
-  g_sink = g_sink + sum;
+  g_sink = g_sink + (service ? host->sum : runner->sum);
   return best;
 }
 
@@ -236,19 +268,6 @@ double benchSwap(bool service)
   Registry registry;
   EventConsumer<SwapEvent> handle;
   int joined = 0;
-  const auto swap = [](const Entity& entity)
-  {
-    if (entity.hasComponent<TaskA>())
-    {
-      entity.removeComponent<TaskA>();
-      entity.addComponent<TaskB>();
-    }
-    else
-    {
-      entity.removeComponent<TaskB>();
-      entity.addComponent<TaskA>();
-    }
-  };
   registry.addSystem<Runner>(
       [&](Runner& r)
       {
@@ -259,10 +278,11 @@ double benchSwap(bool service)
 
   if (service)
     registry.addService<Host>(
-        [&](Host& h)
+        [](Host& h)
         {
-          handle = h.consumer<SwapEvent>().onEvent(
-              [&](const Entity& entity, const SwapEvent&) { swap(entity); });
+          h.events().on<SwapEvent>(&h,
+                                   [](const Entity& entity, const SwapEvent&)
+                                   { swapTasks(entity); });
         });
   else
   {
@@ -271,7 +291,7 @@ double benchSwap(bool service)
     swapper->body = [&](Runner&)
     {
       for (auto [entity, event] : handle.read())
-        swap(entity);
+        swapTasks(entity);
     };
   }
 
@@ -312,15 +332,13 @@ double benchSwap(bool service)
 bool steadyAllocatesNothing()
 {
   Registry registry;
-  std::vector<std::unique_ptr<EventConsumer<WorkEvent>>> handles;
 
   for (int s = 0; s < 4; ++s)
     registry.addService<Host>(
-        [&](Host& h)
+        [](Host& h)
         {
-          handles.push_back(std::make_unique<EventConsumer<WorkEvent>>(
-              h.consumer<WorkEvent>().onEvent([](const WorkEvent& e)
-                                              { g_sink = g_sink + e.value; })));
+          h.events().on<WorkEvent>(
+              &h, [](const WorkEvent& e) { g_sink = g_sink + e.value; });
         });
 
   const auto once = [&]
@@ -344,9 +362,7 @@ bool steadyAllocatesNothing()
     for (int i = 0; i < 1000; ++i)
       once();
   }
-  const bool none = metrics.allocationCount.load() == before;
-  handles.clear();
-  return none;
+  return metrics.allocationCount.load() == before;
 }
 
 } // namespace
