@@ -64,7 +64,8 @@ Good places to start:
 
 ## Getting started
 
-You need CMake 3.24 or newer, Conan 2 (`pip install "conan==2.*"`), a C++23 compiler, and a 64-bit CPU with AVX2.
+You need CMake 3.24 or newer, Conan 2 (`pip install "conan==2.*"`), a C++23 compiler, and a 64-bit x86 CPU with
+AVX2 (ARM64 builds too: see [Arch Linux and ARM64](#arch-linux-and-arm64)).
 The editor's code panel uses Neovim 0.11 or newer if you have it. Build the editor and run it from its own folder,
 so it finds its assets:
 
@@ -80,7 +81,8 @@ cd build/Debug/bin && ./SfsEditor
 
 On Linux, Conan builds SDL from source and may need system packages for it. Add
 `-c tools.system.package_manager:mode=install -c tools.system.package_manager:sudo=True` to `conan install` to let it
-install them.
+install them. Arch Linux, other rolling distributions and ARM64 need a few settings more: see
+[Arch Linux and ARM64](#arch-linux-and-arm64).
 
 In the editor, **File → New Project** creates a project folder (`project.sfsproj`, `scenes/`, `assets/`, `scripts/`).
 Add C++ scripts under `scripts/`, press **Play** to build them and run the scene, and use **File → Export Game** to
@@ -164,6 +166,71 @@ The package's `bin/` holds the host tools `sfs-codegen` and `sfs-lsp`. On Window
 after `find_package(engine)` to copy the engine's DLLs next to your executable. Either way, `find_package(engine)`
 sets `ENGINE_ASSET_DIR` to the engine's runtime assets (such as the default font), which your game copies next to
 its executable.
+
+### Arch Linux and ARM64
+
+CI builds on Ubuntu. Arch Linux, and other rolling distributions with newer libraries and compilers, need a few more
+steps; they're tested on Arch Linux ARM64 (Asahi) with GCC 16.
+
+Install the tools. Arch's Python refuses `pip install` outside a virtual environment, so install Conan with `uv` or
+`pipx`. The `clang` package brings clangd:
+
+```bash
+sudo pacman -S --needed cmake clang neovim ripgrep
+uv tool install "conan==2.*"            # or: pipx install "conan==2.*"
+```
+
+Conan builds SDL and its dependencies from source here, against the system's libraries. It checks for the system
+packages SDL's build needs and stops at the first that's missing: install what it names with pacman (on a desktop
+install, typically `libxaw` and `libxres`), or add the package-manager flags from [Getting started](#getting-started).
+
+Four of those dependencies need settings that Ubuntu doesn't. After `conan profile detect`, add them to
+`~/.conan2/profiles/default`; they apply only to the packages they name. On ARM64, add this line at the end of the
+profile's `[settings]` section (Conan refuses a second `[settings]` header), because libunwind 1.8.0's ARM64 assembly
+can't be compiled without optimisation:
+
+```ini
+libunwind/*:build_type=Release
+```
+
+Then append these two sections:
+
+```ini
+[options]
+# Conan's PulseAudio links the system's libsystemd and libasyncns without declaring them, so SDL fails to link.
+# SDL plays audio through PipeWire instead.
+sdl/*:pulse=False
+
+[conf]
+# SDL 2.28.3 hands libffi's flags to CMake in a form it can't read when it finds the system's libdecor.
+sdl/*:tools.cmake.cmaketoolchain:extra_variables={'SDL_WAYLAND_LIBDECOR': 'OFF'}
+# SDL 2.28.3 doesn't match newer PipeWire headers, and GCC 14 and later make that mismatch an error.
+sdl/*:tools.build:cflags=['-Wno-error=incompatible-pointer-types']
+```
+
+Without libdecor, SDL's windows have no title bar on a desktop that leaves decorations to the application (GNOME's
+Wayland session); KDE and tiling compositors such as Hyprland and Sway draw their own. Then `conan install` and the
+presets work as above.
+
+On ARM64, the AVX2 requirement doesn't apply: it comes from Jolt's x86-64 package, and the ARM64 build uses NEON. The
+editor has no bundled Neovim, ripgrep or clangd for Linux ARM64, so its Code panel uses `nvim`, `rg` and `clangd` from
+your `PATH` (a Release build says so when it configures).
+
+ARM64 builds, but CI doesn't test it. On Asahi Linux (Apple M-series Macs), 193 of the 196 tests pass:
+
+- wgpu finds no Vulkan adapter on the Asahi driver (`SFS_WGPU_BACKEND=vulkan` skips the renderer tests for that
+  reason), and its OpenGL backend crashes while it starts, in wgpu's EGL set-up. So `webGpuRendererTests` and
+  `webGpuRendererTestsOnOpenGL` fail, and the editor and player, which use the same renderer, are likely to as well.
+- `collisionSpaceTests` is just outside one tolerance (a clearance off by 0.32 where the test allows 0.3).
+
+To edit the engine's own code with clangd and sfs-lsp outside the editor, link the build's compile database into the
+repo root (`compile_commands.json` there is ignored by git) and put sfs-lsp on your `PATH`, then set up your editor as
+in [docs/editor/sfs-lsp](docs/editor/sfs-lsp/index.md):
+
+```bash
+ln -s build/Debug/compile_commands.json .
+ln -s "$PWD/build/Debug/bin/sfs-lsp" ~/.local/bin/sfs-lsp
+```
 
 ### Windows (MinGW cross-build)
 
