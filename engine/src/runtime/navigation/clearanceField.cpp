@@ -1,6 +1,6 @@
 #include "engine/runtime/navigation/clearanceField.h"
 
-#include "engine/runtime/navigation/coarseGraph.h"
+#include "engine/runtime/navigation/distanceField.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/space.h"
 
