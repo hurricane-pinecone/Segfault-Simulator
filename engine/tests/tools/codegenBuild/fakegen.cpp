@@ -1,8 +1,11 @@
 // Stands in for sfs-codegen: writes the registration and the "real" traits
-// only when they differ, as codegen does.
+// only when they differ, as codegen does, reading its arguments as codegen
+// does, response files (@file) included.
+#include <cstddef>
 #include <cstdio>
-#include <cstring>
+#include <fstream>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -36,11 +39,32 @@ void writeIfChanged(const char* path, const std::string& text)
 
 int main(int argc, char** argv)
 {
-  for (int i = 1; i + 1 < argc; ++i)
-    if (std::strcmp(argv[i], "--event-traits") == 0)
-      writeIfChanged(argv[i + 1], "#pragma once\n#define REAL_TRAITS 1\n");
-    else if (std::strcmp(argv[i], "--output") == 0)
-      writeIfChanged(argv[i + 1], "void fixtureRegister() {}\n");
+  std::vector<std::string> arguments;
+
+  for (int i = 1; i < argc; ++i)
+  {
+    const std::string arg = argv[i];
+
+    if (arg.empty() || arg[0] != '@')
+    {
+      arguments.push_back(arg);
+      continue;
+    }
+
+    std::ifstream file(arg.substr(1));
+    std::string line;
+
+    while (std::getline(file, line))
+      if (!line.empty())
+        arguments.push_back(line);
+  }
+
+  for (std::size_t i = 0; i + 1 < arguments.size(); ++i)
+    if (arguments[i] == "--event-traits")
+      writeIfChanged(
+          arguments[i + 1].c_str(), "#pragma once\n#define REAL_TRAITS 1\n");
+    else if (arguments[i] == "--output")
+      writeIfChanged(arguments[i + 1].c_str(), "void fixtureRegister() {}\n");
 
   return 0;
 }

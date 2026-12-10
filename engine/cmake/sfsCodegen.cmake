@@ -4,6 +4,16 @@ function(_sfs_force_include target header)
         "SHELL:$<IF:$<CXX_COMPILER_ID:MSVC>,/FI,-include> \"${header}\"")
 endfunction()
 
+# _sfs_response_file: writes <arguments> to <file>, one a line, rewriting it
+# only when they change, and sets <out> to the argument that passes them
+# (@<file>). sfs-codegen takes its header lists this way: on Windows a command
+# line can't be longer than 32767 characters, and a module's paths pass that.
+function(_sfs_response_file out file)
+    list(JOIN ARGN "\n" lines)
+    file(CONFIGURE OUTPUT "${file}" CONTENT "${lines}\n" @ONLY)
+    set(${out} "@${file}" PARENT_SCOPE)
+endfunction()
+
 # _sfs_configure_event_traits: a target's event traits header as it's
 # configured, so an editor's language server compiles its files before the
 # first build. With a codegen executable at hand (an installed engine, a
@@ -17,8 +27,9 @@ function(_sfs_configure_event_traits traits stamp)
     endif()
     file(REMOVE "${stamp}")
     if(SFS_CODEGEN_COMMAND AND EXISTS "${SFS_CODEGEN_COMMAND}")
+        _sfs_response_file(files "${stamp}.configure.rsp" ${ARGN})
         execute_process(
-            COMMAND "${SFS_CODEGEN_COMMAND}" --events-only --event-traits "${traits}" ${ARGN}
+            COMMAND "${SFS_CODEGEN_COMMAND}" --events-only --event-traits "${traits}" "${files}"
             RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
         if(result EQUAL 0 AND EXISTS "${traits}")
             return()
@@ -91,12 +102,13 @@ function(sfs_generate_reflection target)
         list(APPEND args --include-root "${ARG_INCLUDE_ROOT}")
     endif()
 
+    _sfs_response_file(response "${stamp}.rsp" ${args} ${ARG_HEADERS})
     add_custom_command(
         OUTPUT "${stamp}"
         BYPRODUCTS ${written}
-        COMMAND ${SFS_CODEGEN_COMMAND} ${args} ${ARG_HEADERS}
+        COMMAND ${SFS_CODEGEN_COMMAND} "${response}"
         COMMAND ${CMAKE_COMMAND} -E touch "${stamp}"
-        DEPENDS ${SFS_CODEGEN_DEPENDS} ${ARG_HEADERS} ${ARG_EVENT_SOURCES}
+        DEPENDS ${SFS_CODEGEN_DEPENDS} "${stamp}.rsp" ${ARG_HEADERS} ${ARG_EVENT_SOURCES}
         COMMENT "Generating reflection for ${target}"
         VERBATIM)
     target_sources(${target} PRIVATE "${stamp}" ${written})
@@ -114,12 +126,13 @@ function(sfs_event_traits target)
     set(traits "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}EventTraits.gen.h")
     set(stamp "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}EventTraits.stamp")
     _sfs_configure_event_traits("${traits}" "${stamp}" ${ARG_FILES})
+    _sfs_response_file(files "${stamp}.rsp" ${ARG_FILES})
     add_custom_command(
         OUTPUT "${stamp}"
         BYPRODUCTS "${traits}"
-        COMMAND ${SFS_CODEGEN_COMMAND} --events-only --event-traits "${traits}" ${ARG_FILES}
+        COMMAND ${SFS_CODEGEN_COMMAND} --events-only --event-traits "${traits}" "${files}"
         COMMAND ${CMAKE_COMMAND} -E touch "${stamp}"
-        DEPENDS ${SFS_CODEGEN_DEPENDS} ${ARG_FILES}
+        DEPENDS ${SFS_CODEGEN_DEPENDS} "${stamp}.rsp" ${ARG_FILES}
         COMMENT "Generating event traits for ${target}"
         VERBATIM)
     target_sources(${target} PRIVATE "${stamp}" "${traits}")
@@ -217,15 +230,16 @@ function(sfs_add_game_module name)
     if(NOT EXISTS "${preview_source}")
         file(REMOVE "${preview_stamp}")
     endif()
+    _sfs_response_file(ui_files "${preview_stamp}.rsp" ${ui_headers})
     add_custom_command(
         OUTPUT "${preview_stamp}"
         BYPRODUCTS "${preview_source}"
         COMMAND ${SFS_CODEGEN_COMMAND} --ui-previews
                 --module ${preview} --function sfsRegisterModule
                 --include-root "${ARG_SCRIPTS_DIR}"
-                --output "${preview_source}" ${ui_headers}
+                --output "${preview_source}" "${ui_files}"
         COMMAND ${CMAKE_COMMAND} -E touch "${preview_stamp}"
-        DEPENDS ${SFS_CODEGEN_DEPENDS} ${ui_headers}
+        DEPENDS ${SFS_CODEGEN_DEPENDS} "${preview_stamp}.rsp" ${ui_headers}
         COMMENT "Generating UI previews for ${name}"
         VERBATIM)
     add_library(${preview} SHARED EXCLUDE_FROM_ALL ${ui_sources} "${preview_stamp}" "${preview_source}" "${abi_source}")

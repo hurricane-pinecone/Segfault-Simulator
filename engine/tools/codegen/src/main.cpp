@@ -5,6 +5,7 @@
 #include "sfs/codegen/suppressions.h"
 #include "sfs/codegen/valueTypes.h"
 
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -21,6 +22,7 @@
 //               [--function-header <header>] [--include-root <dir>]
 //               [--event-traits <file.h> [--event-source <file.cpp>]...]
 //               [--ui-previews] <header>...
+//   (any argument may be @<file>: the file's lines, one argument a line)
 //   sfs-codegen --events-only --event-traits <file.h> <file>...
 //
 // With --ui-previews, the headers are UI headers (*.ui.h) and the output is
@@ -48,6 +50,48 @@ void usage()
                "[--event-source <file>]...] [--ui-previews] <header>...\n"
                "       sfs-codegen --events-only --event-traits <file.h> "
                "<file>...\n";
+}
+
+// The command line's arguments, with each `@file` (a response file) replaced
+// by the file's lines, one argument a line. The build passes its header lists
+// this way: on Windows a command line can't be longer than 32767 characters.
+// False if a response file can't be read.
+bool expandArguments(int argc,
+                     char* argv[],
+                     std::vector<std::string>& arguments)
+{
+  for (int i = 1; i < argc; ++i)
+  {
+    const std::string arg = argv[i];
+
+    if (!arg.starts_with('@'))
+    {
+      arguments.push_back(arg);
+      continue;
+    }
+
+    std::ifstream file(arg.substr(1), std::ios::binary);
+
+    if (!file)
+    {
+      std::cerr << "sfs-codegen: can't read the response file " << arg.substr(1)
+                << '\n';
+      return false;
+    }
+
+    std::string line;
+
+    while (std::getline(file, line))
+    {
+      if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+
+      if (!line.empty())
+        arguments.push_back(line);
+    }
+  }
+
+  return true;
 }
 
 bool isError(const sfs::codegen::Diagnostic& diagnostic)
@@ -309,18 +353,23 @@ int main(int argc, char* argv[])
   bool uiPreviews = false;
   bool eventsOnly = false;
 
-  for (int i = 1; i < argc; ++i)
+  std::vector<std::string> arguments;
+
+  if (!expandArguments(argc, argv, arguments))
+    return 2;
+
+  for (std::size_t i = 0; i < arguments.size(); ++i)
   {
-    const std::string arg = argv[i];
+    const std::string& arg = arguments[i];
     const auto value = [&]() -> std::string
     {
-      if (i + 1 >= argc)
+      if (i + 1 >= arguments.size())
       {
         usage();
         std::exit(2);
       }
 
-      return argv[++i];
+      return arguments[++i];
     };
 
     if (arg == "--module")

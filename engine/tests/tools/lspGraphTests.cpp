@@ -165,11 +165,18 @@ struct Project
   }
 };
 
+// Whether `value` is the string `text`. Compared through std::string: MSVC
+// finds Json == std::string_view ambiguous in C++20.
+bool isText(const Json& value, std::string_view text)
+{
+  return value.is_string() && value.get_ref<const std::string&>() == text;
+}
+
 // The node with `id`, or null.
 const Json* node(const Json& graph, std::string_view id)
 {
   for (const Json& item : graph["nodes"])
-    if (item["id"] == id)
+    if (isText(item["id"], id))
       return &item;
 
   return nullptr;
@@ -182,7 +189,8 @@ const Json* edge(const Json& graph,
                  std::string_view to)
 {
   for (const Json& item : graph["edges"])
-    if (item["from"] == from && item["kind"] == kind && item["to"] == to)
+    if (isText(item["from"], from) && isText(item["kind"], kind) &&
+        isText(item["to"], to))
       return &item;
 
   return nullptr;
@@ -200,8 +208,9 @@ bool hasSite(const Json* found,
     return false;
 
   for (const Json& site : (*found)["sites"])
-    if (site["file"] == file && site["line"] == line && site["via"] == via &&
-        (term.empty() || site["term"] == term))
+    if (isText(site["file"], file) && site["line"] == line &&
+        isText(site["via"], via) &&
+        (term.empty() || isText(site["term"], term)))
       return true;
 
   return false;
