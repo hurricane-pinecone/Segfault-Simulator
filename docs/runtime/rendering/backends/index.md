@@ -101,6 +101,10 @@ renderer. It runs on:
   `dx12`, `metal` or `gl` to choose one, for example to try the OpenGL
   fallback. It works in every build, a release export's included, so a
   player whose driver fails on the default backend can fall back to another.
+  To see why a backend fails, set `SFS_WGPU_LOG` to `error`, `warn`, `info`,
+  `debug` or `trace`: wgpu's own messages then go to the engine's log, such as
+  why it turned an adapter down. It's a debug setting, so a release export
+  ignores it.
 - **The web:** the browser's WebGPU, through emscripten's `emdawnwebgpu` port
   (the same `webgpu.h`). It needs a recent Chrome, Edge or Safari, or Firefox
   141+ on Windows.

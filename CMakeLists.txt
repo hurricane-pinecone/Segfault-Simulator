@@ -26,6 +26,38 @@ option(ENGINE_BUILD_TESTS "Build the engine test suite" ${PROJECT_IS_TOP_LEVEL})
 # engine in with add_subdirectory.
 option(ENGINE_BUILD_EDITOR "Build the SfsEditor application" ${PROJECT_IS_TOP_LEVEL})
 
+# Turn on the repo's pre-commit hook (.githooks: sfs-lsp's fixes and formatting
+# of the C++ being committed) in a clone, so every contributor runs it without a
+# set-up step. Git never runs a repo's hooks on its own, so configuring is where
+# it's turned on. A core.hooksPath set to something else is left alone, with a
+# warning.
+option(SFS_GIT_HOOKS "Turn on the repo's git hooks (core.hooksPath .githooks) when configuring a clone" ON)
+if(PROJECT_IS_TOP_LEVEL AND SFS_GIT_HOOKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git"
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.githooks/pre-commit")
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" config --get core.hooksPath
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE sfsHooksPath
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE sfsHooksPathUnset)
+        if(NOT sfsHooksPathUnset EQUAL 0 OR sfsHooksPath STREQUAL "")
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" config core.hooksPath .githooks
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                RESULT_VARIABLE sfsHooksSet)
+            if(sfsHooksSet EQUAL 0)
+                message(STATUS "Turned on the pre-commit hook (git config core.hooksPath .githooks); "
+                               "configure with -DSFS_GIT_HOOKS=OFF to leave hooks alone")
+            endif()
+        elseif(NOT sfsHooksPath STREQUAL ".githooks")
+            message(WARNING "core.hooksPath is '${sfsHooksPath}', so the repo's pre-commit hook (.githooks) doesn't "
+                            "run. Set it to .githooks, or configure with -DSFS_GIT_HOOKS=OFF to silence this.")
+        endif()
+    endif()
+endif()
+
 # Enable testing at the top level so `ctest --test-dir <build>` finds tests
 # registered in subdirectories. The engine owns its own tests (engine/tests).
 enable_testing()

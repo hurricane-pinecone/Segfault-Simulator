@@ -51,6 +51,58 @@ void waitFor(const bool&) {}
 // The browser's WebGPU: no backends to pick.
 WGPUInstance createInstance() { return wgpuCreateInstance(nullptr); }
 #else
+/**
+ * Pass wgpu-native's own log to the engine's at the level SFS_WGPU_LOG names
+ * (error, warn, info, debug or trace), such as why it turns an adapter down or
+ * what it was doing when a backend failed to start. A debug setting: a release
+ * export ignores it. Called before the instance is made, which is where wgpu
+ * probes the backends.
+ */
+void forwardWgpuLog()
+{
+  const char* asked = debugFeatures::environment("SFS_WGPU_LOG");
+
+  if (!asked || !*asked)
+    return;
+
+  const std::string name(asked);
+  WGPULogLevel level = WGPULogLevel_Off;
+
+  if (name == "error")
+    level = WGPULogLevel_Error;
+  else if (name == "warn")
+    level = WGPULogLevel_Warn;
+  else if (name == "info")
+    level = WGPULogLevel_Info;
+  else if (name == "debug")
+    level = WGPULogLevel_Debug;
+  else if (name == "trace")
+    level = WGPULogLevel_Trace;
+  else
+  {
+    LOG_WARN("SFS_WGPU_LOG=" + name +
+             ": not error, warn, info, debug or trace; ignored");
+    return;
+  }
+
+  wgpuSetLogCallback(
+      [](WGPULogLevel messageLevel, WGPUStringView message, void*)
+      {
+        const std::string text = "wgpu: " + wgpu::str(message);
+
+        if (messageLevel == WGPULogLevel_Error)
+          LOG_ERROR(text);
+        else if (messageLevel == WGPULogLevel_Warn)
+          LOG_WARN(text);
+        else if (messageLevel == WGPULogLevel_Info)
+          LOG_INFO(text);
+        else
+          LOG_DEBUG(text);
+      },
+      nullptr);
+  wgpuSetLogLevel(level);
+}
+
 // The instance, on the backends SFS_WGPU_BACKEND names (vulkan, gl, metal,
 // dx12; default: whichever wgpu picks), e.g. to try the GL fallback. It's a
 // runtime setting rather than a debug feature: a release export reads it too,
@@ -76,6 +128,8 @@ WGPUInstance createInstance()
 
     LOG_INFO("WebGPU backends limited to " + backend);
   }
+
+  forwardWgpuLog();
 
   WGPUInstanceDescriptor desc = {};
   desc.nextInChain = &extras.chain;

@@ -132,6 +132,7 @@ a top-level build:
 | `ENGINE_SANITIZE` | `OFF` | Build with AddressSanitizer and UndefinedBehaviorSanitizer. |
 | `ENGINE_TSAN` | `OFF` | Build the engine and its tests with ThreadSanitizer. Needs `ENGINE_BUILD_EDITOR=OFF` (or `ENGINE_CORE_ONLY=ON`); not with `ENGINE_SANITIZE`. |
 | `SFS_CODEGEN_EXECUTABLE` | empty | A host `sfs-codegen`, needed when cross-compiling or building for the web. |
+| `SFS_GIT_HOOKS` | `ON` | Turn on the repo's pre-commit hook (`core.hooksPath .githooks`) in a clone; see [Formatting](#formatting). |
 
 ### Using the engine in your own CMake project
 
@@ -284,7 +285,9 @@ ctest --test-dir build-core --output-on-failure
 
 CI checks the engine's C++ with clang-format 17.0.6 against the repo's `.clang-format`. The house style goes further:
 `sfs-lsp --format` runs clang-format and then the house passes ([docs/editor/sfs-lsp](docs/editor/sfs-lsp/index.md),
-"Formatting"). Turn on the pre-commit hook once per clone, and it fixes and formats the C++ you commit:
+"Formatting"). The pre-commit hook fixes and formats the C++ you commit. Configuring a clone with CMake turns it on
+(`git config core.hooksPath .githooks`), unless `core.hooksPath` already names another folder, which CMake warns about
+and leaves alone; configure with `-DSFS_GIT_HOOKS=OFF` to leave hooks alone. To turn it on without configuring:
 
 ```bash
 git config core.hooksPath .githooks
@@ -292,6 +295,10 @@ git config core.hooksPath .githooks
 
 It needs sfs-lsp (on your `PATH`, named by `SFS_LSP`, or built in `build*/`), and installs clang-format 17.0.6 into
 `.git/` if that version isn't on your `PATH`. Skip it for one commit with `git commit --no-verify`.
+
+`sfs-lsp --format` run by hand uses the `clang-format` on your `PATH`, and a newer one (such as Arch's) lays some lines
+out differently from CI. Pass the hook's copy instead, once a commit has installed it:
+`sfs-lsp --format --clang-format .git/clang-format-17.0.6/bin/clang-format <files>`.
 
 ## Licence
 
