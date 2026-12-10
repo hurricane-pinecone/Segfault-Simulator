@@ -1,6 +1,6 @@
 #include "engine/core/util/typeKey.h"
 
-#include "typeIds.h"
+#include "core/util/typeIds.h"
 
 #include <cstdlib>
 #if defined(__GNUC__) || defined(__clang__)

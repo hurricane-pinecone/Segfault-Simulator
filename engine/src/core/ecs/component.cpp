@@ -1,6 +1,6 @@
 #include "engine/core/ecs/component.h"
 
-#include "../util/typeIds.h"
+#include "core/util/typeIds.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/util/debugFeatures.h"

@@ -1,6 +1,11 @@
 #include "../../testHarness.h"
+#include "engine/core/jobs/asyncResult.h"
+#include "engine/core/jobs/jobCapture.h"
+#include "engine/core/jobs/jobSystem.h"
+#include "engine/core/jobs/workerPool.h"
 #include "engine/runtime/navigation/planScheduler.h"
 
+#include <algorithm>
 #include <any>
 #include <atomic>
 #include <chrono>
@@ -83,6 +88,167 @@ PlanScheduler::Settings on(TestClock& clock, unsigned threads)
   settings.threads = threads;
   settings.now = [&clock] { return clock.now(); };
   return settings;
+}
+
+// A scheduler on a lockstep job system, its pool `threads` real threads,
+// played a frame at a time on a test clock.
+struct Lockstep
+{
+  Lockstep(unsigned threads,
+           const sfs::JobSystem::LockstepTiming& timing,
+           unsigned reserve = 1)
+      : pool(threads), jobs(&pool)
+  {
+    jobs.setLockstep(true);
+    jobs.setLockstepTiming(timing);
+    PlanScheduler::Settings settings = on(clock, 0);
+    settings.jobs = &jobs;
+    settings.pace = [this] { return pace; };
+    settings.reserve = reserve;
+    scheduler = std::make_unique<PlanScheduler>(std::move(settings));
+  }
+
+  // Moves the clock on and plays the frame boundary.
+  void frame(double seconds)
+  {
+    clock.advance(seconds);
+    jobs.deliver();
+  }
+
+  // Plays frames of `seconds` till `at` seconds after the start, collecting
+  // every job each frame: what each delivered, and at which frame.
+  std::vector<std::pair<int, int>>
+  playTo(double at,
+         double seconds,
+         const std::vector<PlanScheduler::JobId>& ids)
+  {
+
+    std::vector<std::pair<int, int>> delivered;
+
+    for (int f = 1; f * seconds <= at + 1e-9; ++f)
+    {
+      frame(seconds);
+
+      for (const PlanScheduler::JobId id : ids)
+        for (const std::any& leg : scheduler->collect(id).legs)
+          delivered.emplace_back(f, std::any_cast<int>(leg));
+    }
+
+    return delivered;
+  }
+
+  TestClock clock;
+  // Game seconds a real second.
+  double pace = 1.0;
+  sfs::WorkerPool pool;
+  sfs::JobSystem jobs;
+  std::unique_ptr<PlanScheduler> scheduler;
+};
+
+// Some real work, the time it takes varying with the thread's luck.
+int busyWork(int seed)
+{
+  uint64_t x = static_cast<uint64_t>(seed) + 1;
+
+  for (int i = 0; i < 20000 + (seed % 7) * 5000; ++i)
+    x = x * 6364136223846793005ull + 1442695040888963407ull;
+
+  return static_cast<int>(x % 1000);
+}
+
+// What a lockstep run of a busy mix of jobs (several steps, forks, look-ahead
+// and submits from steps) delivers, frame by frame.
+std::vector<std::pair<int, int>> busyRun(unsigned threads, uint64_t seed)
+{
+  sfs::JobSystem::LockstepTiming timing;
+  timing.jitter = 0.5;
+  timing.latency = sfs::JobSystem::LockstepTiming::Latency::Estimate;
+  timing.seed = seed;
+  timing.workers = 3;
+  Lockstep run(threads, timing);
+  std::vector<PlanScheduler::JobId> ids;
+  std::mutex idsMutex;
+
+  for (int j = 0; j < 8; ++j)
+  {
+    PlanScheduler::Request r;
+    r.deadline = PlanScheduler::Deadline::in(0.5 * j);
+    r.estimate = 0.1f + 0.05f * static_cast<float>(j % 3);
+    r.label = "busy";
+    r.lookAhead = j % 3 == 0;
+    r.owner = static_cast<uint64_t>(j % 4);
+    r.step = [j, steps = 0, &run, &ids, &idsMutex](
+                 PlanScheduler::Context& ctx) mutable
+    {
+      ++steps;
+      ctx.fork([j, steps](const std::atomic<bool>&) { busyWork(j + steps); });
+      ctx.publish(std::any(j * 100 + steps * 10 + busyWork(j) % 10));
+
+      // One step submits a job of its own, delivered with it.
+      if (j == 2 && steps == 1)
+      {
+        const PlanScheduler::JobId id = run.scheduler->submitOne(
+            9,
+            "inner",
+            PlanScheduler::Deadline(),
+            [](const std::atomic<bool>&) { return std::any(9999); });
+        const std::lock_guard lock(idsMutex);
+        ids.push_back(id);
+      }
+
+      return steps < 3 ? PlanScheduler::Step::More : PlanScheduler::Step::Done;
+    };
+    ids.push_back(run.scheduler->submit(std::move(r)));
+  }
+
+  std::vector<std::pair<int, int>> delivered;
+
+  for (int f = 1; f <= 60; ++f)
+  {
+    run.frame(0.05);
+    const std::lock_guard lock(idsMutex);
+
+    for (const PlanScheduler::JobId id : ids)
+      for (const std::any& leg : run.scheduler->collect(id).legs)
+        delivered.emplace_back(f, std::any_cast<int>(leg));
+  }
+
+  return delivered;
+}
+
+// The ids a lockstep run's background jobs get for what they submit to the
+// scheduler, in the order the jobs were started, each job submitting two.
+std::vector<PlanScheduler::JobId> heldIds(unsigned threads)
+{
+  Lockstep run(threads, {});
+  std::vector<
+      sfs::AsyncResult<std::pair<PlanScheduler::JobId, PlanScheduler::JobId>>>
+      results;
+
+  for (int j = 0; j < 16; ++j)
+    results.push_back(run.jobs.submit(
+        [j, &run]
+        {
+          busyWork(j);
+          const auto work = [](const std::atomic<bool>&)
+          { return std::any(1); };
+          const PlanScheduler::JobId first = run.scheduler->submitOne(
+              1, "held", PlanScheduler::Deadline(), work);
+          const PlanScheduler::JobId second = run.scheduler->submitOne(
+              2, "held", PlanScheduler::Deadline(), work);
+          return std::pair(first, second);
+        }));
+
+  run.frame(0.05);
+  std::vector<PlanScheduler::JobId> ids;
+
+  for (const auto& result : results)
+  {
+    ids.push_back(result.get().first);
+    ids.push_back(result.get().second);
+  }
+
+  return ids;
 }
 
 // Waits till the job's done or failed.
@@ -645,6 +811,209 @@ int main()
     CHECK(s.state(kept) == PlanScheduler::State::Done);
     CHECK(s.collect(kept).legs.size() == 1u);
     CHECK(s.state(kept) == PlanScheduler::State::Unknown);
+  }
+
+  TEST("lockstep: 1 and 8 real threads should deliver the same legs at the "
+       "same frames")
+  {
+    const std::vector<std::pair<int, int>> one = busyRun(1, 7);
+    const std::vector<std::pair<int, int>> eight = busyRun(8, 7);
+    // Every job's three steps and the inner job.
+    CHECK(one.size() == 8u * 3u + 1u);
+    CHECK(one == eight);
+    // Spread over frames by the estimates, not all at the first.
+    CHECK(!one.empty() && one.back().first > one.front().first);
+  }
+
+  TEST("lockstep: background jobs' submits should get the same ids on 1 and "
+       "8 real threads")
+  {
+    const std::vector<PlanScheduler::JobId> one = heldIds(1);
+    CHECK(one.size() == 32u);
+    CHECK(one == heldIds(8));
+    std::vector<PlanScheduler::JobId> sorted = one;
+    std::sort(sorted.begin(), sorted.end());
+    CHECK(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());
+  }
+
+  TEST("lockstep: the jitter should be the same for a seed, another's not")
+  {
+    CHECK(busyRun(4, 11) == busyRun(2, 11));
+    CHECK(busyRun(4, 11) != busyRun(4, 12));
+  }
+
+  TEST("lockstep: with no latency every step is delivered at the next frame")
+  {
+    Lockstep run(4, {});
+    PlanScheduler::Request r;
+    r.label = "three steps";
+    r.step = [steps = 0](PlanScheduler::Context& ctx) mutable
+    {
+      ctx.publish(std::any(++steps));
+      return steps < 3 ? PlanScheduler::Step::More : PlanScheduler::Step::Done;
+    };
+    const PlanScheduler::JobId id = run.scheduler->submit(std::move(r));
+    CHECK(run.scheduler->state(id) == PlanScheduler::State::Queued);
+    CHECK(run.playTo(0.1, 0.1, {id}) ==
+          (std::vector<std::pair<int, int>>{{1, 1}, {1, 2}, {1, 3}}));
+  }
+
+  TEST("lockstep: the estimate latency should delay delivery by the estimate "
+       "times the scale")
+  {
+    sfs::JobSystem::LockstepTiming timing;
+    timing.latency = sfs::JobSystem::LockstepTiming::Latency::Estimate;
+    timing.scale = 2.0;
+    Lockstep run(4, timing);
+    PlanScheduler::Request r;
+    r.estimate = 0.25f;
+    r.label = "half a second";
+    r.step = [](PlanScheduler::Context& ctx)
+    {
+      ctx.publish(std::any(1));
+      return PlanScheduler::Step::Done;
+    };
+    const PlanScheduler::JobId id = run.scheduler->submit(std::move(r));
+    // Started as it was asked, done 0.5 s on: at the fifth frame's boundary.
+    CHECK(run.playTo(1.0, 0.1, {id}) ==
+          (std::vector<std::pair<int, int>>{{5, 1}}));
+  }
+
+  TEST("lockstep: escalation should go by virtual time")
+  {
+    sfs::JobSystem::LockstepTiming timing;
+    timing.latency = sfs::JobSystem::LockstepTiming::Latency::Estimate;
+    timing.workers = 1;
+    Lockstep run(8, timing, 0);
+    const auto job = [&run](int value, double neededIn, float estimate)
+    {
+      PlanScheduler::Request r;
+      r.deadline = run.clock.in(neededIn);
+      r.estimate = estimate;
+      r.label = "job";
+      r.owner = static_cast<uint64_t>(value);
+      r.step = [value](PlanScheduler::Context& ctx)
+      {
+        ctx.publish(std::any(value));
+        return PlanScheduler::Step::Done;
+      };
+      return run.scheduler->submit(std::move(r));
+    };
+    // The later deadline will miss it: it goes first, done 5 s on, and the
+    // other after it, at 6 s.
+    const PlanScheduler::JobId soon = job(1, 3.0, 1.0f);
+    const PlanScheduler::JobId missing = job(2, 4.0, 5.0f);
+    CHECK(run.playTo(8.0, 1.0, {soon, missing}) ==
+          (std::vector<std::pair<int, int>>{{5, 2}, {6, 1}}));
+    CHECK(run.scheduler->stats().escalated == 2u);
+  }
+
+  TEST("lockstep: look-ahead work should be shed under load till its due "
+       "virtual time")
+  {
+    sfs::JobSystem::LockstepTiming timing;
+    timing.latency = sfs::JobSystem::LockstepTiming::Latency::Estimate;
+    timing.workers = 2;
+    Lockstep run(8, timing);
+    const auto job = [&run](
+                         int value, double neededIn, float estimate, bool ahead)
+    {
+      PlanScheduler::Request r;
+      r.deadline = run.clock.in(neededIn);
+      r.estimate = estimate;
+      r.label = "job";
+      r.lookAhead = ahead;
+      r.owner = static_cast<uint64_t>(value);
+      r.step = [value](PlanScheduler::Context& ctx)
+      {
+        ctx.publish(std::any(value));
+        return PlanScheduler::Step::Done;
+      };
+      return run.scheduler->submit(std::move(r));
+    };
+    const PlanScheduler::JobId busy = job(1, 0.0, 30.0f, false);
+    // Due at 20 - 1 - shedSlack (5): starts 14 s on, done at 15 s.
+    const PlanScheduler::JobId ahead = job(2, 20.0, 1.0f, true);
+    CHECK(run.playTo(31.0, 1.0, {busy, ahead}) ==
+          (std::vector<std::pair<int, int>>{{15, 2}, {30, 1}}));
+    CHECK(run.scheduler->stats().deferred == 1u);
+  }
+
+  TEST("lockstep: a job cancelled while it runs in virtual time delivers "
+       "nothing, its cancel flag never raised while it ran")
+  {
+    sfs::JobSystem::LockstepTiming timing;
+    timing.latency = sfs::JobSystem::LockstepTiming::Latency::Estimate;
+    Lockstep run(4, timing);
+    std::atomic<bool> sawCancel = false;
+    std::atomic<bool> readsLive = false;
+    std::atomic<int> innerRan = 0;
+    PlanScheduler::Request r;
+    r.estimate = 5.0f;
+    r.label = "cancelled";
+    r.step = [&](PlanScheduler::Context& ctx)
+    {
+      const sfs::detail::JobCapture* capture =
+          sfs::detail::JobCapture::current();
+      readsLive = capture && capture->readsLive();
+      ctx.publish(std::any(1));
+      run.scheduler->submitOne(2,
+                               "inner",
+                               PlanScheduler::Deadline(),
+                               [&innerRan](const std::atomic<bool>&)
+                               {
+                                 ++innerRan;
+                                 return std::any(2);
+                               });
+      sawCancel = ctx.cancelled();
+      return PlanScheduler::Step::Done;
+    };
+    const PlanScheduler::JobId id = run.scheduler->submit(std::move(r));
+    run.frame(1.0);
+    CHECK(run.scheduler->state(id) == PlanScheduler::State::Running);
+    CHECK(run.scheduler->pending() == 1u);
+    run.scheduler->cancel(id);
+    CHECK(run.playTo(10.0, 1.0, {id}).empty());
+    CHECK(!sawCancel);
+    // What it read of the game is as it stood at the boundary.
+    CHECK(readsLive);
+    CHECK(innerRan.load() == 0);
+    CHECK(run.scheduler->state(id) == PlanScheduler::State::Unknown);
+    CHECK(run.scheduler->pending() == 0u);
+  }
+
+  TEST("lockstep: a game-seconds deadline should go by the pace")
+  {
+    sfs::JobSystem::LockstepTiming timing;
+    timing.latency = sfs::JobSystem::LockstepTiming::Latency::Estimate;
+    timing.workers = 2;
+    Lockstep run(4, timing);
+    run.pace = 2.0;
+    const auto job = [&run](int value,
+                            PlanScheduler::Deadline deadline,
+                            float estimate,
+                            bool ahead)
+    {
+      PlanScheduler::Request r;
+      r.deadline = deadline;
+      r.estimate = estimate;
+      r.label = "job";
+      r.lookAhead = ahead;
+      r.owner = static_cast<uint64_t>(value);
+      r.step = [value](PlanScheduler::Context& ctx)
+      {
+        ctx.publish(std::any(value));
+        return PlanScheduler::Step::Done;
+      };
+      return run.scheduler->submit(std::move(r));
+    };
+    const PlanScheduler::JobId busy = job(1, {}, 30.0f, false);
+    // 16 game seconds at twice real time: needed 8 s on, so due 8 - 1 - 5 s
+    // on, and done at 3 s (at the game's own pace, 11 s).
+    const PlanScheduler::JobId ahead =
+        job(2, PlanScheduler::Deadline::in(16.0), 1.0f, true);
+    CHECK(run.playTo(5.0, 1.0, {busy, ahead}) ==
+          (std::vector<std::pair<int, int>>{{3, 2}}));
   }
 
   return testing::report("schedulerTests");

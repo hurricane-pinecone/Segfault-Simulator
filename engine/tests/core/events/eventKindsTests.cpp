@@ -892,7 +892,7 @@ int main()
     std::size_t count = 1;
     run(registry, probe, [&](Probe&) { count = found.read().size(); });
     CHECK(count == 0u);
-    CHECK(log.count(Logger::Level::ERROR, "keyed events take ids below") == 1);
+    CHECK(log.count(Logger::Level::Error, "keyed events take ids below") == 1);
   }
 
   TEST("workers' keyed news racing the owner's frame boundaries should all "
@@ -1047,7 +1047,7 @@ int main()
     std::size_t taken = 1;
     run(registry, planner, [&](Probe&) { taken = asked.readLatest().size(); });
     CHECK(taken == 0u);
-    CHECK(log.count(Logger::Level::WARN,
+    CHECK(log.count(Logger::Level::Warn,
                     "its handle is to an entity that "
                     "was destroyed") == 1);
   }
@@ -1482,7 +1482,7 @@ int main()
     Registry registry;
     LogCapture log;
     registry.events().send(Entity{}, NowhereEvent{1});
-    CHECK(log.count(Logger::Level::ERROR, "an invalid entity handle") == 1);
+    CHECK(log.count(Logger::Level::Error, "an invalid entity handle") == 1);
   }
 
   TEST("a request handler should take its responder by reference, safely "
@@ -1527,8 +1527,8 @@ int main()
         { asker = self.requester<LookRequest>().onResponse(IGNORED); });
     LogCapture log;
     asker.request(Entity{}, LookRequest{1});
-    CHECK(log.count(Logger::Level::ERROR, "an invalid entity handle") == 1);
-    CHECK(log.count(Logger::Level::ERROR, "requests outstanding") == 0);
+    CHECK(log.count(Logger::Level::Error, "an invalid entity handle") == 1);
+    CHECK(log.count(Logger::Level::Error, "requests outstanding") == 0);
     registry.flushEntities();
     const Entity gone = registry.createEntity();
     registry.flushEntities();
@@ -1536,7 +1536,7 @@ int main()
     registry.destroyEntity(gone);
     frame(registry);
     asker.cancel(gone);
-    CHECK(log.count(Logger::Level::WARN, "was dropped") == 0);
+    CHECK(log.count(Logger::Level::Warn, "was dropped") == 0);
   }
 
   TEST("a held responder should stay superseded when its requester's number "
@@ -1682,7 +1682,7 @@ int main()
     }
 
     frame(registry);
-    CHECK(log.count(Logger::Level::ERROR, "behind a range kept past") == 1);
+    CHECK(log.count(Logger::Level::Error, "behind a range kept past") == 1);
     keptRange.reset();
     run(registry, askers);
     // The cap kept the newest, half of them the other requester's.
@@ -1724,7 +1724,7 @@ int main()
       registry.events().update();
     }
 
-    CHECK(log.count(Logger::Level::WARN, "responses it hasn't read") == 0);
+    CHECK(log.count(Logger::Level::Warn, "responses it hasn't read") == 0);
   }
 
   TEST("a server should answer a request held open for many frames by its "
@@ -1922,7 +1922,7 @@ int main()
         });
     worker.join();
     Logger::flush();
-    CHECK(log.count(Logger::Level::ERROR,
+    CHECK(log.count(Logger::Level::Error,
                     "A job answers a request through its row's Responder") ==
           1);
     CHECK(fars.open(a));
@@ -2098,8 +2098,8 @@ int main()
 
     if (debugFeatures::enabled())
     {
-      CHECK(log.count(Logger::Level::INFO, "[entity news] #0 for entity") == 1);
-      CHECK(log.count(Logger::Level::INFO, "cancelled") == 1);
+      CHECK(log.count(Logger::Level::Info, "[entity news] #0 for entity") == 1);
+      CHECK(log.count(Logger::Level::Info, "cancelled") == 1);
     }
   }
 

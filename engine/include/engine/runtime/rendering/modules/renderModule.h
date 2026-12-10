@@ -33,7 +33,10 @@ struct ModuleInit
 /**
  * A unit of rendering composed into a render system via RenderModuleHost.
  * Registration is the enable. The host constructs + owns modules, init()s them,
- * forwards update(), and calls emit() each frame.
+ * and each frame forwards update(), then in the render phase prepare() and
+ * emit(). Where nothing's presented (a headless run: IRenderer::presents())
+ * only prepare() runs: update() and emit() are for what's seen, and nothing
+ * game code reads may change in them.
  *
  * Templated on the render context the module consumes, so a module is matched
  * at compile time to the render systems that can host it.
@@ -44,12 +47,27 @@ class IRenderModule
 public:
   virtual ~IRenderModule() = default;
 
-  /** Append this module's render commands for the frame. */
+  /**
+   * Appends this module's render commands for the frame, after prepare().
+   * Not run where nothing's presented.
+   * @param context what the frame's drawn with
+   * @param out the frame's commands
+   */
   virtual void emit(const TContext& context,
                     std::vector<RenderCommandFor<TContext>>& out) = 0;
 
   /** Receive registration-time dependencies (registry, asset store). */
   virtual void init(const ModuleInit&) {}
+
+  /**
+   * Keeps what game code reads from the module current, once a frame in the
+   * render phase before emit(): state the module keeps for the scene rather
+   * than for the picture (a grass patch's maps around the camera). Runs
+   * whether or not anything's presented. Default: nothing.
+   * @param context what the frame's drawn with: its camera, viewport and
+   *        meshes (headless, only those)
+   */
+  virtual void prepare(const TContext& /*context*/) {}
 
   /**
    * Receive the host this module was registered on, to reach what it offers
@@ -64,7 +82,11 @@ public:
    */
   virtual std::vector<ModuleSetting> settings(const TContext&) { return {}; }
 
-  /** Advance any per-frame simulation the module owns. */
+  /**
+   * Advances what the module animates for the picture (grass bending, puddles
+   * filling), once a frame. Not run where nothing's presented.
+   * @param deltaTime the frame's real time (seconds)
+   */
   virtual void update(double /*deltaTime*/) {}
 };
 

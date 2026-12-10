@@ -1,11 +1,10 @@
 #include "engine/core/events/events.h"
 
-#include "../util/typeIds.h"
+#include "core/util/typeIds.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/events/eventQueue.h"
 #include "engine/core/events/keyed.h"
 #include "engine/core/logger/logger.h"
-#include "engine/core/util/cpuTiming.h"
 #include "engine/core/util/profiling.h"
 #include "engine/core/util/typeKey.h"
 
@@ -89,8 +88,7 @@ void Events::takeIn()
 
 void Events::update()
 {
-  ZoneScopedN("events/update");
-  SFS_CPU_SCOPE("events/update");
+  SFS_PROFILE_SCOPE("events/update");
   const std::uintptr_t owner = detail::currentThreadId();
 
   if (m_owner.load(std::memory_order_relaxed) != owner) [[unlikely]]

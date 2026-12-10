@@ -1,6 +1,7 @@
 #include "engine/webgpu/webGpuContext.h"
 
 #include "engine/core/logger/logger.h"
+#include "engine/core/util/debugFeatures.h"
 #include "engine/webgpu/wgpuUtil.h"
 
 #ifdef __EMSCRIPTEN__
@@ -51,7 +52,9 @@ void waitFor(const bool&) {}
 WGPUInstance createInstance() { return wgpuCreateInstance(nullptr); }
 #else
 // The instance, on the backends SFS_WGPU_BACKEND names (vulkan, gl, metal,
-// dx12; default: whichever wgpu picks), e.g. to try the GL fallback.
+// dx12; default: whichever wgpu picks), e.g. to try the GL fallback. It's a
+// runtime setting rather than a debug feature: a release export reads it too,
+// so a player whose driver fails can fall back to OpenGL.
 WGPUInstance createInstance()
 {
   WGPUInstanceExtras extras = {};
@@ -113,9 +116,31 @@ WGPUAdapter requestAdapterSync(WGPUInstance instance, WGPUSurface surface)
   return out.adapter;
 }
 
+// The lit pass's samples SFS_SCENE_SAMPLES asks for (1, 2 or 4; 0: not
+// asked, or something else, which is logged).
+uint32_t askedSceneSamples()
+{
+  const char* asked = debugFeatures::environment("SFS_SCENE_SAMPLES");
+
+  if (!asked || !*asked)
+    return 0;
+
+  const std::string count(asked);
+
+  if (count == "1" || count == "2" || count == "4")
+    return static_cast<uint32_t>(count[0] - '0');
+
+  LOG_WARN("SFS_SCENE_SAMPLES=" + count + ": not 1, 2 or 4; ignored");
+  return 0;
+}
+
+// The device. `sceneSamples` is SFS_SCENE_SAMPLES's count: 2 needs the
+// adapter's own format features (a native extension), and without them it's
+// dropped (0, logged).
 WGPUDevice requestDeviceSync(WGPUAdapter adapter,
                              bool* hasTimestamps,
                              bool* hasPassTimestamps,
+                             uint32_t* sceneSamples,
                              WebGpuDeviceState* deviceState)
 {
   struct Out
@@ -144,7 +169,7 @@ WGPUDevice requestDeviceSync(WGPUAdapter adapter,
   desc.requiredLimits = &limits;
   // Enable GPU timestamp queries when the adapter supports them (benchmark
   // HUD).
-  WGPUFeatureName feats[3] = {WGPUFeatureName_TimestampQuery};
+  WGPUFeatureName feats[4] = {WGPUFeatureName_TimestampQuery};
   *hasTimestamps =
       wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
   *hasPassTimestamps = false;
@@ -158,7 +183,8 @@ WGPUDevice requestDeviceSync(WGPUAdapter adapter,
     // a native extension.
     const auto inside = static_cast<WGPUFeatureName>(
         WGPUNativeFeature_TimestampQueryInsidePasses);
-    if (std::getenv("SFS_GPU_TIMING") && wgpuAdapterHasFeature(adapter, inside))
+    if (debugFeatures::flag("SFS_GPU_TIMING") &&
+        wgpuAdapterHasFeature(adapter, inside))
     {
       feats[1] = inside;
       desc.requiredFeatureCount = 2;
@@ -171,12 +197,36 @@ WGPUDevice requestDeviceSync(WGPUAdapter adapter,
   // vertices and fragments they shade, a native extension.
   const auto statistics =
       static_cast<WGPUFeatureName>(WGPUNativeFeature_PipelineStatisticsQuery);
-  if (std::getenv("SFS_GRASS_STATS") &&
+  if (debugFeatures::flag("SFS_GRASS_STATS") &&
       wgpuAdapterHasFeature(adapter, statistics))
   {
     feats[desc.requiredFeatureCount] = statistics;
     desc.requiredFeatureCount += 1;
     desc.requiredFeatures = feats;
+  }
+
+  // Sample counts besides WebGPU's 1 and 4 (SFS_SCENE_SAMPLES=2): those the
+  // adapter's formats allow, a native extension.
+  const auto formats = static_cast<WGPUFeatureName>(
+      WGPUNativeFeature_TextureAdapterSpecificFormatFeatures);
+
+  if (*sceneSamples == 2 && wgpuAdapterHasFeature(adapter, formats))
+  {
+    feats[desc.requiredFeatureCount] = formats;
+    desc.requiredFeatureCount += 1;
+    desc.requiredFeatures = feats;
+  }
+  else if (*sceneSamples == 2)
+  {
+    LOG_WARN("SFS_SCENE_SAMPLES=2: this adapter can't say which sample "
+             "counts its formats allow; ignored");
+    *sceneSamples = 0;
+  }
+#else
+  if (*sceneSamples == 2)
+  {
+    LOG_WARN("SFS_SCENE_SAMPLES=2: only 1 or 4 on the web; ignored");
+    *sceneSamples = 0;
   }
 #endif
   desc.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const*,
@@ -296,8 +346,12 @@ bool WebGpuContext::init(SDL_Window* window)
   }
 
   m_deviceState = new WebGpuDeviceState; // kept: see m_deviceState
-  m_device = requestDeviceSync(
-      m_adapter, &m_hasTimestamps, &m_hasPassTimestamps, m_deviceState);
+  m_sceneSamples = askedSceneSamples();
+  m_device = requestDeviceSync(m_adapter,
+                               &m_hasTimestamps,
+                               &m_hasPassTimestamps,
+                               &m_sceneSamples,
+                               m_deviceState);
 
   if (!m_device)
   {
@@ -331,7 +385,7 @@ bool WebGpuContext::init(SDL_Window* window)
       m_unsynced = WGPUPresentMode_Immediate;
   }
 
-  if (const char* forced = std::getenv("SFS_PRESENT_MODE"))
+  if (const char* forced = debugFeatures::environment("SFS_PRESENT_MODE"))
   {
     const std::string name = forced;
     const WGPUPresentMode wanted = name == "immediate"
@@ -423,8 +477,12 @@ bool WebGpuContext::initHeadless(WGPUTextureFormat format)
   }
 
   m_deviceState = new WebGpuDeviceState; // kept: see m_deviceState
-  m_device = requestDeviceSync(
-      m_adapter, &m_hasTimestamps, &m_hasPassTimestamps, m_deviceState);
+  m_sceneSamples = askedSceneSamples();
+  m_device = requestDeviceSync(m_adapter,
+                               &m_hasTimestamps,
+                               &m_hasPassTimestamps,
+                               &m_sceneSamples,
+                               m_deviceState);
 
   if (!m_device)
   {

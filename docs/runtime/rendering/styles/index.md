@@ -69,7 +69,12 @@ those behind them. There's no sorting to get wrong.
 void MyScene::onInit()
 {
   // Positions in pixels, y running down the screen.
-  auto& render = addSystem<sfs::RenderSystem>(renderer());
+  sfs::IRenderer* renderer = tryRenderer(); // null in a headless host
+
+  if (!renderer)
+    return;
+
+  auto& render = addSystem<sfs::RenderSystem>(*renderer);
   sfs::Space2D space;
   space.yDown = true;
   render.setSpace2D(space);
@@ -128,7 +133,12 @@ modules you want (`MeshModule` for `MeshRendererComponent` entities, and
 through a camera entity:
 
 ```cpp
-auto& render = addSystem<sfs::RenderSystem>(renderer());
+sfs::IRenderer* renderer = tryRenderer(); // null in a headless host
+
+if (!renderer)
+  return;
+
+auto& render = addSystem<sfs::RenderSystem>(*renderer);
 render.withModule<sfs::MeshModule>();
 render.withModule<sfs::UiModule>(*this);
 

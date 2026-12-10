@@ -246,7 +246,7 @@ void HandDrive::step(const Controls& controls, float dt, float speedCap)
     // and the brake), then the change of direction takes its time.
     v = std::max(v - (accel + brake * braking) * dt, 0.0f);
 
-    if (v < kStill)
+    if (v < STILL)
     {
       v = 0.0f;
       m_gear = gear;

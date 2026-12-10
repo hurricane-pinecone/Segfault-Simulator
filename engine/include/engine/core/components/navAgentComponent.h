@@ -85,6 +85,13 @@ struct [[sfs::component]] NavAgentComponent
    */
   [[sfs::hide]] float speedCap = std::numeric_limits<float>::infinity();
   /**
+   * Metres it keeps off solids where there's room, the game's live setting
+   * for what it's doing now (nav::AgentSpec::room): every plan made for it
+   * after a change keeps it. Nothing: its kind's default; 0: none kept, for
+   * tight work.
+   */
+  [[sfs::hide]] std::optional<float> room;
+  /**
    * Whether it's an agent now. False: carried by something else, switched
    * off; not planned, moved or claimed, and not solid to the others.
    */

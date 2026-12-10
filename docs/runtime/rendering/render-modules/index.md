@@ -14,7 +14,12 @@ commands for one feature. `RenderSystem` is a
 it's given.
 
 ```cpp
-auto& render = addSystem<sfs::RenderSystem>(renderer());
+sfs::IRenderer* renderer = tryRenderer(); // null in a headless host
+
+if (!renderer)
+  return;
+
+auto& render = addSystem<sfs::RenderSystem>(*renderer);
 render.withModule<sfs::MeshModule>();
 render.withModule<sfs::SpriteModule>(assetStore());
 auto& particles = render.withModule<sfs::ParticleModule>(assetStore());
@@ -31,6 +36,20 @@ objects) reaches the modules through the graphics
 valid for this step only (use it now, never keep it), and
 `graphics().addModule<T>(args...)` adds a game's own (null when the scene
 doesn't render).
+
+Each frame a module may be asked three things, in this order:
+
+- `update(dt)`, from the render system's update: what it moves on its own
+  (particles, puddle timers);
+- `prepare(context)`, in the render phase: what game code reads of it, kept
+  current (a grass field's maps around the camera). Most modules have none;
+- `emit(context)`, then: the frame's commands.
+
+Where nothing is presented (a [headless run](../../headless/index.md)), only
+`prepare()` runs: modules neither update nor emit, and nothing is sorted or
+submitted. So keep anything game code reads in `prepare()`, and anything only
+drawn in `update()` and `emit()`. Each module's `prepare()` is timed as
+`render/prepare <Module>` under `--profile`.
 
 ## Registration is the enable
 
@@ -57,7 +76,8 @@ game can add its own module without touching the others.
 ## Built-in modules
 
 All in `engine/runtime/rendering/modules/`. `StandardScene` (the scene a scene
-file describes) registers mesh, grass, sprite, decal, particle and UI modules.
+file describes) registers mesh, grass, puddle, deformation, sprite, decal,
+particle and UI modules.
 
 | Module | Draws | Construct with |
 | --- | --- | --- |
@@ -66,7 +86,9 @@ file describes) registers mesh, grass, sprite, decal, particle and UI modules.
 | `ParticleModule` | Particle effects, simulated in the game's own space (see [Particles in your game](../../particles/index.md)) | the asset store |
 | `DecalModule` | Marks left where particles land: splashes, scorches, paint | the asset store |
 | `VoxelModule` | A `VoxelWorld`'s block faces and water (see [Voxel world](../../voxel/index.md)) | the asset store, the world, its block registry |
-| `GrassModule` | `GrassComponent` grass on mesh entities (see [Grass](../meshes-and-lighting/index.md#grass)) | the renderer |
+| `GrassModule` | `GrassComponent` grass on mesh entities (see [Grass](../meshes-and-lighting/index.md#grass)); its maps around the camera are kept in `prepare()` | the renderer |
+| `PuddleModule` | Water standing in a terrain's hollows (see [Puddles](../meshes-and-lighting/index.md#puddles)) | the renderer |
+| `DeformationModule` | Deformable terrains pressed in as their `DeformationSystem` maps say (see [Deformation](../meshes-and-lighting/index.md#deformation)); it changes no map | the renderer |
 | `UiModule` | The scene's `ui::Layer`s, over the finished frame (see [Game UI](../../ui/index.md)) | the scene |
 
 ### DecalModule

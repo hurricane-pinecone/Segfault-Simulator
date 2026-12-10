@@ -283,6 +283,9 @@ std::vector<std::pair<std::string, std::string>> everyRuleFixtures()
        "  void create() override {}\n  void update(double);\n"
        "  sfs::Registry* m_registry = nullptr;\n};\n"
        "inline int g = sfs::detail::EventHost::kind;\n"},
+      {"t/Timer.cpp",
+       "double started() { return std::chrono::duration<double>("
+       "std::chrono::steady_clock::now().time_since_epoch()).count(); }\n"},
   };
 }
 
@@ -524,6 +527,96 @@ int main()
                          RuleId::SystemLookup) == 0u);
     // The retired rule reports nothing.
     CHECK(lspTest::count(*doc, RuleId::SystemReadsSystem) == 0u);
+  }
+
+  TEST("wall-clock should flag every read of the wall clock in a project's "
+       "code, keep quiet for the time facility and a stopwatch, and check "
+       "nothing outside a project")
+  {
+    Project project;
+    const std::string source =
+        "#include <chrono>\n"
+        "class SpawnSystem : public sfs::System { void update(double) "
+        "override; };\n"
+        "void SpawnSystem::update(double)\n{\n"
+        "  const auto started = std::chrono::steady_clock::now();\n"
+        "  const auto stamp = std::chrono::system_clock::now();\n"
+        "  auto fine = std::chrono::high_resolution_clock::now();\n"
+        "  using namespace std::chrono;\n"
+        "  auto bare = steady_clock::now();\n"
+        "  const unsigned ticks = SDL_GetTicks();\n"
+        "  const auto counter = ::SDL_GetPerformanceCounter();\n"
+        "  auto due = sfs::nav::PlanScheduler::Clock::now();\n"
+        "  const double now = time().gameTime();\n"
+        "  const double real = time().realTime();\n"
+        "  const sfs::Stopwatch watch;\n"
+        "  const double ms = watch.milliseconds();\n"
+        "  const auto when = time().realNow();\n"
+        "  const double later = schedule.now();\n"
+        "  const double clock = Clock::now();\n"
+        "}\n";
+    const auto doc =
+        lspTest::analysed(source,
+                          project.root / "scripts/systems/SpawnSystem.cpp",
+                          &project.index);
+    // A game's own clock (schedule.now(), Clock::now()) isn't the wall clock.
+    CHECK(lspTest::count(*doc, RuleId::WallClock) == 7u);
+    const auto* found = lspTest::first(*doc, RuleId::WallClock);
+    CHECK(found && found->range.startRow == 4u &&
+          found->message ==
+              "Game code should not read the wall clock, as this "
+              "std::chrono::steady_clock::now() does: a run on a fixed frame "
+              "time would play differently each time. Time gameplay by the "
+              "time() facility's gameTime() or frame(); realTime() only for "
+              "what follows the player's own time, such as a display's "
+              "refresh, and diagnostics with sfs::Stopwatch.");
+    // The C library's reads, and a now() on the file's alias of a clock; the
+    // facility's time(), a game's own clock() and an alias of something else
+    // are not.
+    const auto cLibrary =
+        lspTest::analysed("#include <ctime>\n"
+                          "using Ticks = std::chrono::steady_clock;\n"
+                          "typedef std::chrono::system_clock Wall;\n"
+                          "using Score = int;\n"
+                          "void SpawnSystem::update(double)\n{\n"
+                          "  const auto a = std::time(nullptr);\n"
+                          "  const auto b = ::time(nullptr);\n"
+                          "  const auto c = time(nullptr);\n"
+                          "  const auto d = std::clock();\n"
+                          "  timespec ts;\n"
+                          "  clock_gettime(CLOCK_MONOTONIC, &ts);\n"
+                          "  std::timespec_get(&ts, TIME_UTC);\n"
+                          "  timeval tv;\n"
+                          "  gettimeofday(&tv, nullptr);\n"
+                          "  const auto e = Ticks::now();\n"
+                          "  const auto f = Wall::now();\n"
+                          "  const double g = time().gameTime();\n"
+                          "  const double h = clock();\n"
+                          "  const double i = Score::now();\n"
+                          "}\n",
+                          project.root / "scripts/systems/SpawnSystem.cpp",
+                          &project.index);
+    CHECK(lspTest::count(*cLibrary, RuleId::WallClock) == 9u);
+    // A game object's and a util's reads are flagged as a system's.
+    const auto object = lspTest::analysed(
+        "class Blinker : public sfs::GameObject { void onUpdate(double) "
+        "override { const auto t = SDL_GetTicksNS(); } };\n"
+        "inline double secondsNow() { return std::chrono::duration<double>("
+        "std::chrono::steady_clock::now().time_since_epoch()).count(); }\n",
+        project.root / "scripts/objects/Blinker.h",
+        &project.index);
+    CHECK(lspTest::count(*object, RuleId::WallClock) == 2u);
+    // An sfs-ignore comment hides one, as any warning.
+    const auto ignored = lspTest::analysed(
+        "double stamp() { return std::chrono::duration<double>("
+        "std::chrono::system_clock::now().time_since_epoch()).count(); } "
+        "// sfs-ignore(wall-clock): a report's date\n",
+        project.root / "scripts/objects/Report.cpp",
+        &project.index);
+    CHECK(lspTest::count(*ignored, RuleId::WallClock) == 0u);
+    // The SFS tree isn't a project: the engine's own clocks are its business.
+    CHECK(lspTest::count(*lspTest::analysed(source, "engine/src/spawn.cpp"),
+                         RuleId::WallClock) == 0u);
   }
 
   TEST("keeps-facility should flag a facility kept in a member, and not one "

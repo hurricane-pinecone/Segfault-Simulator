@@ -19,7 +19,14 @@ One switch covers every debug feature (`engine/core/util/debugFeatures.h`):
 The player logs which it is as it starts (`Debug features: on (development
 build)` or `off (release build)`). Configuring the engine with
 `-DSFS_DEBUG_FEATURES=OFF` compiles them out altogether. Engine code adding a
-debug feature checks `sfs::debugFeatures::enabled()` first.
+debug feature checks `sfs::debugFeatures::enabled()` first, and reads a debug
+environment variable through `sfs::debugFeatures::environment("SFS_...")`
+(its value, or null while debug features are off) or `flag()` (whether it's
+set to anything but empty or `0`), so a release export ignores it. The editor
+and the player decide before the renderer starts, so the renderer's own
+switches (timing, the [measuring
+switches](../meshes-and-lighting/index.md#measuring-switches)) are read as it
+does.
 
 Besides the drawing below, `SFS_CHECK_TRANSFORMS=1` checks the cached world
 matrices against fresh ones every frame (see

@@ -38,107 +38,120 @@ class MeshLibrary;
  *
  * An animator none of whose skinned meshes was drawn since its last pose
  * (off screen, out of every shadow) is posed only every few updates; its
- * time still runs.
+ * time still runs. Which updates those are comes from its own and its
+ * ancestors' names, so a scene plays the same whatever ids its entities get.
  *
  * StandardScene adds one. What's below an animator is found again when an
- * entity it moved is destroyed, while its meshes are still loading, and on
- * rebind(). Game code uses it through its animation() facility
- * (facility::Animation: play(), restart(), clipNames(), length()) and the
- * AnimatorComponent's fields.
+ * entity it moved is destroyed, and while its meshes are still loading or
+ * the scene is being edited. Game code uses it through its animation()
+ * facility (facility::Animation: play(), restart(), clipNames(), length())
+ * and the AnimatorComponent's fields.
  */
 class AnimationSystem : public System
 {
 public:
-  /** Last update's work, for a profiler. */
-  struct Stats
-  {
-    std::size_t animators = 0; // with clips to play
-    std::size_t posed = 0;     // posed this update
-    std::size_t skins = 0;     // skinned meshes posed this update
-  };
-
   AnimationSystem(MeshLibrary& meshes, AssetStore& assets);
   ~AnimationSystem() override;
-  /** Every clip it can play, by name (empty until its model has loaded). */
+  /**
+   * Every clip an animator can play.
+   * @param animator the entity with the AnimatorComponent
+   * @return their names; empty until its model has loaded
+   */
   std::vector<std::string> clipNames(const Entity& animator) const;
-  /** Its clips, once loaded (null before, or if its model has none). */
+  /**
+   * An animator's clips.
+   * @param animator the entity with the AnimatorComponent
+   * @return its clips; null before its model has loaded, or with none
+   */
   const AnimationSet* clips(const Entity& animator) const;
   /**
-   * A clip's length in seconds (the one playing if `clip` is empty); 0 if
-   * there's no such clip or its model hasn't loaded yet (it's loaded the
-   * first time it updates).
+   * A clip's length (it's loaded the first time its animator updates).
+   * @param animator the entity with the AnimatorComponent
+   * @param clip the clip (empty: the one playing)
+   * @return seconds; 0 for no such clip, or before its model has loaded
    */
   float length(const Entity& animator, std::string_view clip = {}) const;
-  bool live() const { return m_live; }
-
+  /** @return whether the scene is playing (see setLive()) */
+  inline bool live() const { return m_live; }
   /**
-   * Play a clip from its start, cross-fading from what's playing over `fade`
-   * seconds (0: at once). Playing the clip that's playing just carries on
-   * (restart() goes back to its start).
+   * Plays a clip from its start, at once, cross-fading from what's playing.
+   * Playing the clip that's playing just carries on (restart() goes back to
+   * its start); before its first update an animator starts where its `time`
+   * says, as the scene does.
+   * @param animator the entity with the AnimatorComponent
+   * @param clip the clip, by name
+   * @param fade seconds of cross-fade (0: at once)
    */
   void play(const Entity& animator, std::string_view clip, float fade = 0.0f);
+  /**
+   * @param animator the entity with the AnimatorComponent
+   * @return whether its clip plays while editing (setPreview())
+   */
   bool previewing(const Entity& animator) const;
   /**
-   * Find what's below an animator again on the next update (none: every
-   * animator), e.g. after parenting a new skinned mesh under it.
+   * Plays the clip that's playing again from its start, at once: clips still
+   * fading out are dropped.
+   * @param animator the entity with the AnimatorComponent
    */
-  void rebind(const Entity& animator = {});
-  /** Back to the start of the clip playing (and playing). */
   void restart(const Entity& animator);
   /**
-   * Whether the scene is playing (the default): animators' times run and
+   * Sets whether the scene is playing (the default): animators' times run and
    * their joints' transforms are set. Off (the editor, editing): each shows
    * its pose at its `time` without moving its joints, its time running only
    * while it's previewed (setPreview()).
+   * @param live whether the scene is playing
    */
-  void setLive(bool live) { m_live = live; }
-  /** While editing: play an animator's clip (its time runs), or stop. */
+  inline void setLive(bool live) { m_live = live; }
+  /**
+   * While editing: plays an animator's clip (its time runs), or stops it.
+   * @param animator the entity with the AnimatorComponent
+   * @param preview whether it plays
+   */
   void setPreview(const Entity& animator, bool preview);
-  /** Every animator's speed is multiplied by this (1: as they are). */
-  void setTimeScale(float scale) { m_timeScale = scale; }
-  const Stats& stats() const { return m_stats; }
-  float timeScale() const { return m_timeScale; }
 
 protected:
   void create() override;
   void update(double deltaTime) override;
 
 private:
-  using SkinBinding = AnimatorSkin;
-  using Binding = AnimatorComponent;
-
-  void advance(Binding& binding,
-               AnimatorComponent& animator,
-               float seconds,
-               bool running);
-  AnimatorComponent* animatorOf(const Entity& animator);
-  void
-  bind(const Entity& entity, Binding& binding, AnimatorComponent& animator);
-  // An animator's (null: not one).
-  Binding* bindingOf(const Entity& animator) const;
+  void advance(AnimatorComponent& animator, float seconds, bool running);
+  void bind(const Entity& entity, AnimatorBinding& binding);
+  void bindNodes(const Entity& entity, AnimatorBinding& binding);
+  void bindSkins(AnimatorBinding& binding);
+  // The animator's clips (null: none, or not loaded); `waiting` says whether
+  // they, or a mesh that tells whose they are, are still loading.
   std::shared_ptr<const AnimationSet>
-  clipsFor(const Binding& binding,
-           const AnimatorComponent& animator,
-           bool& waiting) const;
-  void pose(Binding& binding, AnimatorComponent& animator);
-  const std::vector<int>& targetsFor(Binding& binding,
+  clipsFor(const AnimatorComponent& animator, bool& waiting) const;
+  // Each node relative to the animator (m_models), down the tree.
+  void composeModels(const AnimatorBinding& binding);
+  // Samples its clips, moves its joints (playing) and poses its skinned
+  // meshes.
+  void pose(AnimatorComponent& animator);
+  // Its clips' layers sampled and blended into m_pose, from rest.
+  void sample(AnimatorComponent& animator);
+  // Each skinned mesh's palette and bounds, to the mesh library.
+  void skin(const AnimatorBinding& binding);
+  // Whether what's below it must be found again.
+  bool stale(const AnimatorComponent& animator) const;
+  const std::vector<int>& targetsFor(AnimatorBinding& binding,
                                      const AnimationSet& set,
                                      const AnimationClip& clip);
   // Note which nodes a set's clips move (once per set).
-  void useSet(Binding& binding, const AnimationSet& set);
+  void useSet(AnimatorBinding& binding, const AnimationSet& set);
+  // Its joints' transforms set to the pose sampled (while playing).
+  void writeJoints(const AnimatorBinding& binding) const;
 
-  MeshLibrary& m_meshes;
   AssetStore& m_assets;
-  bool m_live = true;
-  float m_timeScale = 1.0f;
   uint64_t m_frame = 0;
-  // Scratch, kept to reuse (one animator posed at a time).
-  std::vector<JointPose> m_pose;
-  std::vector<JointPose> m_layerPose;
-  std::vector<glm::mat4> m_models;
+  // m_jointModels, m_layerPose, m_models, m_palette and m_pose are scratch,
+  // kept to reuse (one animator is posed at a time).
   std::vector<glm::mat4> m_jointModels;
+  std::vector<JointPose> m_layerPose;
+  bool m_live = true;
+  MeshLibrary& m_meshes;
+  std::vector<glm::mat4> m_models;
   std::vector<glm::mat4> m_palette;
-  Stats m_stats;
+  std::vector<JointPose> m_pose;
 };
 
 } // namespace sfs

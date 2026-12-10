@@ -60,12 +60,12 @@ protected:
     return m_context.playing && m_context.gameHasInput;
   }
   bool sceneReceivesMouse() const override { return m_context.gameHasMouse; }
-  SceneView sceneView() const override;
+  sfs::SceneView sceneView() const override;
   // Game code's quit() stops Play; loadScene() switches scenes within it.
   void onQuit() override;
   void onLoadScene(const std::filesystem::path& scene) override;
   std::filesystem::path gameFolder() const override;
-  sfs::StandardScene& replaceScene() override;
+  sfs::StandardScene* replaceScene() override;
   bool ownsWindow() const override { return false; }
   // The window's close button: asks about unsaved changes first.
   bool onCloseRequested() override;
@@ -265,7 +265,7 @@ private:
   void markSceneSaved();
   // A scene's appliedRevision never matching its history's: it isn't what's in
   // its file, whatever's done to it (a recovered autosave).
-  static constexpr uint64_t kNeverSaved = UINT64_MAX;
+  static constexpr uint64_t NEVER_SAVED = UINT64_MAX;
   bool editingPrefab() const { return m_active && m_active->prefab.valid(); }
   /** Make `workspace` the one edited and rendered. */
   void activate(Workspace& workspace);

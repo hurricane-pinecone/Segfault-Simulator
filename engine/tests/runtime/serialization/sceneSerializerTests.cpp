@@ -92,18 +92,11 @@ struct World
 
   std::string nameOf(const Entity& entity)
   {
-    return entity.isValid() ? entity.getComponent<NameComponent>()->name : "";
+    return entity.isValid() ? entity.getComponent<const NameComponent>()->name
+                            : "";
   }
 
-  Entity findByName(const std::string& name)
-  {
-    for (Entity entity : scene.entities())
-      if (const NameComponent* named = entity.getComponent<NameComponent>();
-          named && named->name == name)
-        return entity;
-
-    return {};
-  }
+  Entity findByName(const std::string& name) { return scene.findEntity(name); }
 };
 
 void registerScoreboard()
@@ -158,18 +151,18 @@ int main()
 
     Entity loaded = target.findByName("Crate");
     CHECK(loaded.isValid());
-    const auto* t = loaded.getComponent<TransformComponent>();
+    const auto* t = loaded.getComponent<const TransformComponent>();
     CHECK(testing::approx(t->position.z, 3.0f));
     CHECK(testing::approx(t->scale.x, 2.0f));
     CHECK(testing::approx(glm::angle(t->rotation), 0.7f, 1e-4f));
 
-    const auto* r = loaded.getComponent<MeshRendererComponent>();
+    const auto* r = loaded.getComponent<const MeshRendererComponent>();
     CHECK(r->mesh == target.cube); // resolved by name in the new library
     CHECK(testing::approx(r->tint.g, 0.5f));
     CHECK(!r->castsShadow);
 
     const auto* light =
-        target.findByName("Lamp").getComponent<PointLightComponent>();
+        target.findByName("Lamp").getComponent<const PointLightComponent>();
     CHECK(testing::approx(light->intensity, 2.5f));
     CHECK(testing::approx(light->offset.z, 1.8f));
     CHECK(!target.findByName("Lamp").hasComponent<TransformComponent>());
@@ -455,21 +448,6 @@ int main()
     CHECK(broken.scene.sceneData<const ShaderGlobals>() != nullptr);
   }
 
-  TEST("a wind zone saved before zones were local should load as a local "
-       "zone, with a note")
-  {
-    LogLines log;
-    World source;
-    nlohmann::json file = source.serializer().save(source.scene);
-    file["entities"] = nlohmann::json::array(
-        {{{"WindZoneComponent", {{"enabled", true}, {"wind", {3.0, 0.0}}}}},
-         {{"WindZoneComponent",
-           {{"enabled", true}, {"radius", 4.0}, {"wind", {1.0, 0.0}}}}}});
-    World target;
-    target.serializer().load(file, target.scene);
-    CHECK(log.count("from before zones were local") == 1);
-  }
-
   TEST("contact shadows should round-trip; a scene without them saves as "
        "before they existed")
   {
@@ -570,7 +548,8 @@ int main()
     const Entity loaded = target.findByName("Lawn");
     CHECK(loaded.isValid() && loaded.hasComponent<GrassComponent>());
 
-    if (const GrassComponent* back = loaded.getComponent<GrassComponent>())
+    if (const GrassComponent* back =
+            loaded.getComponent<const GrassComponent>())
     {
       CHECK(back->material == grass.material);
       CHECK(testing::approx(back->density, 120.0f));
@@ -579,7 +558,7 @@ int main()
     }
 
     const Entity bender = target.findByName("Walker");
-    const auto* bends = bender.getComponent<GrassBenderComponent>();
+    const auto* bends = bender.getComponent<const GrassBenderComponent>();
     CHECK((bends && testing::approx(bends->radius, 1.25f)));
   }
 
@@ -596,7 +575,7 @@ int main()
     CHECK(world.serializer().load(data, world.scene));
     Entity survivor = world.findByName("Survivor");
     CHECK(survivor.isValid());
-    const auto* t = survivor.getComponent<TransformComponent>();
+    const auto* t = survivor.getComponent<const TransformComponent>();
     CHECK(testing::approx(t->position.x, 4.0f));
     CHECK(testing::approx(t->scale.x, 1.0f)); // missing field kept its default
   }
@@ -643,8 +622,9 @@ int main()
 
     World world;
     world.serializer().load(data, world.scene);
-    const MeshHandle mesh =
-        world.scene.entities()[0].getComponent<MeshRendererComponent>()->mesh;
+    const MeshHandle mesh = world.scene.entities()[0]
+                                .getComponent<const MeshRendererComponent>()
+                                ->mesh;
     CHECK(world.render.meshes().isMissing(mesh));
     CHECK(world.render.meshes().bounds(mesh) ==
           nullptr); // skipped when drawing
@@ -800,7 +780,7 @@ int main()
 
     const auto entities = world.scene.entities();
     CHECK(entities.size() == 1u);
-    const auto* sprite = entities[0].getComponent<SpriteComponent>();
+    const auto* sprite = entities[0].getComponent<const SpriteComponent>();
     CHECK(sprite->image == "white_pixel");
     CHECK(testing::approx(sprite->tint.y, 0.25f));
     CHECK(testing::approx(sprite->tint.w, 0.75f));
@@ -822,7 +802,7 @@ int main()
     source.scene.flushEntities();
 
     const nlohmann::json saved = source.serializer().save(source.scene);
-    CHECK(saved["formatVersion"] == SceneSerializer::kSceneFormatVersion);
+    CHECK(saved["formatVersion"] == SceneSerializer::SCENE_FORMAT_VERSION);
     CHECK(saved["entities"].size() == 2u); // roots: Town, Loose
     CHECK(saved["entities"][0]["children"][0]["NameComponent"]["name"] ==
           "House");
@@ -955,7 +935,7 @@ int main()
     World loaded;
     CHECK(loaded.serializer().load(saved, loaded.scene));
     const RigComponent* rig =
-        loaded.findByName("A").getComponent<RigComponent>();
+        loaded.findByName("A").getComponent<const RigComponent>();
     CHECK(rig->arm == loaded.findByName("C"));
     CHECK(rig->blades[0] == loaded.findByName("B"));
     CHECK(!rig->blades[1].isValid());
@@ -997,7 +977,8 @@ int main()
     Entity loadedA = opened.findByName("A");
     CHECK(!loadedA.getComponent<RigComponent>()->arm.isValid());
     serializer.finish(session, opened.scene);
-    CHECK(loadedA.getComponent<RigComponent>()->arm == opened.findByName("B"));
+    CHECK(loadedA.getComponent<const RigComponent>()->arm ==
+          opened.findByName("B"));
     CHECK(!loadedA.hasComponent<UnresolvedComponents>());
 
     // Alone, an entry resolves at once: its target isn't there yet.
@@ -1029,7 +1010,7 @@ int main()
           json({{"arm", "#2"},
                 {"blades",
                  {"/" + std::to_string(
-                            outside.getComponent<SceneIdComponent>()->id),
+                            outside.getComponent<const SceneIdComponent>()->id),
                   "#0"}}}));
     CHECK(!entry.contains("$sceneId"));
 
@@ -1042,7 +1023,7 @@ int main()
       children.push_back(child);
 
     CHECK(children.size() == 2u);
-    const RigComponent* rig = children[0].getComponent<RigComponent>();
+    const RigComponent* rig = children[0].getComponent<const RigComponent>();
     CHECK(rig->arm == children[1]);
     CHECK(rig->arm != second);
     CHECK(rig->blades[0] == outside);
@@ -1062,7 +1043,7 @@ int main()
     loaded.named("Before"); // ids move: what an old id named is gone
     loaded.serializer().load(saved, loaded.scene);
     CHECK(loaded.findByName("Camera")
-              .getComponent<CameraFollowComponent>()
+              .getComponent<const CameraFollowComponent>()
               ->target == loaded.findByName("Player"));
 
     World old;
@@ -1095,6 +1076,7 @@ int main()
           file["entities"][0]["RigComponent"]);
 
     RigComponent* rig = a.getComponent<RigComponent>();
+    // sfs-ignore-next-line(own-entity): any entity will do as a reference
     rig->arm = a;
     rig->blades = {Entity(), a}; // the first kept, the second set
     w.serializer().save(w.scene);
@@ -1118,7 +1100,7 @@ int main()
                 {"RigComponent", {{"arm", "/4"}, {"blades", json::array()}}}},
                {{"$sceneId", 4}, {"NameComponent", {{"name", "B"}}}}}}},
         w.scene);
-    CHECK(w.findByName("A").getComponent<RigComponent>()->arm ==
+    CHECK(w.findByName("A").getComponent<const RigComponent>()->arm ==
           w.findByName("B"));
   }
 
@@ -1142,9 +1124,9 @@ int main()
     random::seed(42);
     const json saved = w.serializer().save(w.scene);
     // The first draw is in use, so it draws again.
-    CHECK(fresh.getComponent<SceneIdComponent>()->id == second);
-    CHECK(taken.getComponent<SceneIdComponent>()->id == first);
-    CHECK(kept.getComponent<SceneIdComponent>()->id == 7u);
+    CHECK(fresh.getComponent<const SceneIdComponent>()->id == second);
+    CHECK(taken.getComponent<const SceneIdComponent>()->id == first);
+    CHECK(kept.getComponent<const SceneIdComponent>()->id == 7u);
     CHECK(saved["entities"][3]["RigComponent"] ==
           json({{"arm", "/" + std::to_string(second)},
                 {"blades", {"/" + std::to_string(first), "/7"}}}));
@@ -1183,10 +1165,12 @@ int main()
 
     World w;
     w.serializer().load(merged, w.scene);
-    CHECK(w.findByName("Left Pointer").getComponent<RigComponent>()->arm ==
-          w.findByName("Left"));
-    CHECK(w.findByName("Right Pointer").getComponent<RigComponent>()->arm ==
-          w.findByName("Right"));
+    CHECK(
+        w.findByName("Left Pointer").getComponent<const RigComponent>()->arm ==
+        w.findByName("Left"));
+    CHECK(
+        w.findByName("Right Pointer").getComponent<const RigComponent>()->arm ==
+        w.findByName("Right"));
   }
 
   TEST("a scene's scene data should save under sceneData and load back")
@@ -1210,7 +1194,7 @@ int main()
 
     World target;
     CHECK(target.serializer().load(saved, target.scene));
-    const Scoreboard* board = target.scene.sceneData<Scoreboard>();
+    const Scoreboard* board = target.scene.sceneData<const Scoreboard>();
     CHECK(board != nullptr && board->home == 3 && board->away == 1);
     CHECK(target.serializer().save(target.scene) == saved);
   }
@@ -1228,7 +1212,7 @@ int main()
     World target;
     target.scene.addSceneData<Scoreboard>(Scoreboard{1, 0});
     CHECK(target.serializer().load(file, target.scene));
-    CHECK(target.scene.sceneData<Scoreboard>()->home == 1);
+    CHECK(target.scene.sceneData<const Scoreboard>()->home == 1);
     CHECK(log.count("has a Scoreboard already; kept it") == 1);
     CHECK(log.count("TransformComponent isn't scene data") == 1);
     CHECK(log.count("scene data that isn't loaded (NotBuiltYet)") == 1);
@@ -1250,7 +1234,7 @@ int main()
     file["entities"][0]["Scoreboard"] = {{"home", 7}};
     World target;
     CHECK(target.serializer().load(file, target.scene));
-    CHECK(target.scene.sceneData<Scoreboard>() == nullptr);
+    CHECK(target.scene.sceneData<const Scoreboard>() == nullptr);
     CHECK(log.count("Scoreboard is scene data, not a component") == 1);
     const json saved = target.serializer().save(target.scene);
     CHECK(saved["entities"][0]["Scoreboard"] == json({{"home", 7}}));

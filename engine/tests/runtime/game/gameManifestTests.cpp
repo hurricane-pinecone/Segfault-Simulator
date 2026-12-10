@@ -18,7 +18,7 @@ int main()
 
   TEST("a game should have vsync on and no frame cap unless it says")
   {
-    std::ofstream(folder / GameManifest::kFileName)
+    std::ofstream(folder / GameManifest::FILE_NAME)
         << R"({"formatVersion": 1, "name": "Old", "startScene": "a.scene"})";
     const std::optional<GameManifest> manifest = GameManifest::read(folder);
     CHECK(manifest.has_value());
@@ -35,7 +35,7 @@ int main()
     CHECK(written.write(folder));
     {
       // Closed before the next write: Windows can't replace an open file.
-      std::ifstream plain(folder / GameManifest::kFileName);
+      std::ifstream plain(folder / GameManifest::FILE_NAME);
       const std::string text((std::istreambuf_iterator<char>(plain)),
                              std::istreambuf_iterator<char>());
       CHECK(text.find("development") == std::string::npos);
@@ -59,6 +59,36 @@ int main()
     CHECK(read.has_value());
     CHECK(read && !read->vsync);
     CHECK(read && read->maxFrameRate == 144.0);
+  }
+
+  TEST("a value of the wrong type should be read as missing, not stop the "
+       "game")
+  {
+    std::ofstream(folder / GameManifest::FILE_NAME)
+        << R"({"formatVersion": "1", "name": 3, "startScene": "a.scene",
+              "windowWidth": "wide", "vsync": 1, "maxFrameRate": -5})";
+    const std::optional<GameManifest> manifest = GameManifest::read(folder);
+    CHECK(manifest.has_value());
+    CHECK(manifest && manifest->name.empty());
+    CHECK(manifest && manifest->windowWidth == GameManifest().windowWidth);
+    CHECK(manifest && manifest->vsync);
+    CHECK(manifest && manifest->maxFrameRate == 0.0);
+  }
+
+  TEST("a project should start in the scene its project file names")
+  {
+    std::ofstream(folder / GameManifest::PROJECT_FILE_NAME)
+        << R"({"formatVersion": 1, "name": "Game",
+              "startScene": "scenes/main.scene"})";
+    CHECK(GameManifest::projectStartScene(folder) ==
+          fs::path("scenes/main.scene"));
+
+    std::ofstream(folder / GameManifest::PROJECT_FILE_NAME)
+        << R"({"formatVersion": 1, "startScene": 7})";
+    CHECK(GameManifest::projectStartScene(folder).empty());
+
+    fs::remove(folder / GameManifest::PROJECT_FILE_NAME);
+    CHECK(GameManifest::projectStartScene(folder).empty());
   }
 
   fs::remove_all(folder);

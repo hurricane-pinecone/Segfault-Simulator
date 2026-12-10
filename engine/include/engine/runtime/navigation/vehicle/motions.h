@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/core/util/stopwatch.h"
 #include "engine/runtime/navigation/costLayer.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/space.h"
@@ -12,598 +13,917 @@
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
-#include <chrono>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <ratio>
 #include <span>
+#include <tuple>
 #include <vector>
 
 namespace sfs::nav::vehicle
 {
 
-constexpr float kInf = std::numeric_limits<float>::infinity();
-constexpr float kUnknown = 1.0e5f; // (a cell the 2D heuristic can't reach)
-
-// The curvature levels the paths are laid at: full lock and wider (a wide
-// bend at a higher speed is often quicker), each with the sharpness that
-// lets the wheel keep up at that bend's own speed.
-constexpr float kLevels[] = {1.0f, 0.5f, 0.25f};
-
-inline float bendSpeed(const VehicleModel& v, float k)
-{
-  return v.speedAt(1, std::max(k, 1e-6f), 0.0f);
-}
-
-// The cost layer's price at a pose, counted and timed into this thread's
-// CheckStats (diagnostics: how much of a plan the ground's costs take). One
-// call in 8 is timed and counted for 8 (reading the clock twice a call cost
-// about as much as a cheap price).
-inline float priceAt(const CostLayer& cost, Pose2 at, int mode)
-{
-  CheckStats& stats = checkStats();
-
-  if ((stats.costs++ & 7u) != 0)
-    return cost.factor(at, mode);
-
-  const auto t0 = std::chrono::steady_clock::now();
-  const float f = cost.factor(at, mode);
-  stats.costMs += 8.0 * std::chrono::duration<double, std::milli>(
-                            std::chrono::steady_clock::now() - t0)
-                            .count();
-  return f;
-}
-
-// The vehicle in the mode it's driven in, its probes, and the one walk along
-// segments that checks and prices them (the search's, the smoother's, the
-// final check's alike).
-class Motions
-{
-public:
-  struct Walk
-  {
-    float cost = 0.0f;
-    float hitch = 0.0f;
-    int gear = 0;        // the last gear (0: none yet)
-    float escape = 0.0f; // metres left to get out of a touch
-    Pose2 end;
-    std::optional<Space::Hit> hit; // (if asked: what it touched)
-    // (Radians a trailer may pass its limits: the search keeps a little short,
-    // its poses being further apart than the final check's.)
-    float slack = -0.03f;
-  };
-  // Words laid out flat (no allocation per word once its buffers have
-  // grown): word i is at(i), cheapest first.
-  struct WordList
-  {
-    struct Entry
-    {
-      float estimate;
-      uint32_t first, count;
-    };
-
-    std::span<const Segment> at(std::size_t i) const
-    {
-      return {segs.data() + order[i].first, order[i].count};
-    }
-    std::size_t size() const { return order.size(); }
-
-    std::vector<Segment> segs;
-    std::vector<Entry> order;
-  };
-
-  // `search`: the steering levels a search lays its motions with are made
-  // too (milliseconds when a vehicle's numbers are new); a check (touches(),
-  // touchesAlong(), priceOf(): walk() only) needs none.
-  explicit Motions(const PlanRequest& r, bool search = true)
-      : q(r), space(*r.space), cost(r.cost.get())
-  {
-    const VehicleModel& v = q.vehicle;
-
-    if (q.mode > 0 && q.mode <= static_cast<int>(v.modes.size()))
-    {
-      const VehicleModel::Mode& m =
-          v.modes[static_cast<std::size_t>(q.mode - 1)];
-      boxes = m.boxes.empty() ? v.boxes : m.boxes;
-      minRadius = m.minRadius;
-      forwardOnly = m.forwardOnly || !v.mayReverse;
-    }
-    else
-    {
-      boxes = v.boxes;
-      minRadius = v.minRadius;
-      forwardOnly = !v.mayReverse;
-    }
-
-    const float kmax = 1.0f / std::max(minRadius, 0.01f);
-
-    for (const Box3& b : boxes)
-    {
-      reachX = std::max({reachX, -b.back, b.front});
-      reachY = std::max(reachY, b.half + std::abs(b.shift));
-    }
-
-    if (v.trailer)
-    {
-      towX = std::max(-v.trailer->box.back, v.trailer->box.front);
-      towY = v.trailer->box.half + std::abs(v.trailer->box.shift);
-    }
-
-    {
-      float nose = 0.0f, tail = 0.0f;
-
-      for (const Box3& b : boxes)
-      {
-        nose = std::max(nose, b.front);
-        tail = std::max(tail, -b.back);
-      }
-
-      if (v.trailer)
-        tail = std::max(tail,
-                        v.trailer->hitchBehind + v.trailer->drawbar -
-                            std::min(v.trailer->box.back, 0.0f));
-
-      length = nose + tail;
-    }
-    grow = q.tunables.gap;
-    body.resize(kExts * kWides);
-    tow.resize(kExts * kWides);
-
-    for (float level : kLevels)
-    {
-      if (!search)
-        break;
-
-      const float k = kmax * level;
-      levels.emplace_back(k, v.curvatureRate() / bendSpeed(v, k));
-    }
-
-    // (How near the reference point may come to something: the 2D
-    // heuristic's walls are pushed out by this, never more.)
-    inscribed = 1e9f;
-
-    for (const Box3& b : boxes)
-    {
-      if (b.back > 0.0f || b.front < 0.0f || std::abs(b.shift) > b.half)
-        continue;
-
-      inscribed =
-          std::min({inscribed, -b.back, b.front, b.half - std::abs(b.shift)});
-    }
-
-    if (inscribed > 1e8f)
-      inscribed = 0.0f;
-  }
-  // Whether the rig standing for the motion from `a` to `b` (hitch ha, hb)
-  // touches nothing: one look covering it, else finer looks between.
-  bool clearBetween(Pose2 a,
-                    Pose2 b,
-                    float ha,
-                    float hb,
-                    float k,
-                    int depth = 0) const
-  {
-    // One look, at the middle, its probe covering the whole motion: stretched
-    // half the step (and the corners' swing along), widened by the corners'
-    // swing across and the arc's bow off the chord.
-    const float ds = glm::length(b.position - a.position);
-    const float turn = std::abs(wrapAngle(b.heading - a.heading));
-    const Pose2 m{0.5f * (a.position + b.position),
-                  a.heading + 0.5f * wrapAngle(b.heading - a.heading)};
-    const float hm = ha + 0.5f * wrapAngle(hb - ha);
-    const float bow = 0.125f * ds * ds * std::abs(k);
-    const void* pb = probe(
-        false, 0.5f * ds + 0.5f * turn * reachY, 0.5f * turn * reachX + bow);
-    bool ok = pb && space.fits(pb, m);
-
-    if (ok && q.vehicle.trailer)
-    {
-      const Pose2 ta = trailerPose(*q.vehicle.trailer, a, ha);
-      const Pose2 tb = trailerPose(*q.vehicle.trailer, b, hb);
-      const Pose2 tm = trailerPose(*q.vehicle.trailer, m, hm);
-      const float tds = glm::length(tb.position - ta.position);
-      const float tturn = std::abs(wrapAngle(tb.heading - ta.heading));
-      const void* pt = probe(true,
-                             0.5f * tds + 0.5f * tturn * towY,
-                             0.5f * tturn * towX + 0.125f * tds * tturn);
-      ok = pt && space.fits(pt, tm);
-    }
-
-    if (ok)
-      return true;
-
-    // (Too much motion for one look, or a look that touched: in halves, down
-    // to a couple of centimetres (then it's a touch).)
-    if (depth >= 4 || ds < 0.02f)
-      return false;
-
-    return clearBetween(a, m, ha, hm, k, depth + 1) &&
-           clearBetween(m, b, hm, hb, k, depth + 1);
-  }
-  // Whether the samples i0..i1 of a stretch are clear: one look covering
-  // them all (open ground: the usual answer), else in halves.
-  bool clearRange(const std::vector<Pose2>& p,
-                  const std::vector<float>& h,
-                  float kmax,
-                  float ds,
-                  std::size_t i0,
-                  std::size_t i1) const
-  {
-    if (i1 - i0 <= 1)
-      return clearBetween(p[i0], p[i1], h[i0], h[i1], kmax);
-
-    const std::size_t m = (i0 + i1) / 2;
-    const float half = static_cast<float>(std::max(m - i0, i1 - m)) * ds;
-    const float turn =
-        std::max(std::abs(wrapAngle(p[m].heading - p[i0].heading)),
-                 std::abs(wrapAngle(p[i1].heading - p[m].heading)));
-    const void* pb = probe(
-        false, half + turn * reachY, turn * reachX + 0.5f * kmax * half * half);
-    bool ok = pb && space.fits(pb, p[m]);
-
-    if (ok && q.vehicle.trailer)
-    {
-      const Trailer& t = *q.vehicle.trailer;
-      const Pose2 ta = trailerPose(t, p[i0], h[i0]),
-                  tm = trailerPose(t, p[m], h[m]),
-                  tb = trailerPose(t, p[i1], h[i1]);
-      const float th = std::max(glm::length(tm.position - ta.position),
-                                glm::length(tb.position - tm.position));
-      const float tt = std::max(std::abs(wrapAngle(tm.heading - ta.heading)),
-                                std::abs(wrapAngle(tb.heading - tm.heading)));
-      const void* pt = probe(true, th + tt * towY, tt * towX + 0.5f * th * tt);
-      ok = pt && space.fits(pt, tm);
-    }
-
-    if (ok)
-      return true;
-
-    return clearRange(p, h, kmax, ds, i0, m) &&
-           clearRange(p, h, kmax, ds, m, i1);
-  }
-  // A rough time for a word (no ground sampled): for sorting candidates.
-  float estimate(std::span<const Segment> segs) const
-  {
-    float c = 0.0f;
-    int gear = 0;
-
-    for (const Segment& s : segs)
-    {
-      const float dkds = s.length > 0 ? (s.k1 - s.k0) / s.length : 0.0f;
-      float dt =
-          s.length /
-          speedFor(s.gear, 0.5f * (std::abs(s.k0) + std::abs(s.k1)), dkds);
-
-      if (gear != 0 && gear != s.gear)
-        c += q.vehicle.cuspSeconds(q.tunables.turnSpeed);
-
-      gear = s.gear;
-      c += dt;
-    }
-
-    return c * (cost ? cost->floor() : 1.0f);
-  }
-  bool failed(Walk& w, Pose2 at, bool wantHit) const
-  {
-    w.end = at; // (where it failed)
-
-    if (wantHit)
-    {
-      w.hit = space.hit(probe(false, 0.0f, 0.0f), at);
-
-      if (!w.hit && q.vehicle.trailer)
-        w.hit = space.hit(probe(true, 0.0f, 0.0f),
-                          trailerPose(*q.vehicle.trailer, at, w.hitch));
-    }
-
-    return false;
-  }
-  // At least the time walk() can price a word at, ground and all: each
-  // segment at the fastest it may go anywhere along it (its least curvature),
-  // on the cheapest ground (floor()); no cusps or pulling away counted. A
-  // shot that can't beat the best way found by this isn't walked.
-  float leastTime(std::span<const Segment> segs) const
-  {
-    float c = 0.0f;
-
-    for (const Segment& s : segs)
-    {
-      if (s.length <= 0.0f)
-        continue;
-
-      const float dkds = (s.k1 - s.k0) / s.length;
-      const float k =
-          s.k0 * s.k1 <= 0.0f ? 0.0f : std::min(std::abs(s.k0), std::abs(s.k1));
-      c += s.length / speedFor(s.gear, k, dkds);
-    }
-
-    return c * (cost ? cost->floor() : 1.0f);
-  }
-  // At least the time any way between two points takes (straight, flat out
-  // in its faster gear, on the cheapest ground).
-  float leastTime(glm::vec2 a, glm::vec2 b) const
-  {
-    const float top =
-        std::max(speedFor(1, 0.0f, 0.0f), speedFor(-1, 0.0f, 0.0f));
-    return glm::length(b - a) / top * (cost ? cost->floor() : 1.0f);
-  }
-  // The probe standing for motion `ext` either way along, `wide` sideways
-  // (nullptr: more than the biggest: finer steps needed).
-  const void* probe(bool trailer, float ext, float wide) const
-  {
-    int e = 0;
-
-    while (e < kExts && kExt[e] < ext - 1e-5f)
-      ++e;
-
-    int w = 0;
-
-    while (w < kWides && kWide[w] < wide - 1e-5f)
-      ++w;
-
-    if (e >= kExts || w >= kWides)
-      return nullptr;
-
-    auto& slot =
-        (trailer ? tow : body)[static_cast<std::size_t>(e * kWides + w)];
-
-    if (!slot)
-      slot = trailer ? space.prepare(std::span(&q.vehicle.trailer->box, 1),
-                                     grow,
-                                     kExt[e],
-                                     kWide[w])
-                     : space.prepare(boxes, grow, kExt[e], kWide[w]);
-
-    return slot.get();
-  }
-  float speedFor(int gear, float k, float dkds) const
-  {
-    return std::max(
-        std::min(q.vehicle.speedAt(gear, k, dkds), q.speedCap), 0.1f);
-  }
-  bool standsClear(Pose2 p, float hitch) const { return !touches(p, hitch); }
-  // THE stand-here check (touches()): a plan's start, its goals, and a
-  // game's own "can it stop here" alike.
-  std::optional<Space::Hit> touches(Pose2 p, std::optional<float> hitch) const
-  {
-    if (std::optional<Space::Hit> hit = space.hit(probe(false, 0.0f, 0.0f), p))
-      return hit;
-
-    if (!q.vehicle.trailer || !hitch)
-      return std::nullopt;
-
-    return space.hit(
-        probe(true, 0.0f, 0.0f), trailerPose(*q.vehicle.trailer, p, *hitch));
-  }
-  // Along `segs` from `from`: false if it touches (a pose a `step` apart,
-  // the boxes stretched over the motion between) or the trailer passes its
-  // limits; prices it on the way (seconds, `w.cost` added to).
-  bool walk(Pose2 from,
-            std::span<const Segment> segs,
-            float step,
-            bool check,
-            Walk& w,
-            bool wantHit = false) const
-  {
-    const VehicleModel& v = q.vehicle;
-    const Tunables& t = q.tunables;
-    Pose2 at = from;
-
-    for (const Segment& seg : segs)
-    {
-      if (seg.length <= 0.0f)
-        continue;
-
-      if (forwardOnly && seg.gear < 0)
-        return false;
-
-      if (w.gear != 0 && seg.gear != w.gear)
-        w.cost += v.cuspSeconds(t.turnSpeed);
-
-      // (From a stand: the time pulling away, as the speed profile has it.)
-      if (w.gear == 0)
-        w.cost += v.pullAwaySeconds(
-            speedFor(seg.gear, seg.k0, (seg.k1 - seg.k0) / seg.length));
-
-      w.gear = seg.gear;
-      const int n =
-          std::max(1, static_cast<int>(std::ceil(seg.length / step - 1e-4f)));
-      const float ds = seg.length / static_cast<float>(n);
-      const float dkds = (seg.k1 - seg.k0) / seg.length;
-      // (Clear of a touch already: the stretch's samples gathered and
-      // looked over at once (clearRange); getting out of one: pose by pose.)
-      const bool together = check && w.escape <= 0.0f;
-      // (Priced once it's found clear, in the same order: a way that touches
-      // never asks the cost layer. Where it touches is asked for: as it goes.)
-      const bool defer = together && !wantHit && cost;
-      std::vector<Pose2>& poses = m_poses;
-      std::vector<float>& hitches = m_hitches;
-      poses.clear();
-      hitches.clear();
-
-      if (together)
-      {
-        poses.push_back(at);
-        hitches.push_back(w.hitch);
-      }
-
-      for (int i = 0; i < n; ++i)
-      {
-        const float k0 = seg.k0 + dkds * ds * static_cast<float>(i);
-        const float k1 = k0 + dkds * ds;
-        const float km = 0.5f * (k0 + k1);
-        const Pose2 was = at;
-        const float hitchWas = w.hitch;
-        at = advance(at, {seg.gear, ds, k0, k1}, ds);
-
-        if (!defer)
-        {
-          float factor = 1.0f;
-
-          if (cost)
-          {
-            factor = priceAt(*cost, at, q.mode);
-
-            if (!std::isfinite(factor))
-              return false;
-          }
-
-          w.cost += ds / speedFor(seg.gear, km, dkds) * factor;
-        }
-
-        if (v.trailer)
-        {
-          w.hitch = hitchStep(
-              *v.trailer, w.hitch, static_cast<float>(seg.gear) * ds, km);
-          const float limit =
-              seg.gear > 0 ? v.trailer->forwardLimit : v.trailer->reverseLimit;
-
-          if (std::abs(w.hitch) > limit + w.slack &&
-              std::abs(w.hitch) > std::abs(hitchWas))
-            return false;
-        }
-
-        if (together)
-        {
-          poses.push_back(at);
-          hitches.push_back(w.hitch);
-          continue;
-        }
-
-        if (!check)
-          continue;
-
-        if (clearBetween(was, at, hitchWas, w.hitch, km))
-          w.escape = 0.0f; // (clear once, it stays clear)
-        else if (w.escape > 0.0f)
-          w.escape -= ds;
-        else
-          return failed(w, at, wantHit);
-      }
-
-      if (together && !clearRange(poses,
-                                  hitches,
-                                  std::max(std::abs(seg.k0), std::abs(seg.k1)),
-                                  ds,
-                                  0,
-                                  poses.size() - 1))
-      {
-        // (Where: the first sample that touches, for the debug marker.)
-        if (wantHit)
-          for (std::size_t i = 1; i < poses.size(); ++i)
-            if (!clearBetween(poses[i - 1],
-                              poses[i],
-                              hitches[i - 1],
-                              hitches[i],
-                              std::max(std::abs(seg.k0), std::abs(seg.k1))))
-              return failed(w, poses[i], true);
-
-        return false;
-      }
-
-      if (defer)
-        for (int i = 0; i < n; ++i)
-        {
-          const float k0 = seg.k0 + dkds * ds * static_cast<float>(i);
-          const float k1 = k0 + dkds * ds;
-          const float km = 0.5f * (k0 + k1);
-          const float factor =
-              priceAt(*cost, poses[static_cast<std::size_t>(i) + 1], q.mode);
-
-          if (!std::isfinite(factor))
-            return false;
-
-          w.cost += ds / speedFor(seg.gear, km, dkds) * factor;
-        }
-    }
-
-    w.end = at;
-    return true;
-  }
-  // The same as vectors.
-  std::vector<std::vector<Segment>>
-  words(Pose2 a, Pose2 b, bool cusps, int cuspSamples = 10) const
-  {
-    WordList list;
-    wordsInto(a, b, cusps, cuspSamples, list);
-    std::vector<std::vector<Segment>> out;
-    out.reserve(list.size());
-
-    for (std::size_t i = 0; i < list.size(); ++i)
-      out.emplace_back(list.at(i).begin(), list.at(i).end());
-
-    return out;
-  }
-  // Every word from a to b at every curvature level, cheapest first (with
-  // cusps: the three-point turns and `cuspSamples` C|CSC / CSC|C first
-  // turns each way, at full lock), into `out`.
-  void
-  wordsInto(Pose2 a, Pose2 b, bool cusps, int cuspSamples, WordList& out) const
-  {
-    out.segs.clear();
-    out.order.clear();
-
-    for (std::size_t i = 0; i < levels.size(); ++i)
-    {
-      Steering::Words w;
-      w.reverse = !forwardOnly;
-      w.cusps = cusps && !forwardOnly && i == 0;
-      w.cuspSamples = cuspSamples;
-      levels[i].paths(
-          a,
-          b,
-          w,
-          [&](std::span<const Segment> p)
-          {
-            out.order.push_back({estimate(p),
-                                 static_cast<uint32_t>(out.segs.size()),
-                                 static_cast<uint32_t>(p.size())});
-            out.segs.insert(out.segs.end(), p.begin(), p.end());
-          });
-    }
-
-    std::stable_sort(out.order.begin(),
-                     out.order.end(),
-                     [](const WordList::Entry& x, const WordList::Entry& y)
-                     { return x.estimate < y.estimate; });
-  }
-
-  const PlanRequest& q;
-  const Space& space;
-  const CostLayer* cost;
-  std::vector<Box3> boxes;
-  float minRadius;
-  bool forwardOnly;
-  // Probes by how far a pose stands for the motion either side of it:
-  // stretched (kExt) and widened (kWide) to cover it, made as they're needed.
-  static constexpr int kExts = 10, kWides = 9;
-  static constexpr float kExt[kExts] =
-      {0.0f, 0.05f, 0.1f, 0.15f, 0.2f, 0.3f, 0.45f, 0.65f, 0.9f, 1.2f};
-  static constexpr float kWide[kWides] =
-      {0.0f, 0.01f, 0.02f, 0.04f, 0.07f, 0.1f, 0.14f, 0.2f, 0.3f};
-  mutable std::vector<std::shared_ptr<const void>> body, tow;
-  float grow = 0.0f;
-  float reachX = 0.0f, reachY = 0.0f; // (the boxes' furthest corner)
-  float towX = 0.0f, towY = 0.0f;     // (the trailer's, from its axle)
-  std::vector<Steering> levels;
-  float inscribed = 0.0f;
-  // (The rig's length, nose to tail, its trailer straight behind: how far a
-  // goal asking for a gear is come to in it (Goal::arriveGear).)
-  float length = 0.0f;
-  // (walk()'s scratch: a Motions serves one thread.)
-  mutable std::vector<Pose2> m_poses;
-  mutable std::vector<float> m_hitches;
-};
-
-// Whether a word really got there (a degenerate one may not: dropped).
+/** Seconds of a way that can't be driven, and the heuristic's "no way". */
+constexpr float INF = std::numeric_limits<float>::infinity();
+
+/**
+ * Whether a word really got where it was aimed: a degenerate one may not, and
+ * is dropped.
+ * @param end where the word ends
+ * @param target where it was aimed
+ * @return true within a centimetre and a third of a degree
+ */
 inline bool arrives(Pose2 end, Pose2 target)
 {
   return glm::length(end.position - target.position) < 0.01f &&
          std::abs(wrapAngle(end.heading - target.heading)) < 0.005f;
 }
+
+/**
+ * The speed a vehicle takes a bend of some curvature at, forward.
+ * @param v the vehicle
+ * @param k the bend's curvature, 1/m
+ * @return m/s
+ */
+inline float bendSpeed(const VehicleModel& v, float k)
+{
+  return v.speedAt(1, std::max(k, 1e-6f), 0.0f);
+}
+
+/**
+ * The cost layer's factor at a pose, counted and timed into this thread's
+ * CheckStats, for diagnostics: how much of a plan the ground's costs take.
+ * One call in 8 is timed and counted for 8, as reading the clock twice a call
+ * cost about as much as a cheap price. A way's whole price is
+ * Motions::priceSteps().
+ * @param cost the cost layer
+ * @param at the pose
+ * @param mode the vehicle's mode it's driven in
+ * @return the factor; infinite where the ground is barred
+ */
+inline float groundAt(const CostLayer& cost, Pose2 at, int mode)
+{
+  CheckStats& stats = checkStats();
+  const StopwatchScope<8> timed(stats.costMs, stats.costs++);
+  return cost.factor(at, mode);
+}
+
+/**
+ * The vehicle in the mode it's driven in, its probes, and the one walk along
+ * segments that checks and prices them: the search's, the smoother's and the
+ * final check's alike. A Motions serves one thread.
+ */
+class Motions
+{
+public:
+  /**
+   * One step of a segment as walk() drives it: where it ends, the curvature
+   * over it, its length and the seconds it takes on ground of factor 1.
+   */
+  struct Step
+  {
+    /** Where the step ends. */
+    Pose2 at;
+    /** Metres of the step. */
+    float ds = 0.0f;
+    /** Seconds the step takes on ground of factor 1. */
+    float dt = 0.0f;
+    /** The curvature over the step, its middle's. */
+    float km = 0.0f;
+  };
+
+  /** A walk along segments, carried on from one call to the next. */
+  struct Walk
+  {
+    /**
+     * Which of `startIn` a step getting out of a touch has been clear of,
+     * bit i for the i-th: those are let off no more (escapeStep()).
+     */
+    uint64_t cleared = 0;
+    /** Seconds so far. */
+    float cost = 0.0f;
+    /** Where it ended, or where it failed. */
+    Pose2 end;
+    /**
+     * Metres left to get out of a touch it starts in, by escapeStep()'s rule
+     * meanwhile: 0 once a step is clear of every shape it started against, or
+     * for a walk that starts clear.
+     */
+    float escape = 0.0f;
+    /** The last gear driven, 0 before the first. */
+    int gear = 0;
+    /** What it touched, when that was asked for. */
+    std::optional<Space::Hit> hit;
+    /** The trailer's angle on its hitch. */
+    float hitch = 0.0f;
+    /**
+     * The solids its touches with are let off: what the end of a way is meant
+     * to meet (touchesAlong()), never anything else.
+     */
+    std::span<const uint64_t> ignore;
+    /**
+     * False for a check alone, whose price is unused: the room isn't
+     * measured.
+     */
+    bool priceRoom = true;
+    /** Where the stretch priceSteps() hasn't read the room for yet starts. */
+    Pose2 roomFrom;
+    /** The trailer's angle on its hitch where that stretch starts. */
+    float roomFromHitch = 0.0f;
+    /** That stretch's seconds, priced by the ground alone. */
+    float roomHeld = 0.0f;
+    /** That stretch's metres. */
+    float roomRun = 0.0f;
+    /**
+     * Radians a trailer may pass its limits by: the search keeps a little
+     * short, its poses being further apart than the final check's.
+     */
+    float slack = -0.03f;
+    /**
+     * The shapes the way stood touching where it started getting out of a
+     * touch, and how deep it stood in each (letOffAt()), shared and never
+     * changed. The first walk that checks while escaping lays them, unless
+     * they're given, and every walk carried on from it keeps them, as the
+     * final check and the smoother carry a walk on. A walk begun from a pose
+     * along the way, as each node of the search is, is given the way's own,
+     * with the node's `cleared` and `escape`, so the search judges each step
+     * exactly as the final check does.
+     */
+    std::shared_ptr<const std::vector<Space::Overlap>> startIn;
+  };
+
+  /** What a step getting out of a touch came to (escapeStep()). */
+  enum class Escape
+  {
+    /** It touched a shape it isn't let off, or got deeper into one it is. */
+    Touched,
+    /** It's within the rule and still touches shapes it started against. */
+    Within,
+    /** It's clear of every shape it started against: the way out is over. */
+    Out,
+  };
+
+  /**
+   * Words laid out flat, with no allocation per word once its buffers have
+   * grown: word i is at(i), cheapest first.
+   */
+  struct WordList
+  {
+    /** A word: its rough time and where its segments are. */
+    struct Entry
+    {
+      /** Its segments' count. */
+      uint32_t count = 0;
+      /** Its rough time, estimate()'s. */
+      float estimate = 0.0f;
+      /** Its first segment's index in segs. */
+      uint32_t first = 0;
+    };
+
+    /**
+     * A word.
+     * @param i its place, cheapest first
+     * @return its segments
+     */
+    inline std::span<const Segment> at(std::size_t i) const
+    {
+      return {segs.data() + order[i].first, order[i].count};
+    }
+
+    /**
+     * How many words there are.
+     * @return the count
+     */
+    inline std::size_t size() const { return order.size(); }
+
+    /** The words, cheapest first. */
+    std::vector<Entry> order;
+    /** Every word's segments, one after another. */
+    std::vector<Segment> segs;
+  };
+
+  /**
+   * Sets the vehicle up in the mode the request drives it in.
+   * @param request the plan: its vehicle, mode, space and costs, kept by
+   * reference
+   * @param search whether the steering levels a search lays its motions with
+   * are made too, milliseconds when a vehicle's numbers are new; a check
+   * (touches(), touchesAlong(), priceOf(): walk() only) needs none
+   */
+  explicit Motions(const PlanRequest& request, bool search = true);
+
+  /**
+   * Whether the rig, moving from one pose to the next, touches nothing but
+   * `ignore`: one look covering the motion, else finer looks between.
+   * @param a where the motion starts
+   * @param b where it ends
+   * @param ha the trailer's angle at a
+   * @param hb the trailer's angle at b
+   * @param k the motion's largest curvature
+   * @param ignore the solids let off
+   * @param depth how many times it's been halved already
+   * @return true when it touches nothing else
+   */
+  bool clearBetween(Pose2 a,
+                    Pose2 b,
+                    float ha,
+                    float hb,
+                    float k,
+                    std::span<const uint64_t> ignore = {},
+                    int depth = 0) const;
+
+  /**
+   * Whether the samples i0..i1 of a stretch touch nothing but `ignore`: one
+   * look covering them all, the usual answer on open ground, else in halves.
+   * @param p the stretch's poses
+   * @param h the trailer's angle at each
+   * @param kmax the stretch's largest curvature
+   * @param ds metres between the poses
+   * @param i0 the first pose looked over
+   * @param i1 the last
+   * @param ignore the solids let off
+   * @return true when they touch nothing else
+   */
+  bool clearRange(const std::vector<Pose2>& p,
+                  const std::vector<float>& h,
+                  float kmax,
+                  float ds,
+                  std::size_t i0,
+                  std::size_t i1,
+                  std::span<const uint64_t> ignore = {}) const;
+
+  /**
+   * THE rule for a step taken getting out of a touch, the textbook one for
+   * getting out of contact: the step may touch only the shapes the way stood
+   * touching where it started, and where it ends it may stand no deeper in
+   * any of them than it stood there, give or take a millimetre of rounding.
+   * The bound is the start's depth, never the last step's, so a way can't
+   * creep in a little at a time. Each solid's shapes are judged one by one, so
+   * a fence's rail round the corner isn't let off for standing against
+   * another rail of it. A shape a step's look over its motion is clear of is
+   * let off no more. Depth is the ground-plane depth every Space measures
+   * alike (Space::overlaps()), judged at the step's end, so the steps are
+   * short: walk() takes the final check's spacing while it escapes. walk()
+   * steps by this rule, and so may a game's own check of a way it laid, step
+   * by step from letOffAt().
+   * @param a where the step starts
+   * @param b where it ends
+   * @param ha the trailer's angle at a
+   * @param hb the trailer's angle at b
+   * @param k the step's largest curvature
+   * @param ignore the solids left out altogether, as a way's end is let off
+   *   what it's meant to meet
+   * @param startIn the shapes the way stood touching where it started and how
+   *   deep, from letOffAt(); only the first 64 are let off
+   * @param cleared which of `startIn` are let off no more, bit i for the
+   *   i-th, 0 at the start; updated by the step
+   * @param touched where what it touched against the rule is named, when
+   *   it's asked for
+   * @return Touched when it breaks the rule, Within when it keeps to it and
+   *   still touches shapes it started against, Out once it's clear of them all
+   */
+  Escape escapeStep(Pose2 a,
+                    Pose2 b,
+                    float ha,
+                    float hb,
+                    float k,
+                    std::span<const uint64_t> ignore,
+                    std::span<const Space::Overlap> startIn,
+                    uint64_t& cleared,
+                    std::optional<Space::Hit>* touched = nullptr) const;
+
+  /**
+   * A rough time for a word, no ground sampled, for sorting candidates.
+   * @param segs the word
+   * @return seconds
+   */
+  float estimate(std::span<const Segment> segs) const;
+
+  /**
+   * Whether prepared shapes at a pose touch nothing but `ignore`.
+   * @param prepared the shapes, from probe()
+   * @param at the pose
+   * @param ignore the solids let off
+   * @return true when they touch nothing else
+   */
+  inline bool
+  fitsAt(const void* prepared, Pose2 at, std::span<const uint64_t> ignore) const
+  {
+    return ignore.empty() ? space.fits(prepared, at)
+                          : !space.hitExcept(prepared, at, ignore);
+  }
+
+  /**
+   * A trailer's angle on its hitch after a step; the same without a trailer.
+   * @param hitch its angle before
+   * @param signedDs metres along, less than 0 backing
+   * @param km the step's curvature
+   * @return its angle after
+   */
+  inline float hitchAfter(float hitch, float signedDs, float km) const
+  {
+    return q.vehicle.trailer
+               ? hitchStep(*q.vehicle.trailer, hitch, signedDs, km)
+               : hitch;
+  }
+
+  /**
+   * Whether a trailer's angle keeps within its gear's limit, by `slack`, or
+   * comes back towards it over a step. Always true without a trailer.
+   * @param was its angle before the step
+   * @param now its angle after it
+   * @param gear the step's gear
+   * @param slack radians it may pass the limit by
+   * @return true when it's kept
+   */
+  inline bool hitchKept(float was, float now, int gear, float slack) const
+  {
+    if (!q.vehicle.trailer)
+      return true;
+
+    const float limit = gear > 0 ? q.vehicle.trailer->forwardLimit
+                                 : q.vehicle.trailer->reverseLimit;
+    return !(std::abs(now) > limit + slack && std::abs(now) > std::abs(was));
+  }
+
+  /**
+   * At least the time walk() can price a word at, ground and all: each
+   * segment at the fastest it may go anywhere along it, its least curvature,
+   * on the cheapest ground; no cusps or pulling away counted. A shot that
+   * can't beat the best way found by this isn't walked.
+   * @param segs the word
+   * @return seconds
+   */
+  float leastTime(std::span<const Segment> segs) const;
+
+  /**
+   * At least the time any way between two points takes: straight, flat out in
+   * its faster gear, on the cheapest ground.
+   * @param a one point
+   * @param b the other
+   * @return seconds
+   */
+  float leastTime(glm::vec2 a, glm::vec2 b) const;
+
+  /**
+   * Where a way out of a touch starts: every shape the rig standing at a pose
+   * touches by the stand-here check (touches()), besides the solids
+   * `ignore` names, each with how deep it stands in it on the ground plane,
+   * for escapeStep().
+   * @param p where it stands
+   * @param hitch its trailer's angle there
+   * @param ignore the solids left out
+   * @param out the shapes, laid out afresh: empty when it stands clear
+   */
+  void letOffAt(Pose2 p,
+                float hitch,
+                std::span<const uint64_t> ignore,
+                std::vector<Space::Overlap>& out) const;
+
+  /**
+   * THE pricing of steps, in order: each one's seconds on ground of factor 1
+   * times the cost layer's factor where it ends, added to `w.cost`; and,
+   * keeping room, times the room's factor too, read once a stretch of
+   * Tunables::roomStep metres where it ends, over the shape the rig sweeps
+   * along the stretch's arc (roomAt()): Dolgov's Voronoi field, priced once a
+   * motion as Nav2 Smac prices it. A stretch not yet a whole one is held in
+   * `w` for the next steps, or for settleRoom() at a way's end. The search's
+   * motions, its shots, the smoother's and priceOf()'s walks are all priced
+   * by it.
+   * @param poses where the steps start and end: the first step's start, then
+   * each step's end
+   * @param hitches the trailer's angle at each of `poses`
+   * @param dts each step's seconds on ground of factor 1
+   * @param lengths each step's metres
+   * @param withRoom whether the room is priced, when Tunables::room keeps any
+   * @param w the walk priced
+   * @return false where the ground is barred, its price infinite
+   */
+  bool priceSteps(std::span<const Pose2> poses,
+                  std::span<const float> hitches,
+                  std::span<const float> dts,
+                  std::span<const float> lengths,
+                  bool withRoom,
+                  Walk& w) const;
+
+  /**
+   * The probe standing for a motion either way along and sideways of a pose,
+   * made the first time it's asked for.
+   * @param trailer whether it's the trailer's
+   * @param ext metres of motion either way along
+   * @param wide metres of motion sideways
+   * @return the prepared shapes; nullptr for more than the biggest, which
+   * needs finer steps
+   */
+  const void* probe(bool trailer, float ext, float wide) const;
+
+  /**
+   * The room's factor on a cell of the search's heuristic, its reference
+   * point there with no heading known: as priceSteps() prices a pose, read
+   * from the same field, the rig taken as the disc of radius `inscribed`
+   * round its reference point that it surely covers. That can be more than a
+   * pose there pays: Nav2 Smac's cost-aware obstacle heuristic.
+   * @param point the reference point
+   * @return 1 and up
+   */
+  float roomAround(glm::vec2 point) const;
+
+  /**
+   * How short of room the rig is over a stretch, 0..1: Dolgov et al.'s
+   * Voronoi field read at the discs down its boxes' middle lines and at their
+   * corners, the most of them, the boxes laid along the arc the stretch
+   * drove (sweptRoom()). One call in 8 is timed into this thread's
+   * CheckStats, counted for 8.
+   * @param from where the stretch starts
+   * @param fromHitch the trailer's angle there
+   * @param at where it ends
+   * @param hitch the trailer's angle there
+   * @param gear the gear it's driven in
+   * @return 0 with room enough, 1 touching a solid with no other across
+   */
+  float
+  roomAt(Pose2 from, float fromHitch, Pose2 at, float hitch, int gear) const;
+
+  /**
+   * Adds the room's price of the stretch `w` holds (priceSteps()), read where
+   * it ends over the stretch, to `w.cost`: at the end of every way, of every
+   * motion of the search, and at a cusp.
+   * @param at where the stretch ends
+   * @param hitch the trailer's angle there
+   * @param w the walk
+   */
+  void settleRoom(Pose2 at, float hitch, Walk& w) const;
+
+  /**
+   * The most the vehicle goes at a point of a path, speedAt() kept under the
+   * request's speedCap and never quite a stand.
+   * @param gear 1 forward, -1 backing
+   * @param k the path's curvature there
+   * @param dkds how fast the curvature changes along it
+   * @return m/s
+   */
+  inline float speedFor(int gear, float k, float dkds) const
+  {
+    return std::max(
+        std::min(q.vehicle.speedAt(gear, k, dkds), q.speedCap), 0.1f);
+  }
+
+  /**
+   * Whether the rig standing at a pose touches nothing (touches()).
+   * @param p where it stands
+   * @param hitch its trailer's angle there
+   * @return true when it stands clear
+   */
+  inline bool standsClear(Pose2 p, float hitch) const
+  {
+    return !touches(p, hitch);
+  }
+
+  /**
+   * The shapes a way out of a touch starting at a pose is let off, as
+   * letOffAt() finds them, shared and never changed: what walk() lays in
+   * Walk::startIn, and what a search gives each node's walk. At the
+   * request's own start, a shape PlanRequest::startIn held to an earlier
+   * depth, no deeper now than that and the depth's rounding, keeps the
+   * earlier depth. The last one asked for is kept, so walks from the same
+   * start share it.
+   * @param from where the way starts
+   * @param hitch its trailer's angle there
+   * @param ignore the solids left out
+   * @return the shapes, or null when it stands clear there
+   */
+  std::shared_ptr<const std::vector<Space::Overlap>>
+  startOf(Pose2 from, float hitch, std::span<const uint64_t> ignore) const;
+
+  /**
+   * Adds what coming onto a segment costs before its first step to `w.cost`:
+   * a cusp where the gear changes and, the way's first, pulling away
+   * (startSeconds()), as the speed profile has them. Every motion is started
+   * by it. `w.gear` becomes the segment's.
+   * @param seg the segment
+   * @param w the walk
+   */
+  inline void startOn(const Segment& seg, Walk& w) const
+  {
+    if (w.gear == 0)
+      w.cost += startSeconds(seg);
+    else if (seg.gear != w.gear)
+      w.cost += q.vehicle.cuspSeconds(q.tunables.turnSpeed);
+
+    w.gear = seg.gear;
+  }
+
+  /**
+   * THE steps a segment of positive length is driven in: as many equal ones
+   * as keep them at most `step` long, each handed to `f`.
+   * @param from where the segment starts
+   * @param seg the segment
+   * @param step the most metres a step is
+   * @param f a bool(const Step&) that returns false to stop the steps
+   * @return false if `f` stopped them
+   */
+  template <typename F>
+  bool steps(Pose2 from, const Segment& seg, float step, F&& f) const
+  {
+    const int n =
+        std::max(1, static_cast<int>(std::ceil(seg.length / step - 1e-4f)));
+    const float ds = seg.length / static_cast<float>(n);
+    const float dkds = (seg.k1 - seg.k0) / seg.length;
+    Pose2 at = from;
+
+    for (int i = 0; i < n; ++i)
+    {
+      const float k0 = seg.k0 + dkds * ds * static_cast<float>(i);
+      const float k1 = k0 + dkds * ds;
+      const float km = 0.5f * (k0 + k1);
+      at = advance(at, {seg.gear, ds, k0, k1}, ds);
+
+      if (!f(Step{.at = at,
+                  .ds = ds,
+                  .dt = ds / speedFor(seg.gear, km, dkds),
+                  .km = km}))
+        return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * THE stand-here check (planner.h touches()): a plan's start, its goals,
+   * and a game's own "can it stop here" alike.
+   * @param p where the rig stands
+   * @param hitch its trailer's angle there; none: free to swing
+   * @return what it touches; nothing when it stands clear
+   */
+  std::optional<Space::Hit> touches(Pose2 p, std::optional<float> hitch) const;
+
+  /**
+   * Walks segments from a pose, pricing them on the way into `w.cost`.
+   * @param from where they start
+   * @param segs the segments
+   * @param step metres between the poses checked, the boxes stretched over
+   * the motion between them
+   * @param check whether to check them against solids
+   * @param w the walk, carried on; its end is where they end, or where they
+   * failed
+   * @param wantHit whether what it touches is asked for, into `w.hit`
+   * @return false if it touches, the trailer passes its limits or the ground
+   * is barred
+   */
+  bool walk(Pose2 from,
+            std::span<const Segment> segs,
+            float step,
+            bool check,
+            Walk& w,
+            bool wantHit = false) const;
+
+  /**
+   * wordsInto() as vectors.
+   * @param a where the words start
+   * @param b where they end
+   * @param cusps whether words with cusps are laid too
+   * @param cuspSamples how many first turns each way the words with cusps try
+   * @return the words, cheapest first
+   */
+  std::vector<std::vector<Segment>>
+  words(Pose2 a, Pose2 b, bool cusps, int cuspSamples = 10) const;
+
+  /**
+   * Every word from one pose to another at every curvature level, cheapest
+   * first: with cusps, the three-point turns and `cuspSamples` C|CSC and
+   * CSC|C first turns each way, at full lock.
+   * @param a where the words start
+   * @param b where they end
+   * @param cusps whether words with cusps are laid too
+   * @param cuspSamples how many first turns each way the words with cusps try
+   * @param out the words, laid out afresh
+   */
+  void
+  wordsInto(Pose2 a, Pose2 b, bool cusps, int cuspSamples, WordList& out) const;
+
+  /** The exact collider boxes of the mode it's driven in. */
+  std::span<const Box3> boxes;
+  /** The ground's costs; null for ordinary ground everywhere. */
+  const CostLayer* cost = nullptr;
+  /** Whether it may only be driven forward, in its mode. */
+  bool forwardOnly = false;
+  /** Metres kept round the exact boxes: Tunables::gap. */
+  float grow = 0.0f;
+  /**
+   * How near the reference point may come to something: the half width of the
+   * widest box round it. The 2D heuristic's walls are pushed out by this,
+   * never more.
+   */
+  float inscribed = 0.0f;
+  /**
+   * The rig's length, nose to tail, its trailer straight behind: how far a
+   * goal asking for a gear is come to in it (Goal::arriveGear).
+   */
+  float length = 0.0f;
+  /**
+   * The steering the paths are laid with, one for each curvature level: full
+   * lock and wider, as a wide bend at a higher speed is often quicker. Empty
+   * for a check.
+   */
+  std::vector<Steering> levels;
+  /** Metres: the tightest turn radius, in its mode. */
+  float minRadius = 0.0f;
+  /** The plan. */
+  const PlanRequest& q;
+  /** Metres along to the boxes' furthest end. */
+  float reachX = 0.0f;
+  /** Metres sideways to the boxes' furthest side. */
+  float reachY = 0.0f;
+  /** Metres of room kept: Tunables::room, at least 0. */
+  float room = 0.0f;
+  /** Tunables::roomCost, at least 0. */
+  float roomCost = 0.0f;
+  /** Tunables::roomStep, at least 0. */
+  float roomStep = 0.0f;
+  /** What's solid. */
+  const Space& space;
+  /** Metres along the trailer's box to its furthest end, from its axle. */
+  float towX = 0.0f;
+  /** Metres sideways to the trailer's box's furthest side. */
+  float towY = 0.0f;
+
+private:
+  /** A probe covering a motion and where it stands (sweepOf()). */
+  struct Look
+  {
+    /** Where it stands. */
+    Pose2 at;
+    /** The prepared shapes; nullptr for more motion than the biggest covers. */
+    const void* probe = nullptr;
+  };
+
+  /**
+   * A corner of a box the room is read at, and the disc whose middle stands
+   * for it on the box's middle line.
+   */
+  struct RoomCorner
+  {
+    /** Where it is, in the frame of the pose the room is read at. */
+    glm::vec2 at{0.0f};
+    /** Its disc's index in RoomShape::discs. */
+    uint32_t disc = 0;
+  };
+
+  /**
+   * A disc of a box the room is read round: its middle, on the box's middle
+   * line, and its radius, the box's half width.
+   */
+  struct RoomDisc
+  {
+    /** Where its middle is, in the frame of the pose the room is read at. */
+    glm::vec2 at{0.0f};
+    /** Metres. */
+    float radius = 0.0f;
+  };
+
+  /**
+   * What the room of boxes, the body's or a trailer's, is read at: the discs
+   * down their middle lines, their corners, and the circle round them all.
+   */
+  struct RoomShape
+  {
+    /**
+     * How far each disc or corner, the discs first, is from each other's
+     * middle to its own furthest edge: row i, column j for j from i.
+     */
+    std::vector<float> apart;
+    /** The corners. */
+    std::vector<RoomCorner> corners;
+    /** The discs. */
+    std::vector<RoomDisc> discs;
+    /** How far each disc or corner's furthest edge is from `middle`. */
+    std::vector<float> fromMiddle;
+    /** The middle of the circle round them all. */
+    glm::vec2 middle{0.0f};
+    /** The circle's radius. */
+    float reach = 0.0f;
+  };
+
+  /**
+   * How far apart the discs a box's room is read round are laid, so that a
+   * disc's sides sag no more than a tenth of the room between two.
+   * @param radius the discs' radius, the box's half width
+   * @param room metres of room kept
+   * @return metres
+   */
+  static float discSpacing(float radius, float room);
+
+  /**
+   * The bits of every shape a way out of a touch can let off.
+   * @param startIn the shapes it started against
+   * @return one bit for each of the first 64
+   */
+  static uint64_t everyOf(std::span<const Space::Overlap> startIn);
+
+  /**
+   * Notes where a walk failed into `w`, and what it touched there besides
+   * `w.ignore` when that's wanted.
+   * @param w the walk
+   * @param at where it failed
+   * @param wantHit whether what it touched is asked for
+   * @return false, always
+   */
+  bool failed(Walk& w, Pose2 at, bool wantHit) const;
+
+  /**
+   * Where a shape is among those a way out of a touch is still let off.
+   * @param startIn the shapes it started against
+   * @param cleared which of them are let off no more
+   * @param shape the shape
+   * @return its index in `startIn`, or -1 when it isn't let off
+   */
+  static int letOffIndex(std::span<const Space::Overlap> startIn,
+                         uint64_t cleared,
+                         const Space::Overlap& shape);
+
+  /**
+   * Keeps each shape once in a list of overlaps, at its deepest.
+   * @param overlaps the list
+   */
+  static void onceEach(std::vector<Space::Overlap>& overlaps);
+
+  /**
+   * Makes the clearance bands the room is read in, the first time a pose is
+   * priced with room: never for a check, nor at no room.
+   */
+  void readyRoom() const;
+
+  /**
+   * How short of room a shape is at a pose, the most of any of its discs and
+   * corners. With nothing within the room past the circle round it, none is
+   * looked at: each has at least that much, the same answer from one read.
+   * @param shape the shape
+   * @param band the height band it's read in (Space::prepareClearance())
+   * @param at the pose
+   * @return 0..1
+   */
+  float roomOf(const RoomShape& shape, const void* band, Pose2 at) const;
+
+  /**
+   * What some boxes' room is read at, the boxes laid at each of some poses.
+   * Discs down each box's middle line, each as wide as the box, from one end
+   * to the other, so close that its sides sag no more than a tenth of the
+   * room between them: across a box, a disc's edge is its side. Round a disc
+   * at an end the box's corners stand out, so each corner is read too, as a
+   * point, its middle the end disc's. A disc another pose's lays at the same
+   * place is laid once, and a corner inside another of the boxes is left out.
+   * @param boxes the boxes
+   * @param places the poses they're laid at, in the frame the room is read in
+   * @param room metres of room kept
+   * @param out the shape
+   */
+  static void roomShapeOf(std::span<const Box3> boxes,
+                          std::span<const Pose2> places,
+                          float room,
+                          RoomShape& out);
+
+  /**
+   * Dolgov et al.'s Voronoi field, 0..1, for a disc whose middle has some
+   * clearance: with the gap d_O its edge keeps and the room d_max,
+   * (d_V / (d_O + d_V)) ((d_max - d_O) / d_max)^2 inside the room, 0 past it.
+   * It's 1 touching a solid with no other across, falls to 0 over the room,
+   * and is 0 down the middle between two solids however narrow the gap: a way
+   * through one only just wider than the rig costs nothing down its middle.
+   * Dolgov's further falloff, alpha / (alpha + d_O), is left out, alpha taken
+   * as infinite: the square falls to 0 over the room already, and with alpha
+   * the room a way past a lone post keeps half the room it's asked to.
+   * @param c the clearance at the disc's middle
+   * @param radius the disc's radius; 0 for a point
+   * @return 0..1
+   */
+  float roomShort(const Clearance& c, float radius) const;
+
+  /**
+   * What coming onto a way's first segment costs before its first step: the
+   * time the speed profile loses pulling away to the speed it allows where
+   * the segment starts. Starting on the move (PlanRequest::startSpeed) in
+   * that gear, only what's left of it; in the other gear, stopping first.
+   * @param seg the way's first segment
+   * @return seconds
+   */
+  float startSeconds(const Segment& seg) const;
+
+  /**
+   * The probes covering a motion from one pose to the next, the body's and a
+   * trailer's: each stands at the motion's middle, stretched half the motion
+   * and its corners' swing along, and widened by its corners' swing across
+   * and the arc's bow off the chord.
+   * @param a where the motion starts
+   * @param b where it ends
+   * @param ha the trailer's angle at a
+   * @param hb the trailer's angle at b
+   * @param k the motion's largest curvature
+   * @return the body's look, the trailer's, and its angle at the middle; the
+   *   trailer's probe is null without one
+   */
+  std::tuple<Look, Look, float>
+  sweepOf(Pose2 a, Pose2 b, float ha, float hb, float k) const;
+
+  /**
+   * The shapes a motion getting out of a touch touches besides `ignore`'s
+   * solids, looked over as clearBetween() looks: one look covering it, and
+   * only where that touches a shape that isn't let off, finer looks between,
+   * down to the same couple of centimetres, where such a touch stands.
+   * @param a where the motion starts
+   * @param b where it ends
+   * @param ha the trailer's angle at a
+   * @param hb the trailer's angle at b
+   * @param k the motion's largest curvature
+   * @param ignore the solids left out
+   * @param startIn the shapes it started against
+   * @param cleared which of them are let off no more
+   * @param out the let-off shapes touched, added to, a shape perhaps more
+   *   than once
+   * @param depth how many times it's been halved already
+   * @param touched where a shape it touches that isn't let off is named, when
+   *   it's asked for
+   * @return false when it touches a shape that isn't let off, or couldn't be
+   *   looked over at all
+   */
+  bool sweptOverlaps(Pose2 a,
+                     Pose2 b,
+                     float ha,
+                     float hb,
+                     float k,
+                     std::span<const uint64_t> ignore,
+                     std::span<const Space::Overlap> startIn,
+                     uint64_t cleared,
+                     std::vector<Space::Overlap>& out,
+                     int depth,
+                     std::optional<Space::Hit>* touched) const;
+
+  /**
+   * The room's shape for a stretch, made the first time it's asked for: the
+   * boxes laid along the arc from where it starts to where it ends, in the
+   * frame of its end. A stretch is taken as the circle's arc through both
+   * ends, tangent at its end, its length rounded up to the search's cell and
+   * its curvature to an eighth of the tightest turn's, so a post passed
+   * between two reads is read as the boxes pass it, as the search's
+   * collision probes are stretched over their motion (probe()).
+   * @param trailer whether it's the trailer's
+   * @param from where the stretch starts: the reference point's, or the
+   * trailer's axle's
+   * @param to where it ends
+   * @param gear the gear it's driven in
+   * @return the shape
+   */
+  const RoomShape&
+  sweptRoom(bool trailer, Pose2 from, Pose2 to, int gear) const;
+
+  /** How many lengths probe() stretches the probes to, as EXT lists them. */
+  static constexpr int EXTS = 10;
+  /** How many widths probe() widens the probes to, as WIDE lists them. */
+  static constexpr int WIDES = 9;
+
+  /** The clearance band the body's room is read in. */
+  mutable std::shared_ptr<const void> m_bodyBand;
+  /** The body's probes, by stretch and width, made as they're needed. */
+  mutable std::array<std::shared_ptr<const void>, EXTS * WIDES> m_bodyProbes;
+  /** walk()'s scratch: each step's seconds. */
+  mutable std::vector<float> m_dts;
+  /** walk()'s scratch: the trailer's angles. */
+  mutable std::vector<float> m_hitches;
+  /** walk()'s scratch: each step's metres. */
+  mutable std::vector<float> m_lengths;
+  /** escapeStep()'s scratch: the shapes touched where a step ends. */
+  mutable std::vector<Space::Overlap> m_overlapsAt;
+  /** walk()'s scratch: the poses. */
+  mutable std::vector<Pose2> m_poses;
+  /** roomOf()'s scratch: each disc's and corner's least gap so far. */
+  mutable std::vector<float> m_roomGaps;
+  /** roomOf()'s scratch: each disc's clearance as it's read. */
+  mutable std::vector<Clearance> m_roomReads;
+  /** Whether readyRoom() has made the bands. */
+  mutable bool m_roomReady = false;
+  /** Where startOf() was last asked. */
+  mutable Pose2 m_startFrom;
+  /** The trailer's angle startOf() was last asked at. */
+  mutable float m_startHitch = 0.0f;
+  /** The solids startOf() last left out. */
+  mutable std::vector<uint64_t> m_startIgnore;
+  /** startOf()'s last answer, null for standing clear. */
+  mutable std::shared_ptr<const std::vector<Space::Overlap>> m_startIn;
+  /** Whether startOf() has been asked yet. */
+  mutable bool m_startKnown = false;
+  /** escapeStep()'s scratch: the shapes a step touches. */
+  mutable std::vector<Space::Overlap> m_swept;
+  /** The body's room shapes by gear, length and curvature (sweptRoom()). */
+  mutable std::vector<std::optional<RoomShape>> m_sweptBody;
+  /** The trailer's room shapes by gear, length and curvature. */
+  mutable std::vector<std::optional<RoomShape>> m_sweptTow;
+  /** The clearance band the trailer's room is read in. */
+  mutable std::shared_ptr<const void> m_towBand;
+  /** The trailer's probes, by stretch and width. */
+  mutable std::array<std::shared_ptr<const void>, EXTS * WIDES> m_towProbes;
+};
 
 } // namespace sfs::nav::vehicle

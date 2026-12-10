@@ -3,10 +3,10 @@
 #include "engine/core/logger/logger.h"
 #include "engine/runtime/game/game.h"
 #include "engine/runtime/game/gameManifest.h"
+#include "engine/runtime/game/runOptions.h"
 #include "engine/runtime/rendering/backend/iRenderBackend.h"
 #include "engine/runtime/scripting/moduleHost.h"
 
-#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -17,41 +17,60 @@
 #include <thread>
 #include <vector>
 
-// Plays an exported game: loads its module and start scene (named by game.json)
-// into the engine's standard scene, starts its scripts and runs it -- what
-// the editor's Play does, without the editor.
+/**
+ * Plays a game: loads its module and start scene into the engine's standard
+ * scene, starts its scripts and runs it, as the editor's Play does, without
+ * the editor. An exported game's are named by the game.json beside the
+ * executable; the command line can play any game folder (a project's, read-
+ * only) with a module built elsewhere, from any scene, and run it headless,
+ * deterministic, limited, traced (RunOptions, docs/runtime/headless).
+ */
 class PlayerApp : public sfs::Game
 {
 public:
   ~PlayerApp() override;
 
   /**
-   * Tell the player why the game can't run (there's no console to read): a
-   * message box naming the log, and the game ends.
+   * Tells the player why the game can't go on (there's no console to read): a
+   * message box naming the log, unless an automated run turned dialogs off,
+   * and the game ends. Only the first failure is shown, and its code kept.
+   * @param message what happened, for the player
+   * @param exitCode what the process ends with (see sfs::exitCodes)
    */
-  void fail(const std::string& message);
-
-  /** Read game.json from the executable's folder; false (logged) if missing. */
-  bool load();
-
-  const sfs::GameManifest& manifest() const { return m_manifest; }
+  void fail(const std::string& message, int exitCode);
 
   /**
-   * Load, start and run the game, as main() does: the exit code. What stops
-   * it from starting is told to the player (see fail()).
+   * Reads the command line and the game's folder's game.json (the
+   * executable's folder unless `--game` names one; a game folder with none,
+   * a project's, is played from what the command line names, in its project
+   * file's start scene unless `--scene` names another), and opens the log.
+   * @param arguments the command line's arguments (see play())
+   * @return false (logged and told, see fail()) if the game can't run
    */
-  int play();
+  bool load(const std::vector<std::string>& arguments);
+
+  /** @return the game's manifest, as load() read it */
+  inline const sfs::GameManifest& manifest() const { return m_manifest; }
+
+  /**
+   * Loads, starts and runs the game, as main() does. What stops it from
+   * starting is told to the player (see fail()).
+   * @param arguments the command line's arguments, the program's name left
+   *        out (sfs::RunOptions)
+   * @return the process's exit code (see sfs::exitCodes)
+   */
+  int play(const std::vector<std::string>& arguments);
 
 protected:
-  std::filesystem::path gameFolder() const override { return m_folder; }
+  inline std::filesystem::path gameFolder() const override { return m_folder; }
   std::unique_ptr<sfs::IRenderBackend> makeRenderBackend() override;
   void onDestroy() override;
-  void onFatalError(const std::string& message) override { fail(message); }
+  inline void onFatalError(const std::string& message) override
+  {
+    fail(message, sfs::exitCodes::CRASHED);
+  }
   void onLoadScene(const std::filesystem::path& scene) override;
   void onSetup() override;
-  // Writes the log file out once a second, so a crash or a kill loses at most
-  // the last second of it.
-  void onUpdate(double deltaTime) override;
 
 private:
   // The log file, written on a thread of its own: a line logged is only
@@ -60,8 +79,6 @@ private:
   // error waits till it's on disk (what comes before a crash).
   struct LogFile
   {
-    // Flushed soon (doesn't wait).
-    void flushSoon();
     // Queued; `soon`: flushed as soon as it's written.
     void push(std::string line, bool soon);
     void start();
@@ -70,29 +87,46 @@ private:
     // Everything queued so far written and flushed (waits).
     void sync();
 
-    std::ofstream out;
+    // Lines written and flushed.
+    uint64_t done = 0;
+    bool flushWanted = false;
     std::mutex mutex;
-    std::condition_variable wake, written;
+    std::ofstream out;
+    // Lines queued.
+    uint64_t pushed = 0;
     std::vector<std::string> queued;
-    uint64_t pushed = 0, done = 0; // lines queued, lines written and flushed
-    bool flushWanted = false, stopping = false;
+    bool stopping = false;
+    std::condition_variable wake;
     std::thread writer;
+    std::condition_variable written;
   };
 
-  /**
-   * Start the log file, log.txt in the game's folder for its own files (see
-   * SDL_GetPrefPath), the previous run's kept as log.prev.txt; `early` is
-   * what was logged before it opened.
-   */
+  // A Windows game has no console of its own; started from a terminal, its
+  // log goes there as well.
+  static void attachParentConsole();
+  // A game's name as a folder name: what a file system takes anywhere.
+  static std::string folderName(const std::string& name);
+  // The game's usual log file, in its folder for its own files (see
+  // SDL_GetPrefPath), the previous run's moved aside to log.prev.txt.
+  std::filesystem::path gameLogPath() const;
+  // Starts the log file: --log's, or the game's usual one (gameLogPath());
+  // `early` is what was logged before it opened.
   void openLog(const std::vector<std::string>& early);
+  // The game's manifest: its folder's game.json, else (a project's folder,
+  // named by --game) one made for it, starting in its project file's start
+  // scene; then what the command line names instead (--module, --scene).
+  // What's wrong, for the player (empty: nothing).
+  std::string readManifest();
 
   // Shown once: a failure while stopping after another says nothing new.
   bool m_failed = false;
-  std::chrono::steady_clock::time_point m_logFlushed;
   std::filesystem::path m_folder;
   std::unique_ptr<LogFile> m_log;
-  std::filesystem::path m_logPath; // empty if there's no log file
+  // Empty if there's no log file.
+  std::filesystem::path m_logPath;
   sfs::Logger::SinkId m_logSink = -1;
   sfs::GameManifest m_manifest;
   sfs::ModuleHost m_module;
+  // How it's run, from the command line.
+  sfs::RunOptions m_options;
 };

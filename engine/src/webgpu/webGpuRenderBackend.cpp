@@ -1,7 +1,7 @@
 #include "engine/webgpu/webGpuRenderBackend.h"
 
 #include "engine/core/logger/logger.h"
-#include "engine/core/util/cpuTiming.h"
+#include "engine/core/util/profiling.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/assetStore/textureImporter.h"
 #include "engine/runtime/rendering/backend/renderBackends.h"
@@ -323,7 +323,7 @@ bool WebGpuRenderBackend::acquire(bool clear)
   m_encoder = wgpuDeviceCreateCommandEncoder(m_context.device(), nullptr);
 
   {
-    SFS_CPU_SCOPE("backend/acquire (late)");
+    SFS_PROFILE_SCOPE("backend/acquire (late)");
     wgpuSurfaceGetCurrentTexture(m_context.surface(), &m_surfTex);
   }
 
@@ -353,7 +353,7 @@ void WebGpuRenderBackend::submit()
 {
   const WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(m_encoder, nullptr);
   {
-    SFS_CPU_SCOPE("backend/submit");
+    SFS_PROFILE_SCOPE("backend/submit");
     wgpuQueueSubmit(m_context.queue(), 1, &cmd);
   }
   wgpuCommandBufferRelease(cmd);
@@ -376,7 +376,7 @@ void WebGpuRenderBackend::endFrame()
 #ifndef __EMSCRIPTEN__ // the browser shows the canvas itself
     if (shows)
     {
-      SFS_CPU_SCOPE("backend/present");
+      SFS_PROFILE_SCOPE("backend/present");
       wgpuSurfacePresent(m_context.surface());
     }
 #endif
@@ -417,7 +417,7 @@ void WebGpuRenderBackend::endFrame()
 #endif
 
   // Fire any pending async callbacks (e.g. timestamp readback).
-  SFS_CPU_SCOPE("backend/poll");
+  SFS_PROFILE_SCOPE("backend/poll");
   m_context.poll();
 }
 

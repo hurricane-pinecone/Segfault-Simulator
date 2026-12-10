@@ -88,7 +88,7 @@ struct Editor
     document = std::make_unique<SceneDocument>(*scene);
     history = std::make_unique<EditorHistory>(context);
     context.scene = scene;
-    context.render = &scene->renderSystem();
+    context.render = scene->tryRenderSystem();
     context.document = document.get();
     context.history = history.get();
     document->restore(json{{"formatVersion", 3}, {"entities", json::array()}});

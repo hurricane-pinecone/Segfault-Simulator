@@ -57,9 +57,9 @@ navigation().setLaneGraph("roads", graph); // replaced whole when the lanes chan
 ```
 
 `navigation().setLaneGraph(name, graph)` registers (or with null removes) a
-graph by name; `navigation().laneGraph(name)` hands it back. A graph is immutable once
-handed over: plans hold a `shared_ptr` to the one they started with, so
-replacing it never disturbs a plan in progress.
+graph by name; `navigation().laneGraph(name)` hands it back. A graph is
+immutable once handed over: plans hold a `shared_ptr` to the one they started
+with, so replacing it never disturbs a plan in progress.
 
 ## The trip: `vehicle::planLaneTrip()`
 
@@ -76,11 +76,20 @@ const auto planned = sfs::nav::vehicle::planLaneTrip(*graph, trip);
 ```
 
 The parts come back in order: a window (`Part::window`: `On`, `Corner`,
-`Round`, `Off`; its `PlanResult` in `found`, where it went in `to`) or a lane stretch
-(`Part::stretch`). Each window is a plain `planNow()` of the trip's own
-request (the same vehicle, Space and CostLayer: one model), from where the
-part before ended; a game may wrap each window's search (`trip.search`: its
-own logging, its own retry) but never checks anything the planner didn't.
+`Round`, `Off`; its `PlanResult` in `found`, where it went in `to`) or a
+lane stretch (`Part::stretch`). Each window is a plain `planNow()` of the
+trip's own request (the same vehicle, Space and CostLayer: one model), from
+where the part before ended, rolling as fast as the trip has it going there,
+set as the window's `PlanRequest::startSpeed`. Getting on, that's the trip's
+own `startSpeed`. After a lane stretch, it's the most the rig may go at the
+stretch's end: the lane's speed and the trip's `speedCap`, slowed for the
+lane's curvature there by `VehicleModel::speedAt()`, as the speed profile
+slows. That is the lane's limit rather than the speed the rig was really
+driven at, which may be less. After a window, with no stretch driven between,
+the rig stands, as every plan ends. So a window is priced and profiled
+rolling on where it leaves a lane, and from a stand where it doesn't. A game
+may wrap each window's search (`trip.search`: its own logging, its own retry)
+but never checks anything the planner didn't.
 
 **Every stretch is checked whole**, as it's driven, by the planner's own check
 of a laid way (`touchesAlong()`: the rig's boxes, the one gap, its trailer

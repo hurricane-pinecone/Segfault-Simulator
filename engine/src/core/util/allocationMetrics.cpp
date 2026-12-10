@@ -1,6 +1,6 @@
 #include "engine/core/util/allocationMetrics.h"
 
-#include "engine/core/util/profiling.h" // IWYU pragma: keep
+#include "engine/core/util/profiling.h"
 
 #include <cstddef>
 #include <cstdlib>
@@ -107,7 +107,7 @@ void* operator new(std::size_t size)
 
   void* userMemory = raw + sizeof(sfs::AllocationHeader);
 
-  TracyAlloc(userMemory, size);
+  sfs::profiling::allocated(userMemory, size);
 
   if (header->tracked)
   {
@@ -129,7 +129,7 @@ void operator delete(void* memory) noexcept
 
   auto* header = reinterpret_cast<sfs::AllocationHeader*>(raw);
 
-  TracyFree(memory);
+  sfs::profiling::freed(memory);
 
   if (header->tracked && !insideTracker)
   {

@@ -6,6 +6,7 @@
 #include "engine/core/rendering/mesh.h"
 #include "engine/runtime/rendering/frame.h"
 #include "engine/runtime/rendering/iRenderer.h"
+#include "engine/runtime/rendering/nullRenderer.h"
 #include "engine/runtime/rendering/uiDraw.h"
 
 #include <glm/glm/ext/vector_int2.hpp>
@@ -16,13 +17,17 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace sfs::testing3d
 {
 
-// Records what the render system hands the renderer; no GPU is touched.
-class MockRenderer : public sfs::IRenderer
+// A NullRenderer that also records what the render system hands it, as a
+// renderer that's seen (not headless, unless headlessRun); no GPU is
+// touched.
+class MockRenderer : public sfs::NullRenderer
 {
 public:
   struct Batch
@@ -76,27 +81,29 @@ public:
 
   GrassHandle createGrass(const GrassGround& ground) override
   {
-    if (ground.empty())
-      return {};
+    const GrassHandle handle = NullRenderer::createGrass(ground);
 
-    const GrassHandle handle{++nextGrassId};
-    liveGrass[handle.id] = ground.groundTexels();
+    if (handle.valid())
+      liveGrass[handle.id] = ground.groundTexels();
+
     return handle;
   }
 
-  MaterialHandle createMaterial(const MeshMaterial&) override
+  MaterialHandle createMaterial(const MeshMaterial& material) override
   {
-    liveMaterials.push_back(++nextMaterialId);
-    return MaterialHandle{nextMaterialId};
+    const MaterialHandle handle = NullRenderer::createMaterial(material);
+    liveMaterials.push_back(handle.id);
+    return handle;
   }
 
   MeshHandle createMesh(const MeshData& mesh) override
   {
-    if (mesh.empty())
-      return {};
+    const MeshHandle handle = NullRenderer::createMesh(mesh);
 
-    live.push_back(++nextId);
-    return MeshHandle{nextId};
+    if (handle.valid())
+      live.push_back(handle.id);
+
+    return handle;
   }
 
   void destroyGrass(GrassHandle grass) override { liveGrass.erase(grass.id); }
@@ -141,9 +148,12 @@ public:
     list.forEach([&](const UiQuad& quad) { uiDrawn.push_back(quad); });
   }
 
-  void endFrame() override {}
+  bool headless() const override { return headlessRun; }
 
-  uint32_t shadowMapResolution() const override { return 1024; }
+  void setMeshName(MeshHandle mesh, std::string_view name) override
+  {
+    names[mesh.id] = name;
+  }
 
   bool textureShown(uint32_t id) const override
   {
@@ -182,16 +192,14 @@ public:
     ++materialUpdates;
   }
 
-  glm::ivec2 viewportSize() const override { return viewport; }
-
   std::vector<uint32_t> shown;
+  // Whether it stands in for a headless run's renderer, presenting nothing.
+  bool headlessRun = false;
   std::optional<FeedView> feed;
   uint32_t feedInto = 0;
 
-  glm::ivec2 viewport{1280, 720};
-  uint32_t nextId = 0;
   std::vector<uint32_t> live;
-  uint32_t nextMaterialId = 0;
+  std::map<uint32_t, std::string> names; // setMeshName()'s, by handle
   std::vector<uint32_t> liveMaterials;
   int materialUpdates = 0;
   FrameParams frame;
@@ -200,7 +208,6 @@ public:
   std::vector<MeshInstance> drawn; // every lit instance this frame
   int frames = 0;
 
-  uint32_t nextGrassId = 0;
   std::map<uint32_t, std::size_t> liveGrass; // ground texels, by handle
   std::vector<GrassBatch> grassDrawn;        // this frame
   std::vector<UiQuad> uiDrawn;               // this frame's UI

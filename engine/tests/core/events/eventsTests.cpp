@@ -286,7 +286,7 @@ int main()
       events.send(MissedEvent{i});
 
     events.update();
-    CHECK(log.count(Logger::Level::ERROR,
+    CHECK(log.count(Logger::Level::Error,
                     "so its oldest 3 were dropped. They were held by a "
                     "consumer") == 1);
     std::vector<int> values;
@@ -302,7 +302,7 @@ int main()
     if (!stats.empty())
       CHECK(stats[0].missed == 3u);
 
-    CHECK(log.count(Logger::Level::WARN, "a consumer missed 3") == 1);
+    CHECK(log.count(Logger::Level::Warn, "a consumer missed 3") == 1);
   }
 
   TEST("a consumer outliving its events should read nothing, and let go "
@@ -454,8 +454,8 @@ int main()
       // The cap covers the buffer and the lane together.
       CHECK((stats.size() == 1u && stats[0].kept == 8u));
       events.update();
-      CHECK(log.count(Logger::Level::WARN, "was kept past its frame") == 1);
-      CHECK(log.count(Logger::Level::ERROR, "behind a range kept past") == 1);
+      CHECK(log.count(Logger::Level::Warn, "was kept past its frame") == 1);
+      CHECK(log.count(Logger::Level::Error, "behind a range kept past") == 1);
     }
     // The cap left the first event and the newest 7 sent behind the range.
     CHECK(other.read().size() == 8u);
@@ -489,8 +489,8 @@ int main()
       events.stats(stats);
       CHECK((stats.size() == 1u && stats[0].kept == 16u));
       CHECK((stats.size() == 1u && stats[0].staged == 0u));
-      CHECK(log.count(Logger::Level::WARN, "was kept past its frame") == 1);
-      CHECK(log.count(Logger::Level::ERROR, "behind a range kept past") == 1);
+      CHECK(log.count(Logger::Level::Warn, "was kept past its frame") == 1);
+      CHECK(log.count(Logger::Level::Error, "behind a range kept past") == 1);
     }
     CHECK(other.read().size() == 16u);
   }
@@ -536,13 +536,13 @@ int main()
     events.update();
     CHECK(consumer.unread() == 0u);
     CHECK(log.count(
-              Logger::Level::ERROR, "::OffThreadEvent>() was called off") == 1);
+              Logger::Level::Error, "::OffThreadEvent>() was called off") == 1);
 
     std::optional<EventConsumer<OffThreadConsumerEvent>> made;
     std::thread asker([&]
                       { made = events.consumer<OffThreadConsumerEvent>(); });
     asker.join();
-    CHECK(log.count(Logger::Level::ERROR,
+    CHECK(log.count(Logger::Level::Error,
                     "::OffThreadConsumerEvent>() was called off") == 1);
 
     if (made)
@@ -575,7 +575,7 @@ int main()
     worker.join();
     events.update();
     CHECK(consumer.unread() == 0u);
-    CHECK(log.count(Logger::Level::ERROR,
+    CHECK(log.count(Logger::Level::Error,
                     "::OffThreadRaceEvent>() was called off") == 1);
   }
 
@@ -759,15 +759,15 @@ int main()
 
     if (debugFeatures::enabled())
     {
-      CHECK(log.count(Logger::Level::INFO,
+      CHECK(log.count(Logger::Level::Info,
                       "LoggedEvent [news] #0 sent in frame 0") == 1);
-      CHECK(log.count(Logger::Level::INFO, "sent by thread") == 1);
-      CHECK(log.count(Logger::Level::INFO,
+      CHECK(log.count(Logger::Level::Info, "sent by thread") == 1);
+      CHECK(log.count(Logger::Level::Info,
                       "#1 to #1 taken in from workers "
                       "in frame 1") == 1);
     }
 
-    CHECK(log.count(Logger::Level::INFO, "FloodEvent") == 0);
+    CHECK(log.count(Logger::Level::Info, "FloodEvent") == 0);
     debugFeatures::setLogEvents("*");
     CHECK(debugFeatures::logEvents("Anything") == debugFeatures::enabled());
     debugFeatures::setLogEvents("");
@@ -787,7 +787,7 @@ int main()
     events.update();
 
     if (debugFeatures::enabled())
-      CHECK(log.count(Logger::Level::WARN,
+      CHECK(log.count(Logger::Level::Warn,
                       "FloodEvent events are kept, held by a consumer") == 1);
   }
 

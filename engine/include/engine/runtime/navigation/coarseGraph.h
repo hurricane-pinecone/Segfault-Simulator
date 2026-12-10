@@ -16,10 +16,17 @@ namespace sfs::nav
  * Metres from each cell's middle to the nearest solid cell's middle (`solid`
  * row-major, `w` x `h` cells `cell` across; 1e6 where there's none): an exact
  * Euclidean distance transform (Felzenszwalb and Huttenlocher). THE one: the
- * coarse graph's clearance and CollisionSpace's broad phase are built by it.
+ * coarse graph's clearance and the clearance fields (ClearanceField) are
+ * built by it.
+ * @param nearest if given, each cell's nearest solid cell (its index, -1
+ *   where there's none): the feature transform
+ * @return the distances
  */
-std::vector<float>
-distanceField(const std::vector<uint8_t>& solid, int w, int h, float cell);
+std::vector<float> distanceField(const std::vector<uint8_t>& solid,
+                                 int w,
+                                 int h,
+                                 float cell,
+                                 std::vector<int32_t>* nearest = nullptr);
 
 /**
  * The coarse picture of where agents can go, for long trips: the ground of

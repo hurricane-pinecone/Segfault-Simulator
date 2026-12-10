@@ -209,7 +209,7 @@ bool stale(const sfs::Entity& entity,
   };
 
   if (field.kind == FieldKind::Entity)
-    return wrong(field.in<sfs::Entity>(object), references::kNoItem);
+    return wrong(field.in<sfs::Entity>(object), references::NO_ITEM);
 
   const auto& list = field.in<std::vector<sfs::Entity>>(object);
 

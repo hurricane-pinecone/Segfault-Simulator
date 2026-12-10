@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <type_traits>
 
@@ -53,6 +54,49 @@ inline int runCommand(const std::string& command)
   return std::system(command.c_str());
 #endif
 }
+
+/**
+ * Sets an environment variable while it lives (or, given null, unsets it),
+ * then puts back what was there, so a test that stops early can't leave it
+ * set for the tests after it.
+ */
+class ScopedEnvironment
+{
+public:
+  /**
+   * @param name the variable's name; must outlive this
+   * @param value its value while this lives, or null to unset it
+   */
+  ScopedEnvironment(const char* name, const char* value) : m_name(name)
+  {
+    if (const char* was = std::getenv(name))
+      m_was = was;
+
+    set(name, value);
+  }
+
+  ScopedEnvironment(const ScopedEnvironment&) = delete;
+
+  ~ScopedEnvironment() { set(m_name, m_was ? m_was->c_str() : nullptr); }
+
+  ScopedEnvironment& operator=(const ScopedEnvironment&) = delete;
+
+private:
+  static void set(const char* name, const char* value)
+  {
+#if defined(_WIN32)
+    _putenv_s(name, value ? value : "");
+#else
+    if (value)
+      setenv(name, value, 1);
+    else
+      unsetenv(name);
+#endif
+  }
+
+  const char* m_name;
+  std::optional<std::string> m_was;
+};
 
 struct Stats
 {

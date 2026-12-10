@@ -24,7 +24,8 @@
     },
     {
       "name": "relwithdebinfo",
-      "displayName": "RelWithDebInfo (Tracy profiling)",
+      "displayName": "RelWithDebInfo (optimised, with symbols and Tracy)",
+      "description": "Optimised (-O2) with symbols, debug features compiled in and Tracy on demand, on Release dependencies: conan install . --build=missing -s build_type=Release -s \"&:build_type=RelWithDebInfo\"",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/build/RelWithDebInfo",
       "cacheVariables": {
@@ -45,6 +46,13 @@
     {
       "name": "relwithdebinfo",
       "configurePreset": "relwithdebinfo"
+    },
+    {
+      "name": "relwithdebinfo-player",
+      "displayName": "RelWithDebInfo player and SDK",
+      "description": "SfsPlayer and the engine SDK (build/RelWithDebInfo/sdk) only, for fast headless runs and the game modules built against them",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["SfsPlayer", "engine-sdk"]
     }
   ]
 }

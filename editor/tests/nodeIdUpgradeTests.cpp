@@ -264,7 +264,7 @@ int main()
 
     const json machine = json::parse(readText(project / names[0]));
     CHECK(machine["formatVersion"] ==
-          sfs::SceneSerializer::kPrefabFormatVersion);
+          sfs::SceneSerializer::PREFAB_FORMAT_VERSION);
     const json& instance = machine["root"]["children"][0];
     CHECK(instance["$overrides"].contains(id(5)));
     CHECK(instance["$overrides"].contains(""));
@@ -274,7 +274,7 @@ int main()
     CHECK(paths[4] == "Body/Wheel#1");
     CHECK(paths[5] == "Body/");
     const json scene = json::parse(readText(project / names[3]));
-    CHECK(scene["formatVersion"] == sfs::SceneSerializer::kSceneFormatVersion);
+    CHECK(scene["formatVersion"] == sfs::SceneSerializer::SCENE_FORMAT_VERSION);
     CHECK(json::parse(readText(project / names[4]))["formatVersion"] == 2);
   }
 

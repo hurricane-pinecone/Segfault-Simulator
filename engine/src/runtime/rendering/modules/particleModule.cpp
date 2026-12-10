@@ -8,6 +8,7 @@
 #include "engine/core/rendering/meshPrimitives.h"
 #include "engine/core/types/blendMode.h"
 #include "engine/runtime/assetStore/assetStore.h"
+#include "engine/runtime/facilities/time.h"
 #include "engine/runtime/particles/colliderParticleCollision.h"
 #include "engine/runtime/particles/terrainParticleCollision.h"
 #include "engine/runtime/rendering/commands.h"
@@ -63,7 +64,8 @@ void ParticleModule::update(double deltaTime)
     return;
   }
 
-  simulate(m_registry->paused() ? 0.0 : deltaTime * m_registry->timeScale());
+  const facility::Time time = facility::Time::in(m_registry);
+  simulate(time.paused() ? 0.0 : deltaTime * time.timeScale());
 }
 
 void ParticleModule::computeCommands(const RenderContext& context)

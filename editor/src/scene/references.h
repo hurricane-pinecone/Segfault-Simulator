@@ -33,7 +33,7 @@ namespace references
 {
 
 /** The item of an Entity field (not a list). */
-inline constexpr uint32_t kNoItem = sfs::SceneSerializer::kNoItem;
+inline constexpr uint32_t NO_ITEM = sfs::SceneSerializer::NO_ITEM;
 
 /**
  * The entity an entity's references are named from, as its file names them:
@@ -55,7 +55,7 @@ sfs::Entity contextRoot(const sfs::Entity& entity, bool prefabContent);
  * @param entity the entity holding the field
  * @param type   the component's type
  * @param field  the Entity or EntityList field
- * @param item   the list's item, or kNoItem
+ * @param item   the list's item, or NO_ITEM
  * @return the value ("1/2318043377"), or null if none is kept
  */
 const std::string* keptValue(const sfs::Entity& entity,
@@ -70,7 +70,7 @@ const std::string* keptValue(const sfs::Entity& entity,
  * @param entity the entity holding the field
  * @param type   the component's type
  * @param field  the Entity or EntityList field
- * @param item   the list's item, or kNoItem
+ * @param item   the list's item, or NO_ITEM
  */
 void forgetKept(const sfs::Entity& entity,
                 const sfs::reflect::TypeInfo& type,
@@ -207,8 +207,8 @@ struct Inbound
   const sfs::reflect::TypeInfo* type = nullptr;
   /** The Entity or EntityList field; null for a relationship. */
   const sfs::reflect::FieldInfo* field = nullptr;
-  /** The list's item, or kNoItem. */
-  uint32_t item = kNoItem;
+  /** The list's item, or NO_ITEM. */
+  uint32_t item = NO_ITEM;
   /**
    * The scene id of the entry the target is named through
    * (SceneSerializer::sceneHolderOf()); nothing if it has none, when `path`

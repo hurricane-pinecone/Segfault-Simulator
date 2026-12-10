@@ -14,7 +14,6 @@
 #include "engine/core/rendering/camera.h"
 #include "engine/core/sceneData/ambientLighting.h"
 #include "engine/core/util/atomicFile.h"
-#include "engine/core/util/debugFeatures.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/rendering/meshLibrary.h"
 #include "engine/runtime/rendering/renderSystem.h"
@@ -445,11 +444,6 @@ void EditorApp::onSetup()
 {
   // The editor draws its own UI; the engine's debug overlay would duplicate it.
   setDebugUiVisible(false);
-  // Play is for trying things out: its development keys work (F8 visual
-  // styles), in any build of the editor.
-  setDevKeys(true);
-  // So are its debug features (drawing colliders, ...), editing and playing.
-  sfs::debugFeatures::allow(true);
   m_context.history = &m_history;
 
   sfs::IRenderBackend& backend = *renderBackend();
@@ -472,8 +466,8 @@ void EditorApp::onSetup()
   m_codePanel = codePanel.get();
   m_panels.push_back(std::move(codePanel));
   m_panels.push_back(std::make_unique<ArchitecturePanel>(m_environment));
-  auto uiPreview = std::make_unique<UiPreviewPanel>(
-      backend, *backend.sceneBackends(), *m_codePanel);
+  auto uiPreview =
+      std::make_unique<UiPreviewPanel>(backend, *sceneBackends(), *m_codePanel);
   m_uiPreview = uiPreview.get();
   auto assetPanel = std::make_unique<AssetBrowserPanel>(
       AssetBrowserPanel::Actions{
@@ -853,9 +847,8 @@ void EditorApp::drawMenuBar()
 void EditorApp::drawPlayControls()
 {
   // Centred in the menu bar, like most engines.
-  const char* label = moduleBuilding()          ? "Building..."
-                      : m_mode == Mode::Playing ? "Stop"
-                                                : "Play";
+  const char* playOrStop = m_mode == Mode::Playing ? "Stop" : "Play";
+  const char* label = moduleBuilding() ? "Building..." : playOrStop;
   const float width = ImGui::CalcTextSize("Building...").x + 24.0f;
   ImGui::SameLine((ImGui::GetWindowWidth() - width) * 0.5f);
 
@@ -1127,7 +1120,7 @@ void EditorApp::drawRecoverDialog()
       m_context.selection = {};
       // It isn't what's in the scene's file (nor, until it's saved, anywhere
       // but its autosave, which stays until then).
-      sceneWorkspace().appliedRevision = kNeverSaved;
+      sceneWorkspace().appliedRevision = NEVER_SAVED;
       m_autosavedRevision = m_history.revision();
       updateWindowTitle();
       LOG_INFO("Recovered the autosave of " +
@@ -1745,7 +1738,7 @@ void EditorApp::perform(const PendingAction& action)
   case Pending::None:
     break;
   case Pending::Quit:
-    isRunning = false;
+    endLoop(sfs::exitCodes::PASSED);
     break;
   case Pending::NewScene:
     if (m_mode == Mode::Playing)
@@ -1947,7 +1940,7 @@ void EditorApp::updateWindowTitle()
             (m_mode == Mode::Playing ? " [Playing]" : "") + " - SfsEditor";
   }
 
-  SDL_SetWindowTitle(window, title.c_str());
+  SDL_SetWindowTitle(window(), title.c_str());
 }
 
 namespace
@@ -1990,7 +1983,7 @@ sfs::Entity loadPrefabContent(EditorScene& scene,
                               const sfs::AssetId& prefab)
 {
   document.restore(nlohmann::json{
-      {"formatVersion", sfs::SceneSerializer::kSceneFormatVersion},
+      {"formatVersion", sfs::SceneSerializer::SCENE_FORMAT_VERSION},
       {"entities", nlohmann::json::array()}});
   sfs::Entity root =
       scene.serializer().instantiate(prefabs::nameOf(prefab), scene);
@@ -2018,7 +2011,7 @@ void EditorApp::activate(Workspace& workspace)
   m_context.selection = workspace.selection;
   m_context.focusRequest = {};
   bindContext();
-  sceneManager.load(workspace.scene->id());
+  sceneManager().load(workspace.scene->id());
   workspace.viewport->setActive(true);
   updateWindowTitle();
 }
@@ -2073,7 +2066,7 @@ void EditorApp::bindContext()
 {
   m_context.scene = m_active ? m_active->scene : nullptr;
   m_context.render =
-      m_context.scene ? &m_context.scene->renderSystem() : nullptr;
+      m_context.scene ? m_context.scene->tryRenderSystem() : nullptr;
   m_context.document = m_active ? m_active->document : nullptr;
   m_context.history = m_active ? m_active->history : &m_history;
   m_context.editingPrefab = m_active && m_active->prefab.valid();
@@ -2146,7 +2139,7 @@ void EditorApp::closePrefab(Workspace& workspace)
     m_closing = nullptr;
 
   if (workspace.scene)
-    sceneManager.destroyScene(workspace.scene->id());
+    sceneManager().destroyScene(workspace.scene->id());
 
   std::erase_if(m_panels,
                 [&](const auto& panel)
@@ -2173,7 +2166,7 @@ void EditorApp::createScenes()
   }
 
   bindContext();
-  sceneManager.load(m_active->scene->id());
+  sceneManager().load(m_active->scene->id());
   m_active->viewport->setActive(true);
 }
 
@@ -2192,7 +2185,7 @@ void EditorApp::destroyScenes()
   }
 
   bindContext();
-  sceneManager.destroyAll();
+  sceneManager().destroyAll();
 }
 
 void EditorApp::drawClosePrefabDialog()
@@ -2295,18 +2288,22 @@ void EditorApp::drawDeleteDialog()
 
 EditorScene* EditorApp::makeScene(bool forPrefab)
 {
-  EditorScene* scene = sceneManager.createScene<EditorScene>();
-  sfs::RenderSystem& render = scene->renderSystem();
+  EditorScene* scene = sceneManager().createScene<EditorScene>();
+  sfs::RenderSystem* render = scene ? scene->tryRenderSystem() : nullptr;
+
+  if (!render)
+    return scene;
+
   // While editing, the viewport is the editor's own free view.
-  render.setFollowSceneCamera(false);
-  render.meshes().setMissingExpected(m_context.awaitingModule);
+  render->setFollowSceneCamera(false);
+  render->meshes().setMissingExpected(m_context.awaitingModule);
 
   if (forPrefab)
   {
     // On a grid against a plain grey, like a modelling tool: the tab's own
     // AmbientLighting's sky (a new scene has one), which restoring its
     // content keeps.
-    render.withModule<GridModule>(render.meshes());
+    render->withModule<GridModule>(render->meshes());
     sfs::AmbientLighting* ambient = scene->sceneData<sfs::AmbientLighting>();
 
     if (!ambient)
@@ -2563,9 +2560,9 @@ void EditorApp::replaceMainScene()
   m_document->rebind(*scene.scene);
 
   if (m_active == &scene)
-    sceneManager.load(scene.scene->id());
+    sceneManager().load(scene.scene->id());
 
-  sceneManager.destroyScene(old->id());
+  sceneManager().destroyScene(old->id());
   bindContext();
 }
 
@@ -2639,7 +2636,8 @@ bool EditorApp::rewritePrefab(const sfs::AssetId& prefab,
   {
     Workspace& workspace = *reload.workspace;
     // Reloading is about the scene's contents, not where it's seen from.
-    const sfs::Camera camera = workspace.scene->renderSystem().camera();
+    sfs::RenderSystem* render = workspace.scene->tryRenderSystem();
+    const sfs::Camera camera = render ? render->camera() : sfs::Camera();
 
     if (reload.snapshot)
       workspace.document->restore(*reload.snapshot);
@@ -2651,7 +2649,9 @@ bool EditorApp::rewritePrefab(const sfs::AssetId& prefab,
       workspace.appliedRevision = workspace.history->revision();
     }
 
-    workspace.scene->renderSystem().camera() = camera;
+    if (render)
+      render->camera() = camera;
+
     (&workspace == m_active ? m_context.selection : workspace.selection) =
         reload.selection ? workspace.scene->atSaveOrder(*reload.selection)
                          : sfs::Entity();
@@ -2825,19 +2825,19 @@ void EditorApp::onQuit()
   }
 }
 
-sfs::StandardScene& EditorApp::replaceScene()
+sfs::StandardScene* EditorApp::replaceScene()
 {
   replaceMainScene();
   m_context.render->setFollowSceneCamera(
       true); // only played into, never edited
-  return *m_context.scene;
+  return m_context.scene;
 }
 
-sfs::Game::SceneView EditorApp::sceneView() const
+sfs::SceneView EditorApp::sceneView() const
 {
   const glm::ivec4& rect = m_context.viewportRect;
-  return SceneView{
-      m_context.viewportWindowId, SDL_Rect{rect.x, rect.y, rect.z, rect.w}};
+  return sfs::SceneView{.rect = SDL_Rect{rect.x, rect.y, rect.z, rect.w},
+                        .windowId = m_context.viewportWindowId};
 }
 
 void EditorApp::drawExportDialog()
@@ -2894,7 +2894,7 @@ void EditorApp::drawExportDialog()
 
   if (ImGui::Button("Browse..."))
     if (const auto folder = fileDialog::pickFolder(
-            window, "Export the game into", m_exportFolder))
+            window(), "Export the game into", m_exportFolder))
       m_exportFolder = folder->string();
 
   ImGui::SameLine();
@@ -3045,7 +3045,7 @@ void EditorApp::play()
   // editor's view with the snapshot).
   m_context.render->setFollowSceneCamera(true);
   // Scriptable objects load into the playing scene's meshes, fresh each Play.
-  scriptableObjects().setMeshes(&m_context.scene->renderSystem().meshes());
+  scriptableObjects().setMeshes(&m_context.render->meshes());
 
   // The scene plays as edited, not reloaded: a model node moved by hand since
   // it loaded rests where it now is.
@@ -3055,7 +3055,7 @@ void EditorApp::play()
 
   sfs::startScripts(*m_context.scene,
                     m_context.scene->sceneScripts(),
-                    &m_context.scene->renderSystem().meshes());
+                    &m_context.render->meshes());
   setPlaying(true);
   m_context.focusViewport = true; // the game has the keyboard straight away
   LOG_INFO("Playing");

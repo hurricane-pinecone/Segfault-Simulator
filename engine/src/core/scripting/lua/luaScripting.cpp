@@ -5,6 +5,7 @@
 #include "engine/core/scripting/iLuaApi.h"
 #include "engine/core/scripting/iLuaConfigurable.h"
 #include "engine/core/scripting/luaSchema.h"
+#include "engine/core/util/random.h"
 #include "luaC.h"
 
 #include <algorithm>
@@ -22,8 +23,12 @@ namespace sfs
 namespace
 {
 
-// `print(...)` / `sfs.log(...)`: stringify all args (tab-separated, like Lua's
-// print) and route the line to the owning host's captured output + the logger.
+/**
+ * Lua's `print(...)` and `sfs.log(...)`: the arguments as text, tab-separated
+ * as Lua's own print writes them, to the host's captured output and the log.
+ * @param L the state
+ * @return the number of results (none)
+ */
 int luaLog(lua_State* L)
 {
   const int n = lua_gettop(L);
@@ -34,7 +39,7 @@ int luaLog(lua_State* L)
     if (i > 1)
       line += "\t";
 
-    const char* s = luaL_tolstring(L, i, nullptr); // pushes the string form
+    const char* s = luaL_tolstring(L, i, nullptr);
     line += s ? s : "";
     lua_pop(L, 1);
   }
@@ -47,11 +52,14 @@ int luaLog(lua_State* L)
   return 0;
 }
 
-// Run a C-binding body, converting any C++ exception into a Lua error instead
-// of letting it propagate through Lua's C frames (Lua is built as C -- an
-// exception crossing a longjmp frame is undefined behaviour). The body has
-// fully unwound before luaL_error longjmps, so this is safe. Game-provided
-// lambdas / config hooks are the realistic throwers.
+/**
+ * Runs a bound function's body, turning a C++ exception into a Lua error.
+ * Lua is built as C, and an exception crossing its longjmp frames is
+ * undefined behaviour; the body has unwound before luaL_error jumps.
+ * @param L the state
+ * @param body the body, returning its number of results
+ * @return the body's number of results (luaL_error doesn't return)
+ */
 template <typename Fn>
 int guarded(lua_State* L, Fn&& body)
 {
@@ -69,11 +77,16 @@ int guarded(lua_State* L, Fn&& body)
   }
 }
 
-// Capped Lua allocator: tracks live bytes and fails an allocation that would
-// push past the budget (Lua turns the null return into an out-of-memory error,
-// caught by pcall). `ud` is the host's LuaMemoryUsage. When ptr is null, osize
-// is a Lua type tag, not a real size -- so old size counts only for an existing
-// block.
+/**
+ * Lua's allocator, with a budget: it counts the bytes in use and refuses an
+ * allocation that would go past the cap, which Lua reports as an
+ * out-of-memory error that pcall catches.
+ * @param ud the host's LuaMemoryUsage
+ * @param ptr the block to resize or free; null for a new one
+ * @param osize the block's size; with no block, a Lua type tag instead
+ * @param nsize the size wanted; 0 frees the block
+ * @return the block; null when freed or refused
+ */
 void* cappedAlloc(void* ud, void* ptr, size_t osize, size_t nsize)
 {
   auto* mem = static_cast<LuaMemoryUsage*>(ud);
@@ -88,18 +101,22 @@ void* cappedAlloc(void* ud, void* ptr, size_t osize, size_t nsize)
 
   if (mem->cap > 0 && nsize > oldSize &&
       mem->used + (nsize - oldSize) > mem->cap)
-    return nullptr; // over budget -> reported as out-of-memory
+    return nullptr;
 
   void* block = std::realloc(ptr, nsize);
 
-  if (block) // on failure realloc leaves the old block intact; used unchanged
+  // A failed realloc leaves the old block as it was.
+  if (block)
     mem->used = mem->used - oldSize + nsize;
 
   return block;
 }
 
-// Instruction-count hook: aborts a chunk that blows its budget (e.g. an
-// infinite loop) instead of hanging the thread / freezing the browser tab.
+/**
+ * The instruction-count hook: stops a chunk that runs past its budget (an
+ * endless loop) instead of hanging the thread or the browser tab.
+ * @param L the state
+ */
 void instructionGuard(lua_State* L, lua_Debug* /*ar*/)
 {
   luaL_error(L,
@@ -107,9 +124,12 @@ void instructionGuard(lua_State* L, lua_Debug* /*ar*/)
              "infinite loop)");
 }
 
-// Last-resort: an unprotected Lua error would otherwise abort() silently. All
-// our entry points run under lua_pcall, so this should never fire -- but log if
-// it does. (Returning still aborts; the value is the diagnostic.)
+/**
+ * Logs an unprotected Lua error, which Lua then aborts on. Every entry point
+ * runs under lua_pcall, so it should never be called.
+ * @param L the state
+ * @return nothing Lua uses
+ */
 int panicHandler(lua_State* L)
 {
   const char* msg = lua_tostring(L, -1);
@@ -117,7 +137,12 @@ int panicHandler(lua_State* L)
   return 0;
 }
 
-// Trampolines: the bound std::function pointer rides as the closure's upvalue.
+/**
+ * Calls a function bound with no arguments (its std::function is the
+ * closure's upvalue).
+ * @param L the state
+ * @return the number of results (none)
+ */
 int callVoid(lua_State* L)
 {
   auto* fn = static_cast<std::function<void()>*>(
@@ -132,6 +157,12 @@ int callVoid(lua_State* L)
                  });
 }
 
+/**
+ * Calls a function bound with one number (its std::function is the closure's
+ * upvalue); a missing argument is 0.
+ * @param L the state
+ * @return the number of results (none)
+ */
 int callNumber(lua_State* L)
 {
   auto* fn = static_cast<std::function<void(double)>*>(
@@ -146,6 +177,12 @@ int callNumber(lua_State* L)
                  });
 }
 
+/**
+ * Calls a function bound with two numbers (its std::function is the
+ * closure's upvalue); a missing argument is 0.
+ * @param L the state
+ * @return the number of results (none)
+ */
 int callNumber2(lua_State* L)
 {
   auto* fn = static_cast<std::function<void(double, double)>*>(
@@ -161,9 +198,13 @@ int callNumber2(lua_State* L)
                  });
 }
 
-// ILuaConfigurable table closures: the upvalue is an invalidatable SLOT
-// (ILuaConfigurable**) so unregisterConfig can null it -- a torn-down config
-// then reads as empty / ignores writes instead of dangling.
+/**
+ * The configurable a config table's get or set closure stands for. The
+ * upvalue is a slot that unregisterConfig() empties, so a closure Lua still
+ * holds reads nothing and writes nothing once its configurable is gone.
+ * @param L the state, in the closure
+ * @return the configurable; null once it's unregistered
+ */
 ILuaConfigurable* configUpvalue(lua_State* L)
 {
   auto* slot =
@@ -171,6 +212,12 @@ ILuaConfigurable* configUpvalue(lua_State* L)
   return slot ? *slot : nullptr;
 }
 
+/**
+ * A config table's get(): its configurable's values as a table (empty once
+ * it's unregistered).
+ * @param L the state
+ * @return the number of results (one)
+ */
 int configGet(lua_State* L)
 {
   return guarded(L,
@@ -188,6 +235,12 @@ int configGet(lua_State* L)
                  });
 }
 
+/**
+ * A config table's set(table): writes the table's values into its
+ * configurable and tells it they changed.
+ * @param L the state
+ * @return the number of results (none)
+ */
 int configSet(lua_State* L)
 {
   return guarded(
@@ -207,15 +260,25 @@ int configSet(lua_State* L)
       });
 }
 
+/**
+ * The indent of a nesting depth in the console's printed values.
+ * @param depth the depth
+ * @return two spaces a level
+ */
 std::string indentOf(int depth)
 {
   return std::string(static_cast<std::size_t>(depth) * 2, ' ');
 }
 
-// Render a Lua value at `idx` for the console: scalars plainly, strings quoted,
-// tables JSON-style pretty-printed (indented, one entry per line). Multi-line
-// keeps long results readable and -- crucially -- narrow, so the output doesn't
-// blow out the side panel's width.
+/**
+ * A Lua value as the console shows it: scalars plainly, strings quoted,
+ * tables one entry a line and indented, so a long result stays narrow enough
+ * for the console's panel.
+ * @param L the state
+ * @param idx the value's stack index
+ * @param depth its nesting depth (tables past 4 deep print as text)
+ * @return the text
+ */
 std::string valueToString(lua_State* L, int idx, int depth)
 {
   const int type = lua_type(L, idx);
@@ -234,9 +297,8 @@ std::string valueToString(lua_State* L, int idx, int depth)
 
     while (lua_next(L, table) != 0)
     {
-      // key at -2, value at -1. Prefix "key = " for string keys only (printing
-      // a numeric/array key via lua_tostring would corrupt the lua_next
-      // iterator).
+      // Only a string key is printed: lua_tostring on any other converts it
+      // in place, which breaks lua_next.
       body += indentOf(depth + 1);
 
       if (lua_type(L, -2) == LUA_TSTRING)
@@ -247,7 +309,7 @@ std::string valueToString(lua_State* L, int idx, int depth)
 
       body += valueToString(L, -1, depth + 1);
       body += ",\n";
-      lua_pop(L, 1); // pop value, keep key for the next lua_next
+      lua_pop(L, 1);
     }
 
     if (body.empty())
@@ -256,12 +318,17 @@ std::string valueToString(lua_State* L, int idx, int depth)
     return "{\n" + body + indentOf(depth) + "}";
   }
 
-  const char* str = luaL_tolstring(L, idx, nullptr); // pushes the string form
+  const char* str = luaL_tolstring(L, idx, nullptr);
   std::string out = str ? str : "";
   lua_pop(L, 1);
   return out;
 }
 
+/**
+ * A dotted path's names ("sfs.colors" to "sfs", "colors").
+ * @param path the path
+ * @return its names, in order
+ */
 std::vector<std::string> splitPath(const std::string& path)
 {
   std::vector<std::string> parts;
@@ -284,9 +351,36 @@ std::vector<std::string> splitPath(const std::string& path)
   return parts;
 }
 
+/**
+ * Seeds Lua's math.random from the engine's random source (sfs::random),
+ * which a deterministic run seeds, where Lua's own seed mixes the time and an
+ * address.
+ * @param L the state, with the math library open
+ */
+void seedMathRandom(lua_State* L)
+{
+  lua_getglobal(L, LUA_MATHLIBNAME);
+  lua_getfield(L, -1, "randomseed");
+  lua_pushinteger(L, static_cast<lua_Integer>(random::next()));
+  lua_pushinteger(L, static_cast<lua_Integer>(random::next()));
+
+  if (lua_pcall(L, 2, 0, 0) != LUA_OK)
+  {
+    LOG_WARN("Lua: math.random couldn't be seeded; it keeps Lua's own seed");
+    lua_pop(L, 1);
+  }
+
+  lua_pop(L, 1);
+}
+
+/**
+ * Sets colors[name] = {r, g, b, a} in the table on top of the stack.
+ * @param L the state
+ * @param name the colour's name
+ * @param c the colour
+ */
 void setColorField(lua_State* L, const char* name, const Color& c)
 {
-  // The `colors` table is on top; set colors[name] = {r, g, b, a}.
   lua_newtable(L);
   lua_pushinteger(L, c.r);
   lua_setfield(L, -2, "r");
@@ -374,13 +468,13 @@ std::string LuaScripting::evalRepl(const std::string& source)
   m_outputTruncated = false;
   const int base = lua_gettop(m_state);
 
-  // Try the input as an expression first (so a bare value prints), else run it
-  // as statements.
+  // The input as an expression first, so a bare value prints; else as
+  // statements.
   const std::string asExpr = "return " + source;
 
   if (luaL_loadstring(m_state, asExpr.c_str()) != LUA_OK)
   {
-    lua_pop(m_state, 1); // discard the expression-form compile error
+    lua_pop(m_state, 1);
 
     if (luaL_loadstring(m_state, source.c_str()) != LUA_OK)
     {
@@ -400,8 +494,7 @@ std::string LuaScripting::evalRepl(const std::string& source)
     std::string message =
         std::string("error: ") + (err ? err : "runtime error");
     lua_pop(m_state, 1);
-    return cappedOutput(m_log +
-                        message); // show whatever printed before the error
+    return cappedOutput(m_log + message);
   }
 
   std::string out;
@@ -414,9 +507,9 @@ std::string LuaScripting::evalRepl(const std::string& source)
     out += valueToString(m_state, i, 0);
   }
 
-  lua_settop(m_state, base); // drop the results
+  lua_settop(m_state, base);
 
-  // Captured print/log output first, then the expression's value (if any).
+  // What it printed first, then its value.
   std::string result = m_log;
 
   if (!out.empty())
@@ -432,22 +525,20 @@ std::string LuaScripting::evalRepl(const std::string& source)
 
 bool LuaScripting::init()
 {
-  // Custom allocator so the memory budget covers every allocation from
-  // creation.
+  // The capped allocator from the start, so the budget covers everything.
   m_state = lua_newstate(&cappedAlloc, &m_memory);
 
   if (!m_state)
     return false;
 
-  // Stash the host in the state's extra space so the C functions (luaLog) can
-  // reach it without an upvalue.
+  // The host in the state's extra space, where luaLog finds it.
   *static_cast<LuaScripting**>(lua_getextraspace(m_state)) = this;
 
   lua_atpanic(m_state, &panicHandler);
 
-  // Open a SAFE subset of the standard library: no io / os / package, which
-  // both sandboxes the live console and keeps the wasm build off filesystem /
-  // dlopen syscalls that don't exist in the browser.
+  // A safe part of the standard library only: no io, os or package, which
+  // keeps scripts sandboxed and the web build off file and dlopen calls the
+  // browser doesn't have.
   const luaL_Reg safeLibs[] = {
       {LUA_GNAME, luaopen_base},
       {LUA_TABLIBNAME, luaopen_table},
@@ -463,31 +554,28 @@ bool LuaScripting::init()
     lua_pop(m_state, 1);
   }
 
-  // Close sandbox holes the base lib leaves open even without io/os/package:
-  //   - load: can compile arbitrary text AND raw bytecode (crafted bytecode can
-  //     crash the VM); we don't expose dynamic code loading to scripts.
-  //   - loadfile / dofile: read the filesystem via C stdio, bypassing the io
-  //     exclusion (native only, but absent on the safe surface regardless).
+  // The base library still has ways out of the sandbox: load compiles text
+  // and raw bytecode (crafted bytecode can crash the VM), and loadfile and
+  // dofile read files through C's stdio.
   for (const char* unsafe : {"load", "loadfile", "dofile"})
   {
     lua_pushnil(m_state);
     lua_setglobal(m_state, unsafe);
   }
 
-  // Build the `sfs` API table.
-  lua_newtable(m_state); // sfs
+  seedMathRandom(m_state);
+
+  lua_newtable(m_state);
 
   lua_pushcfunction(m_state, &luaLog);
   lua_setfield(m_state, -2, "log");
 
-  // Also expose the capturing logger as the global `print` (replaces the base
-  // print) so a REPL chunk's print() lines show in the console output box.
+  // print() too, so what a console line prints shows in the console.
   lua_pushcfunction(m_state, &luaLog);
   lua_setglobal(m_state, "print");
 
-  // sfs.colors: a real table (so it's usable AND introspectable for editor
-  // autocomplete via keysOf / Lua's own pairs). Mirror sfs::Colors.
-  lua_newtable(m_state); // colors
+  // sfs.colors is a plain table, so keysOf() and pairs() list it too.
+  lua_newtable(m_state);
   setColorField(m_state, "White", Colors::White);
   setColorField(m_state, "Black", Colors::Black);
   setColorField(m_state, "Red", Colors::Red);
@@ -522,7 +610,7 @@ std::vector<std::string> LuaScripting::keysOf(const std::string& path) const
 
   const std::vector<std::string> parts = splitPath(path);
 
-  // Resolve the dotted path onto the stack, keeping only the current value.
+  // The path's value onto the stack, one name at a time.
   lua_getglobal(m_state, parts[0].c_str());
 
   for (std::size_t i = 1; i < parts.size(); ++i)
@@ -534,7 +622,7 @@ std::vector<std::string> LuaScripting::keysOf(const std::string& path) const
     }
 
     lua_getfield(m_state, -1, parts[i].c_str());
-    lua_remove(m_state, -2); // drop the parent table
+    lua_remove(m_state, -2);
   }
 
   if (lua_istable(m_state, -1))
@@ -543,26 +631,26 @@ std::vector<std::string> LuaScripting::keysOf(const std::string& path) const
 
     while (lua_next(m_state, -2) != 0)
     {
-      // key at -2, value at -1. Only collect string keys (and don't run
-      // lua_tostring on non-strings -- that would corrupt the iterator key).
+      // String keys only: lua_tostring on any other converts it in place,
+      // which breaks lua_next.
       if (lua_type(m_state, -2) == LUA_TSTRING)
         keys.emplace_back(lua_tostring(m_state, -2));
 
-      lua_pop(m_state, 1); // pop value, keep key for the next lua_next
+      lua_pop(m_state, 1);
     }
   }
 
-  lua_pop(m_state, 1); // pop the resolved value
+  lua_pop(m_state, 1);
   std::sort(keys.begin(), keys.end());
   return keys;
 }
 
 void LuaScripting::logLine(const std::string& line)
 {
-  LOG_INFO(line); // the logger always gets the full line
+  LOG_INFO(line);
 
-  // Bound the captured buffer so a tight print loop can't balloon it between
-  // truncation checks; the full result is capped again in cappedOutput.
+  // The captured text stops growing at the cap, so a tight print loop can't
+  // balloon it; cappedOutput() cuts the result again.
   if (m_outputLimit > 0 && m_log.size() >= m_outputLimit)
   {
     m_outputTruncated = true;
@@ -580,7 +668,7 @@ void LuaScripting::registerConfig(ILuaConfigurable& config)
   if (!m_state)
     return;
 
-  // The closures share one invalidatable slot (ILuaConfigurable**), owned here.
+  // The closures share one slot, which unregisterConfig() empties.
   m_configSlots.push_back(std::make_unique<ILuaConfigurable*>(&config));
   ILuaConfigurable** slot = m_configSlots.back().get();
 
@@ -594,8 +682,7 @@ void LuaScripting::registerConfig(ILuaConfigurable& config)
   lua_pushcclosure(m_state, &configSet, 1);
   lua_setfield(m_state, -2, "set");
 
-  // Schema doc (key -> hint), generated from the config so autocomplete and the
-  // editable surface never drift apart.
+  // options: each key's hint, from the config's own schema.
   luaschema::pushSchema(m_state, config.luaConfigSchema());
   lua_setfield(m_state, -2, "options");
 
@@ -607,8 +694,7 @@ void LuaScripting::unregisterConfig(ILuaConfigurable& config)
   if (!m_state)
     return;
 
-  // Null every slot pointing at this config -- any lingering get/set closures
-  // (even ones Lua still references) become no-ops.
+  // Closures Lua still holds then read and write nothing.
   for (std::unique_ptr<ILuaConfigurable*>& slot : m_configSlots)
     if (*slot == &config)
       *slot = nullptr;

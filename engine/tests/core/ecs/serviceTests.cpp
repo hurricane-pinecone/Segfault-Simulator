@@ -827,7 +827,7 @@ int main()
     step(registry);
     CHECK((host.values == std::vector<int>{0, 0}));
     CHECK(host.count == 0);
-    CHECK(log.count(Logger::Level::ERROR, "addComponent<") == 1);
+    CHECK(log.count(Logger::Level::Error, "addComponent<") == 1);
   }
 
   TEST("a handler should reach what the event names and what its entities "
@@ -1002,8 +1002,8 @@ int main()
     step(registry);
     CHECK(host.count == 0);
     CHECK(!host.late.valid());
-    CHECK(log.count(Logger::Level::ERROR, "outside create()") == 1);
-    CHECK(log.count(Logger::Level::ERROR, "outside its set-up") == 1);
+    CHECK(log.count(Logger::Level::Error, "outside create()") == 1);
+    CHECK(log.count(Logger::Level::Error, "outside its set-up") == 1);
   }
 
   TEST("services should go before the systems and the events, their workers "

@@ -689,6 +689,38 @@ camera that a script has just moved clear of walls. A `Real` system gets the
 frame's real time; `Stepped` and `Frame` systems get the frame's game time,
 in one step.
 
+### Presentation systems
+
+A system whose work is only seen or heard (drawing, effects, sound, posing
+meshes for the eye), and whose writes nothing else reads, says so by
+overriding `presentation()` to return true. A registry that presents nothing
+leaves presentation systems out: `addSystem<T>()` still makes one and returns
+it, but it's never created, attached to its entities or updated, and
+`tryGetSystem<T>()` doesn't find it. Unity's server worlds leave out the
+presentation group the same way, and a dedicated server never ticks what only
+draws. A `Scene` decides from its renderer: a headless run's
+(`IRenderer::presents()`, false for the null renderer) presents nothing, so
+the engine, not the game, keeps visual-only work off a headless run;
+`registry->setPresenting(false)` does it for a registry of your own.
+
+```cpp
+class SparkSystem : public sfs::System
+{
+public:
+  bool presentation() const override { return true; }
+
+protected:
+  void update(double dt) override; // emits sparks where things hit
+};
+```
+
+Mark only what gameplay, the log and the state trace never depend on: a
+headless run must play the same as one that's seen. A system that creates
+entities isn't one (leaving it out would number every entity made after it
+differently), nor is one whose state another system reads.
+`SFS_HEADLESS_PRESENT=1` (a debug feature) makes a headless run present
+anyway, so the two can be compared.
+
 ### Game time
 
 Systems run in **game time**, which can go faster or slower than real time:
@@ -712,18 +744,19 @@ get real time: they're the player's (input, cameras). A `ParticleModule` is
 simulated with the frame's real time times the registry's time scale, so its
 particles keep game time too.
 
-`registry->gameTime()` is the game seconds since the registry began updating:
+`time().gameTime()` is the game seconds since the registry began updating:
 the sum of the game time its systems have been given (a game's stopwatch,
 Unity's `Time.time`). The scene adds each step's time before that step's
 systems run, so a `Stepped` system reads the time at the end of its step, and
 `Frame` and `Real` systems read the frame's end. Only the scene advances it.
-Scripts read the same through `scene().gameTime()` and `scene().paused()`.
+Systems, services, game objects and the scene all read the clocks through
+the [`time()` facility](../../runtime/facilities/index.md#time).
 
 `registry->setPaused(true)` pauses the game: the engine's own moving parts,
 `AnimationSystem`'s animators and `ParticleModule`'s particles, stand still.
 Systems keep getting the game time the time scale gives them (and
 `gameTime()` keeps counting); each one decides what a pause stops for it by
-reading `registry->paused()`. Like the time scale, it takes effect from the
+reading `time().paused()`. Like the time scale, it takes effect from the
 next frame.
 
 ## Scene data

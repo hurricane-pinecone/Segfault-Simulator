@@ -9,11 +9,14 @@
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <random>
+#include <span>
 #include <vector>
 
 using namespace sfs;
@@ -47,10 +50,9 @@ trunk(uint64_t id, glm::vec2 at, float radius, float height)
   return b;
 }
 
-const BoxSpace::Solid* find(const std::vector<BoxSpace::Solid>& all,
-                            uint64_t id)
+const SolidOutline* find(const std::vector<SolidOutline>& all, uint64_t id)
 {
-  for (const BoxSpace::Solid& s : all)
+  for (const SolidOutline& s : all)
     if (s.id == id)
       return &s;
 
@@ -69,10 +71,10 @@ int main()
         trunk(2, {-3.0f, 1.0f}, 0.7f, 4.0f),
         box(3, {0.0f, 9.0f, 1.0f}, {1.0f, 1.0f, 2.0f}, 0.0f, 3)};
     const CollisionWorld3D world(bodies);
-    // (The ground 0.1 m up everywhere: heights are over it.)
+    // The ground is 0.1 m up everywhere, and heights are over it.
     const auto all = footprints(world, ~0u, {}, [](glm::vec2) { return 0.1f; });
     CHECK(all.size() == 3u);
-    const BoxSpace::Solid* rock = find(all, 1);
+    const SolidOutline* rock = find(all, 1);
     CHECK(rock != nullptr);
 
     if (rock)
@@ -82,13 +84,12 @@ int main()
             testing::approx(rock->centre.y, 2.0f));
       CHECK(testing::approx(rock->half.x, 1.0f, 1e-3f) &&
             testing::approx(rock->half.y, 0.5f, 1e-3f));
-      CHECK(testing::approx(
-          std::remainder(rock->yaw - 0.5f, 3.1415927f), 0.0f, 1e-3f));
+      CHECK(testing::approx(std::remainder(rock->yaw - 0.5f, PI), 0.0f, 1e-3f));
       CHECK(testing::approx(rock->bottom, -0.1f, 1e-3f) &&
             testing::approx(rock->top, 0.5f, 1e-3f));
     }
 
-    const BoxSpace::Solid* tree = find(all, 2);
+    const SolidOutline* tree = find(all, 2);
     CHECK(tree != nullptr);
 
     if (tree)
@@ -119,12 +120,12 @@ int main()
           testing::approx(all.front().half.x, 0.5f));
     // A 1 x 1 m box standing 0..1 m: its side 2 cm off the trunk's, then 2 cm
     // into it.
-    const Box3 probe{-0.5f, 0.5f, 0.5f, 0.0f, 0.0f, 1.0f};
+    const Box3 probe{.back = -0.5f, .front = 0.5f, .half = 0.5f, .top = 1.0f};
     const auto prepared = space.prepare(std::span(&probe, 1), 0.0f, 0.0f, 0.0f);
     CHECK(space.fits(prepared.get(), {{1.02f, 0.0f}, 0.0f}));
     CHECK(!space.fits(prepared.get(), {{0.98f, 0.0f}, 0.0f}));
-    // The raster (10 cm cells round it): the cell at its middle solid, one 0.6
-    // m out clear.
+    // The raster, 10 cm cells round it: the cell at its middle solid, one
+    // 0.6 m out clear.
     std::vector<uint8_t> cells;
     space.raster({-1.0f, -1.0f}, 0.1f, 20, 20, 0.0f, cells);
     CHECK(cells[10 * 20 + 10] == 1);
@@ -137,8 +138,7 @@ int main()
     CollisionWorld3D::Body log;
     log.id = 9;
     log.position = {2.0f, 1.0f, 0.3f};
-    log.rotation =
-        glm::angleAxis(0.5f * 3.1415927f, glm::vec3(0.0f, 1.0f, 0.0f));
+    log.rotation = glm::angleAxis(0.5f * PI, glm::vec3(0.0f, 1.0f, 0.0f));
     log.shapes.push_back(
         {CollisionShape3D::Kind::Capsule, {0.3f, 4.0f, 0.0f}, {}});
     const CollisionWorld3D world(std::span(&log, 1));
@@ -160,7 +160,7 @@ int main()
     std::mt19937 rng(1234);
     std::uniform_real_distribution<float> u(0.0f, 1.0f);
     const auto in = [&](float a, float b) { return a + (b - a) * u(rng); };
-    // A yard's worth (enough for the grid): boxes yawed and some tipped,
+    // A yard's worth, enough for the grid: boxes yawed and some tipped,
     // trunks, spheres, a log lying over, on several layers.
     std::vector<CollisionWorld3D::Body> bodies;
 
@@ -209,7 +209,8 @@ int main()
       }
     }
 
-    // And a few parked in a second world (exact, a world of a few).
+    // And a few parked in a second world, checked exactly as a world of a
+    // few.
     std::vector<CollisionWorld3D::Body> parked;
 
     for (uint64_t id = 500; id < 506; ++id)
@@ -223,35 +224,52 @@ int main()
     CollisionSpace::Options options;
     options.layers = ~(1u << 2);
     options.ignore = {7, 8, 501};
-    // (Rolling ground: the boxes tilt as they stand.)
+    // Rolling ground: the boxes tilt as they stand.
     options.ground = [](glm::vec2 p)
     { return 0.08f * p.x + 0.6f * std::sin(0.15f * p.y); };
     const CollisionSpace broad({world, other}, options);
     CollisionSpace::Options plain = options;
     plain.broadPhase = false;
     const CollisionSpace exact({world, other}, plain);
-    int same = 0, settled = 0, touched = 0, cases = 0;
+    int same = 0;
+    int settled = 0;
+    int touched = 0;
+    int cases = 0;
     const CheckStats before = checkStats();
 
     for (int probe = 0; probe < 40; ++probe)
     {
-      std::vector<Box3> boxes{{in(-4.0f, -0.5f),
-                               in(0.5f, 4.0f),
-                               in(0.5f, 1.8f),
-                               in(-0.3f, 0.3f),
-                               in(0.0f, 0.5f),
-                               in(1.0f, 4.0f)}};
+      // The draws share one sequence, so their order fixes the probes.
+      const float back = in(-4.0f, -0.5f);
+      const float front = in(0.5f, 4.0f);
+      const float half = in(0.5f, 1.8f);
+      const float shift = in(-0.3f, 0.3f);
+      const float bottom = in(0.0f, 0.5f);
+      const float top = in(1.0f, 4.0f);
+      std::vector<Box3> boxes{{.back = back,
+                               .bottom = bottom,
+                               .front = front,
+                               .half = half,
+                               .shift = shift,
+                               .top = top}};
 
       if (probe % 2)
-        boxes.push_back({in(2.0f, 3.0f),
-                         in(3.0f, 5.0f),
-                         in(1.0f, 3.5f),
-                         0.0f,
-                         in(0.0f, 1.0f),
-                         in(1.2f, 2.0f)});
+      {
+        const float towBack = in(2.0f, 3.0f);
+        const float towFront = in(3.0f, 5.0f);
+        const float towHalf = in(1.0f, 3.5f);
+        const float towBottom = in(0.0f, 1.0f);
+        const float towTop = in(1.2f, 2.0f);
+        boxes.push_back({.back = towBack,
+                         .bottom = towBottom,
+                         .front = towFront,
+                         .half = towHalf,
+                         .top = towTop});
+      }
 
-      const float grow = in(0.0f, 0.1f), extend = in(0.0f, 1.2f),
-                  widen = in(0.0f, 0.3f);
+      const float grow = in(0.0f, 0.1f);
+      const float extend = in(0.0f, 1.2f);
+      const float widen = in(0.0f, 0.3f);
       const auto pb = broad.prepare(boxes, grow, extend, widen);
       const auto pe = exact.prepare(boxes, grow, extend, widen);
 
@@ -273,7 +291,7 @@ int main()
     const CheckStats& after = checkStats();
     settled = static_cast<int>(after.broad - before.broad);
     CHECK(same == cases);
-    // (Both kinds of answer met, and most of the clear ones settled.)
+    // Both kinds of answer met, and most of the clear ones settled.
     CHECK(touched > cases / 50);
     CHECK(settled > (cases - touched));
     std::printf("  broad phase: %d of %d poses the same, %d touching, %d "
@@ -282,6 +300,350 @@ int main()
                 cases,
                 touched,
                 settled);
+  }
+
+  TEST("clearance should count only the colliders in the asking boxes' "
+       "height band: a roof over them and a kerb under them aren't walls, in "
+       "a world of a few, on the grid, and in a BoxSpace")
+  {
+    // A wall 5 m east, 0 to 2 m up; a kerb 2 m west, 0 to 0.1 m up; a roof
+    // over the middle, 4 to 4.2 m up; boxes 0.2 to 3 m up. Far off, posts
+    // enough for the grid.
+    std::vector<CollisionWorld3D::Body> bodies{
+        box(1, {5.1f, 0.0f, 1.0f}, {0.2f, 10.0f, 2.0f}, 0.0f),
+        box(2, {-2.1f, 0.0f, 0.05f}, {0.2f, 10.0f, 0.1f}, 0.0f),
+        box(3, {0.0f, 0.0f, 4.1f}, {6.0f, 6.0f, 0.2f}, 0.0f)};
+    const Box3 rig{.back = -1.0f,
+                   .bottom = 0.2f,
+                   .front = 1.0f,
+                   .half = 1.0f,
+                   .top = 3.0f};
+    const Box3 everyHeight{.bottom = -1.0e9f, .top = 1.0e9f};
+    const glm::vec2 at{0.0f, 0.0f};
+    const auto read = [&](const Space& space, const Box3& b)
+    {
+      const auto band = space.prepareClearance(std::span<const Box3>(&b, 1));
+      return space.clearance(band.get(), at).solid;
+    };
+    const auto few = std::make_shared<const CollisionWorld3D>(bodies);
+
+    for (uint64_t id = 10; id < 70; ++id)
+      bodies.push_back(box(id,
+                           {300.0f + 2.0f * static_cast<float>(id), 0.0f, 1.0f},
+                           {0.3f, 0.3f, 2.0f},
+                           0.0f));
+
+    const auto many = std::make_shared<const CollisionWorld3D>(bodies);
+    const CollisionSpace fewSpace({few}, {});
+    const CollisionSpace gridSpace({many}, {});
+    const BoxSpace boxSpace(footprints(*few));
+    const float inBand[] = {
+        read(fewSpace, rig), read(gridSpace, rig), read(boxSpace, rig)};
+    const float anyHeight[] = {read(fewSpace, everyHeight),
+                               read(gridSpace, everyHeight),
+                               read(boxSpace, everyHeight)};
+    std::printf("  in the band: %.3f | %.3f | %.3f m; any height: %.3f | %.3f "
+                "| %.3f m\n",
+                inBand[0],
+                inBand[1],
+                inBand[2],
+                anyHeight[0],
+                anyHeight[1],
+                anyHeight[2]);
+
+    // Measured to the footprint its cell finds nearest: exact here.
+    for (int k = 0; k < 3; ++k)
+    {
+      CHECK(std::abs(inBand[k] - 5.0f) < 0.01f);
+      CHECK(anyHeight[k] < 0.01f);
+    }
+  }
+
+  TEST("the room's clearance should be the exact distance to the nearest "
+       "collider almost everywhere, and never far off it")
+  {
+    std::mt19937 rng(77);
+    std::uniform_real_distribution<float> u(0.0f, 1.0f);
+    const auto in = [&](float a, float b) { return a + (b - a) * u(rng); };
+    std::vector<CollisionWorld3D::Body> bodies;
+
+    for (uint64_t id = 1; id <= 80; ++id)
+      bodies.push_back(box(id,
+                           {in(-40.0f, 40.0f), in(-40.0f, 40.0f), 1.0f},
+                           {in(0.2f, 4.0f), in(0.2f, 4.0f), 2.0f},
+                           in(-3.0f, 3.0f)));
+
+    const auto world = std::make_shared<const CollisionWorld3D>(bodies);
+    const CollisionSpace grid({world}, {});
+    const std::vector<SolidOutline> foot = footprints(*world);
+    const Box3 rig{.back = -1.0f, .front = 1.0f, .half = 1.0f, .top = 2.0f};
+    const auto band = grid.prepareClearance(std::span<const Box3>(&rig, 1));
+    float worst = 0.0f;
+    float sum = 0.0f;
+    int reads = 0;
+    int exact = 0;
+
+    while (reads < 4000)
+    {
+      const glm::vec2 p{in(-45.0f, 45.0f), in(-45.0f, 45.0f)};
+      float truth = std::numeric_limits<float>::infinity();
+
+      for (const SolidOutline& f : foot)
+        truth = std::min(truth, distanceTo(f, unit(f.yaw), p));
+
+      if (truth <= 0.0f || truth > 10.0f)
+        continue;
+
+      const float off = std::abs(grid.clearance(band.get(), p).solid - truth);
+      worst = std::max(worst, off);
+      sum += off;
+      exact += off < 1e-4f;
+      ++reads;
+    }
+
+    std::printf("  off the exact distance: %.4f m on average, %.3f m at "
+                "worst, exact at %d of %d\n",
+                sum / static_cast<float>(reads),
+                worst,
+                exact,
+                reads);
+    CHECK(sum / static_cast<float>(reads) < 0.01f);
+    CHECK(exact > reads * 9 / 10);
+    CHECK(worst < 0.3f);
+  }
+
+  TEST("the room's Voronoi edge should run down the middle of an opening in a "
+       "closed fence of touching boards, and nowhere along the fence")
+  {
+    // A pen 30 x 20 m of boards 1 m long, touching, with an opening 4 m wide
+    // in the middle of its south side, from x = -2 to 2.
+    std::vector<SolidOutline> boards;
+    uint64_t id = 1;
+    const auto board = [&](glm::vec2 at, float yaw)
+    {
+      boards.push_back({.centre = at,
+                        .half = {0.5f, 0.05f},
+                        .id = id++,
+                        .top = 1.2f,
+                        .yaw = yaw});
+    };
+
+    for (float x = -14.5f; x <= 14.5f; x += 1.0f)
+    {
+      board({x, 10.0f}, 0.0f);
+
+      if (std::abs(x) > 2.0f)
+        board({x, -10.0f}, 0.0f);
+    }
+
+    for (float y = -9.5f; y <= 9.5f; y += 1.0f)
+    {
+      board({-15.0f, y}, 0.5f * PI);
+      board({15.0f, y}, 0.5f * PI);
+    }
+
+    const BoxSpace pen(boards);
+    const Box3 rig{.back = -1.0f, .front = 1.0f, .half = 1.0f, .top = 2.0f};
+    const auto band = pen.prepareClearance(std::span<const Box3>(&rig, 1));
+    const auto read = [&](glm::vec2 p) { return pen.clearance(band.get(), p); };
+    const Clearance middle = read({0.0f, -10.0f});
+    const Clearance off = read({0.5f, -10.0f});
+    const Clearance outside = read({8.0f, -11.5f});
+    const Clearance alongNorth = read({6.3f, 11.0f});
+    std::printf("  the opening's middle: %.2f m off solid, %.3f m off the "
+                "edge; 0.5 m off it: %.3f m; 1.5 m outside the fence: %.2f "
+                "m; 1 m outside the far side: %.2f m\n",
+                middle.solid,
+                middle.voronoi,
+                off.voronoi,
+                outside.voronoi,
+                alongNorth.voronoi);
+    CHECK(std::abs(middle.solid - 2.0f) < 0.01f);
+    CHECK(middle.voronoi < 0.02f);
+    CHECK(std::abs(off.voronoi - 0.5f) < 0.05f);
+    CHECK(outside.voronoi > 3.0f);
+    CHECK(alongNorth.voronoi > 3.0f);
+  }
+
+  TEST("overlaps() should list each shape of a body on its own, with how "
+       "deep, in a CollisionSpace and a BoxSpace alike")
+  {
+    // A fence of one body: a rail along x, its face at y = 1, and a rail
+    // across it at x = 5, joined at the corner.
+    CollisionWorld3D::Body fence;
+    fence.id = 4;
+    fence.shapes.push_back(
+        {CollisionShape3D::Kind::Box, {10.0f, 0.2f, 1.2f}, {0.0f, 1.1f, 0.6f}});
+    fence.shapes.push_back(
+        {CollisionShape3D::Kind::Box, {0.2f, 4.0f, 1.2f}, {5.1f, -0.8f, 0.6f}});
+    const std::vector<CollisionWorld3D::Body> bodies{fence};
+    const CollisionSpace jolt(
+        {std::make_shared<const CollisionWorld3D>(bodies)}, {});
+    const BoxSpace boxes(
+        {{.centre = {0.0f, 1.1f}, .half = {5.0f, 0.1f}, .id = 4, .top = 1.2f},
+         {.centre = {5.1f, -0.8f},
+          .half = {0.1f, 2.0f},
+          .id = 4,
+          .top = 1.2f}});
+    // A 2 x 2 m box 3 cm into the first rail; then 3 cm into the second too,
+    // 5 cm deep there.
+    const Box3 probe{.back = -1.0f, .front = 1.0f, .half = 1.0f, .top = 1.0f};
+    const uint64_t none[] = {9};
+    const uint64_t it[] = {4};
+
+    for (const Space* space :
+         {static_cast<const Space*>(&jolt), static_cast<const Space*>(&boxes)})
+    {
+      const auto prepared =
+          space->prepare(std::span(&probe, 1), 0.0f, 0.0f, 0.0f);
+      std::vector<Space::Overlap> found;
+      space->overlaps(prepared.get(), {{0.0f, 0.03f}, 0.0f}, none, found);
+      CHECK(found.size() == 1u);
+
+      if (found.size() == 1u)
+      {
+        CHECK(found[0].id == 4u && found[0].part == 0u);
+        CHECK(testing::approx(found[0].depth, 0.03f, 2e-3f));
+      }
+
+      found.clear();
+      space->overlaps(prepared.get(), {{4.05f, 0.03f}, 0.0f}, none, found);
+      CHECK(found.size() == 2u);
+      const auto second =
+          std::find_if(found.begin(),
+                       found.end(),
+                       [](const Space::Overlap& o) { return o.part == 1u; });
+      CHECK(second != found.end());
+
+      if (second != found.end())
+        CHECK(testing::approx(second->depth, 0.05f, 2e-3f));
+
+      // Its body left out, nothing.
+      found.clear();
+      space->overlaps(prepared.get(), {{4.05f, 0.03f}, 0.0f}, it, found);
+      CHECK(found.empty());
+    }
+  }
+
+  TEST("overlaps() should measure a graze over a shape's top on the ground, "
+       "the same in a CollisionSpace and a BoxSpace")
+  {
+    // A rail along x whose underside is 1 cm below the top of a box standing
+    // over it: they meet by 1 cm in height, and on the ground the box would
+    // have to move half a metre across to part from it.
+    CollisionWorld3D::Body rail;
+    rail.id = 2;
+    rail.shapes.push_back({CollisionShape3D::Kind::Box,
+                           {10.0f, 0.2f, 0.2f},
+                           {0.0f, 0.6f, 1.09f}});
+    const std::vector<CollisionWorld3D::Body> bodies{rail};
+    const CollisionSpace jolt(
+        {std::make_shared<const CollisionWorld3D>(bodies)}, {});
+    const BoxSpace boxes({{.bottom = 0.99f,
+                           .centre = {0.0f, 0.6f},
+                           .half = {5.0f, 0.1f},
+                           .id = 2,
+                           .top = 1.19f}});
+    const Box3 probe{.back = -1.0f, .front = 1.0f, .half = 1.0f, .top = 1.0f};
+    std::vector<float> depths;
+
+    for (const Space* space :
+         {static_cast<const Space*>(&jolt), static_cast<const Space*>(&boxes)})
+    {
+      const auto prepared =
+          space->prepare(std::span(&probe, 1), 0.0f, 0.0f, 0.0f);
+
+      // Sliding along the rail, the depth stays what it is; it's the depth
+      // across the rail on the ground, not the centimetre of height.
+      for (const float x : {0.0f, 1.0f, 2.0f})
+      {
+        std::vector<Space::Overlap> found;
+        space->overlaps(prepared.get(), {{x, 0.0f}, 0.0f}, {}, found);
+        CHECK(found.size() == 1u);
+
+        if (found.size() == 1u)
+        {
+          CHECK(testing::approx(found[0].depth, 0.5f, 1e-4f));
+          depths.push_back(found[0].depth);
+        }
+      }
+    }
+
+    CHECK(depths.size() == 6u);
+
+    for (std::size_t i = 3; i < depths.size(); ++i)
+      CHECK(testing::approx(depths[i], depths[i - 3], 1e-5f));
+  }
+
+  TEST("a room field should be made again for a new ground, and shared for "
+       "the same one")
+  {
+    // A rail whose underside is 0.5 m up: over level ground, boxes up to
+    // 0.4 m pass under it and have no solid in their band. With the ground
+    // 0.6 m higher where it stands, it reaches down into their band.
+    CollisionWorld3D::Body rail;
+    rail.id = 3;
+    rail.shapes.push_back(
+        {CollisionShape3D::Kind::Box, {10.0f, 0.2f, 0.2f}, {0.0f, 2.0f, 0.6f}});
+    const auto world = std::make_shared<const CollisionWorld3D>(
+        std::vector<CollisionWorld3D::Body>{rail});
+    const auto spaceOn = [&](float lift, uint64_t key)
+    {
+      CollisionSpace::Options options;
+      options.ground = [lift](glm::vec2 p) { return p.y > 1.0f ? lift : 0.0f; };
+      options.groundKey = key;
+      return CollisionSpace({world}, options);
+    };
+    const CollisionSpace level({world}, {});
+    const CollisionSpace raised = spaceOn(0.6f, 1);
+    const CollisionSpace raisedAgain = spaceOn(0.6f, 1);
+    const Box3 low{.back = -1.0f, .front = 1.0f, .half = 1.0f, .top = 0.4f};
+    const auto read = [&](const CollisionSpace& space)
+    {
+      const auto band = space.prepareClearance(std::span(&low, 1));
+      return space.clearance(band.get(), {0.0f, 0.0f}).solid;
+    };
+    const float under = read(level);
+    const float meets = read(raised);
+    CHECK(under > 5.0f);
+    CHECK(testing::approx(meets, 1.9f, 0.3f));
+    CHECK(testing::approx(read(raisedAgain), meets, 1e-6f));
+  }
+
+  TEST("a frozen world should list each body shape a probe overlaps once, by "
+       "its index in the body's shapes")
+  {
+    // A body of four shapes in a row along x, built in an order the compound
+    // keeps its own way, and a probe of two boxes that both reach the third.
+    CollisionWorld3D::Body row;
+    row.id = 7;
+
+    for (const float x : {9.0f, 0.0f, 6.0f, 3.0f})
+      row.shapes.push_back(
+          {CollisionShape3D::Kind::Box, {1.0f, 1.0f, 1.0f}, {x, 0.0f, 0.5f}});
+
+    const CollisionWorld3D world(std::span(&row, 1));
+    const std::vector<CollisionShape3D> twin{
+        {CollisionShape3D::Kind::Box, {0.6f, 0.4f, 1.0f}, {-0.1f, 0.3f, 0.5f}},
+        {CollisionShape3D::Kind::Box, {0.6f, 0.4f, 1.0f}, {0.1f, -0.3f, 0.5f}}};
+    const CollisionWorld3D::Probe probe(twin);
+    const glm::quat upright{1.0f, 0.0f, 0.0f, 0.0f};
+    std::vector<CollisionWorld3D::Hit> all;
+    world.overlapAll(probe, {6.6f, 0.0f, 0.0f}, upright, ~0u, {}, all);
+    CHECK(all.size() == 1u);
+
+    if (all.size() == 1u)
+      CHECK(all[0].id == 7u && all[0].part == 2u);
+
+    const std::optional<CollisionWorld3D::Hit> one =
+        world.overlap(probe, {2.7f, 0.0f, 0.0f}, upright);
+    CHECK(one.has_value());
+
+    if (one)
+      CHECK(one->part == 3u);
+
+    world.overlapAll(probe, {20.0f, 0.0f, 0.0f}, upright, ~0u, {}, all);
+    CHECK(all.empty());
   }
 
   return testing::report("collisionSpaceTests");

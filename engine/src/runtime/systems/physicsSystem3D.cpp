@@ -11,7 +11,8 @@
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/rendering/camera.h"
-#include "engine/core/util/cpuTiming.h"
+#include "engine/core/util/profiling.h"
+#include "engine/runtime/facilities/time.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/systems/overlapFilter3D.h"
 
@@ -23,7 +24,6 @@
 #include <glm/glm/ext/quaternion_geometric.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
-#include <glm/glm/gtc/quaternion.hpp>
 #include <glm/glm/vector_relational.hpp>
 #include <Jolt/Core/Core.h>
 #include <Jolt/Core/Factory.h>
@@ -78,14 +78,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <span>
 #include <string>
 #include <tuple>
@@ -576,7 +574,7 @@ public:
     bool deeper = false; // (not added: went deeper rather than ended)
   };
   // (Deeper by less than this isn't told: Jolt's depths wobble that much.)
-  static constexpr float kDeeperStep = 0.001f;
+  static constexpr float DEEPER_STEP = 0.001f;
   std::vector<Change> changes;
 
   void OnContactAdded(const JPH::Body& a,
@@ -652,7 +650,7 @@ private:
 
     if (!added)
     {
-      if (trigger || depth < entry->second + kDeeperStep)
+      if (trigger || depth < entry->second + DEEPER_STEP)
         return;
 
       entry->second = depth;
@@ -1303,7 +1301,7 @@ struct PhysicsSystem3D::Impl
   void step(float seconds)
   {
     {
-      SFS_CPU_SCOPE("physics3D/step");
+      SFS_PROFILE_SCOPE("physics3D/step");
       physics.Update(seconds, 1, tempAllocator.get(), jobs.get());
     }
     collectContacts();
@@ -1460,7 +1458,7 @@ struct PhysicsSystem3D::Impl
 
   void collectContacts()
   {
-    SFS_CPU_SCOPE("physics3D/contacts");
+    SFS_PROFILE_SCOPE("physics3D/contacts");
     // (Pairs that went deeper this update, and where each is in `deepened`.)
     std::map<BodyPair, size_t> deeper;
     const auto deepen =
@@ -1686,7 +1684,7 @@ void PhysicsSystem3D::update(double deltaTime)
   }
 
   {
-    SFS_CPU_SCOPE("physics3D/sync");
+    SFS_PROFILE_SCOPE("physics3D/sync");
     m->sync(*registry, static_cast<float>(deltaTime));
   }
 
@@ -1704,7 +1702,7 @@ void PhysicsSystem3D::update(double deltaTime)
     m->stepFixed(deltaTime);
   }
   else
-    m->stepKinematic(deltaTime, registry->timeScale());
+    m->stepKinematic(deltaTime, time().timeScale());
 
   if (!reports.empty())
   {

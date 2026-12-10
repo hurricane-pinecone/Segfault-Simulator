@@ -794,6 +794,13 @@
 ** without modifying the main part of the file.
 */
 
+/*
+** String hashes start from a fixed seed instead of one mixed from the time
+** and some addresses, so a table with string keys is traversed (pairs, next)
+** in the same order in every run of a program, as a deterministic run needs.
+*/
+#define luai_makeseed(L)	((void)(L), 0x2545F491u)
+
 
 
 

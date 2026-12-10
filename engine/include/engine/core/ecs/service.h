@@ -36,10 +36,12 @@ class Registry;
 class Service : public EventVerbs
 {
 public:
+  /** A service with no handlers yet; create() sets it up. */
   Service() = default;
+  /** Destroys it, while the registry it was in still has its entities. */
   ~Service() override = default;
 
-  /** Debug settings, as System::settings(). Default: none. */
+  /** @return its debug settings, as System::settings() (none, by default) */
   virtual std::vector<ModuleSetting> settings() { return {}; }
 
 protected:
@@ -81,6 +83,9 @@ protected:
    */
   inline facility::DebugDraw debugDraw() const;
 
+  /** Deformable ground (facility::Deformation). */
+  inline facility::Deformation deformation() const;
+
   /**
    * Destroys an entity at the registry's next flush
    * (Registry::destroyEntity()); a handle that isn't valid is ignored.
@@ -90,6 +95,8 @@ protected:
 
   /** The scene's rendering (facility::Graphics). */
   inline facility::Graphics graphics() const;
+  /** The scene's background jobs (facility::Jobs). */
+  inline facility::Jobs jobs() const;
   /** The scene's meshes (facility::Meshes). */
   inline facility::Meshes meshes() const;
   /** The scene's navigation (facility::Navigation). */
@@ -113,6 +120,9 @@ protected:
    */
   template <typename T>
   T* sceneData();
+
+  /** The scene's clocks: game and real time, frames, pace (facility::Time). */
+  inline facility::Time time() const;
 
 private:
   friend class Registry;

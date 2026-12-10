@@ -39,6 +39,10 @@ struct PlanStats
   // and their milliseconds.)
   double wordsMs = 0.0, nearMs = 0.0, costMs = 0.0;
   uint64_t costCalls = 0;
+  // (The clearances read pricing the room it keeps, and the milliseconds in
+  // that pricing.)
+  uint64_t roomReads = 0;
+  double roomMs = 0.0;
   // (How it got to its way: the ways found (each quicker than the last), the
   // first one's time (seconds, as the search prices it) and the poses grown
   // when it and the one taken were found.)

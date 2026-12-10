@@ -1273,7 +1273,7 @@ int main()
     w.scene.flushEntities();
 
     const json saved = w.serializer().savePrefab(root);
-    CHECK(saved["formatVersion"] == SceneSerializer::kPrefabFormatVersion);
+    CHECK(saved["formatVersion"] == SceneSerializer::PREFAB_FORMAT_VERSION);
     CHECK(saved["root"]["children"][0]["$id"] == std::stoul(ARM));
     CHECK(saved["root"]["children"][1]["$id"] == 4);
     CHECK(saved["root"]["children"][2]["$id"] == 5);

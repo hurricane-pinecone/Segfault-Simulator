@@ -48,7 +48,7 @@ struct Warnings
   Logger::SinkId sink = Logger::addSink(
       [this](Logger::Level level, const std::string& message)
       {
-        if (level == Logger::Level::WARN)
+        if (level == Logger::Level::Warn)
           messages.push_back(message);
       });
   ~Warnings() { Logger::removeSink(sink); }
@@ -1019,7 +1019,7 @@ int main()
       if (prefab && nodes)
       {
         CHECK((*prefab)["formatVersion"] ==
-              SceneSerializer::kPrefabFormatVersion);
+              SceneSerializer::PREFAB_FORMAT_VERSION);
         const nlohmann::json& body = (*prefab)["root"]["children"][0];
         CHECK(body["$id"] == (*nodes)[0].id);
         CHECK(body["children"][0]["$id"] == (*nodes)[1].id);

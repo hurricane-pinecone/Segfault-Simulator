@@ -1,8 +1,8 @@
 #pragma once
 
+#include "engine/core/ecs/registry.h"
 #include "engine/core/ecs/service.h"
 #include "engine/core/logger/logger.h"
-#include "registry.h"
 
 #include <utility>
 

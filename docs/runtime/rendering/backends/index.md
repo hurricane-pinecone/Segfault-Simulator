@@ -3,7 +3,7 @@
 A render backend owns the window, the GPU device and the per-frame lifecycle
 (begin frame, end frame), and provides the renderer scenes draw through.
 Scenes never touch the backend directly: they draw through the
-`SceneBackends` it provides (`renderer()`, `assetStore()`).
+`SceneBackends` it provides (`tryRenderer()`, `assetStore()`).
 
 The engine has one backend, `WebGpuRenderBackend`, and it runs everywhere the
 engine does. Backends are pluggable, so a program can add its own.
@@ -18,10 +18,13 @@ Backends are offered by name through the `RenderBackends` registry
 | `RenderBackends::add(name, factory)` | Offers a backend (replacing any of the same name) |
 | `RenderBackends::make(name)` | A new backend of that name, or null |
 | `RenderBackends::names()` | Every backend's name, in the order added |
+| `RenderBackends::start(backend, title, w, h)` | Starts it, or the first other that shows a picture and can; null if none |
 
 `registerWebGpuBackend()` (`engine/webgpu/webGpuRenderBackend.h`) offers the
 engine's, as `"webgpu"`. The editor and the exported-game player call it at
-startup.
+startup. `registerNullRenderBackend()`
+(`engine/runtime/rendering/backend/nullRenderBackend.h`) offers `"null"`,
+which shows nothing: see [headless runs](../../headless/index.md).
 
 `Game::makeRenderBackend()` creates the backend a game runs on. By default
 it's the first one offered; a game can override it to return any backend,
@@ -37,7 +40,9 @@ std::unique_ptr<sfs::IRenderBackend> MyGame::makeRenderBackend()
 ```
 
 If the backend can't start (no driver for it on this machine), `Game` tries
-the others offered, in order, and logs which one it renders with. An exported
+the others offered that show a picture, in order, and logs which one it
+renders with. A headless backend is never tried in place of one that shows a
+picture, and one asked for isn't replaced. An exported
 game's `game.json` can name the backend it prefers (`GameManifest::backend`);
 empty means the player's first.
 
@@ -58,6 +63,7 @@ interface every backend implements:
 | `sceneBackends()` | The renderer and asset store scenes are constructed with |
 | `beginFrame(w, h)` / `endFrame()` | Acquire and clear the backbuffer; submit and present |
 | `setVsync(on)` | Wait for the display when presenting, before `init()` or any time after. |
+| `headless()` | True if it shows nothing: `Game` then starts no video or audio, reads no input and never begins or ends a frame on it |
 | `deviceLost()` | Whether the GPU device was lost; `Game` ends the game (with a message) if so. |
 | `shutdown()` | Destroy all GPU resources while the device is still valid |
 
@@ -93,7 +99,8 @@ renderer. It runs on:
 - **Desktop:** wgpu-native, which picks Vulkan, Direct3D 12 or Metal, and
   OpenGL on machines without any of them. Set `SFS_WGPU_BACKEND` to `vulkan`,
   `dx12`, `metal` or `gl` to choose one, for example to try the OpenGL
-  fallback.
+  fallback. It works in every build, a release export's included, so a
+  player whose driver fails on the default backend can fall back to another.
 - **The web:** the browser's WebGPU, through emscripten's `emdawnwebgpu` port
   (the same `webgpu.h`). It needs a recent Chrome, Edge or Safari, or Firefox
   141+ on Windows.
@@ -111,7 +118,9 @@ changes it while the game runs, and `Game::setMaxFrameRate` (`"maxFrameRate"`
 in `game.json`) caps it further. A window's Mailbox may still present no
 faster than the display (Windows does: 144 Hz on a 144 Hz monitor), so for
 measuring, `SFS_PRESENT_MODE=immediate` (or `mailbox`, `fifo`) forces that
-present mode over both, where the window has it (it tears).
+present mode over both, where the window has it (it tears). It's a
+[debug feature](../debug-drawing/index.md#debug-features), so it works in
+development builds only (the editor, Debug builds and development exports).
 
 Each frame waits for the window's next picture (`wgpuSurfaceGetCurrentTexture`)
 at its start. `SFS_LATE_ACQUIRE=1` waits as late as it can instead: the
@@ -192,14 +201,28 @@ draws through, for flat, isometric and 3D games alike:
 | Call | Does |
 | --- | --- |
 | `createMesh` / `destroyMesh` | Upload or free a mesh (`MeshHandle`) |
+| `setMeshName` | Name a mesh for tools (the `MeshLibrary` names each it uploads): what a GPU timing row or capture shows it as, and what debug switches pick meshes by; optional, a backend may ignore it |
+| `createSkinnedMesh` / `setSkinPose` | A skinned mesh's copy that deforms by its own pose, one per character; optional, a backend without skinning draws the original undeformed |
 | `createMaterial` / `updateMaterial` / `destroyMaterial` | Upload, change or free a material and its textures (`MaterialHandle`) |
-| `createGrass`, `updateGrassMaps`, `updateGrassTrample`, `updateGrassVigour`, `destroyGrass` | A grass field's ground and maps (a backend may keep the blades it grows from them, and grow them again only where `GrassMapsImage::regrow` says they changed); `updateGrassVigour` is optional, a backend without it grows grass as its maps say |
+| `updateTexture` | Show a texture's changed pixels (a splat map being painted) on every material using it; optional |
+| `setTerrainDeformation` / `writeTerrainDeformation` | A terrain material's deformation window and its tiles (`DeformationModule`); optional |
+| `setTerrainPuddles` | Where water stands on a terrain material's ground (`PuddleModule`); optional |
+| `createGrass`, `updateGrassGround`, `updateGrassMaps`, `updateGrassTrample`, `updateGrassVigour`, `destroyGrass` | A grass field's ground and maps (a backend may keep the blades it grows from them, and grow them again only where `GrassMapsImage::regrow` says they changed); `updateGrassVigour` is optional, a backend without it grows grass as its maps say |
 | `beginFrame(FrameParams)` | Start a frame: camera, lighting, shadows, wind, time |
+| `beginFeed(view, into)` | Film a camera feed this frame into a render texture; optional, a backend without feeds leaves the picture as it was |
 | `drawMesh(MeshBatch)` | Queue one mesh's instances (lit, shadow-casting) |
 | `drawGrass(GrassBatch)` | Queue a grass field |
+| `drawLines(vertices)` | Queue debug lines, drawn unlit with what's opaque; optional |
 | `drawUi(UiDrawList)` | Queue UI to draw over the finished frame |
-| `endFrame()` | Render everything queued: shadow maps, the lit scene, bloom and depth of field, then the UI |
+| `endFrame()` | Render everything queued: the feeds, shadow maps (the sun's and each shadowed point light's), the lit scene with its sky, see-through surfaces and debug lines, then grading, bloom, depth of field and anti-aliasing, then the UI |
+| `textureShown(id)` | Whether a UI drew from a GPU-drawn texture lately (a feed's filmed only while it's shown) |
 | `capabilities()`, `viewportSize()`, `shadowMapResolution()` | What it can do, and how big its target is |
+| `headless()` | True if nothing it draws is ever seen (`NullRenderer`) |
+
+`NullRenderer` (`engine/runtime/rendering/nullRenderer.h`) is the smallest
+complete renderer: it hands out handles and draws nothing. A
+[headless run](../../headless/index.md) and tools that load scenes without
+showing them use it.
 
 ## Writing a backend
 
@@ -221,7 +244,7 @@ A backend for another graphics API implements two interfaces: an
    build a `SceneBackends` (the asset store and your renderer) that
    `sceneBackends()` returns, and point your renderer at each frame's target in
    `beginFrame()`. `Game::setup()` calls `sceneBackends()` straight after the
-   backend initialises.
+   backend initialises, and makes its scenes with those plus its worker pool.
 4. **Offer it.** `RenderBackends::add("mine", [] { return
    std::make_unique<MyBackend>(); })`, before the game starts, or return it
    from `makeRenderBackend()`.

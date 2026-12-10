@@ -2962,7 +2962,7 @@ struct [[sfs::component]] Turret
        "and ignorable")
   {
     // After stale-saved-name, in this order, before bad-ignore.
-    const std::array<std::string_view, 20> names = {
+    const std::array<std::string_view, 21> names = {
         "has-then-get",
         "is-alive",
         "row-lookup",
@@ -2982,7 +2982,8 @@ struct [[sfs::component]] Turret
         "system-lookup",
         "keeps-facility",
         "reverse-scan",
-        "unmarked-component-use"};
+        "unmarked-component-use",
+        "wall-clock"};
     std::size_t at = static_cast<std::size_t>(RuleId::StaleSavedName);
 
     for (const std::string_view name : names)

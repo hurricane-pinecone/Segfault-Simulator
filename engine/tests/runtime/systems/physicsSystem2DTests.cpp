@@ -5,10 +5,10 @@
 #include "engine/core/ecs/entity.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/runtime/assetStore/assetStore.h"
+#include "engine/runtime/game/collision.h"
 #include "engine/runtime/game/gameObject.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/scripting/scriptRegistry.h"
-#include "engine/runtime/systems/collision2D.h"
 #include "engine/runtime/systems/physicsSystem2D.h"
 
 #include <glm/glm/ext/vector_float2.hpp>

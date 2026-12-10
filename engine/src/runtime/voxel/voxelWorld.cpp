@@ -366,7 +366,7 @@ void VoxelWorld::markDirty(const glm::ivec3& coord)
 
 void VoxelWorld::simulateWater(double deltaTime)
 {
-  ZoneScopedN("VoxelWorld::simulateWater");
+  SFS_PROFILE_FUNCTION();
 
   constexpr double TICK = 1.0 / 15.0;
   m_simAccum += deltaTime;
@@ -395,7 +395,7 @@ void VoxelWorld::simulateWater(double deltaTime)
 
 void VoxelWorld::streamAround(const glm::ivec2& focusTile)
 {
-  ZoneScopedN("VoxelWorld::streamAround");
+  SFS_PROFILE_FUNCTION();
 
   const int minCX = floorDiv(focusTile.x - m_radiusTiles, kChunkSize);
   const int maxCX = floorDiv(focusTile.x + m_radiusTiles, kChunkSize);

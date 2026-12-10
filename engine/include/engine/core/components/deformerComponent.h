@@ -1,9 +1,31 @@
 #pragma once
 
+#include "engine/core/ecs/entity.h"
+
+#include <glm/glm/ext/matrix_float4x4.hpp>
+
 #include <string>
+#include <vector>
 
 namespace sfs
 {
+
+/**
+ * Where one of a deformer's meshes last pressed the ground: what the
+ * DeformationSystem keeps of it, to press again only once it's gone far
+ * enough, and along the way it went since.
+ */
+struct DeformerPress
+{
+  /** The mesh. */
+  Entity mesh;
+  /** Its world matrix as it last pressed. */
+  glm::mat4 model{1.0f};
+  /** Whether it rolled there (a wheel) rather than slid (a blade). */
+  bool rolled = false;
+  /** Whether it was looked at this step: one that wasn't is forgotten. */
+  bool seen = false;
+};
 
 /**
  * Presses into deformable ground (a terrain with TerrainMaterial::
@@ -13,40 +35,43 @@ namespace sfs
  * its children's: put one on a bulldozer prefab's root and its tracks and
  * blade all deform the ground (its body never reaches it).
  *
- * Each frame it moves, its meshes' undersides (seen from below the ground)
+ * Each step it moves, its meshes' undersides (seen from below the ground)
  * press the ground under them down to `sinkDepth` below where they are
- * (DeformationModule): the ground never rises back by itself, so its tracks
+ * (DeformationSystem): the ground never rises back by itself, so its tracks
  * stay, deeper where it's gone over twice. Soil pressed aside is pushed up
  * in a low ridge along them. Rest a vehicle on the ground's surface as it
  * is (don't lower it by its sink: it would only sink further each pass).
- *
- * @param bool enabled - whether it deforms the ground now (e.g. off while a
- *        blade's raised)
- * @param float sinkDepth - how far it sinks into the softest ground
- *        (metres): about its weight on its footprint
- * @param float softnessResponse - how much the soil's softness (see
- *        DeformationModule::setSoftness(); wet mud soft, dry ground hard)
- *        changes how far it sinks: 0 always sinkDepth, 1 sinkDepth x the
- *        softness
- * @param float ridge - how much of the soil it presses out is pushed up
- *        alongside (0: it's all compacted)
- * @param bool children - whether its children's meshes deform too
- * @param std::string tread - for smooth tyres: an image whose red is a
- *        pattern pressed in under it (1 deepest), laid on the ground along
- *        its +x, `treadSize` across; empty: none (lugs modelled on the tyre
- *        press in by themselves)
- * @param float treadDepth - how deep the tread pattern presses (metres)
- * @param float treadSize - how far the pattern spans before it repeats
  */
 struct [[sfs::component]] DeformerComponent
 {
-  bool enabled = true;
-  [[sfs::range(0, 0.4)]] float sinkDepth = 0.05f;
-  [[sfs::range(0, 1)]] float softnessResponse = 0.8f;
-  [[sfs::range(0, 1)]] float ridge = 0.5f;
+  /** Whether its children's meshes deform too. */
   bool children = true;
+  /** Whether it deforms the ground now (e.g. off while a blade's raised). */
+  bool enabled = true;
+  /** Where each of its meshes last pressed (the DeformationSystem's). */
+  [[sfs::hide]] std::vector<DeformerPress> presses;
+  /** How much of the soil it presses out is pushed up alongside (0: none). */
+  [[sfs::range(0, 1)]] float ridge = 0.5f;
+  /**
+   * How far it sinks into the softest ground (metres): about its weight on
+   * its footprint.
+   */
+  [[sfs::range(0, 0.4)]] float sinkDepth = 0.05f;
+  /**
+   * How much the ground's softness (facility::Deformation::setSoftness(); wet
+   * mud soft, dry ground hard) changes how far it sinks: 0 always sinkDepth,
+   * 1 sinkDepth x the softness.
+   */
+  [[sfs::range(0, 1)]] float softnessResponse = 0.8f;
+  /**
+   * For smooth tyres: an image whose red is a pattern pressed in under it
+   * (1 deepest), laid on the ground along its +x, `treadSize` across; empty:
+   * none (lugs modelled on the tyre press in by themselves).
+   */
   [[sfs::texture]] std::string tread;
+  /** How deep the tread pattern presses (metres). */
   [[sfs::range(0, 0.1)]] float treadDepth = 0.02f;
+  /** How far the tread pattern spans before it repeats (metres). */
   [[sfs::range(0.05, 4)]] float treadSize = 0.5f;
 };
 

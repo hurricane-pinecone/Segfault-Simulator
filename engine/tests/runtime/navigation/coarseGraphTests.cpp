@@ -18,26 +18,20 @@ namespace
 {
 const Rect kArea{{-10.0f, -40.0f}, {50.0f, 40.0f}};
 
-// A fence across x = 20 (y from -30 to 30) with a gap `gap` wide round
+// A fence across x = 20, from y = -30 to 30, with a gap `gap` wide round
 // y = `at`.
 BoxSpace fence(float gap, float at = 0.0f)
 {
   const float lo = at - 0.5f * gap, hi = at + 0.5f * gap;
-  std::vector<BoxSpace::Solid> s;
-  s.push_back({{20.0f, 0.5f * (-30.0f + lo)},
-               {0.1f, 0.5f * (lo + 30.0f)},
-               0.0f,
-               0.0f,
-               1.2f,
-               false,
-               1});
-  s.push_back({{20.0f, 0.5f * (hi + 30.0f)},
-               {0.1f, 0.5f * (30.0f - hi)},
-               0.0f,
-               0.0f,
-               1.2f,
-               false,
-               2});
+  std::vector<SolidOutline> s;
+  s.push_back({.centre = {20.0f, 0.5f * (-30.0f + lo)},
+               .half = {0.1f, 0.5f * (lo + 30.0f)},
+               .id = 1,
+               .top = 1.2f});
+  s.push_back({.centre = {20.0f, 0.5f * (hi + 30.0f)},
+               .half = {0.1f, 0.5f * (30.0f - hi)},
+               .id = 2,
+               .top = 1.2f});
   return BoxSpace(s);
 }
 
@@ -82,7 +76,7 @@ int main()
     CHECK(crossesNear(line, 12.0f, 0.5f));
     CHECK(line.front() == glm::vec2(0.0f, 0.0f));
     CHECK(line.back() == glm::vec2(40.0f, 0.0f));
-    // (The gate is tight: a pose in its middle, facing through it.)
+    // The gate is tight: a pose in its middle, facing through it.
     bool inGate = false;
 
     for (const Pose2& p : narrows)
@@ -103,11 +97,18 @@ int main()
 
   TEST("of two gates it should take the one the rig fits")
   {
-    std::vector<BoxSpace::Solid> s;
+    std::vector<SolidOutline> s;
     // A fence with a narrow gap at y = 0 and a wide one at y = 20.
-    s.push_back({{20.0f, -15.5f}, {0.1f, 14.5f}, 0.0f, 0.0f, 1.2f, false, 1});
-    s.push_back({{20.0f, 9.25f}, {0.1f, 8.75f}, 0.0f, 0.0f, 1.2f, false, 2});
-    s.push_back({{20.0f, 26.5f}, {0.1f, 3.5f}, 0.0f, 0.0f, 1.2f, false, 3});
+    s.push_back({.centre = {20.0f, -15.5f},
+                 .half = {0.1f, 14.5f},
+                 .id = 1,
+                 .top = 1.2f});
+    s.push_back({.centre = {20.0f, 9.25f},
+                 .half = {0.1f, 8.75f},
+                 .id = 2,
+                 .top = 1.2f});
+    s.push_back(
+        {.centre = {20.0f, 26.5f}, .half = {0.1f, 3.5f}, .id = 3, .top = 1.2f});
     const BoxSpace space(s);
     const auto g =
         CoarseGraph::build(space, {{-10.0f, -30.0f}, {50.0f, 30.0f}});
@@ -119,7 +120,7 @@ int main()
 
   TEST("an edge a game adds should draw the route along it")
   {
-    const BoxSpace s(std::vector<BoxSpace::Solid>{});
+    const BoxSpace s(std::vector<SolidOutline>{});
     const auto g = CoarseGraph::build(s, {{-10.0f, -20.0f}, {50.0f, 20.0f}});
     const auto plain = g->route({0.0f, 0.0f}, {40.0f, 0.0f}, 1.0f);
     CHECK(plain.size() == 2u); // open ground: straight there
@@ -138,14 +139,15 @@ int main()
        "and go) as one built with them would be, leaving the old graph as it "
        "was")
   {
-    const BoxSpace s(std::vector<BoxSpace::Solid>{});
+    const BoxSpace s(std::vector<SolidOutline>{});
     const auto g0 = CoarseGraph::build(s, {{-10.0f, -20.0f}, {50.0f, 20.0f}});
     const CoarseGraph::Edge up{{0.0f, 0.0f}, {20.0f, 8.0f}, 0.3f, 3.0f};
     const CoarseGraph::Edge down{{20.0f, 8.0f}, {40.0f, 0.0f}, 0.3f, 3.0f};
     const CoarseGraph::Edge under{{0.0f, 0.0f}, {20.0f, -9.0f}, 0.25f, 3.0f};
     const CoarseGraph::Edge back{{20.0f, -9.0f}, {40.0f, 0.0f}, 0.25f, 3.0f};
     const auto g1 = g0->withEdges({up, down});
-    const auto g2 = g1->withEdges({down, under, back}); // (`up` gone)
+    // `up` is gone.
+    const auto g2 = g1->withEdges({down, under, back});
     const auto fresh =
         CoarseGraph::build(s, {{-10.0f, -20.0f}, {50.0f, 20.0f}});
     fresh->addEdge(down.a, down.b, down.factor, down.width);
@@ -172,7 +174,7 @@ int main()
 
     CHECK(same);
     CHECK(g2->edges().size() == 3u);
-    // (The one it was made from as it was: open ground, straight there.)
+    // The one it was made from as it was: open ground, straight there.
     CHECK(g0->route({0.0f, 0.0f}, {40.0f, 0.0f}, 1.0f).size() == 2u);
     CHECK(g1->edges().size() == 2u);
   }

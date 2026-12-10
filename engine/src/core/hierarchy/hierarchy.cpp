@@ -54,6 +54,17 @@ struct Composed
   bool clean = true;
 };
 
+// The rotation and scale an entity's ancestors with a transform give it: their
+// own multiplied from the top down, as transforms compose (Unreal's
+// FTransform, Unity's world rotation). `any` is false when none has a
+// transform.
+struct AboveTurn
+{
+  glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+  glm::vec3 scale{1.0f};
+  bool any = false;
+};
+
 Registry* registryOf(const Entity& entity)
 {
   return detail::EntityAccess::registry(entity);
@@ -117,9 +128,9 @@ void composeChain(Registry& registry,
     }
   }
 
-  const glm::mat4x3* base = top + 1 < levels     ? &chain[top + 1].cache->world
-                            : out.holder != NONE ? &out.world
-                                                 : nullptr;
+  const glm::mat4x3* held = out.holder != NONE ? &out.world : nullptr;
+  const glm::mat4x3* base =
+      top + 1 < levels ? &chain[top + 1].cache->world : held;
   glm::mat4x3 world = composeWorld(base, *chain[top].local);
 
   for (int level = top - 1; level >= 0; --level)
@@ -141,8 +152,32 @@ Composed composedOf(const Entity& entity, bool useCaches)
   return composed;
 }
 
-// The entity's world transform: a root's own, else its world matrix (as
-// `world` gives it) taken apart.
+// What the living entity's ancestors with a transform turn and scale it by.
+// Multiplying by an identity rotation or a scale of 1 is exact, so ancestors
+// that only group or move their children give exactly their own.
+AboveTurn aboveTurnOf(const Entity& entity)
+{
+  AboveTurn above;
+  Registry& registry = *registryOf(entity);
+  const DenseLinks& nodes = registry.links().nodes;
+  const auto transforms = registry.finder<TransformComponent>();
+
+  for (Entity::EntityId at = nodes[entity.getId()].to; at != NONE;
+       at = nodes[at].to)
+    if (const TransformComponent* transform = transforms(at))
+    {
+      above.rotation = transform->rotation * above.rotation;
+      above.scale = transform->scale * above.scale;
+      above.any = true;
+    }
+
+  return above;
+}
+
+// The entity's world transform: a root's own; else its position its world
+// matrix's (as `world` gives it), and its rotation and scale its own composed
+// onto its ancestors', with no matrix taken apart, so setWorldTransform()
+// undoes it exactly.
 template <typename WorldOf>
 TransformComponent worldTransformOf(const Entity& entity, WorldOf world)
 {
@@ -155,7 +190,14 @@ TransformComponent worldTransformOf(const Entity& entity, WorldOf world)
   if (!parentOf(entity).isValid())
     return *local;
 
-  return TransformComponent::fromMatrix(world(entity));
+  const AboveTurn above = aboveTurnOf(entity);
+
+  if (!above.any)
+    return *local;
+
+  return TransformComponent(glm::vec3(world(entity)[3]),
+                            above.rotation * local->rotation,
+                            above.scale * local->scale);
 }
 
 // The entity's links, or null for a destroyed or stale handle.
@@ -489,12 +531,30 @@ TransformComponent worldTransform(const Entity& entity)
 
 void setWorldTransform(Entity entity, const TransformComponent& world)
 {
-  if (parentOf(entity).isValid())
-    setWorldMatrix(entity, world.matrix());
-  else if (TransformComponent* local =
-               entity.getComponent<TransformComponent>();
-           expect(local, entity))
+  TransformComponent* local = entity.getComponent<TransformComponent>();
+
+  if (!expect(local, entity))
+    return;
+
+  const AboveTurn above =
+      parentOf(entity).isValid() ? aboveTurnOf(entity) : AboveTurn{};
+
+  if (!above.any)
+  {
     *local = world;
+    return;
+  }
+
+  // worldTransform() undone: the position through the parent's world matrix,
+  // the rotation and scale through what the ancestors turn and scale it by. A
+  // scale an ancestor flattens to 0 can't be undone, so the local one stays.
+  local->position = glm::vec3(glm::inverse(parentWorldMatrix(entity)) *
+                              glm::vec4(world.position, 1.0f));
+  local->rotation = glm::inverse(above.rotation) * world.rotation;
+
+  for (int axis = 0; axis < 3; ++axis)
+    if (above.scale[axis] != 0.0f)
+      local->scale[axis] = world.scale[axis] / above.scale[axis];
 }
 
 void recordRestPose(Entity entity)

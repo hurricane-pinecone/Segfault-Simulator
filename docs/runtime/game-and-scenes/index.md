@@ -33,8 +33,9 @@ class MyGame : public sfs::Game
 protected:
   void onSetup() override
   {
-    // createScene<T>() builds the scene, makes it current, and runs its onInit.
-    sceneManager.createScene<MyScene>("Game");
+    // createScene<T>() builds the scene and runs its onInit; the first one
+    // made becomes the current scene (load() switches to another).
+    sceneManager().createScene<MyScene>("Game");
   }
 
   void onDestroy() override { /* teardown */ }
@@ -52,20 +53,23 @@ the concrete type when a scene needs the device directly.
 
 ### Controlling the game from game code
 
-Scenes know their game (`scene.game()`), so scripts can control it:
+Scenes know their game (`scene.tryGame()`: null for a scene no game runs, a
+test's say), so scripts can control it:
 
 | Call | Does |
 | --- | --- |
-| `quit()` | Ends the game after this frame's updates, through the `onQuit()` hook (by default, the loop stops) |
+| `quit(exitCode = 0)` | Ends the game after this frame's updates, through the `onQuit()` hook (by default, the loop stops); `run()` returns the code, and the player exits with it (see [exit codes](../headless/index.md#exit-codes)) |
 | `loadScene(path)` | Switches to a scene file after this frame's updates, through `onLoadScene(path)`, which by default calls `playScene(path)` |
 | `setWindowTitle`, `setFullscreen`, `isFullscreen`, `setWindowSize`, `windowSize` | The window. Ignored when `ownsWindow()` is false (the editor), and logged once. |
+| `arguments()` | The game's own command-line arguments, what followed `--` (see [the command line](../headless/index.md#the-command-line)) |
 
 Both requests run after every script has updated, so a script can call them
 without being destroyed partway through its own update.
 
 `playScene(path)` is the one way a scene file gets played: `replaceScene()`
 destroys the current scene and creates a fresh `StandardScene`, then
-`StandardScene::play(file)` loads the file and starts its scripts and game systems.
+`StandardScene::play(file)` loads the file and starts its scripts and game systems
+(the first scene a run plays takes its [overrides](../headless/index.md#overrides) in between).
 Paths are relative to `gameFolder()`. The exported-game player starts its
 first scene this way, and the editor does the same during Play. Hosts change
 only the pieces that differ:
@@ -109,8 +113,11 @@ protected:
   void onInit() override
   {
     addSystem<DriftSystem>();                          // register systems
-    auto& render = addSystem<sfs::RenderSystem>(renderer());
-    render.withModule<sfs::SpriteModule>(assetStore()); // what it draws
+    if (sfs::IRenderer* renderer = tryRenderer())       // none in a bare test
+    {
+      auto& render = addSystem<sfs::RenderSystem>(*renderer);
+      render.withModule<sfs::SpriteModule>(assetStore()); // what it draws
+    }
 
     sfs::Entity e = createEntity();                    // spawn entities
     e.addComponent<sfs::TransformComponent>();
@@ -125,8 +132,8 @@ protected:
 Inside a scene you have `createEntity()`, `createObject<T>()`, `addSystem<T>()`,
 the engine's [facilities](../facilities/index.md) (`physics()`,
 `navigation()`, `graphics()`, `meshes()`, `cameras()`, `debugDraw()`,
-`prefabs()`, `animation()`, `assets()`; a game object has the same, as its
-scene's), `getSystem<T>()` / `tryGetSystem<T>()` / `hasSystem<T>()` (for hosts
+`prefabs()`, `animation()`, `assets()`, `jobs()`, `time()`; a game object
+has the same, as its scene's), `getSystem<T>()` / `tryGetSystem<T>()` / `hasSystem<T>()` (for hosts
 and tools: game code never looks a system up),
 `addService<T>()` / `forEachService(fn)` ([services](../../core/services/index.md)),
 `events()` (the
@@ -140,15 +147,16 @@ makes there and keeps; not SDL's `Game::onEvent`),
 scene's [scene data](../../core/ecs/index.md#scene-data)),
 `holdersOf(type)` (a reflected component type's entities, for tools that work
 from [reflection](../../core/reflection/index.md)),
-plus the scene backends: `assetStore()` and `renderer()`, the backend's renderer. Without a
-renderer (a headless host) `renderer()` is a fatal error (logged, and the game
-ends with a message); `tryRenderer()` returns null instead. See [Rendering](../rendering/index.md#scene-backends).
+plus the scene backends: `assetStore()` and `tryRenderer()`, the backend's
+renderer (a headless game's too: its null renderer takes the draws and shows
+nothing), null only where the scene was made with none (a tool or a test), so
+a scene that draws checks for it. See [Rendering](../rendering/index.md#scene-backends).
 Without a `Space2D` the render system draws a 3D world; see
 [Styles](../rendering/styles/index.md) for a flat or isometric game.
 
-Manage scenes through the scene manager: `sceneManager.createScene<T>(name)` builds
-one (and makes it current), `sceneManager.load(name)` switches to an existing one,
-and `sceneManager.current()` returns the active scene.
+Manage scenes through the scene manager: `sceneManager().createScene<T>(name)` builds
+one (the first becomes current), `sceneManager().load(name)` switches to an existing one,
+and `sceneManager().current()` returns the active scene.
 
 ## The frame loop
 
@@ -159,17 +167,19 @@ to its systems and game objects:
 processInput → update(dt) → render
 ```
 
-- **processInput** — `Game::onProcessInput`, then each GameObject's
-  `onProcessInput` (without the keys other objects' input contexts claim; see
-  [Input contexts](#input-contexts)), then the scene's.
-- **update** — `Game::onUpdate`, the scene's flush (entities made or
-  destroyed last frame join or leave), the frame boundary of its
+- **processInput** — the scene's `filterInput` (what its UI takes first,
+  the objects don't see), each GameObject's `onProcessInput` (without the
+  keys other objects' input contexts claim; see
+  [Input contexts](#input-contexts)), the scene's `onProcessInput`, then
+  `Game::onProcessInput`.
+- **update** — the scene's flush (entities made or destroyed last frame join
+  or leave), the frame boundary of its
   [events](../../core/events/index.md), then for each step (one, or several
   when the game runs fast) the enabled [services](../../core/services/index.md)
   with something new and every enabled `System`'s `update(dt)`, then each
-  GameObject's `onUpdate`, the scene's `onUpdate`, and then every enabled
-  `System`'s `lateUpdate(dt)` (see
-  [ECS](../../core/ecs/index.md#late-update)).
+  GameObject's `onUpdate`, the scene's `onUpdate`, every enabled `System`'s
+  `lateUpdate(dt)` (see [ECS](../../core/ecs/index.md#late-update)), and
+  last `Game::onUpdate`.
 - **render** — every `System`'s `render()`, in the order they were added:
   first the `TransformSystem`'s transform pass, which every scene has (it
   caches each entity's world matrix; see
@@ -179,8 +189,8 @@ processInput → update(dt) → render
 
 ## Input contexts
 
-When several objects listen to the same keys (a driving mode wants the
-arrows, and so does a menu), an **`InputContextComponent`** on an object's
+When several objects listen to the same keys (the player's character wants
+the arrows, and so does a menu), an **`InputContextComponent`** on an object's
 entity says which keys are its own while it's active, as Unreal's input
 mapping contexts do:
 
@@ -191,12 +201,12 @@ mapping contexts do:
 | `active` | Whether it claims its keys now (turn it on as the mode starts) |
 
 ```cpp
-// Driving: these keys are the drive's while the player is at the wheel.
+// A menu: these keys are its own while it's open.
 entity().addComponent<sfs::InputContextComponent>();
 auto& context = *entity().getComponent<sfs::InputContextComponent>();
-context.keys = {"W", "A", "S", "D", "Space", "Up", "Down"};
+context.keys = {"Up", "Down", "Space", "Escape"};
 context.priority = 2;
-context.active = false; // set while driving
+context.active = false; // set while it's open
 ```
 
 Before input reaches the objects, the scene reads the active contexts once.
@@ -209,7 +219,7 @@ A withheld key reads as untouched: not held, pressed or released
 key, and the mouse is unaffected (the UI takes it first, as before).
 
 The contexts are read as they stand after the last frame, so a mode switch
-(getting into a machine) withholds keys from the next frame on.
+(opening the menu) withholds keys from the next frame on.
 `sfs::keyFromName("Space")` turns a key's name into its `Key`.
 
 ## Putting it together
@@ -219,11 +229,10 @@ The contexts are read as they stand after the last frame, so a mode switch
 int main()
 {
   MyGame game;
-  if (!game.init(1280, 720))   // window, GPU device, scene backends
-    return 1;
-  game.setup();                // runs your onSetup -> create scenes
-  game.run();                  // the main loop until quit; tears down on exit
-  return 0;
+  if (!game.init("My game", 1280, 720)) // window, GPU device, scene backends
+    return sfs::exitCodes::COULD_NOT_START;
+  game.setup();                         // runs your onSetup -> create scenes
+  return game.run();                    // the loop until quit; its exit code
 }
 ```
 

@@ -772,6 +772,9 @@ bool MeshLibrary::fill(Entry& entry, const MeshData& mesh)
     return false;
   }
 
+  if (!entry.name.empty())
+    m_renderer.setMeshName(gpu, entry.name);
+
   entry.gpu = gpu;
   entry.missing = false;
   entry.pending = false;

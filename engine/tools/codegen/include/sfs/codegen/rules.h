@@ -103,6 +103,7 @@ enum class RuleId : uint8_t
   KeepsFacility,
   ReverseScan,
   UnmarkedComponentUse,
+  WallClock,
   BadIgnore,
   ConstexprName,
   NestedTernary,

@@ -4,7 +4,7 @@
 #include "engine/core/logger/logger.h"
 #include "engine/core/rendering/mesh.h"
 #include "engine/core/rendering/meshPreview.h"
-#include "engine/core/util/cpuTiming.h"
+#include "engine/core/util/profiling.h"
 #include "engine/runtime/input/input.h"
 #include "engine/runtime/input/mouseInput.h"
 #include "engine/runtime/rendering/commands.h"
@@ -36,6 +36,7 @@
 #include <optional>
 #include <string>
 #include <system_error>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -51,7 +52,7 @@ constexpr float WHEEL_STEP = 60.0f; // points a scroll view goes a notch
 
 UiModule::UiModule(Scene& scene)
     : m_scene(scene),
-      m_fonts([this](const std::string& file) { return resolveFont(file); },
+      m_fonts([this](const std::string& file) { return resolveFile(file); },
               ui::Theme().font)
 {
   // Mesh icons (Image::mesh) are drawn from meshes' vertices: kept on the CPU
@@ -135,18 +136,14 @@ void UiModule::computeCommands(const RenderContext& context)
 
     if (!kept.made || inputs == 0 || inputs != kept.inputs)
     {
-      const cpuTiming::Scope timed(
-          cpuTiming::enabled() ? cpuTiming::label("ui/body ", typeid(*layer))
-                               : nullptr);
+      const profiling::Scope timed("ui/body ", typeid(*layer));
       kept.tree = layer->body();
       kept.inputs = inputs;
       kept.made = true;
     }
 
     {
-      const cpuTiming::Scope timed(
-          cpuTiming::enabled() ? cpuTiming::label("ui/layout ", typeid(*layer))
-                               : nullptr);
+      const profiling::Scope timed("ui/layout ", typeid(*layer));
       kept.state.advance(deltaTime);
       // (For measuring what keeping saves: SFS_UI_NO_CACHE lays every layer
       // out in full each frame.)
@@ -320,13 +317,15 @@ void UiModule::handleInput(Input& input)
             at = glm::vec2(each.rect.x + each.rect.width * 0.5f,
                            each.rect.y + each.rect.height * 0.5f);
             const Found front = hitAt(at);
+            const char* clickable = front.hit && front.hit->action
+                                        ? " (clickable)"
+                                        : " (not clickable)";
+            const std::string inFront =
+                front.hit ? "'" + front.hit->help + "'" + clickable
+                          : std::string("nothing");
             LOG_INFO("SFS_UI_CLICK '" + help + "': pressing at " +
                      std::to_string(at.x) + "," + std::to_string(at.y) +
-                     ", in front there: " +
-                     (front.hit ? "'" + front.hit->help + "'" +
-                                      (front.hit->action ? " (clickable)"
-                                                         : " (not clickable)")
-                                : std::string("nothing")));
+                     ", in front there: " + inFront);
             // ...and everything there, front to back.
             std::string there;
 
@@ -563,11 +562,6 @@ std::string UiModule::resolveFile(const std::string& file) const
       return place.string();
 
   return {};
-}
-
-std::string UiModule::resolveFont(const std::string& file) const
-{
-  return resolveFile(file);
 }
 
 const ui::Node* UiModule::sourceOf(const Found& found) const

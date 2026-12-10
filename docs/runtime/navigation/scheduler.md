@@ -1,33 +1,41 @@
 # Planning scheduler
 
-Every path job of a scene runs on ONE worker pool: `sfs::nav::PlanScheduler`
+Every path job of a scene goes through ONE scheduler: `sfs::nav::PlanScheduler`
 (`engine/runtime/navigation/planScheduler.h`). `NavigationSystem` owns it,
 and game code gets it from the navigation facility,
 `navigation().scheduler()` (a `std::shared_ptr`); its fleet's plans (trips,
 wait spots, look-ahead), the coarse graph build and a game's own planning
-(coverage plans, turns, line-ups) all go through it. There are no other
+(an area's sweep, turns, line-ups) all go through it. There are no other
 planning pools. Ask for it where it's used rather than keeping a copy of it
 anywhere: a game that keeps job handles beyond a frame (a route's job, a
-coverage plan's) keeps them with a `weak_ptr` to the scheduler, so a handle
+sweep's) keeps them with a `weak_ptr` to the scheduler, so a handle
 dropped after the scene's gone cancels nothing that isn't there.
 
 The problem it solves: with separate first-in-first-out pools, one vehicle's
-long job (a 20 s coverage plan) held a thread while another vehicle's 50 ms turn
+long job (a 20 s search over many candidates) held a thread while another vehicle's 50 ms turn
 waited behind it. The scheduler runs everything at once, splits work into
 small tasks, and serves whatever is needed soonest, with a fair turn per
 vehicle.
 
-## Pool
+## Workers
 
-`hardware threads - 2` workers, at least 2 (`PlanScheduler::defaultThreads()`;
-`Settings::threads` overrides it, for tests; `Settings::now`, the clock it
-goes by, is the steady clock unless a test gives its own). No owner (an agent)
-holds more than `threads - reserve` workers at once, so another's short job
-always finds one free, however long this one's steps take. The workers run below normal
-priority (`lowerThisThreadPriority()`, `engine/core/util/threadPriority.h`):
-they may use every core they're given, but never take a time slice the game's
-or the renderer's thread is waiting for (a frame preempted while it hands a
-plan over was the game thread's worst planning cost).
+The scheduler has no threads of its own: its tasks run on its job system's
+workers (`Settings::jobs`; `NavigationSystem` gives its scene's, which runs on
+the game's one pool, so planning, asset loads and a game's `jobs()` share the
+cores). The pool's threads run below normal priority
+(`lowerThisThreadPriority()`, `engine/core/util/threadPriority.h`): they may
+use every core they're given, but never take a time slice the game's or the
+renderer's thread is waiting for. A scheduler made with no `Settings::jobs`
+(a tool, a test) makes a job system of its own; it never runs in lockstep
+and, told of no frame boundary, starts deferred look-ahead work at the next
+submit or finish rather than the next frame.
+
+At most `Settings::threads` tasks run at once (0: `hardware threads - 2`, at
+least 2, `PlanScheduler::defaultThreads()`). No owner (an agent) holds more
+than `threads - reserve` of them at once, so another's short job always finds
+a worker, however long this one's steps take. `Settings::now` is the clock it
+goes by: the scene's `time().realNow()` (virtual under fixed frames), the
+steady clock when empty, or a test's own.
 
 ## Jobs, steps and legs
 
@@ -40,7 +48,7 @@ nav::PlanScheduler& s = nav->scheduler();
 nav::PlanScheduler::Request r;
 r.owner = agentId;                 // the fair turn is per owner
 r.label = "Sweeper 1: area 3";     // for the log
-r.deadline = whenItRunsOutOfPath;  // needed by (Clock::now(): standing)
+r.deadline = nav::PlanScheduler::Deadline::in(gameSecondsOfPathLeft);
 r.step = [state](nav::PlanScheduler::Context& ctx) {
   ctx.publish(planNextPass(*state)); // a leg: streamed, never changed
   return state->more() ? nav::PlanScheduler::Step::More
@@ -58,12 +66,19 @@ for (const std::any& leg : c.legs)
   out of `collect()` in the order published, each once, and a published leg
   never changes. A finished job (`Done` or `Failed`) is forgotten once it's
   collected with nothing left.
+- **Deadlines.** `Request::deadline` is a `PlanScheduler::Deadline`: now by
+  default (a standing agent), `Deadline::in(gameSeconds)` for game seconds
+  from when it's submitted, turned into real time at the game's pace
+  (`Settings::pace`, the scene's `time().pace()`, never slower than
+  `Settings::slowestPace`), or a moment on the scheduler's clock (a
+  `Clock::time_point` converts). Game code never turns game time into real
+  time itself.
 - **One-step jobs.** `submitOne(owner, label, deadline, work)` publishes the
   one result of `work`. `nav::vehicle::submitPlan(scheduler, owner, label,
   deadline, PlanRequest)` is one vehicle plan: its leg is the `PlanResult`
   `planNow()` gives (same function, same answer), never the clear way so far.
 - **Parallel tasks inside a job.** A step may `fork()` tasks that run on any
-  free workers (a coverage plan's layout candidates); the job's next step runs
+  free workers (a search's candidates, tried side by side); the job's next step runs
   once they have all finished (and picks the best, exactly as it would one
   after another).
 - **Cancel.** `cancel(job)`: its queued tasks never run, a running step sees
@@ -81,8 +96,8 @@ for (const std::any& leg : c.legs)
   it as it ends (`Done`, `Failed` or cancelled), letting go of what its step
   holds on a worker, and `state()` gives `Unknown` from then on. Left at its
   default (`true`), a finished job waits for its `collect()`. A
-  [service](../../core/services/index.md#a-planner) planning this way owns its
-  scheduler.
+  [service](../../core/services/index.md#a-planner) planning this way uses the
+  scene's scheduler.
 - **Errors.** A step that throws is caught and logged (`LOG_ERROR`), its job
   ends `Failed`; nothing escapes into the game loop.
 - **Letting go off the game thread.** `release(object)` hands something heavy
@@ -104,8 +119,8 @@ When a worker is free it takes, in order:
 3. Then the **earliest deadline**, then the order asked.
 
 The deadline is when the result is needed by: now for a standing vehicle,
-otherwise when it runs out of known path. `setDeadline(job, t)` changes it (a
-vehicle stopped early).
+otherwise when it runs out of known path. `setDeadline(job, deadline)`
+changes it (a vehicle stopped early).
 
 **Overload.** Look-ahead jobs (`Request::lookAhead`: the next leg of a vehicle
 with plenty of path left) are shed first: one with more than
@@ -132,10 +147,51 @@ when its deadline comes close (and is escalated if it's then going to miss).
 
 `nav::Fleet::planAhead(id, ask)` (`navigation().planAhead(entity, ask)`)
 plans an agent's next way from where its current path ends (its last sample's
-pose and hitch), needed by when it gets there: its speed profile's time left,
-in real seconds at the game's measured pace. `ahead(id)` hands the finished
+pose and hitch), needed by when it gets there: its speed profile's game
+seconds left, `Deadline::in()`, which the scheduler turns into real time at
+the game's pace. `ahead(id)` hands the finished
 plan over once (none meanwhile); the game drives it with `setPath()` when the
 current path ends. One look-ahead per agent at a time: a new one replaces it.
+
+## Deterministic mode (lockstep)
+
+When its job system runs in lockstep (`SceneBackends::lockstep`, a
+[deterministic run](../headless/index.md#background-jobs)'s), the scheduler plays the same policy
+over virtual time, so a run's plans, and when each is delivered, are the same
+on every machine and with any number of real threads. Game code changes
+nothing and never checks for it.
+
+- **Virtual clock.** The scheduler's now is the scene's `time().realNow()`,
+  which under fixed frames counts the fixed frame times. At each frame
+  boundary (`JobSystem::deliver()`, before the scene's systems run) it plays
+  its queue on to that instant.
+- **Virtual workers.** It has `LockstepTiming::workers` workers (default 4),
+  set by the host (`SceneBackends::lockstep`; `--plan-workers`), whatever the pool's real
+  threads: those change only how fast a frame runs.
+- **Start and end.** A free virtual worker picks a task at a virtual instant
+  by the usual policy. The task runs at once, for real; the tasks starting at
+  one instant run in parallel and the boundary waits for them. What it did is
+  held, by the same capture a lockstep job's sends use, and committed at its
+  virtual end, in (time, task order) order: its legs, its forks, its next
+  step, its sends and responses, its log lines and the jobs it submits.
+- **Latency.** How long a task takes in virtual time is
+  `LockstepTiming::latency`: `Zero` (the default: a job and all its steps are
+  done by the next frame) or `Estimate`, the task's `Request::estimate` times
+  `LockstepTiming::scale`, varied by up to `LockstepTiming::jitter` either way
+  by a draw from `LockstepTiming::seed` and the task, the same each run.
+- **Escalation and shedding** go by virtual time, the expected step time
+  being the latency's (no measurement).
+- **Cancel and wanted** apply at virtual instants: `cancel()` and a no from
+  `Request::wanted` drop a task under way whole at its end (nothing it did is
+  seen), and its cancel flag is never raised while it runs. A
+  `Responder::superseded()` read in a step is as the request stood at the
+  boundary the task started at: the game waits there while it runs.
+- **Submits from a step** are queued, in order, at that step's virtual end;
+  `submit()` gives their ids at once.
+
+A lockstep step must never wait for the game (it runs while the game waits
+for it), and a step that returns `More` with nothing between its calls plays
+round at one virtual instant: give each a cost (`Estimate`) or let it finish.
 
 ## Tests
 
@@ -145,5 +201,11 @@ included, never holds every worker), streaming order, cancel, look-ahead
 shedding under load, parallel tasks inside a job, errors and misses. They hold
 however fast the machine runs: the schedulers go by a test clock
 (`Settings::now`) that only moves when a test moves it, and the tests wait on
-what they check, never for a while.
-`fleetTests` checks no partial leg is ever driven and the look-ahead hand-over.
+what they check, never for a while. The lockstep tests check that 1 and 8
+real threads deliver the same legs at the same frames, that escalation,
+shedding and a game-seconds deadline go by virtual time, that a cancelled task
+delivers nothing, that the jitter is the same for a seed and that the
+`Estimate` latency delays delivery by the estimate.
+`fleetTests` checks no partial leg is ever driven and the look-ahead hand-over;
+`navigationSystemTests` that a lockstep scene drives the same on 1 and 8 real
+threads.

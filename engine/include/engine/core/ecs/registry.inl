@@ -35,8 +35,8 @@ Pool<std::remove_cv_t<TComponent>>* Registry::poolOf()
 {
   using Stored = std::remove_cv_t<TComponent>;
   const auto componentId = static_cast<std::size_t>(Component<Stored>::getId());
-  return componentId < componentPools.size()
-             ? static_cast<Pool<Stored>*>(componentPools[componentId].get())
+  return componentId < m_componentPools.size()
+             ? static_cast<Pool<Stored>*>(m_componentPools[componentId].get())
              : nullptr;
 }
 
@@ -46,13 +46,13 @@ Pool<TComponent>& Registry::ensurePool()
   const auto componentId =
       static_cast<std::size_t>(Component<TComponent>::getId());
 
-  if (componentId >= componentPools.size())
-    componentPools.resize(componentId + 1);
+  if (componentId >= m_componentPools.size())
+    m_componentPools.resize(componentId + 1);
 
-  if (!componentPools[componentId])
-    componentPools[componentId] = std::make_unique<Pool<TComponent>>();
+  if (!m_componentPools[componentId])
+    m_componentPools[componentId] = std::make_unique<Pool<TComponent>>();
 
-  return *static_cast<Pool<TComponent>*>(componentPools[componentId].get());
+  return *static_cast<Pool<TComponent>*>(m_componentPools[componentId].get());
 }
 
 template <typename TComponent, typename... TArgs>
@@ -81,8 +81,8 @@ void Registry::put(const Entity& entity, TArgs&&... args)
   const auto entityId = entity.getId();
   ensurePool<TComponent>().set(entityId, std::forward<TArgs>(args)...);
 
-  const Signature before = entityComponentSignatures[entityId];
-  entityComponentSignatures[entityId].set(componentId, true);
+  const Signature before = m_entityComponentSignatures[entityId];
+  m_entityComponentSignatures[entityId].set(componentId, true);
 
   if (!before.test(componentId))
     componentsChanged(entity, before, componentId);
@@ -193,7 +193,7 @@ bool Registry::inRelation(const Entity& entity) const
   if (!isValid(entity))
     return false;
 
-  return entityComponentSignatures[entity.getId()].test(
+  return m_entityComponentSignatures[entity.getId()].test(
       Component<detail::InRelation<Relation>>::getId());
 }
 
@@ -285,12 +285,12 @@ void Registry::removeComponent(const Entity& entity)
     return;
 
   const auto entityId = entity.getId();
-  const Signature before = entityComponentSignatures[entityId];
+  const Signature before = m_entityComponentSignatures[entityId];
 
   if (!before.test(componentId))
     return;
 
-  entityComponentSignatures[entityId].set(componentId, false);
+  m_entityComponentSignatures[entityId].set(componentId, false);
   componentsChanged(entity, before, static_cast<std::size_t>(componentId));
 
   if (Pool<TComponent>* pool = poolOf<TComponent>())
@@ -367,7 +367,7 @@ bool Registry::hasComponent(const Entity& entity) const
   (void)sizeof(detail::NotARelationHas<TComponent>);
   const int componentId = Component<TComponent>::getId();
   return isValid(entity) &&
-         entityComponentSignatures[entity.getId()].test(componentId);
+         m_entityComponentSignatures[entity.getId()].test(componentId);
 }
 
 template <typename TSystem, typename... TArgs>
@@ -379,7 +379,13 @@ TSystem& Registry::addSystem(TArgs&&... args)
 
   TSystem* ptr = system.get();
 
-  systems.emplace_back(std::move(system));
+  if (!m_presenting && ptr->presentation())
+  {
+    m_leftOut.emplace_back(std::move(system));
+    return *ptr;
+  }
+
+  m_systems.emplace_back(std::move(system));
   forgetSystemLookups();
 
   System* base = ptr;
@@ -423,13 +429,13 @@ void Registry::removeSystem()
   // Forgotten before as well as after: a destructor that looks a system up
   // mustn't be handed the one being destroyed.
   forgetSystemLookups();
-  systems.erase(std::remove_if(systems.begin(),
-                               systems.end(),
-                               [](const std::unique_ptr<System>& system) {
-                                 return dynamic_cast<TSystem*>(system.get()) !=
-                                        nullptr;
-                               }),
-                systems.end());
+  m_systems.erase(
+      std::remove_if(m_systems.begin(),
+                     m_systems.end(),
+                     [](const std::unique_ptr<System>& system) {
+                       return dynamic_cast<TSystem*>(system.get()) != nullptr;
+                     }),
+      m_systems.end());
   forgetSystemLookups();
 }
 
@@ -461,13 +467,13 @@ TSystem* Registry::tryGetSystem() const
 {
   const auto id = static_cast<std::size_t>(detail::systemLookupId<TSystem>());
 
-  if (id >= kSystemSlots)
+  if (id >= SYSTEM_SLOTS)
     return findSystem<TSystem>();
 
   std::atomic<std::uintptr_t>& slot = m_systemSlots[id];
   const std::uintptr_t known = slot.load(std::memory_order_acquire);
 
-  if (known != kNotLookedUp)
+  if (known != NOT_LOOKED_UP)
   {
     // Two system types with one name share a slot: the answer may be the
     // other's.
@@ -489,7 +495,8 @@ TSystem* Registry::tryGetSystem() const
       return findSystem<TSystem>();
     }
 
-    return known == kNoSuchSystem ? nullptr : reinterpret_cast<TSystem*>(known);
+    return known == NO_SUCH_SYSTEM ? nullptr
+                                   : reinterpret_cast<TSystem*>(known);
   }
 
   // Remembered only if the systems didn't change while they were scanned,
@@ -497,7 +504,7 @@ TSystem* Registry::tryGetSystem() const
   const uint64_t changed = m_systemsChanged.load();
   TSystem* found = findSystem<TSystem>();
   std::uintptr_t answer =
-      found ? reinterpret_cast<std::uintptr_t>(found) : kNoSuchSystem;
+      found ? reinterpret_cast<std::uintptr_t>(found) : NO_SUCH_SYSTEM;
 
   if (m_systemsChanged.load() == changed)
   {
@@ -505,7 +512,7 @@ TSystem* Registry::tryGetSystem() const
     slot.store(answer);
 
     if (m_systemsChanged.load() != changed)
-      slot.compare_exchange_strong(answer, kNotLookedUp);
+      slot.compare_exchange_strong(answer, NOT_LOOKED_UP);
   }
 
   return found;
@@ -514,7 +521,7 @@ TSystem* Registry::tryGetSystem() const
 template <typename TSystem>
 TSystem* Registry::findSystem() const
 {
-  for (const auto& system : systems)
+  for (const auto& system : m_systems)
     if (auto* casted = dynamic_cast<TSystem*>(system.get()))
       return casted;
 
@@ -524,7 +531,7 @@ TSystem* Registry::findSystem() const
 template <typename Fn>
 void Registry::forEachSystem(Fn&& fn)
 {
-  for (auto& system : systems)
+  for (auto& system : m_systems)
     fn(*system);
 }
 

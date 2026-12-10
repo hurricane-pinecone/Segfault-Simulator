@@ -167,7 +167,8 @@ void sceneData(const EditorContext& context, EditorHistory& history)
     if (type.kind == sfs::reflect::TypeKind::SceneData)
       (scene.sceneDataOf(type) ? held : candidates).push_back(&type);
 
-  sfs::MeshLibrary* meshes = &scene.renderSystem().meshes();
+  sfs::RenderSystem* render = scene.tryRenderSystem();
+  sfs::MeshLibrary* meshes = render ? &render->meshes() : nullptr;
 
   for (const sfs::reflect::TypeInfo* type : held)
   {
@@ -236,7 +237,9 @@ void sceneStyle(sfs::RenderSystem& render, EditorHistory& history)
   using Projection = sfs::Space2D::Projection;
   const std::optional<sfs::Space2D>& current = render.space2D();
   const char* kinds[] = {"3D", "Flat 2D", "Isometric 2D"};
-  int kind = !current ? 0 : current->projection == Projection::Flat ? 1 : 2;
+  const int flatOrIsometric =
+      current && current->projection == Projection::Flat ? 1 : 2;
+  int kind = current ? flatOrIsometric : 0;
   widgets::propertyLabel("Style");
   ImGui::SetNextItemWidth(-FLT_MIN);
 

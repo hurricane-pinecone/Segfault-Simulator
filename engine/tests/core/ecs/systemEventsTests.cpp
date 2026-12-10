@@ -511,8 +511,8 @@ int main()
     CHECK(!asker.valid());
     registry.events().send(MadeLateEvent{1});
     CHECK(values(registry, probe, late).empty());
-    CHECK(log.count(Logger::Level::ERROR, "Probe made a consumer of") == 1);
-    CHECK(log.count(Logger::Level::ERROR, "outside create()") == 1);
+    CHECK(log.count(Logger::Level::Error, "Probe made a consumer of") == 1);
+    CHECK(log.count(Logger::Level::Error, "outside create()") == 1);
   }
 
   TEST("a handler registered outside its owner's set-up should be logged "
@@ -532,7 +532,7 @@ int main()
     run(registry, probe);
     CHECK(probe.notes["ran"].empty());
     CHECK(statsOf(registry, "::OwnerlessEvent").consumers == 0u);
-    CHECK(log.count(Logger::Level::ERROR, "outside its set-up") == 1);
+    CHECK(log.count(Logger::Level::Error, "outside its set-up") == 1);
   }
 
   TEST("on<E>() should run for each new event before update(), in the "
@@ -608,7 +608,7 @@ int main()
     Registry registry;
     Twice& twice = registry.addSystem<Twice>();
     // The logger folds the repeats into one line.
-    CHECK(log.count(Logger::Level::WARN, "registered the same") >= 1);
+    CHECK(log.count(Logger::Level::Warn, "registered the same") >= 1);
     CHECK(statsOf(registry, "::TwiceEvent").consumers == 3u);
     registry.events().send(registry.createEntity(), TwiceEvent{1});
     registry.updateSystem(twice, 0.0);
@@ -741,7 +741,7 @@ int main()
     CHECK(probe.notes["ran"].size() == 2u);
     CHECK(probe.notes["late"].empty());
     CHECK(statsOf(registry, "::LateHandlerEvent").consumers == 1u);
-    CHECK(log.count(Logger::Level::ERROR, "outside its set-up") == 1);
+    CHECK(log.count(Logger::Level::Error, "outside its set-up") == 1);
   }
 
   TEST("an owner going should free its handlers' slots and kept events, and "
@@ -918,10 +918,10 @@ int main()
     frame(registry);
     stuck.setEnabled(true);
     CHECK((values(registry, stuck, capped) == std::vector<int>{6, 7, 8, 9}));
-    CHECK(log.count(Logger::Level::ERROR, "Probe, which hasn't read them") ==
+    CHECK(log.count(Logger::Level::Error, "Probe, which hasn't read them") ==
           1);
-    CHECK(log.count(Logger::Level::WARN, "Probe missed 6") == 1);
-    CHECK(log.count(Logger::Level::WARN, "while it was disabled") == 1);
+    CHECK(log.count(Logger::Level::Warn, "Probe missed 6") == 1);
+    CHECK(log.count(Logger::Level::Warn, "while it was disabled") == 1);
     CHECK(statsOf(registry, "::CappedEvent").missed == 6u);
   }
 
@@ -985,9 +985,9 @@ int main()
     registry.createEntity().addComponent<int>(1);
     registry.flushEntities();
 #ifndef NDEBUG
-    CHECK(log.count(Logger::Level::ERROR, "outside its update") == 1);
+    CHECK(log.count(Logger::Level::Error, "outside its update") == 1);
 #else
-    CHECK(log.count(Logger::Level::ERROR, "outside its update") == 0);
+    CHECK(log.count(Logger::Level::Error, "outside its update") == 0);
 #endif
   }
 
@@ -1260,7 +1260,7 @@ int main()
     };
     runner.go();
     CHECK(!valid);
-    CHECK(log.count(Logger::Level::ERROR, "used events before it had them") ==
+    CHECK(log.count(Logger::Level::Error, "used events before it had them") ==
           1);
   }
 

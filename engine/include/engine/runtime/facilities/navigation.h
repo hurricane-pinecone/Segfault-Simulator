@@ -36,26 +36,26 @@ namespace facility
 {
 
 /**
- * The scene's navigation, as game code uses it (`navigation()` on a System,
- * Service, GameObject or Scene): orders for its agents (NavAgentComponent),
- * what they're doing, and the world they plan in. Orders take effect at once
- * and read back in the same step; how they went comes as nav::AgentEvent
- * news. What the engine keeps on the agent's component is written there, not
- * called: NavAgentComponent::hitch, speedCap and active.
+ * The scene's navigation, as game code uses it through `navigation()` on a
+ * System, Service, GameObject or Scene: orders for its agents, the entities
+ * with a NavAgentComponent, what they're doing, and the world they plan in.
+ * Orders take effect at once and read back in the same step; how they went
+ * comes as nav::AgentEvent news. What the engine keeps on the agent's component
+ * is written there, not called: NavAgentComponent::hitch, speedCap and active.
  *
  * A value handle over the scene's NavigationSystem, valid for the step that
  * got it: get it where it's used, keep it in no member, and hand workers
- * what it gives out to share (scheduler(), coarseGraph(), laneGraph()).
- * Answers that point into the engine (path(), spec()) are valid for this step
- * only. In a scene without navigation its commands do nothing and its
- * queries give empty answers, with one warning a run (available() tells).
+ * what it gives out to share: scheduler(), coarseGraph() and laneGraph().
+ * Answers that point into the engine, path() and spec(), are valid for this
+ * step only. In a scene without navigation its commands do nothing and its
+ * queries give empty answers, with one warning a run; available() tells.
  */
 class Navigation
 {
 public:
   /**
-   * An agent's look-ahead plan (planAhead()), once it's finished; taken by
-   * the call.
+   * An agent's look-ahead plan, asked by planAhead(), once it's finished;
+   * taken by the call.
    * @param agent the agent's entity
    * @return the plan; none while it's on the way, or with none asked
    */
@@ -78,7 +78,7 @@ public:
   void cancel(const Entity& agent) const;
 
   /**
-   * The game's own edges on the coarse graph (setCoarseEdges()).
+   * The game's own edges on the coarse graph, as setCoarseEdges() gave them.
    * @return the edges; empty without navigation
    */
   const std::vector<nav::CoarseGraph::Edge>& coarseEdges() const;
@@ -92,7 +92,8 @@ public:
   std::shared_ptr<const nav::CoarseGraph> coarseGraph() const;
 
   /**
-   * Has a pair keep their own spacing (a follower beside its leader), or stop.
+   * Has a pair keep their own spacing, as a follower beside its leader does,
+   * or stop.
    * @param a one agent's entity
    * @param b the other's
    * @param on whether they cooperate
@@ -100,7 +101,7 @@ public:
   void cooperate(const Entity& a, const Entity& b, bool on) const;
 
   /**
-   * What an agent did so far (plans, replans, stops), for diagnostics.
+   * What an agent did so far, its plans, replans and stops, for diagnostics.
    * @param agent the agent's entity
    * @return its counters; zero for one that isn't an agent
    */
@@ -121,14 +122,14 @@ public:
   std::vector<nav::Footprint> footprint(const EntityView& agent) const;
 
   /**
-   * Stands a hand-driven agent where it is and gives it back to the
-   * navigation (takeWheel()).
+   * Stands an agent driven by hand since takeWheel() where it is and gives it
+   * back to the navigation.
    * @param agent the agent's entity
    */
   void handBack(const Entity& agent) const;
 
   /**
-   * Whether a driver has the wheel (takeWheel()).
+   * Whether a driver has the wheel, since takeWheel().
    * @param agent the agent's entity
    * @return true while it's driven by hand
    */
@@ -143,21 +144,21 @@ public:
 
   /**
    * The navigation of a registry's scene, as the accessors give it.
-   * @param registry the registry (null: none)
+   * @param registry the registry; null for none
    * @return its facade, absent when it has no NavigationSystem
    */
   static Navigation in(Registry* registry);
 
   /**
-   * Whether an entity is one of the navigation's agents now (planned and
-   * moved: active, and able to plan).
+   * Whether an entity is one of the navigation's agents now, planned and
+   * moved: active, and able to plan.
    * @param agent the entity
    * @return true if it is
    */
   bool isAgent(const EntityView& agent) const;
 
   /**
-   * A lane graph the game gave (setLaneGraph()). It outlives the
+   * A lane graph the game gave by setLaneGraph(). It outlives the
    * navigation: hand it to workers.
    * @param name its name
    * @return the graph; null for none by that name
@@ -175,7 +176,7 @@ public:
 
   /**
    * Plans an agent's next way ahead, from where its path ends, needed by
-   * when it gets there (ahead() gives it).
+   * when it gets there; ahead() gives it.
    * @param agent the agent's entity
    * @param ask what to plan
    * @return whether it was started
@@ -199,8 +200,8 @@ public:
   nav::Pose2 pose(const EntityView& agent) const;
 
   /**
-   * Whether one agent ranks above another in traffic (reserves its way
-   * first).
+   * Whether one agent ranks above another in traffic, so it reserves its way
+   * first.
    * @param a one agent's entity
    * @param b the other's
    * @return true if a ranks above b
@@ -214,7 +215,7 @@ public:
   void refresh(const Entity& agent) const;
 
   /**
-   * Sends an agent somewhere: a new request (the last one counts).
+   * Sends an agent somewhere: a new request, the last one counting.
    * @param agent the agent's entity
    * @param goal where to
    * @return the request's id; 0 without navigation
@@ -226,7 +227,7 @@ public:
    * accepts.
    * @param agent the agent's entity
    * @param goals where to
-   * @param goalTest what else counts as there (none: only the goals)
+   * @param goalTest what else counts as there; empty for only the goals
    * @return the request's id; 0 without navigation
    */
   uint64_t requestGoals(const Entity& agent,
@@ -242,22 +243,22 @@ public:
   nav::Traffic::Schedule schedule(const EntityView& agent) const;
 
   /**
-   * THE planning scheduler: every path job of the scene (the agents', the
-   * coarse graph, a game's own) runs on its one pool. Shared, so a game's job
-   * handles may outlive the navigation.
+   * THE planning scheduler: every path job of the scene, the agents', the
+   * coarse graph's and a game's own, runs on its one pool. Shared, so a game's
+   * job handles may outlive the navigation.
    * @return the scheduler; null without navigation
    */
   std::shared_ptr<nav::PlanScheduler> scheduler() const;
 
   /**
-   * Gives the coarse graph the game's own edges (its worn tracks), replacing
-   * the last ones.
+   * Gives the coarse graph the game's own edges, such as its worn tracks,
+   * replacing the last ones.
    * @param edges the edges
    */
   void setCoarseEdges(std::vector<nav::CoarseGraph::Edge> edges) const;
 
   /**
-   * Steers a hand-driven agent (takeWheel()).
+   * Steers an agent driven by hand since takeWheel().
    * @param agent the agent's entity
    * @param controls the driver's controls
    */
@@ -266,32 +267,36 @@ public:
   /**
    * Sets a ground cost by name; all of them multiply.
    * @param name its name
-   * @param layer the cost (null: removed)
+   * @param layer the cost; null to remove it
    */
   void setCostLayer(const std::string& name,
                     std::shared_ptr<const nav::CostLayer> layer) const;
 
   /**
-   * Sets the ground height the colliders' heights are measured from
-   * (default: flat at 0).
-   * @param ground the height at a point
+   * Sets the ground the colliders' heights are measured from; level at 0
+   * until it's set. Plans and checks started after it go by the new ground at
+   * once, with the same frozen colliders and the same coarse graph; each one
+   * already under way keeps the ground it started with.
+   * @param ground the ground's height at a point; empty for level at 0
    */
   void setGround(std::function<float(glm::vec2)> ground) const;
 
   /**
-   * Sets a lane graph by name, the game's own (its roads): long trips along
-   * it plan by its lanes. Plans holding the old one finish on it.
+   * Sets a lane graph by name, the game's own, such as its roads: long trips
+   * along it plan by its lanes. Plans holding the old one finish on it.
    * @param name its name
-   * @param graph the graph (null: removed)
+   * @param graph the graph; null to remove it
    */
   void setLaneGraph(const std::string& name,
                     std::shared_ptr<const nav::LaneGraph> graph) const;
 
   /**
-   * Has an agent drive a path the game made (a patrol route), claimed like
-   * any other.
+   * Has an agent drive a path the game made, such as a patrol route, claimed
+   * like any other. Handed over on the move, a path going on in the gear it
+   * moves in is driven on at its speed; one setting off the other way starts
+   * from a stand.
    * @param agent the agent's entity
-   * @param path the path
+   * @param path the path, starting where the agent is
    */
   void setPath(const Entity& agent,
                std::shared_ptr<const nav::AgentPath> path) const;
@@ -305,9 +310,9 @@ public:
   void setPlanning(const Entity& agent, bool planning) const;
 
   /**
-   * Sets who goes first, asked per agent each update (none: the component's
-   * priority).
-   * @param priority an agent's right of way
+   * Sets who goes first, asked per agent each update.
+   * @param priority an agent's right of way; empty for the component's
+   *   priority
    */
   void setPriorityProvider(std::function<int(const Entity&)> priority) const;
 
@@ -321,7 +326,7 @@ public:
 
   /**
    * Has the agents plan in this space instead of the physics' colliders.
-   * @param space the space (null: the colliders again)
+   * @param space the space; null for the colliders again
    */
   void setSpace(std::shared_ptr<const nav::Space> space) const;
 
@@ -331,7 +336,8 @@ public:
   /**
    * Whether an agent is a static obstacle in others' plans now, by the speed
    * cap on its NavAgentComponent now: a cap written this step counts at once.
-   * It changes nothing; main thread only (it reads the scene).
+   * It changes nothing, and is for the main thread only, as it reads the
+   * scene.
    * @param agent the agent's entity
    * @return true if it is
    */
@@ -359,23 +365,36 @@ public:
   nav::Fleet::State state(const EntityView& agent) const;
 
   /**
-   * A driver takes the wheel (a player): the agent's goal or path dropped,
-   * it's moved by the controls last given (setControls()) till handBack().
+   * A driver, such as a player, takes the wheel: the agent's goal or path is
+   * dropped, and it's moved by the controls setControls() last gave till
+   * handBack().
    * @param agent the agent's entity
    * @return false if it isn't an agent, or its kind can't be driven by hand
    */
   bool takeWheel(const Entity& agent) const;
 
 private:
+  /**
+   * A facade over a scene's navigation.
+   * @param navigation the scene's NavigationSystem; null for none
+   */
   inline explicit Navigation(NavigationSystem* navigation)
       : m_navigation(navigation)
   {
   }
 
-  // The navigation; null (and warned about once) when the scene has none.
+  /**
+   * The navigation behind the facade, warned about once a run when the scene
+   * has none.
+   * @return the navigation; null for none
+   */
   NavigationSystem* backend() const;
 
-  // The fleet's id for an agent's entity.
+  /**
+   * The fleet's id for an agent's entity.
+   * @param agent the agent's entity
+   * @return its id
+   */
   static nav::Fleet::AgentId idOf(const EntityView& agent);
 
   NavigationSystem* m_navigation = nullptr;

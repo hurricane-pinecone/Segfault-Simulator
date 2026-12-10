@@ -5,6 +5,7 @@
 #include "engine/core/rendering/visualStyle.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/assetStore/modelImporter.h"
+#include "engine/runtime/facilities/graphics.h"
 #include "engine/runtime/rendering/renderSystem.h"
 #include "engine/runtime/rendering/visualStyles.h"
 #include "engine/runtime/sceneManager/scene.h"
@@ -187,18 +188,20 @@ int main()
 
           return std::nullopt;
         });
-    CHECK(cycleVisualStyle(render, database) == "assets/styles/Cozy.style");
+    CHECK(cycleVisualStyle(scene.graphics(), database) ==
+          "assets/styles/Cozy.style");
     CHECK(render.meshes().materialVariant().empty());
-    CHECK(cycleVisualStyle(render, database) ==
+    CHECK(cycleVisualStyle(scene.graphics(), database) ==
           "assets/styles/Realistic.style");
     CHECK(render.meshes().materialVariant() == "realistic");
     CHECK(render.visualStyle() &&
           render.visualStyle()->grading.toneMapper == ToneMapper::AgX);
-    CHECK(cycleVisualStyle(render, database) == "assets/styles/Cozy.style");
-    CHECK(cycleVisualStyle(render, database, -1) ==
+    CHECK(cycleVisualStyle(scene.graphics(), database) ==
+          "assets/styles/Cozy.style");
+    CHECK(cycleVisualStyle(scene.graphics(), database, -1) ==
           "assets/styles/Realistic.style");
     render.setVisualStyle("");
-    CHECK(cycleVisualStyle(render, database, -1) ==
+    CHECK(cycleVisualStyle(scene.graphics(), database, -1) ==
           "assets/styles/Realistic.style");
   }
 

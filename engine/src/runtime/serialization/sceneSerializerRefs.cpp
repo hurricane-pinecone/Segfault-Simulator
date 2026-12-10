@@ -196,7 +196,7 @@ const json* SceneSerializer::keptReference(const Entity& entity,
 {
   const json* kept = keptReferences(entity, type, field);
 
-  if (kept && item != kNoItem)
+  if (kept && item != NO_ITEM)
     kept = kept->is_array() && item < kept->size() ? &(*kept)[item] : nullptr;
 
   return kept && kept->is_string() ? kept : nullptr;
@@ -312,7 +312,7 @@ void setRef(const SceneSerializer::PendingRef& ref,
   if (!object)
     return;
 
-  if (ref.item == SceneSerializer::kNoItem)
+  if (ref.item == SceneSerializer::NO_ITEM)
     ref.field->in<Entity>(object) = target;
   else if (auto& list = ref.field->in<std::vector<Entity>>(object);
            ref.item < list.size())
@@ -346,7 +346,7 @@ void failRef(const SceneSerializer::PendingRef& ref, const std::string* kept)
   json& slot = entity.getComponent<UnresolvedComponents>()
                    ->refs[ref.type->name][ref.field->name];
 
-  if (ref.item == SceneSerializer::kNoItem)
+  if (ref.item == SceneSerializer::NO_ITEM)
   {
     slot = *kept;
     return;

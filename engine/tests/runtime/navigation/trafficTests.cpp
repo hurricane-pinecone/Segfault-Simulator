@@ -13,8 +13,17 @@ namespace
 {
 using Why = Traffic::Schedule::Why;
 
-// An agent driving along +x or -x from x0 at `speed`: its claim for `ahead`
-// seconds, a 5 x 2.6 m footprint a metre apart.
+/**
+ * An agent driving along +x or -x: its claim for `ahead` seconds, a 5 x 2.6 m
+ * footprint a metre apart.
+ * @param x0 Where it is along x.
+ * @param y Its line.
+ * @param dir 1 along +x, -1 along -x.
+ * @param speed Its speed in m/s.
+ * @param priority Its rank's first key.
+ * @param ahead Seconds it claims.
+ * @return Its claim.
+ */
 Traffic::Claim along(float x0,
                      float y,
                      float dir,
@@ -24,7 +33,7 @@ Traffic::Claim along(float x0,
 {
   Traffic::Claim c;
   c.priority = priority;
-  c.body = {{{x0, y}, {2.5f, 1.3f}, dir > 0 ? 0.0f : kPi}};
+  c.body = {{{x0, y}, {2.5f, 1.3f}, dir > 0 ? 0.0f : PI}};
 
   for (float s = 1.0f; s <= speed * ahead; s += 1.0f)
   {
@@ -39,18 +48,41 @@ Traffic::Claim along(float x0,
   return c;
 }
 
-// One driving up +y from (10, -14): across the way along y = 0.
+/**
+ * A claim with a stopping stretch on along its heading, a box a metre apart:
+ * the way it goes on before it can stand, braking now.
+ * @param c The claim.
+ * @param length The stretch's length in metres.
+ * @return The claim with its stretch.
+ */
+Traffic::Claim withStretch(Traffic::Claim c, float length)
+{
+  const Footprint here = c.body.front();
+  const glm::vec2 on = unit(here.heading);
+  c.here = c.body.size();
+
+  for (float s = 1.0f; s <= length; s += 1.0f)
+    c.body.push_back({here.centre + s * on, here.half, here.heading});
+
+  return c;
+}
+
+/**
+ * One driving up +y from (10, -14): across the way along y = 0.
+ * @param priority Its rank's first key.
+ * @return Its claim.
+ */
 Traffic::Claim crossing(int priority = 0)
 {
   Traffic::Claim c;
   c.priority = priority;
-  c.body = {{{10, -14}, {2.5f, 1.3f}, 0.5f * kPi}};
+  c.body = {{{10, -14}, {2.5f, 1.3f}, 0.5f * PI}};
 
   for (float s = 1; s <= 16; s += 1)
-    c.ahead.push_back({s,
-                       s / 2 - 0.3f,
-                       s / 2 + 0.3f,
-                       {{{10, -14 + s}, {2.5f, 1.3f}, 0.5f * kPi}}});
+    c.ahead.push_back({.boxes = {{{10, -14 + s}, {2.5f, 1.3f}, 0.5f * PI}},
+                       .enter = s / 2 - 0.3f,
+                       .exit = s / 2 + 0.3f,
+                       .s = s});
 
   return c;
 }
@@ -62,8 +94,8 @@ int main()
        "keeps out of its reservation")
   {
     Traffic t;
-    t.update(1, along(0, 0, 1, 2));
-    t.update(2, along(30, 0, -1, 2));
+    t.claim(1) = along(0, 0, 1, 2);
+    t.claim(2) = along(30, 0, -1, 2);
     t.schedule();
     CHECK(t.scheduleOf(1).why == Why::None);
     CHECK(t.scheduleOf(2).why == Why::Reserved);
@@ -74,8 +106,8 @@ int main()
   TEST("priority ranks first whatever the ids, the same every frame")
   {
     Traffic t;
-    t.update(1, along(0, 0, 1, 2, 0));
-    t.update(2, along(30, 0, -1, 2, 5));
+    t.claim(1) = along(0, 0, 1, 2, 0);
+    t.claim(2) = along(30, 0, -1, 2, 5);
 
     for (int frame = 0; frame < 3; ++frame)
     {
@@ -89,8 +121,9 @@ int main()
        "higher's reservation")
   {
     Traffic t;
-    t.update(1, along(0, 0, 1, 2)); // along y = 0
-    t.update(2, crossing());
+    // Along y = 0.
+    t.claim(1) = along(0, 0, 1, 2);
+    t.claim(2) = crossing();
     t.schedule();
     const auto b = t.scheduleOf(2);
     CHECK(b.why == Why::Reserved);
@@ -102,20 +135,38 @@ int main()
   {
     Traffic t;
     t.setNoWait([](glm::vec2 p) { return p.y > -8.0f && p.y < -4.0f; });
-    t.update(1, along(0, 0, 1, 2));
-    t.update(2, crossing());
+    t.claim(1) = along(0, 0, 1, 2);
+    t.claim(2) = crossing();
     t.schedule();
     const auto b = t.scheduleOf(2);
     CHECK(b.why == Why::Reserved);
-    CHECK(-14 + b.stopAt <= -8.0f);
+    CHECK(-14 + b.stopAt + 2.5f <= -8.0f);
+  }
+
+  TEST("a no-wait place is judged by the whole body: its middle and every "
+       "corner")
+  {
+    const auto beyondX = [](glm::vec2 p) { return p.x > 10.0f; };
+    const std::vector<Footprint> clear = {{{5, 0}, {2.5f, 1.3f}, 0.0f}};
+    const std::vector<Footprint> noseIn = {{{8, 0}, {2.5f, 1.3f}, 0.0f}};
+    const std::vector<Footprint> turned = {{{8, 0}, {2.5f, 1.3f}, 0.5f * PI}};
+    CHECK(!inNoWait(clear, beyondX));
+    CHECK(inNoWait(noseIn, beyondX));
+    CHECK(!inNoWait(turned, beyondX));
+    CHECK(!inNoWait(noseIn, {}));
+    // A second box, a trailer, in the place counts too.
+    std::vector<Footprint> towing = clear;
+    towing.push_back({{11, 0}, {0.5f, 0.5f}, 0.0f});
+    CHECK(inNoWait(towing, beyondX));
   }
 
   TEST("already in the higher one's way with nowhere clear: in the way "
        "(a wait spot); the higher one stands for its body")
   {
     Traffic t;
-    t.update(1, along(0, 0, 1, 2));
-    t.update(2, along(8, 0, -1, 2)); // (nose to nose in an aisle)
+    t.claim(1) = along(0, 0, 1, 2);
+    // Nose to nose in an aisle.
+    t.claim(2) = along(8, 0, -1, 2);
     t.schedule();
     CHECK(t.scheduleOf(2).inTheWay);
     CHECK(t.scheduleOf(1).why == Why::Body);
@@ -127,18 +178,18 @@ int main()
        "carries on through")
   {
     Traffic t;
-    // (Higher, its way along y = 0 through the crossing one's body.)
-    t.update(1, along(4, 0, 1, 2, 5));
+    // The higher one, its way along y = 0 through the crossing one's body.
+    t.claim(1) = along(4, 0, 1, 2, 5);
     Traffic::Claim c;
-    c.body = {{{12, 0}, {2.5f, 1.3f}, 0.5f * kPi}};
+    c.body = {{{12, 0}, {2.5f, 1.3f}, 0.5f * PI}};
 
     for (float s = 1; s <= 16; s += 1)
-      c.ahead.push_back({s,
-                         s / 2 - 0.3f,
-                         s / 2 + 0.3f,
-                         {{{12, s}, {2.5f, 1.3f}, 0.5f * kPi}}});
+      c.ahead.push_back({.boxes = {{{12, s}, {2.5f, 1.3f}, 0.5f * PI}},
+                         .enter = s / 2 - 0.3f,
+                         .exit = s / 2 + 0.3f,
+                         .s = s});
 
-    t.update(2, c);
+    t.claim(2) = c;
     t.schedule();
     CHECK(t.scheduleOf(1).why == Why::Body);
     CHECK(t.scheduleOf(2).why == Why::None);
@@ -148,13 +199,13 @@ int main()
   TEST("a static obstacle on its way is planned round, whatever its rank")
   {
     Traffic t;
-    t.update(1, along(0, 0, 1, 2, 0));
+    t.claim(1) = along(0, 0, 1, 2, 0);
     Traffic::Claim parked;
     parked.priority = 9;
     parked.standing = true;
     parked.solid = true;
     parked.body = {{{10, 0}, {2.5f, 1.3f}, 0.0f}};
-    t.update(2, parked);
+    t.claim(2) = parked;
     t.schedule();
     CHECK(t.scheduleOf(1).why == Why::Solid);
     CHECK(t.scheduleOf(1).by == 2u);
@@ -164,11 +215,11 @@ int main()
   TEST("following the same way at a distance: nobody stands")
   {
     Traffic t;
-    t.update(1, along(20, 0, 1, 2));
-    t.update(2, along(0, 0, 1, 2));
+    t.claim(1) = along(20, 0, 1, 2);
+    t.claim(2) = along(0, 0, 1, 2);
     t.schedule();
     CHECK(t.scheduleOf(1).why == Why::None);
-    // (Only ever short of the one in front's body: a following distance.)
+    // Only ever short of the one in front's body: a following distance.
     CHECK(t.scheduleOf(2).why == Why::None ||
           (t.scheduleOf(2).why == Why::Body && t.scheduleOf(2).stopAt > 10));
   }
@@ -176,8 +227,8 @@ int main()
   TEST("a cooperating pair (an escort) is left to keep its own spacing")
   {
     Traffic t;
-    t.update(1, along(0, 0, 1, 2));
-    t.update(2, along(0, 3, 1, 2));
+    t.claim(1) = along(0, 0, 1, 2);
+    t.claim(2) = along(0, 3, 1, 2);
     t.cooperate(1, 2, true);
     t.schedule();
     CHECK(t.scheduleOf(2).why == Why::None);
@@ -189,10 +240,7 @@ int main()
     // A narrow stretch x 10..20 along y = 0; 2 is in it, 1 comes the other
     // way, ranked higher.
     const auto lane = [](float from, float to)
-    {
-      Traffic::Zone z{from, to, {}};
-      return z;
-    };
+    { return Traffic::Zone{.from = from, .to = to}; };
     Traffic t;
     Traffic::Claim in = along(14, 0, 1, 1, 0, 4);
     Traffic::Zone z = lane(0, 6);
@@ -201,24 +249,25 @@ int main()
       z.area.push_back({{x, 0}, {2.5f, 1.3f}, 0.0f});
 
     in.zones = {z};
-    t.update(2, in);
-    t.schedule(); // (2 came first: it holds it)
+    t.claim(2) = in;
+    // 2 came first, so it holds it.
+    t.schedule();
     Traffic::Claim out = along(36, 0, -1, 2, 5);
     Traffic::Zone w = lane(10, 26);
 
     for (float x = 26; x >= 10; x -= 1)
-      w.area.push_back({{x, 0}, {2.5f, 1.3f}, kPi});
+      w.area.push_back({{x, 0}, {2.5f, 1.3f}, PI});
 
     out.zones = {w};
-    t.update(1, out);
+    t.claim(1) = out;
     t.schedule();
     CHECK(t.holdsZone(2));
     CHECK(!t.holdsZone(1));
     const auto s1 = t.scheduleOf(1);
     CHECK(s1.why == Why::Zone || s1.why == Why::Body);
     CHECK(36 - s1.stopAt - 2.5f > 20.0f + 2.5f);
-    // (2 out of it: 1 is granted it.)
-    t.update(2, along(40, 8, 1, 1, 0, 4));
+    // With 2 out of it, 1 is granted it.
+    t.claim(2) = along(40, 8, 1, 1, 0, 4);
     t.schedule();
     CHECK(!t.holdsZone(2));
     t.schedule();
@@ -233,13 +282,13 @@ int main()
     // while nothing's in its way.
     Traffic t;
     Traffic::Claim c = along(0, 0, 1, 2);
-    Traffic::Zone z{12, 30, {}};
+    Traffic::Zone z{.from = 12, .to = 30};
 
     for (float x = 12; x <= 30; x += 1)
       z.area.push_back({{x, 0}, {2.5f, 1.3f}, 0.0f});
 
     c.zones = {z};
-    t.update(2, c);
+    t.claim(2) = c;
     t.schedule();
     CHECK(t.holdsZone(2));
     // A higher one stands across its way at x = 8: it stands short of it,
@@ -247,58 +296,168 @@ int main()
     Traffic::Claim across;
     across.priority = 5;
     across.standing = true;
-    across.body = {{{8, 0}, {2.5f, 1.3f}, 0.5f * kPi}};
-    t.update(1, across);
-    t.update(2, c);
+    across.body = {{{8, 0}, {2.5f, 1.3f}, 0.5f * PI}};
+    t.claim(1) = across;
+    t.claim(2) = c;
     t.schedule();
     CHECK(t.scheduleOf(2).why != Why::None);
     CHECK(t.scheduleOf(2).stopAt < 12.0f);
     CHECK(!t.holdsZone(2));
   }
 
-  TEST("in a narrow place a higher one waits for, held by its body: the "
-       "lower one moves off (no waiting on each other)")
+  TEST("waiting for a narrow place in its holder's way out, with nowhere "
+       "clear short of it: the waiter moves off, the holder never does; a "
+       "waiter that can't move off has the holder move off instead")
   {
-    // 2 (lower) is in a narrow stretch x 0..30 along y = 0 going +x; 1
-    // (higher) stands at its far mouth (x 36) to come the other way.
+    // 2, the lower, is in a narrow stretch x 0..30 along y = 0 going +x; 1,
+    // the higher, stands at its far mouth at x 36 to come the other way.
+    for (const bool cantMoveOff : {false, true})
+    {
+      Traffic t;
+      Traffic::Claim in = along(10, 0, 1, 4);
+      Traffic::Zone z{.from = 0, .to = 20};
+
+      for (float x = 10; x <= 30; x += 1)
+        z.area.push_back({{x, 0}, {2.5f, 1.3f}, 0.0f});
+
+      in.zones = {z};
+      t.claim(2) = in;
+      t.schedule();
+      CHECK(t.holdsZone(2));
+      Traffic::Claim out = along(36, 0, -1, 2, 5);
+      out.cantMoveOff = cantMoveOff;
+      Traffic::Zone w{.from = 1, .to = 16};
+
+      for (float x = 35; x >= 20; x -= 1)
+        w.area.push_back({{x, 0}, {2.5f, 1.3f}, PI});
+
+      out.zones = {w};
+      t.claim(1) = out;
+      t.claim(2) = in;
+
+      for (int frame = 0; frame < 2; ++frame)
+        t.schedule();
+
+      // 1 stands in 2's way out of the lane, all its way to the lane in 2's
+      // ground: it gets out of the way to a wait spot, as a driver at a
+      // single-track lane's mouth backs off for the one coming out.
+      const auto s1 = t.scheduleOf(1);
+      CHECK(s1.why == Why::Zone);
+      CHECK(s1.by == 2);
+      CHECK(s1.inTheWay);
+      // 2 isn't held by 1's reservation, as 1 waits for it, only by its body.
+      // It doesn't move off too while 1 can, so they're never both off to
+      // wait spots at once; when 1 can't, 2 must, or each waits on the other.
+      const auto s2 = t.scheduleOf(2);
+      CHECK(s2.why == Why::Body);
+      CHECK(s2.inTheWay == cantMoveOff);
+    }
+  }
+
+  TEST("a narrow place one ranked below holds but isn't committed to yet is "
+       "given up to a higher one that comes to it")
+  {
+    // A narrow stretch x 20..30 along y = 0. 2, ranked lower, comes along +x
+    // from x 0 and is granted it while nobody else wants it.
+    Traffic::Zone east{.from = 20, .to = 30};
+    Traffic::Zone west{.from = 20, .to = 30};
+
+    for (float x = 20; x <= 30; x += 1)
+    {
+      east.area.push_back({{x, 0}, {2.5f, 1.3f}, 0.0f});
+      west.area.push_back({{50 - x, 0}, {2.5f, 1.3f}, PI});
+    }
+
     Traffic t;
-    Traffic::Claim in = along(10, 0, 1, 4);
-    Traffic::Zone z{0, 20, {}};
-
-    for (float x = 10; x <= 30; x += 1)
-      z.area.push_back({{x, 0}, {2.5f, 1.3f}, 0.0f});
-
-    in.zones = {z};
-    t.update(2, in);
+    Traffic::Claim low = along(0, 0, 1, 2);
+    low.zones = {east};
+    t.claim(2) = low;
     t.schedule();
     CHECK(t.holdsZone(2));
-    Traffic::Claim out = along(36, 0, -1, 2, 5);
-    Traffic::Zone w{1, 16, {}};
+    // 1, ranked higher, comes the other way from x 50: 2's body and stopping
+    // stretch aren't in the stretch yet, so it gives it up and waits.
+    Traffic::Claim high = along(50, 0, -1, 2, 5);
+    high.zones = {west};
+    t.claim(1) = high;
+    t.claim(2) = low;
+    t.schedule();
+    CHECK(t.holdsZone(1));
+    CHECK(!t.holdsZone(2));
+    CHECK(t.scheduleOf(2).why == Why::Zone);
+    CHECK(t.scheduleOf(2).by == 1u);
+    CHECK(t.scheduleOf(1).why == Why::None);
+  }
 
-    for (float x = 35; x >= 20; x -= 1)
-      w.area.push_back({{x, 0}, {2.5f, 1.3f}, kPi});
+  TEST("a narrow place is contended once the claim's body reaches its "
+       "ground, before its reference point does")
+  {
+    // Along +x from x 0 at 2 m/s for 8 s: its last sample's middle is at
+    // x 16 and its body reaches x 18.5.
+    for (const float start : {20.0f, 22.0f})
+    {
+      Traffic::Zone z{.from = start, .to = start + 10};
 
-    out.zones = {w};
-    t.update(1, out);
-    t.update(2, in);
+      for (float x = start; x <= start + 10; x += 1)
+        z.area.push_back({{x, 0}, {2.5f, 1.3f}, 0.0f});
 
-    for (int frame = 0; frame < 2; ++frame)
+      Traffic t;
+      Traffic::Claim c = along(0, 0, 1, 2);
+      c.zones = {z};
+      t.claim(1) = c;
       t.schedule();
+      // A stretch starting at x 20 comes within the body's reach, at 17.5;
+      // one starting at x 22 doesn't, at 19.5.
+      CHECK(t.holdsZone(1) == (start < 21.0f));
+    }
+  }
 
-    CHECK(t.scheduleOf(1).why == Why::Zone);
-    CHECK(t.scheduleOf(1).by == 2);
-    // (Not held by 1's reservation (it waits for 2), only by its body: 2 is
-    // in its way, to a wait spot, never both standing for good.)
-    const auto s2 = t.scheduleOf(2);
-    CHECK(s2.why == Why::Body);
-    CHECK(s2.inTheWay);
+  TEST("waiting for a narrow place, it stands at the last point short of it "
+       "where its body is clear of all the holder's ground, its way on "
+       "included")
+  {
+    // 2 holds a narrow stretch x 10..30 along y = 0, in it and driving out
+    // along -x to x 4, then turning off north up x = 4: all its ground. 1,
+    // ranked higher, comes along +x from x -6 to the stretch.
+    Traffic t;
+    Traffic::Claim holder = along(20, 0, -1, 2);
+    Traffic::Zone held{.from = 0, .to = 10};
+
+    for (float x = 20; x >= 10; x -= 1)
+      held.area.push_back({{x, 0}, {2.5f, 1.3f}, PI});
+
+    for (float y = 1; y <= 20; y += 1)
+      holder.way.push_back({{4, y}, {2.5f, 1.3f}, 0.5f * PI});
+
+    holder.zones = {held};
+    t.claim(2) = holder;
+    t.schedule();
+    CHECK(t.holdsZone(2));
+    Traffic::Claim waiter = along(-6, 0, 1, 2, 5);
+    Traffic::Zone wanted{.from = 16, .to = 36};
+
+    for (float x = 10; x <= 30; x += 1)
+      wanted.area.push_back({{x, 0}, {2.5f, 1.3f}, 0.0f});
+
+    waiter.zones = {wanted};
+    t.claim(1) = waiter;
+    t.claim(2) = holder;
+    t.schedule();
+    const auto s1 = t.scheduleOf(1);
+    CHECK(s1.why == Why::Zone);
+    CHECK(s1.by == 2u);
+    CHECK(!s1.inTheWay);
+    // Its front stands clear of the holder's way north at x 1.5 by the
+    // margin, within a sample of it, not just short of the stretch at x 7.5.
+    const float front = -6 + s1.stopAt + 2.5f;
+    CHECK(front + t.margin() <= 1.5f);
+    CHECK(front >= 1.5f - t.margin() - 1.0f);
   }
 
   TEST("the wait-for graph: each cycle found once, from its lowest id; "
        "chains and self-waits are no cycle")
   {
     const auto cycles = Traffic::cycles(
-        {{3, 1}, {1, 2}, {2, 3}, {4, 1}, {5, 6}, {7, 8}, {8, 7}, {9, 9}});
+        {{1, 2}, {2, 3}, {3, 1}, {4, 1}, {5, 6}, {7, 8}, {8, 7}, {9, 9}});
     CHECK(cycles.size() == 2u);
 
     if (cycles.size() == 2u)
@@ -314,18 +473,18 @@ int main()
        "slowing only has none")
   {
     Traffic t;
-    t.update(1, along(0, 0, 1, 2));
+    t.claim(1) = along(0, 0, 1, 2);
     Traffic::Claim held = along(30, 0, -1, 2);
     held.still = true;
-    t.update(2, held);
+    t.claim(2) = held;
     t.schedule();
-    // (Its stop is ahead of it, not where it stands: slowing, not held.)
+    // Its stop is ahead of it, not where it stands: slowing, not held.
     CHECK(t.scheduleOf(2).why == Why::Reserved);
     const bool atStop = t.scheduleOf(2).stopAt <= held.s + 0.5f;
     CHECK(t.waitsOn(2) == (atStop ? 1u : 0u));
     CHECK(t.waitsOn(1) == 0u);
     Traffic::Claim moving = along(30, 0, -1, 2);
-    t.update(2, moving);
+    t.claim(2) = moving;
     t.schedule();
     CHECK(t.waitsOn(2) == 0u);
   }
@@ -334,10 +493,12 @@ int main()
        "eases off to reach its stop as it clears, never past its stop")
   {
     Traffic t;
-    // (Higher, along x at 2 m/s through x 10; lower along y at 2 m/s
-    // through y 0, 14 m off: it would be there as the higher one is.)
-    t.update(1, along(0, 0, 1, 2, 5));
-    t.update(2, crossing()); // (its stop is short of the crossing)
+    // The higher one goes along x at 2 m/s through x 10; the lower one goes
+    // along y at 2 m/s through y 0, 14 m off, so it would be there as the
+    // higher one is.
+    t.claim(1) = along(0, 0, 1, 2, 5);
+    // Its stop is short of the crossing.
+    t.claim(2) = crossing();
     t.schedule();
     const auto s = t.scheduleOf(2);
     CHECK(s.why == Why::Reserved);
@@ -345,25 +506,65 @@ int main()
     CHECK(std::isfinite(s.easeTo));
     CHECK(s.easeTo > 0.0f);
     CHECK(s.stopAt < 14.0f);
-    // (The higher one standing on the crossing: no telling when it's clear,
-    // so no easing.)
+    // The higher one standing on the crossing: no telling when it's clear,
+    // so no easing.
     Traffic::Claim stands = along(0, 0, 1, 2, 5);
     stands.still = true;
     stands.standing = true;
     stands.body = {{{10, 0}, {2.5f, 1.3f}, 0.0f}};
     stands.ahead.clear();
-    t.update(1, stands);
-    t.update(2, crossing());
+    t.claim(1) = stands;
+    t.claim(2) = crossing();
     t.schedule();
     CHECK(!std::isfinite(t.scheduleOf(2).easeTo));
   }
 
+  TEST("one ahead in another's stopping stretch, going on away from it, "
+       "isn't stood for it, whatever the ranks; the one behind stands short "
+       "of its body")
+  {
+    // The one behind at x 0 doing 10 m/s, its stopping stretch reaching 25 m
+    // on, over the one in front at x 20 doing 2 m/s the same way.
+    for (const bool behindFirst : {true, false})
+    {
+      Traffic t;
+      const Traffic::Claim behind =
+          withStretch(along(0, 0, 1, 10, behindFirst ? 5 : 0), 25);
+      t.claim(1) = along(20, 0, 1, 2, behindFirst ? 0 : 5);
+      t.claim(2) = behind;
+      t.schedule();
+      CHECK(t.bodyOf(2).size() == behind.body.size());
+      CHECK(t.bodyOf(3).empty());
+      const auto front = t.scheduleOf(1);
+      CHECK(front.why == Why::None);
+      CHECK(!front.inTheWay);
+      const auto back = t.scheduleOf(2);
+      CHECK(back.why == Why::Body || back.why == Why::Reserved);
+      CHECK(back.by == 1u);
+      CHECK(back.stopAt + 2.5f < 20.0f - 2.5f);
+    }
+  }
+
+  TEST("head-on, one in the other's stopping stretch coming toward it still "
+       "stands for it, and the other for its body")
+  {
+    Traffic t;
+    t.claim(1) = withStretch(along(0, 0, 1, 10, 5), 25);
+    t.claim(2) = along(20, 0, -1, 2);
+    t.schedule();
+    CHECK(t.scheduleOf(1).why == Why::Body);
+    CHECK(t.scheduleOf(1).by == 2u);
+    CHECK(t.scheduleOf(2).why != Why::None);
+    CHECK(t.scheduleOf(2).by == 1u);
+    CHECK(t.scheduleOf(2).stopAt <= 0.0f);
+  }
+
   TEST("standing touching one standing still: its way out of the touch "
-       "isn't held by that body (the planner's let-off, kEscapeReach), its "
+       "isn't held by that body (the planner's let-off, ESCAPE_REACH), its "
        "way into it further on still is")
   {
-    // (Its front 1.5 m into the back of a solid one; driving away from it,
-    // along -x, still in it its first metre: let off.)
+    // Its front 1.5 m into the back of a solid one, driving away from it
+    // along -x, still in it its first metre: let off.
     Traffic::Claim stood;
     stood.priority = 9;
     stood.standing = true;
@@ -373,27 +574,42 @@ int main()
       Traffic t;
       Traffic::Claim out = along(0, 0, -1, 2);
       out.still = true;
-      t.update(1, out);
-      t.update(2, stood);
+      // Its way was planned out of the touch.
+      out.start = out.body;
+      t.claim(1) = out;
+      t.claim(2) = stood;
       t.schedule();
       CHECK(t.scheduleOf(1).why == Why::None);
       CHECK(t.waitsOn(1) == 0u);
     }
-    // (Its way on into it, past the let-off: held, planned round.)
+    // Its way on into it, past the let-off: held, planned round.
     {
       Traffic t;
       Traffic::Claim into = along(0, 0, 1, 2);
       into.still = true;
-      t.update(1, into);
-      t.update(2, stood);
+      t.claim(1) = into;
+      t.claim(2) = stood;
       t.schedule();
       CHECK(t.scheduleOf(1).why == Why::Solid);
     }
-    // (Moving, never let off: one passing close is held as ever.)
+    // Its way started clear of it, beside it, and only came into the touch,
+    // standing at once there: not let off, held, planned round.
     {
       Traffic t;
-      t.update(1, along(0, 0, -1, 2));
-      t.update(2, stood);
+      Traffic::Claim in = along(0, 0, -1, 2);
+      in.still = true;
+      in.start = {{{0, 4.0f}, {2.5f, 1.3f}, PI}};
+      t.claim(1) = in;
+      t.claim(2) = stood;
+      t.schedule();
+      CHECK(t.scheduleOf(1).why == Why::Solid);
+      CHECK(t.scheduleOf(1).by == 2u);
+    }
+    // Moving, never let off: one passing close is held as ever.
+    {
+      Traffic t;
+      t.claim(1) = along(0, 0, -1, 2);
+      t.claim(2) = stood;
       t.schedule();
       CHECK(t.scheduleOf(1).why == Why::Solid);
     }
@@ -403,24 +619,25 @@ int main()
        "way out it's never held standing in its way; it goes on out and "
        "the higher one stands short of its way out")
   {
-    // (The higher one along y = 0; the lower one moving up +y at x = 10,
-    // its body over the higher one's way.)
+    // The higher one along y = 0; the lower one moving up +y at x = 10, its
+    // body over the higher one's way.
     const auto halfAcross = []
     {
       Traffic::Claim c;
-      c.body = {{{10, -0.5f}, {2.5f, 1.3f}, 0.5f * kPi}};
+      c.body = {{{10, -0.5f}, {2.5f, 1.3f}, 0.5f * PI}};
 
       for (float s = 0; s <= 10; s += 1)
-        c.ahead.push_back({s,
-                           s / 2 - 0.3f,
-                           s / 2 + 0.3f,
-                           {{{10, -0.5f + s}, {2.5f, 1.3f}, 0.5f * kPi}}});
+        c.ahead.push_back(
+            {.boxes = {{{10, -0.5f + s}, {2.5f, 1.3f}, 0.5f * PI}},
+             .enter = s / 2 - 0.3f,
+             .exit = s / 2 + 0.3f,
+             .s = s});
 
       return c;
     };
     Traffic t;
-    t.update(1, along(0, 0, 1, 2, 5));
-    t.update(2, halfAcross());
+    t.claim(1) = along(0, 0, 1, 2, 5);
+    t.claim(2) = halfAcross();
     t.schedule();
     CHECK(t.scheduleOf(2).why == Why::None);
     CHECK(!t.scheduleOf(2).inTheWay);
@@ -435,41 +652,43 @@ int main()
        "is, and whose")
   {
     Traffic t;
-    t.update(1, along(0, 0, 1, 2, 5)); // along y = 0
-    // (Up +y from y = -14, across y = 0: it can wait short of it.)
+    // The higher one along y = 0; the lower one up +y from y = -14, across
+    // y = 0: it can wait short of it.
+    t.claim(1) = along(0, 0, 1, 2, 5);
     Traffic::Claim way = crossing();
     way.still = true;
     CHECK(t.crossing(2, way).at < 0);
-    // (Standing in its way, not leaving it: held there at once.)
+    // Standing in its way, not leaving it: held there at once.
     Traffic::Claim in;
     in.still = true;
-    in.body = {{{10, 0}, {2.5f, 1.3f}, 0.5f * kPi}};
+    in.body = {{{10, 0}, {2.5f, 1.3f}, 0.5f * PI}};
 
     for (float s = 0; s <= 12; s += 1)
-      in.ahead.push_back({s,
-                          s / 2 - 0.3f,
-                          s / 2 + 0.3f,
-                          {{{10, s}, {2.5f, 1.3f}, 0.5f * kPi}}});
+      in.ahead.push_back({.boxes = {{{10, s}, {2.5f, 1.3f}, 0.5f * PI}},
+                          .enter = s / 2 - 0.3f,
+                          .exit = s / 2 + 0.3f,
+                          .s = s});
 
-    t.update(2, in); // (ranked as it is)
+    // Ranked as it is.
+    t.claim(2) = in;
     const Traffic::Crossing x = t.crossing(2, in);
     CHECK(x.at >= 0);
     CHECK(x.by == 1u);
-    // (Leaving it for a wait spot: its way out doesn't hold it...)
+    // Leaving it for a wait spot, its way out doesn't hold it.
     in.leaving = 1;
     CHECK(t.crossing(2, in).at < 0);
-    // (...but another higher one's way it would run into, with nowhere
-    // clear between the two, does.)
-    t.update(3, along(4, 5.5f, 1, 2, 4));
+    // Another higher one's way it would run into, with nowhere clear between
+    // the two, does.
+    t.claim(3) = along(4, 5.5f, 1, 2, 4);
     const Traffic::Crossing y = t.crossing(2, in);
     CHECK(y.at > 0);
     CHECK(y.by == 3u);
-    // (A lower one's way never holds it.)
-    t.update(3, along(4, 5.5f, 1, 2, -1));
+    // A lower one's way never holds it.
+    t.claim(3) = along(4, 5.5f, 1, 2, -1);
     CHECK(t.crossing(2, in).at < 0);
-    // (Clear between the two: a trip waits there; a way to a wait spot
-    // waits only where it starts, so it's crossing.)
-    t.update(3, along(4, 10.0f, 1, 2, 4));
+    // Clear between the two: a trip waits there; a way to a wait spot waits
+    // only where it starts, so it's crossing.
+    t.claim(3) = along(4, 10.0f, 1, 2, 4);
     CHECK(t.crossing(2, in).at < 0);
     const Traffic::Crossing z = t.crossing(2, in, false);
     CHECK(z.at > 0);

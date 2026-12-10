@@ -298,12 +298,20 @@ if (!world->overlaps(probe, position, sfs::yawRotation(heading)))
   (`size.x` its radius) or an upright capsule (`size.x` radius, `size.y` total
   height), each with its own `offset` and `rotation` within the probe.
 - `overlaps` asks whether the probe at a pose touches anything; `overlap`
-  returns the deepest hit (its `id`, `layer`, contact `point` and `depth`);
-  `cast` sweeps it from one pose to another in a straight line and returns how
-  far along (0 to 1) it first touches something, if it does.
-- All three take a `layers` mask (bit *n* is layer *n*, matching the
-  colliders' `layer` field; every layer by default) and a list of entity ids
-  to leave out.
+  returns the deepest hit (its `id`, `layer`, `part`, contact `point` and
+  `depth`); `overlapAll` lists every body's shape the probe overlaps, each
+  once at its deepest, into a list the caller keeps, so a query allocates
+  nothing once the list has room; `cast` sweeps it from one pose to another
+  in a straight line and returns how far along (0 to 1) it first touches
+  something, if it does.
+- A hit's `part` is which of the body's shapes it is, its index in
+  `Body::shapes`, so a body of many shapes, such as a fence of posts and
+  rails, is told apart shape by shape: a check can see which rail it touches
+  and how deep.
+- They all take a `layers` mask (bit *n* is layer *n*, matching the
+  colliders' `layer` field) and a list of entity ids to leave out. Every query
+  but `overlapAll` defaults them to every layer and no ids; `overlapAll` takes
+  both, before its list.
 
 ## How it runs
 
@@ -334,8 +342,8 @@ The system runs each of the scene's game-time steps (see
 [Game time](../../core/ecs/index.md#game-time)), so a kinematic body moved by
 a system that steps too is tracked along its way. `lastUpdateStats()` tells
 how many steps the last update took and whether it searched the scene. With
-`SFS_CPU_TIMING` set, the log shows `physics3D/sync`, `physics3D/step` and
-`physics3D/contacts` separately.
+the [profiler](../profiling/index.md) on, it shows `physics3D/sync`,
+`physics3D/step` and `physics3D/contacts` separately.
 
 The engine's prebuilt Jolt package targets AVX2 CPUs, so a desktop game needs
 an x86-64 CPU from about 2013 or later. The web build compiles Jolt itself

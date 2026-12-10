@@ -5,10 +5,14 @@
 #include "engine/core/util/allocationMetrics.h"
 #include "engine/core/util/atomicFile.h"
 #include "engine/core/util/cpuFeatures.h"
+#include "engine/core/util/debugFeatures.h"
 #include "engine/core/util/format.h"
 #include "engine/core/util/hash.h"
+#include "engine/core/util/jsonValue.h"
 #include "engine/core/util/readFileText.h"
 #include "engine/core/util/string.h"
+
+#include <nlohmann/json.hpp>
 
 #include <cmath>
 #include <cstddef>
@@ -174,7 +178,7 @@ int main()
         Logger::addSink([&lines](Logger::Level, const std::string& line)
                         { lines.push_back(line); });
     const Logger::Level level = Logger::logLevel();
-    Logger::setLogLevel(Logger::Level::DEBUG);
+    Logger::setLogLevel(Logger::Level::Debug);
     Logger::flush(); // nothing from before counts as a repeat
 
     for (int i = 0; i < 5; ++i)
@@ -266,6 +270,20 @@ int main()
     CHECK(hashWords(swapped, 5) != hash);
   }
 
+  TEST("jsonValueOr should give a key's value of the type asked for, else the "
+       "fallback")
+  {
+    const nlohmann::json object = {
+        {"on", true}, {"count", 3}, {"name", "box"}, {"wrong", "7"}};
+    CHECK(jsonValueOr(object, "on", false));
+    CHECK(jsonValueOr(object, "count", 0) == 3);
+    CHECK(jsonValueOr(object, "name", std::string()) == "box");
+    CHECK(jsonValueOr(object, "wrong", 5) == 5);
+    CHECK(jsonValueOr(object, "count", std::string("none")) == "none");
+    CHECK(jsonValueOr(object, "missing", 2.5) == 2.5);
+    CHECK(jsonValueOr(nlohmann::json::array(), "count", 4) == 4);
+  }
+
   TEST("readFileText should give a file's bytes, or nothing")
   {
     const fs::path file = fs::temp_directory_path() / "sfsReadFileText.txt";
@@ -297,6 +315,26 @@ int main()
     CHECK(sfs::matchesPart("Arm", "Arm"));
     CHECK(!sfs::matchesPart("Arm.x", "Arm"));
     CHECK(!sfs::matchesPart("Forearm", "Arm"));
+  }
+
+  TEST("a debug setting should be read from the environment only while debug "
+       "features are on, and a switch be on when set to anything but 0")
+  {
+    const bool was = debugFeatures::enabled();
+    const testing::ScopedEnvironment setting("SFS_TEST_SETTING", "2");
+    const testing::ScopedEnvironment off("SFS_TEST_OFF", "0");
+    const testing::ScopedEnvironment unset("SFS_TEST_UNSET", nullptr);
+    debugFeatures::allow(true);
+    const char* value = debugFeatures::environment("SFS_TEST_SETTING");
+    CHECK((value && std::string(value) == "2") == debugFeatures::compiled());
+    CHECK(debugFeatures::flag("SFS_TEST_SETTING") == debugFeatures::compiled());
+    CHECK(!debugFeatures::flag("SFS_TEST_OFF"));
+    CHECK(!debugFeatures::flag("SFS_TEST_UNSET"));
+    CHECK(debugFeatures::environment("SFS_TEST_UNSET") == nullptr);
+    debugFeatures::allow(false);
+    CHECK(debugFeatures::environment("SFS_TEST_SETTING") == nullptr);
+    CHECK(!debugFeatures::flag("SFS_TEST_SETTING"));
+    debugFeatures::allow(was);
   }
 
   return testing::report("utilTests");

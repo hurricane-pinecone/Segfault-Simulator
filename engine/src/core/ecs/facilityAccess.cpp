@@ -10,4 +10,9 @@ AssetStore* HostAccess::assetStore(const Registry& registry)
   return registry.m_assetStore;
 }
 
+JobSystem* HostAccess::jobs(const Registry& registry)
+{
+  return registry.m_jobs;
+}
+
 } // namespace sfs::detail

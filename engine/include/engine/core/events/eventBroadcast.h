@@ -3,6 +3,7 @@
 #include "engine/core/ecs/entityDeclaration.h"
 #include "engine/core/events/eventInbox.h"
 #include "engine/core/events/eventQueue.h"
+#include "engine/core/jobs/jobCapture.h"
 
 #include <atomic>
 #include <cstdint>
@@ -26,6 +27,11 @@ class Events;
  * A broadcast keeps the inbox alive, not the Events: once the Events is gone,
  * send() returns false. It holds T's storage, so it mustn't outlive the code
  * that defines T: a job holding one is cancelled and joined with its scene.
+ *
+ * In a lockstep run (JobSystem::setLockstep()) a job's sends are held and
+ * staged as the job is delivered, job by job in submission order, so they're
+ * taken in at the same frame and in the same order however the threads ran;
+ * send() then returns true unless the broadcast is to nowhere.
  */
 template <typename T>
 class EventBroadcast
@@ -84,12 +90,30 @@ private:
   {
   }
 
+  // Stages an event, or in a lockstep job holds it to stage as the job is
+  // delivered (JobCapture).
   template <typename TEvent>
   bool stage(TEvent&& event, const Entity* key) const
   {
     if (!m_inbox)
       return false;
 
+    if (detail::JobCapture* capture = detail::JobCapture::current())
+    {
+      capture->hold([broadcast = *this,
+                     event = T(std::forward<TEvent>(event)),
+                     key = key ? *key : Entity{}]() mutable
+                    { broadcast.stageNow(std::move(event), key); });
+      return true;
+    }
+
+    return stageNow(std::forward<TEvent>(event), key ? *key : Entity{});
+  }
+
+  // Stages an event in the inbox, taken in at the next frame boundary.
+  template <typename TEvent>
+  bool stageNow(TEvent&& event, const Entity& key) const
+  {
     detail::EventInbox<T>& inbox = *m_inbox;
     const std::lock_guard lock(inbox.mutex);
 
@@ -99,7 +123,7 @@ private:
     inbox.staged.events.push_back(std::forward<TEvent>(event));
 
     if constexpr (detail::kKeyed<T>)
-      inbox.staged.keys.push_back(*key);
+      inbox.staged.keys.push_back(key);
 
     inbox.count.store(static_cast<uint32_t>(inbox.staged.events.size()),
                       std::memory_order_relaxed);

@@ -12,9 +12,11 @@
 #include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/quaternion_geometric.hpp>
+#include <glm/glm/ext/quaternion_trigonometric.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/trigonometric.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <random>
@@ -404,7 +406,10 @@ int main()
     int sum = 0;
 
     for (auto [child, mark] : hierarchy::childrenOf<Marked>(parent))
+    {
+      CHECK(hierarchy::parentOf(child) == parent);
       sum += mark.value;
+    }
 
     CHECK(sum == 10);
     walked.clear();
@@ -452,8 +457,11 @@ int main()
     // Without the entity: one component converts, components() unpacks.
     sum = 0;
 
-    for (Marked& mark : hierarchy::childrenOf<Marked>(parent))
+    for (auto [child, mark] : hierarchy::childrenOf<Marked>(parent))
+    {
+      CHECK(hierarchy::parentOf(child) == parent);
       sum += mark.value;
+    }
 
     for (const Marked& mark :
          hierarchy::childrenOf<const Marked, Excluding<Tagged>>(parent))
@@ -536,10 +544,10 @@ int main()
     int found = 0;
 
     for (Tagged& tag : hierarchy::descendants<Tagged>(root))
-      found += &tag == a1x.getComponent<Tagged>() ? 10 : 1;
+      found += &tag == a1x.getComponent<const Tagged>() ? 10 : 1;
 
     for (auto [tag] : hierarchy::descendants<Tagged>(root).components())
-      found += &tag == b1.getComponent<Tagged>() ? 100 : 0;
+      found += &tag == b1.getComponent<const Tagged>() ? 100 : 0;
 
     for (auto [tag] : hierarchy::descendants<Tagged>(Entity()).components())
       ++found;
@@ -829,7 +837,7 @@ int main()
     const Logger::SinkId sink = Logger::addSink(
         [&errors](Logger::Level level, const std::string& message)
         {
-          if (level == Logger::Level::ERROR)
+          if (level == Logger::Level::Error)
             errors.push_back(message);
         });
 
@@ -960,10 +968,74 @@ int main()
     world.scale = glm::vec3(-1.0f, 1.0f, 1.0f);
     hierarchy::setWorldTransform(child, world);
 
-    const TransformComponent& local = *child.getComponent<TransformComponent>();
+    const TransformComponent& local =
+        *child.getComponent<const TransformComponent>();
     CHECK(testing::approx(local.position.x, 2.0f));
     CHECK(testing::approx(local.position.y, -4.0f));
     CHECK(testing::approx(local.scale.x, -1.0f)); // still mirrored
+  }
+
+  TEST("a pose read and set again under a grouping parent should not drift")
+  {
+    // As a driver writes its agent back each frame: the world transform read,
+    // turned to a new heading and moved, and set again, many times over.
+    Registry reg;
+    Entity group = placed(reg, {});
+    Entity child = placed(reg, {3.5f, -2.25f, 0.13f});
+    hierarchy::setParent(child, group);
+    const glm::quat tilt =
+        glm::normalize(glm::quat(0.99f, 0.01f, -0.02f, 0.0f));
+    glm::quat last{1.0f, 0.0f, 0.0f, 0.0f};
+
+    for (int i = 0; i < 5000; ++i)
+    {
+      TransformComponent world = hierarchy::worldTransform(child);
+      last = glm::angleAxis(
+                 0.001f * static_cast<float>(i), glm::vec3(0.0f, 0.0f, 1.0f)) *
+             tilt;
+      world.rotation = last;
+      world.position.x += 0.01f;
+      hierarchy::setWorldTransform(child, world);
+    }
+
+    const TransformComponent& local =
+        *child.getComponent<const TransformComponent>();
+    const glm::vec3 one(1.0f);
+    CHECK(std::memcmp(&local.scale, &one, sizeof(one)) == 0);
+    CHECK(std::memcmp(&local.rotation, &last, sizeof(last)) == 0);
+    CHECK(local.position.z == 0.13f);
+  }
+
+  TEST("worldTransform should compose rotations and scales, and "
+       "setWorldTransform undo it")
+  {
+    Registry reg;
+    Entity parent = placed(reg, {1.0f, 2.0f, 0.0f});
+    Entity group = reg.createEntity(); // no transform: it only groups
+    hierarchy::setParent(group, parent);
+    Entity child = placed(reg, {0.5f, 0.0f, 0.25f});
+    hierarchy::setParent(child, group);
+    TransformComponent& turned = *parent.getComponent<TransformComponent>();
+    turned.setYaw(HALF_TURN);
+    turned.scale = glm::vec3(2.0f);
+    TransformComponent& own = *child.getComponent<TransformComponent>();
+    own.rotation = glm::angleAxis(0.3f, glm::vec3(0.0f, 1.0f, 0.0f));
+    own.scale = glm::vec3(1.5f);
+    const TransformComponent before = own;
+
+    const TransformComponent world = hierarchy::worldTransform(child);
+    const glm::quat composed = turned.rotation * before.rotation;
+    CHECK(std::memcmp(&world.rotation, &composed, sizeof(composed)) == 0);
+    CHECK(world.scale == glm::vec3(3.0f));
+    CHECK(world.position == glm::vec3(hierarchy::worldMatrix(child)[3]));
+
+    hierarchy::setWorldTransform(child, world);
+    const TransformComponent& after =
+        *child.getComponent<const TransformComponent>();
+    CHECK(approxVec(after.position, before.position));
+    CHECK(testing::approx(
+        std::abs(glm::dot(after.rotation, before.rotation)), 1.0f));
+    CHECK(after.scale == before.scale);
   }
 
   TEST("a destroyed parent should leave its children as roots")
@@ -1027,9 +1099,11 @@ int main()
     transform.scale = glm::vec3(2.0f);
     hierarchy::recordRestPose(part);
     CHECK(part.hasComponent<RestPoseComponent>());
-    const RestPoseComponent& rest = *part.getComponent<RestPoseComponent>();
+    const RestPoseComponent& rest =
+        *part.getComponent<const RestPoseComponent>();
     CHECK(approxVec(rest.position, {1.0f, 2.0f, 3.0f}));
-    const glm::quat turned = part.getComponent<TransformComponent>()->rotation;
+    const glm::quat turned =
+        part.getComponent<const TransformComponent>()->rotation;
     CHECK(testing::approx(glm::dot(rest.rotation, turned), 1.0f));
     CHECK(approxVec(rest.scale, glm::vec3(2.0f)));
 

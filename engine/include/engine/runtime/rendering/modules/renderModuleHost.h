@@ -1,11 +1,12 @@
 #pragma once
 
 #include "engine/core/logger/logger.h"
-#include "engine/core/util/cpuTiming.h"
+#include "engine/core/util/profiling.h"
 #include "engine/runtime/rendering/modules/renderModule.h"
 
 #include <memory>
 #include <typeindex>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -116,14 +117,30 @@ protected:
   /** Dependencies passed to each module's init(); supplied by the host. */
   virtual ModuleInit moduleInit() = 0;
 
-  /** Advance every registered module's per-frame simulation. */
+  /**
+   * Keeps what game code reads from every registered module current
+   * (IRenderModule::prepare()), in registration order.
+   * @param context what the frame's drawn with
+   */
+  void prepareModules(const TContext& context)
+  {
+    for (auto& [type, module] : m_modules)
+    {
+      const profiling::Scope timed("render/prepare ", typeid(*module));
+      module->prepare(context);
+    }
+  }
+
+  /**
+   * Advances what every registered module animates for the picture
+   * (IRenderModule::update()).
+   * @param deltaTime the frame's real time (seconds)
+   */
   void updateModules(double deltaTime)
   {
     for (auto& [type, module] : m_modules)
     {
-      const cpuTiming::Scope timed(
-          cpuTiming::enabled() ? cpuTiming::label("update/", typeid(*module))
-                               : nullptr);
+      const profiling::Scope timed("update/", typeid(*module));
       module->update(deltaTime);
     }
   }

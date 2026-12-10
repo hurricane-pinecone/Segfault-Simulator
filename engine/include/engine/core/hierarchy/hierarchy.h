@@ -654,9 +654,8 @@ glm::mat4 cachedWorldMatrix(const Entity& entity);
 glm::mat4 cachedWorldMatrix(const EntityView& entity);
 
 /**
- * worldTransform() for the render phase: a root's own transform, else its
- * cached world matrix taken apart (see cachedWorldMatrix()). Needs a
- * TransformComponent.
+ * worldTransform() for the render phase: its position from the cached world
+ * matrix (see cachedWorldMatrix()). Needs a TransformComponent.
  */
 TransformComponent cachedWorldTransform(const Entity& entity);
 
@@ -693,16 +692,24 @@ glm::vec3 worldPosition(const Entity& entity);
 glm::vec3 worldPosition(const EntityView& entity);
 
 /**
- * Set the local transform so the entity's world matrix becomes `world`.
+ * Set the local transform so the entity's world matrix becomes `world`, the
+ * matrix taken apart (see TransformComponent::fromMatrix), which rounds. To
+ * place an entity in the world, setWorldTransform() is exact where this isn't.
  * Needs a TransformComponent.
  */
 void setWorldMatrix(Entity entity, const glm::mat4& world);
 
 /**
- * The entity's transform in the world: its own for a root, else its world
- * matrix taken apart (see TransformComponent::fromMatrix). What 2D code reads
- * a world position2D(), height (position.z), yaw() and scale2D() from.
- * Needs a TransformComponent.
+ * The entity's transform in the world, composed as transforms compose
+ * (Unreal's FTransform, Unity's world rotation), with no matrix taken apart:
+ * its own for a root; else its position its world matrix's, its rotation its
+ * ancestors' rotations times its own, and its scale theirs times its own, axis
+ * by axis. Under ancestors that only group or move their children it's exact.
+ * What 2D code reads a world position2D(), height (position.z), yaw() and
+ * scale2D() from. Needs a TransformComponent.
+ *
+ * @param entity the entity
+ * @return its transform in the world
  */
 TransformComponent worldTransform(const Entity& entity);
 
@@ -710,8 +717,15 @@ TransformComponent worldTransform(const Entity& entity);
 TransformComponent worldTransform(const EntityView& entity);
 
 /**
- * Set the local transform so the entity's world transform becomes `world`
- * (exactly, for a root). Needs a TransformComponent.
+ * Set the local transform so the entity's world transform (worldTransform())
+ * becomes `world`: worldTransform() undone, so a world transform read, changed
+ * in part and set again leaves the rest of the local transform as it was
+ * (exactly, for a root and under ancestors that only group or move their
+ * children). Its scale is left as it is along an axis an ancestor scales to 0.
+ * Needs a TransformComponent.
+ *
+ * @param entity the entity
+ * @param world its transform in the world
  */
 void setWorldTransform(Entity entity, const TransformComponent& world);
 

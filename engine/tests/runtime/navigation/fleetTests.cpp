@@ -1,6 +1,7 @@
 #include "../../testHarness.h"
 #include "engine/core/logger/logger.h"
 #include "engine/runtime/navigation/agentKind.h"
+#include "engine/runtime/navigation/costLayer.h"
 #include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/planScheduler.h"
@@ -19,12 +20,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -33,11 +36,35 @@ using namespace sfs::nav;
 
 namespace
 {
-// A car: 4.6 x 1.9 m, its rear axle 1 m from its back.
+/**
+ * Nowhere to wait in a rectangle, such as a gateway and the room in front of
+ * it.
+ */
+class NoWaitIn : public CostLayer
+{
+public:
+  /**
+   * A cost layer with nowhere to wait in a rectangle.
+   * @param r The rectangle.
+   */
+  explicit NoWaitIn(Rect r) : m_zone(r) {}
+
+  float factor(Pose2, int) const override { return 1.0f; }
+
+  bool noWait(glm::vec2 p) const override { return m_zone.contains(p); }
+
+private:
+  Rect m_zone;
+};
+
+/**
+ * A car: 4.6 x 1.9 m, its rear axle 1 m from its back.
+ * @return Its spec.
+ */
 AgentSpec car()
 {
   AgentSpec s;
-  s.boxes = {{-1.0f, 3.6f, 0.95f, 0.0f, 0.0f, 1.6f}};
+  s.boxes = {{.back = -1.0f, .front = 3.6f, .half = 0.95f, .top = 1.6f}};
   s.minRadius = 5.0f;
   s.wheelbase = 2.7f;
   s.steerRate = 1.4f;
@@ -45,14 +72,79 @@ AgentSpec car()
   return s;
 }
 
-BoxSpace::Solid wall(glm::vec2 lo, glm::vec2 hi, uint64_t id)
+/**
+ * A wall 2 m tall over a rectangle.
+ * @param lo The rectangle's lowest corner.
+ * @param hi Its highest corner.
+ * @param id The solid's id.
+ * @return The wall.
+ */
+SolidOutline wall(glm::vec2 lo, glm::vec2 hi, uint64_t id)
 {
-  return {0.5f * (lo + hi), 0.5f * (hi - lo), 0.0f, 0.0f, 2.0f, false, id};
+  return {.centre = 0.5f * (lo + hi),
+          .half = 0.5f * (hi - lo),
+          .id = id,
+          .top = 2.0f};
 }
 
-// (No scheduler: plans run in update(), the same every run.)
+/**
+ * The least distance from footprints to solids at any height, their outlines
+ * looked at every 5 cm, exactly.
+ * @param feet The footprints.
+ * @param solids The solids.
+ * @return Metres.
+ */
+float gapOf(const std::vector<Footprint>& feet, const BoxSpace& solids)
+{
+  float least = std::numeric_limits<float>::infinity();
+  const auto gapAt = [&](glm::vec2 at)
+  {
+    float gap = std::numeric_limits<float>::infinity();
+
+    for (const SolidOutline& s : solids.solids())
+      gap = std::min(gap, distanceTo(s, unit(s.yaw), at));
+
+    return gap;
+  };
+
+  for (const Footprint& p : feet)
+  {
+    const glm::vec2 f = unit(p.heading);
+    const glm::vec2 l = leftOf(f);
+    const glm::vec2 corners[] = {
+        -p.half, {p.half.x, -p.half.y}, p.half, {-p.half.x, p.half.y}};
+
+    for (int e = 0; e < 4; ++e)
+    {
+      const glm::vec2 a = corners[e];
+      const glm::vec2 b = corners[(e + 1) % 4];
+      const int n = static_cast<int>(std::ceil(glm::length(b - a) / 0.05f));
+
+      for (int k = 0; k <= n; ++k)
+      {
+        const glm::vec2 o = a + (b - a) * (static_cast<float>(k) / n);
+        least = std::min(least, gapAt(p.centre + f * o.x + l * o.y));
+      }
+    }
+  }
+
+  return least;
+}
+
+/**
+ * Settings for a fleet with no scheduler, its plans run in update(), the same
+ * every run.
+ * @return The settings.
+ */
 Fleet::Settings deterministic() { return Fleet::Settings{}; }
 
+/**
+ * Whether two agents' boxes touch.
+ * @param f The fleet.
+ * @param a One agent.
+ * @param b The other.
+ * @return True when they touch.
+ */
 bool touching(const Fleet& f, Fleet::AgentId a, Fleet::AgentId b)
 {
   for (const Footprint& p : f.footprint(a))
@@ -63,8 +155,13 @@ bool touching(const Fleet& f, Fleet::AgentId a, Fleet::AgentId b)
   return false;
 }
 
-// Run until every agent has arrived or is blocked (or `seconds` pass);
-// counts frames where any two agents touch.
+/**
+ * Runs a fleet till every agent has arrived or is blocked, or `seconds` pass.
+ * @param f The fleet.
+ * @param seconds The most seconds it runs.
+ * @param events Where its events go; null to drop them.
+ * @return Frames where any two agents touch.
+ */
 int run(Fleet& f, float seconds, std::vector<Fleet::Event>* events = nullptr)
 {
   int touches = 0;
@@ -96,7 +193,13 @@ int run(Fleet& f, float seconds, std::vector<Fleet::Event>* events = nullptr)
   return touches;
 }
 
-// A straight path a game made: along x from `x0` to `x1` at y, profiled.
+/**
+ * A straight path a game made along x, profiled for a car.
+ * @param x0 Where it starts along x.
+ * @param x1 Where it ends.
+ * @param y Its line.
+ * @return The path.
+ */
 std::shared_ptr<const AgentPath> straightPath(float x0, float x1, float y)
 {
   vehicle::VehiclePath p;
@@ -114,12 +217,18 @@ std::shared_ptr<const AgentPath> straightPath(float x0, float x1, float y)
   return std::make_shared<vehicle::VehicleAgentPath>(std::move(p));
 }
 
-// A straight path a game made: `length` m from `from`, heading `heading`.
+/**
+ * A straight path a game made, profiled for a car.
+ * @param from Where it starts.
+ * @param heading Radians it heads along.
+ * @param length Its length in metres.
+ * @return The path.
+ */
 std::shared_ptr<const AgentPath>
 linePath(glm::vec2 from, float heading, float length)
 {
   vehicle::VehiclePath p;
-  const glm::vec2 dir{std::cos(heading), std::sin(heading)};
+  const glm::vec2 dir = unit(heading);
 
   for (float s = 0.0f; s <= length + 1.0e-4f; s += 0.1f)
   {
@@ -134,8 +243,16 @@ linePath(glm::vec2 from, float heading, float length)
   return std::make_shared<vehicle::VehicleAgentPath>(std::move(p));
 }
 
-// The rest of a game's path from `s` metres along, as a fresh stretch (a
-// game hands its route over a stretch at a time: each a new path).
+/**
+ * The rest of a game's path as a fresh stretch: a game hands its route over a
+ * stretch at a time, each a new path.
+ * @param path The path.
+ * @param spec The spec it's profiled for.
+ * @param s Metres along it the rest starts.
+ * @param speed The speed it's driven at there, in m/s.
+ * @return The rest; null when it isn't a vehicle's path or too little is
+ *   left.
+ */
 std::shared_ptr<const AgentPath>
 restOf(const AgentPath& path, const AgentSpec& spec, float s, float speed)
 {
@@ -166,9 +283,17 @@ restOf(const AgentPath& path, const AgentSpec& spec, float s, float speed)
   return std::make_shared<vehicle::VehicleAgentPath>(std::move(p));
 }
 
-// A game's path for `spec`: `first` m straight from `from` along `heading`
-// (backing up, < 0), a turn of `angle` rad (+ left) at `radius`, then
-// `then` m straight.
+/**
+ * A game's path: straight, a turn, then straight again.
+ * @param spec The spec it's profiled for.
+ * @param from Where it starts.
+ * @param heading Radians it heads along at its start.
+ * @param first Metres straight first, backing up when below 0.
+ * @param radius The turn's radius in metres.
+ * @param angle The turn in radians, positive to the left.
+ * @param then Metres straight after the turn.
+ * @return The path.
+ */
 std::shared_ptr<const AgentPath> turnPath(const AgentSpec& spec,
                                           glm::vec2 from,
                                           float heading,
@@ -179,7 +304,8 @@ std::shared_ptr<const AgentPath> turnPath(const AgentSpec& spec,
 {
   vehicle::VehiclePath p;
   glm::vec2 at = from;
-  float h = heading, s = 0.0f;
+  float h = heading;
+  float s = 0.0f;
   const float step = 0.1f;
   const int gear = first < 0.0f ? -1 : 1;
   first = std::abs(first);
@@ -203,7 +329,7 @@ std::shared_ptr<const AgentPath> turnPath(const AgentSpec& spec,
     if (turning)
       h += k * step;
 
-    at += float(gear) * step * glm::vec2(std::cos(h), std::sin(h));
+    at += float(gear) * step * unit(h);
     s += step;
     put(turning ? k : 0.0f);
   }
@@ -213,10 +339,72 @@ std::shared_ptr<const AgentPath> turnPath(const AgentSpec& spec,
   return std::make_shared<vehicle::VehicleAgentPath>(std::move(p));
 }
 
-// The least gap between two agents' boxes (0: touching).
+/**
+ * A towing rig: a 5 m truck and a trailer on a 4.4 m drawbar, slow to brake at
+ * 0.85 m/s^2 for its 10.5 m/s top speed.
+ * @return Its spec.
+ */
+AgentSpec rig()
+{
+  AgentSpec s;
+  s.boxes = {{.back = -1.1f, .front = 3.86f, .half = 1.31f, .top = 3.56f}};
+  s.trailer = AgentSpec::Towed{};
+  s.trailer->hitchBehind = 1.1f;
+  s.trailer->drawbar = 4.4f;
+  s.trailer->box = {.back = -2.7f, .front = 3.73f, .half = 1.24f, .top = 2.21f};
+  s.minRadius = 6.0f;
+  s.wheelbase = 2.62f;
+  s.topSpeed = 10.5f;
+  s.accel = 1.0f;
+  s.brake = 0.85f;
+  return s;
+}
+
+/**
+ * A road a game laid along x: its top speed, then slow from a point on, as for
+ * a slow way off it.
+ * @param spec The spec it's profiled for.
+ * @param x0 Where it starts along x.
+ * @param x1 Where it ends.
+ * @param slowFrom Where along x it slows.
+ * @param slow The speed from there on, in m/s.
+ * @return The path.
+ */
+std::shared_ptr<const AgentPath>
+road(const AgentSpec& spec, float x0, float x1, float slowFrom, float slow)
+{
+  vehicle::VehiclePath p;
+  std::vector<float> limits;
+
+  for (float x = x0; x <= x1 + 1.0e-4f; x += 0.1f)
+  {
+    vehicle::PathPoint q;
+    q.s = x - x0;
+    q.pose = {{x, 0.0f}, 0.0f};
+    p.points.push_back(q);
+    limits.push_back(x >= slowFrom ? slow : 1.0e9f);
+  }
+
+  p.start = p.points.front().pose;
+  vehicle::profile(p,
+                   vehicle::modelOf(spec),
+                   std::numeric_limits<float>::infinity(),
+                   0.0f,
+                   &limits);
+  return std::make_shared<vehicle::VehicleAgentPath>(std::move(p));
+}
+
+/**
+ * The least gap between two agents' boxes.
+ * @param f The fleet.
+ * @param a One agent.
+ * @param b The other.
+ * @return Metres; 0 when they touch.
+ */
 float gapBetween(const Fleet& f, Fleet::AgentId a, Fleet::AgentId b)
 {
-  float lo = 0.0f, hi = 50.0f;
+  float lo = 0.0f;
+  float hi = 50.0f;
 
   for (int i = 0; i < 24; ++i)
   {
@@ -248,15 +436,55 @@ int main()
     CHECK(f.add(2, car(), {}));
   }
 
+  TEST("the vehicle kind should hand a plan's held start on, so a plan from "
+       "a stand a little further in keeps the first one's depth, and add its "
+       "footprint to a list kept")
+  {
+    const std::shared_ptr<const AgentKind> kind = AgentKinds::find("vehicle");
+    CHECK(kind != nullptr);
+
+    if (kind)
+    {
+      // The car's nose is 3.6 m ahead and its gap 2 cm: the wall starts 1 cm
+      // inside that gap.
+      PlanAsk ask;
+      ask.from = {{0.0f, 0.0f}, 0.0f};
+      ask.goals = {{.pose = {{-10.0f, 0.0f}, 0.0f}}};
+      ask.world = {.space =
+                       std::make_shared<BoxSpace>(std::vector<SolidOutline>{
+                           wall({3.61f, -3.0f}, {3.91f, 3.0f}, 1)})};
+      const AgentPlan first = kind->plan(car(), ask, {});
+      CHECK(first.state == PlanState::Found);
+      CHECK(first.startIn != nullptr);
+      ask.from.position.x += 0.0005f;
+      const AgentPlan loose = kind->plan(car(), ask, {});
+      ask.startIn = first.startIn;
+      const AgentPlan held = kind->plan(car(), ask, {});
+      CHECK(held.state == PlanState::Found);
+
+      if (first.startIn && loose.startIn && held.startIn &&
+          !first.startIn->empty() && !loose.startIn->empty() &&
+          !held.startIn->empty())
+      {
+        CHECK(loose.startIn->front().depth > first.startIn->front().depth);
+        CHECK(held.startIn->front().depth == first.startIn->front().depth);
+      }
+
+      std::vector<Footprint> kept;
+      kind->footprintInto(car(), ask.from, 0.0f, kept);
+      kind->footprintInto(car(), ask.from, 0.0f, kept);
+      CHECK(kept.size() == 2u);
+      CHECK(kind->footprint(car(), ask.from, 0.0f).size() == 1u);
+    }
+  }
+
   TEST("one agent should plan, drive and arrive at its goal")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{
-                    wall({10.0f, -3.0f}, {11.0f, 3.0f}, 7)}),
-                nullptr,
-                nullptr});
+    f.setWorld({.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
+                    wall({10.0f, -3.0f}, {11.0f, 3.0f}, 7)})});
     f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
-    f.requestGoal(1, {{{22.0f, 0.0f}, 0.0f}});
+    f.requestGoal(1, {.pose = {{22.0f, 0.0f}, 0.0f}});
     std::vector<Fleet::Event> events;
     run(f, 60.0f, &events);
     CHECK(f.state(1) == Fleet::State::Arrived);
@@ -268,16 +496,14 @@ int main()
   TEST("an agent shut in a pen should be reported blocked, with blockers")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{
+    f.setWorld({.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
                     wall({20.0f, -6.0f}, {21.0f, 6.0f}, 1),
                     wall({33.0f, -6.0f}, {34.0f, 6.0f}, 2),
                     wall({20.0f, -7.0f}, {34.0f, -6.0f}, 3),
-                    wall({20.0f, 6.0f}, {34.0f, 7.0f}, 4)}),
-                nullptr,
-                nullptr});
+                    wall({20.0f, 6.0f}, {34.0f, 7.0f}, 4)})});
     f.add(1, car(), {{25.0f, 0.0f}, 0.0f});
     std::vector<Fleet::Event> events;
-    f.requestGoal(1, {{{0.0f, 0.0f}, 0.0f}});
+    f.requestGoal(1, {.pose = {{0.0f, 0.0f}, 0.0f}});
     run(f, 30.0f, &events);
     CHECK(f.state(1) == Fleet::State::Blocked);
     CHECK(!f.blockers(1).empty());
@@ -287,14 +513,13 @@ int main()
        "reservation, the working one never stops")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     f.add(1, car(), {{-20.0f, 0.0f}, 0.0f});
-    f.add(2, car(), {{0.0f, -16.0f}, kPi / 2});
+    f.add(2, car(), {{0.0f, -16.0f}, PI / 2});
     f.setPriority(2, 5);
-    f.requestGoal(1, {{{25.0f, 0.0f}, 0.0f}});
-    f.requestGoal(2, {{{0.0f, 25.0f}, kPi / 2}});
+    f.requestGoal(1, {.pose = {{25.0f, 0.0f}, 0.0f}});
+    f.requestGoal(2, {.pose = {{0.0f, 25.0f}, PI / 2}});
     const int touches = run(f, 90.0f);
     CHECK(touches == 0);
     CHECK(f.state(1) == Fleet::State::Arrived);
@@ -308,43 +533,41 @@ int main()
   {
     // A lane 4.4 m wide along x, a bay 10 m long opening off it at y > 2.2.
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{
+    f.setWorld({.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
                     wall({-40.0f, -3.2f}, {40.0f, -2.2f}, 1),
                     wall({-40.0f, 2.2f}, {-5.0f, 3.2f}, 2),
                     wall({5.0f, 2.2f}, {40.0f, 3.2f}, 3),
                     wall({-5.0f, 9.0f}, {5.0f, 10.0f}, 4),
                     wall({-6.0f, 2.2f}, {-5.0f, 10.0f}, 5),
-                    wall({5.0f, 2.2f}, {6.0f, 10.0f}, 6)}),
-                nullptr,
-                nullptr});
+                    wall({5.0f, 2.2f}, {6.0f, 10.0f}, 6)})});
     f.add(1, car(), {{-30.0f, 0.0f}, 0.0f});
-    f.add(2, car(), {{30.0f, 0.0f}, kPi});
-    f.requestGoal(1, {{{30.0f, 0.0f}, 0.0f}});
-    f.requestGoal(2, {{{-30.0f, 0.0f}, kPi}});
+    f.add(2, car(), {{30.0f, 0.0f}, PI});
+    f.requestGoal(1, {.pose = {{30.0f, 0.0f}, 0.0f}});
+    f.requestGoal(2, {.pose = {{-30.0f, 0.0f}, PI}});
     const int touches = run(f, 200.0f);
     CHECK(touches == 0);
     CHECK(f.state(1) == Fleet::State::Arrived);
     CHECK(f.state(2) == Fleet::State::Arrived);
 
-    // (Sent to a wait spot at most once, re-planning for traffic at most
-    // three times (the wait spot, its way on, round the other where it
-    // arrived).)
+    // Sent to a wait spot at most once, and planned again for traffic at
+    // most three times: the wait spot, its way on, and round the other where
+    // it arrived.
     for (const Fleet::AgentId id : {Fleet::AgentId{1}, Fleet::AgentId{2}})
     {
       CHECK(f.counters(id).waitSpots <= 1);
       CHECK(f.counters(id).replans <= 3);
     }
 
-    CHECK(f.counters(1).waitSpots == 0); // (the higher one never)
+    // The higher one never is.
+    CHECK(f.counters(1).waitSpots == 0);
   }
 
   TEST("a game's path should be held to its speed cap: 0 stands it, none "
        "lets it on to the end")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
     f.setPath(1, straightPath(0.0f, 30.0f, 0.0f));
     f.setSpeedCap(1, 0.0f);
@@ -373,11 +596,11 @@ int main()
        "(NeedsPlan), the fleet planning nothing itself")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
-    f.add(2, car(), {{20.0f, 0.0f}, 0.0f}); // (parked on its way)
+    // Parked on its way.
+    f.add(2, car(), {{20.0f, 0.0f}, 0.0f});
     f.setPriority(2, 5);
     f.setPath(1, straightPath(0.0f, 40.0f, 0.0f));
     std::vector<Fleet::Event> events;
@@ -401,23 +624,22 @@ int main()
     CHECK(!touching(f, 1, 2));
   }
 
-  // One with nothing to do (parked, put away, idle) is a static solid from
+  // One with nothing to do, parked, put away or idle, is a static solid from
   // the moment it stops, never traffic: no giving way to it, no waiting on
   // it.
   TEST("one standing with nothing to do on the only lane: the other plans "
        "round it at once, nobody gives way")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{
+    f.setWorld({.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
                     wall({-10.0f, 4.0f}, {50.0f, 5.0f}, 100),
-                    wall({-10.0f, -5.0f}, {50.0f, -4.0f}, 101)}),
-                nullptr,
-                nullptr});
-    f.add(2, car(), {{15.0f, -2.0f}, 0.0f}); // (parked, half the lane)
-    f.setPriority(2, 5);                     // (priority never counts)
+                    wall({-10.0f, -5.0f}, {50.0f, -4.0f}, 101)})});
+    // Parked over half the lane; its priority never counts.
+    f.add(2, car(), {{15.0f, -2.0f}, 0.0f});
+    f.setPriority(2, 5);
     CHECK(f.solid(2));
     f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
-    f.requestGoal(1, {{{35.0f, 0.0f}, 0.0f}});
+    f.requestGoal(1, {.pose = {{35.0f, 0.0f}, 0.0f}});
     std::vector<Fleet::Event> events;
     const int touches = run(f, 60.0f, &events);
     int yielding = 0;
@@ -428,22 +650,24 @@ int main()
     CHECK(f.state(1) == Fleet::State::Arrived);
     CHECK(yielding == 0);
     CHECK(f.counters(1).heldSeconds == 0.0f);
-    CHECK(f.counters(1).replans == 0); // (round it in its first plan)
+    // Round it in its first plan.
+    CHECK(f.counters(1).replans == 0);
     CHECK(touches == 0);
-    CHECK(f.solid(1)); // (arrived: nothing to do, a solid at once)
+    // Arrived, with nothing to do: a solid at once.
+    CHECK(f.solid(1));
   }
 
   TEST("a game's path through one that has stopped with nothing to do: "
        "handed back at once (NeedsPlan), no giving way, stood short of it")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
     f.add(2, car(), {{20.0f, 0.0f}, 0.0f});
     f.setPath(1, straightPath(0.0f, 40.0f, 0.0f));
-    CHECK(!f.solid(1)); // (a path to drive: traffic)
+    // A path to drive: traffic.
+    CHECK(!f.solid(1));
     std::vector<Fleet::Event> events;
     int frames = 0;
     bool handedBack = false;
@@ -469,27 +693,30 @@ int main()
 
     CHECK(handedBack);
     CHECK(yielding == 0);
-    CHECK(frames < 30 * 10); // (braked to a stand, never waited on)
+    // Braked to a stand, never waited on.
+    CHECK(frames < 30 * 10);
     CHECK(f.counters(1).heldSeconds == 0.0f);
-    CHECK(!f.solid(1)); // (stood for its game's plan: not idle)
+    // Stood for its game's plan: not idle.
+    CHECK(!f.solid(1));
   }
 
   TEST("one its game is planning a way for is about to move: never a solid "
        "meanwhile, a solid again once it isn't")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
     f.add(2, car(), {{8.0f, 0.0f}, 0.0f});
-    f.setSpeedCap(1, 0.0f); // (its game holds it while it plans)
+    // Its game holds it while it plans.
+    f.setSpeedCap(1, 0.0f);
     f.update(1.0 / 30.0);
     CHECK(f.solid(1));
     f.setPlanning(1, true);
 
     for (int frame = 0; frame < 30 * 5; ++frame)
-      f.update(1.0 / 30.0); // (stood past parkedAfter)
+      // Stood past parkedAfter.
+      f.update(1.0 / 30.0);
 
     CHECK(!f.solid(1));
     f.setPlanning(1, false);
@@ -498,23 +725,23 @@ int main()
   }
 
   // Mutual hold: the one giving way stands on the other's way still holding
-  // its path (its game holds it: speed cap 0, so it neither clears out nor
-  // goes on), the one with the right of way waits for its body. Never both
-  // hold: once it has stood parkedAfter, the one with the right of way plans
-  // round it (or, driving a game's path, hands it back to plan).
+  // its path, held by its game with a speed cap of 0 so it neither clears out
+  // nor goes on, and the one with the right of way waits for its body. Never
+  // both hold: once it has stood parkedAfter, the one with the right of way
+  // plans round it, or, driving a game's path, hands it back to plan.
   TEST("a pair waiting on each other (the one giving way held on the other's "
        "way, its path kept): the one with the right of way plans round it")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
-    f.add(1, car(), {{0.0f, -1.8f}, kPi / 2}); // (across 2's way)
-    f.setPath(1, linePath({0.0f, -1.8f}, kPi / 2, 25.0f));
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
+    // Across 2's way.
+    f.add(1, car(), {{0.0f, -1.8f}, PI / 2});
+    f.setPath(1, linePath({0.0f, -1.8f}, PI / 2, 25.0f));
     f.setSpeedCap(1, 0.0f);
     f.add(2, car(), {{-30.0f, 0.0f}, 0.0f});
     f.setPriority(2, 5);
-    f.requestGoal(2, {{{30.0f, 0.0f}, 0.0f}});
+    f.requestGoal(2, {.pose = {{30.0f, 0.0f}, 0.0f}});
     int touches = 0;
 
     for (int i = 0; i < 30 * 90 && f.state(2) != Fleet::State::Arrived; ++i)
@@ -533,11 +760,10 @@ int main()
        "game's path: it's handed back (NeedsPlan), never left waiting")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
-    f.add(1, car(), {{0.0f, -1.8f}, kPi / 2});
-    f.setPath(1, linePath({0.0f, -1.8f}, kPi / 2, 25.0f));
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
+    f.add(1, car(), {{0.0f, -1.8f}, PI / 2});
+    f.setPath(1, linePath({0.0f, -1.8f}, PI / 2, 25.0f));
     f.setSpeedCap(1, 0.0f);
     f.add(2, car(), {{-30.0f, 0.0f}, 0.0f});
     f.setPriority(2, 5);
@@ -559,7 +785,7 @@ int main()
 
   // Two machines on their games' paths, both heading for the same ground,
   // one with a wide bucket on its front: each new stretch a game hands over
-  // is a new claim, and either may be handed back (NeedsPlan) and planned
+  // is a new claim, and either may be handed back with NeedsPlan and planned
   // again from where it stands. However often the right of way changes
   // hands, they never close in on each other.
   TEST("two game-led machines giving way to each other (fresh stretches, "
@@ -568,22 +794,28 @@ int main()
     for (int variant = 0; variant < 6; ++variant)
     {
       Fleet f(deterministic());
-      f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                  nullptr,
-                  nullptr});
+      f.setWorld(
+          {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
       AgentSpec loader = car();
-      loader.boxes.push_back({3.6f, 4.8f, 2.0f, 0.0f, 0.6f, 1.6f});
+      loader.boxes.push_back({.back = 3.6f,
+                              .bottom = 0.6f,
+                              .front = 4.8f,
+                              .half = 2.0f,
+                              .top = 1.6f});
       f.add(1, loader, {{-25.0f, 0.0f}, 0.0f});
-      f.add(2, car(), {{0.0f, -22.0f + 1.5f * variant}, kPi / 2});
+      f.add(2, car(), {{0.0f, -22.0f + 1.5f * variant}, PI / 2});
       const std::map<Fleet::AgentId, AgentGoal> goals{
-          {1, {{{25.0f, 0.0f}, 0.0f}}}, {2, {{{0.0f, 22.0f}, kPi / 2}}}};
+          {1, {.pose = {{25.0f, 0.0f}, 0.0f}}},
+          {2, {.pose = {{0.0f, 22.0f}, PI / 2}}}};
       f.setPath(1, straightPath(-25.0f, 25.0f, 0.0f));
-      f.setPath(2,
-                linePath({0.0f, -22.0f + 1.5f * variant},
-                         kPi / 2,
-                         44.0f - 1.5f * variant));
-      float least = 1.0e9f, every = 0.0f;
-      bool arrived1 = false, arrived2 = false;
+      f.setPath(
+          2,
+          linePath(
+              {0.0f, -22.0f + 1.5f * variant}, PI / 2, 44.0f - 1.5f * variant));
+      float least = 1.0e9f;
+      float every = 0.0f;
+      bool arrived1 = false;
+      bool arrived2 = false;
 
       for (int i = 0; i < 30 * 120 && !(arrived1 && arrived2); ++i)
       {
@@ -610,7 +842,7 @@ int main()
 
         if (every >= 1.0f)
         {
-          // (A game handing its route over a stretch at a time.)
+          // A game handing its route over a stretch at a time.
           every = 0.0f;
 
           for (Fleet::AgentId id : {Fleet::AgentId(1), Fleet::AgentId(2)})
@@ -630,32 +862,41 @@ int main()
   }
 
   // A loader with a wide bucket stands waiting for its route; a truck's
-  // game path runs along its way, just clear of the bucket's side (the
-  // planner passes one standing at its own small gap). The loader then
-  // sets off along its way with the truck still beside it: it may pass the
-  // truck once it stands, but never nearer than the planners' own gap
-  // (2 cm), bucket included.
+  // game path runs along its way, just clear of the bucket's side, as the
+  // planner passes one standing at its own small gap. The loader then sets
+  // off along its way with the truck still beside it: it may pass the truck
+  // once it stands, but never nearer than the planners' own gap of 2 cm,
+  // bucket included.
   TEST("one setting off beside another's body passes it no nearer than the "
        "planners' gap, a front bucket too")
   {
     for (int variant = 0; variant < 4; ++variant)
     {
       Fleet f(deterministic());
-      f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                  nullptr,
-                  nullptr});
+      f.setWorld(
+          {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
       AgentSpec loader = car();
-      loader.boxes = {{-6.38f, 2.34f, 1.76f, 0.1f, 0.0f, 4.0f},
-                      {2.09f, 4.78f, 3.17f, 0.0f, 0.6f, 1.6f}};
+      loader.boxes = {{.back = -6.38f,
+                       .front = 2.34f,
+                       .half = 1.76f,
+                       .shift = 0.1f,
+                       .top = 4.0f},
+                      {.back = 2.09f,
+                       .bottom = 0.6f,
+                       .front = 4.78f,
+                       .half = 3.17f,
+                       .top = 1.6f}};
       AgentSpec truck = car();
-      truck.boxes = {{-1.0f, 3.96f, 1.31f, 0.0f, 0.0f, 3.5f}};
+      truck.boxes = {
+          {.back = -1.0f, .front = 3.96f, .half = 1.31f, .top = 3.5f}};
       f.add(1, loader, {{7.8f, 28.3f}, 0.0f});
-      // (Its side 2..5 cm off the bucket's side.)
+      // Its side is 2 to 5 cm off the bucket's side.
       const float y = 28.3f - 3.17f - 1.31f - 0.02f - 0.01f * variant;
       f.add(2, truck, {{-5.0f, y}, 0.0f});
       f.setPath(2, linePath({-5.0f, y}, 0.0f, 19.0f));
       float least = 1.0e9f;
-      bool set = false, arrived1 = false;
+      bool set = false;
+      bool arrived1 = false;
 
       for (int i = 0; i < 30 * 90 && !arrived1; ++i)
       {
@@ -667,7 +908,7 @@ int main()
 
         if (!set && f.pose(2).position.x > 2.0f)
         {
-          // (Its route comes as the truck's front draws level.)
+          // Its route comes as the truck's front draws level.
           set = true;
           f.setPath(1, straightPath(7.8f, 40.0f, 28.3f));
         }
@@ -680,39 +921,51 @@ int main()
     }
   }
 
-  // A loader (a bucket on its front) stands waiting for its
-  // route while a truck's game path crosses in front of it; the route
-  // comes with the truck's front in its way. The loader ranks higher but
-  // stands for the truck's body, so it reserves only up to there: the
-  // truck (already in front of it) carries on through, never stands in
-  // front of the bucket, is never a solid there; the loader is never
-  // handed back to plan round it and never stands for a reservation.
+  // A loader with a bucket on its front stands waiting for its route while a
+  // truck's game path crosses in front of it; the route comes with the
+  // truck's front in its way. The loader ranks higher but stands for the
+  // truck's body, so it reserves only up to there: the truck, already in
+  // front of it, carries on through, never stands in front of the bucket and
+  // is never a solid there; the loader is never handed back to plan round it
+  // and never stands for a reservation.
   TEST("a truck crossing in front of a bucket carries on through: the "
        "loader stands for its body only, nobody plans round anybody")
   {
     Fleet::Settings settings = deterministic();
     settings.parkedAfter = 0.05f;
     Fleet f(settings);
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     AgentSpec loader = car();
-    loader.boxes = {{-6.38f, 2.34f, 1.76f, 0.1f, 0.0f, 4.0f},
-                    {1.92f, 4.96f, 3.17f, 0.0f, 0.25f, 2.97f}};
+    loader.boxes = {{.back = -6.38f,
+                     .front = 2.34f,
+                     .half = 1.76f,
+                     .shift = 0.1f,
+                     .top = 4.0f},
+                    {.back = 1.92f,
+                     .bottom = 0.25f,
+                     .front = 4.96f,
+                     .half = 3.17f,
+                     .top = 2.97f}};
     AgentSpec truck = car();
-    truck.boxes = {{-1.0f, 3.96f, 1.31f, 0.0f, 0.0f, 3.5f}};
+    truck.boxes = {{.back = -1.0f, .front = 3.96f, .half = 1.31f, .top = 3.5f}};
     f.add(1, loader, {{7.8f, 28.3f}, 0.0f});
-    f.setPriority(1, 1); // (the loader going about first)
+    // The loader goes about first.
+    f.setPriority(1, 1);
     const glm::vec2 from{10.0f, 15.0f};
     const float heading = 1.05f;
     f.add(2, truck, {from, heading});
     f.setPath(2, linePath(from, heading, 26.0f));
     const std::map<Fleet::AgentId, AgentGoal> goals{
-        {1, {{{40.0f, 28.3f}, 0.0f}}},
-        {2, {{from + 26.0f * unit(heading), heading}}}};
-    bool set = false, arrived1 = false, arrived2 = false;
-    bool solidWhileGiving = false, loaderHanded = false;
-    int loaderYields = 0, truckYields = 0;
+        {1, {.pose = {{40.0f, 28.3f}, 0.0f}}},
+        {2, {.pose = {from + 26.0f * unit(heading), heading}}}};
+    bool set = false;
+    bool arrived1 = false;
+    bool arrived2 = false;
+    bool solidWhileGiving = false;
+    bool loaderHanded = false;
+    int loaderYields = 0;
+    int truckYields = 0;
     float least = 1.0e9f;
 
     for (int i = 0; i < 30 * 120 && !(arrived1 && arrived2); ++i)
@@ -742,7 +995,7 @@ int main()
 
       if (!set && f.pose(2).position.y > 22.0f)
       {
-        // (Its route comes with the truck's front in its way.)
+        // Its route comes with the truck's front in its way.
         set = true;
         f.setPath(1, straightPath(7.8f, 40.0f, 28.3f));
       }
@@ -763,22 +1016,20 @@ int main()
     CHECK(arrived1 && arrived2);
   }
 
-  // Head-on through a gateway (a 5 m gap in a long wall): the gap is a
-  // narrow place (zone), held by one at a time; found from the statics,
-  // nothing placed by hand.
+  // Head-on through a gateway, a 5 m gap in a long wall: the gap is a narrow
+  // place, a zone, held by one at a time and found from the statics, nothing
+  // placed by hand.
   TEST("head-on in a gateway: one at a time through it, nobody touches, "
        "both arrive, no flip-flop")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{
+    f.setWorld({.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
                     wall({-1.0f, -60.0f}, {1.0f, -2.5f}, 1),
-                    wall({-1.0f, 2.5f}, {1.0f, 60.0f}, 2)}),
-                nullptr,
-                nullptr});
+                    wall({-1.0f, 2.5f}, {1.0f, 60.0f}, 2)})});
     f.add(1, car(), {{-25.0f, -8.0f}, 0.0f});
-    f.add(2, car(), {{25.0f, 8.0f}, kPi});
-    f.requestGoal(1, {{{25.0f, -8.0f}, 0.0f}});
-    f.requestGoal(2, {{{-25.0f, 8.0f}, kPi}});
+    f.add(2, car(), {{25.0f, 8.0f}, PI});
+    f.requestGoal(1, {.pose = {{25.0f, -8.0f}, 0.0f}});
+    f.requestGoal(2, {.pose = {{-25.0f, 8.0f}, PI}});
     std::vector<Fleet::Event> events;
     bool bothIn = false;
     int touches = 0;
@@ -808,27 +1059,31 @@ int main()
     CHECK(!bothIn);
     CHECK(f.state(1) == Fleet::State::Arrived);
     CHECK(f.state(2) == Fleet::State::Arrived);
-    CHECK(yields <= 2); // (stood for the other once or twice, no flip-flop)
+    // Stood for the other once or twice, no flip-flop.
+    CHECK(yields <= 2);
   }
 
-  // A truck coming to meet a working loader (its game path along a pass):
+  // A truck coming to meet a working loader on its game path along a pass:
   // it keeps out of the loader's reservation, crossing behind it, and
   // arrives beside the way the loader has passed.
   TEST("a truck meeting a working loader keeps out of its reservation: "
        "the loader never stands, nobody touches")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     AgentSpec loader = car();
-    loader.boxes.push_back({3.6f, 4.8f, 3.0f, 0.0f, 0.6f, 1.6f});
+    loader.boxes.push_back({.back = 3.6f,
+                            .bottom = 0.6f,
+                            .front = 4.8f,
+                            .half = 3.0f,
+                            .top = 1.6f});
     f.add(1, loader, {{-20.0f, 0.0f}, 0.0f});
     f.setPriority(1, 4);
     f.setPath(1, straightPath(-20.0f, 30.0f, 0.0f));
-    f.add(2, car(), {{0.0f, -25.0f}, kPi / 2});
+    f.add(2, car(), {{0.0f, -25.0f}, PI / 2});
     f.setPriority(2, 3);
-    f.requestGoal(2, {{{0.0f, 12.0f}, kPi / 2}});
+    f.requestGoal(2, {.pose = {{0.0f, 12.0f}, PI / 2}});
     const int touches = run(f, 120.0f);
     CHECK(touches == 0);
     CHECK(f.state(1) == Fleet::State::Arrived);
@@ -843,21 +1098,20 @@ int main()
        "round, never waited on, nobody touches")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{
+    f.setWorld({.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
                     wall({-30.0f, 6.0f}, {60.0f, 7.0f}, 100),
-                    wall({-30.0f, -7.0f}, {60.0f, -6.0f}, 101)}),
-                nullptr,
-                nullptr});
+                    wall({-30.0f, -7.0f}, {60.0f, -6.0f}, 101)})});
     AgentSpec semi = car();
-    semi.boxes = {{-1.5f, 14.5f, 1.25f, 0.0f, 0.0f, 4.0f}};
+    semi.boxes = {{.back = -1.5f, .front = 14.5f, .half = 1.25f, .top = 4.0f}};
     semi.minRadius = 12.0f;
     semi.wheelbase = 6.0f;
     f.add(2, semi, {{5.0f, -3.5f}, 0.0f});
     f.add(1, car(), {{-25.0f, 0.0f}, 0.0f});
     f.setPriority(1, 1);
-    f.requestGoal(1, {{{50.0f, 0.0f}, 0.0f}});
-    f.update(1.0 / 30.0); // (planned with the semi elsewhere...)
-    f.requestGoal(2, {{{15.0f, -2.5f}, 0.0f}}); // (...then it parks here)
+    f.requestGoal(1, {.pose = {{50.0f, 0.0f}, 0.0f}});
+    // Planned with the semi elsewhere, then it parks here.
+    f.update(1.0 / 30.0);
+    f.requestGoal(2, {.pose = {{15.0f, -2.5f}, 0.0f}});
     const int touches = run(f, 120.0f);
     CHECK(touches == 0);
     CHECK(f.state(1) == Fleet::State::Arrived);
@@ -866,33 +1120,35 @@ int main()
     CHECK(f.counters(1).waitSpots == 0);
   }
 
-  // Deadlocks. A one-lane yard lane, closed at its east end, a bay off
-  // its north side near its west end and a shed bay off its south side at
-  // its east end (where the higher one is going). Two coming head-on along
-  // it can't pass: the lower one has nowhere clear of the higher one's way
-  // (all the lane on east of it, and the shed bay), so each stands for the
-  // other: a wait-for cycle. The next lowest that can (the higher one)
-  // backs into the north bay clear of the other's way, lets it through, and
-  // goes on: two drivers in a yard, one backs off to somewhere actually
-  // clear.
+  // Deadlocks. A one-lane yard lane, closed at its east end, a bay off its
+  // north side near its west end and a shed bay off its south side at its
+  // east end, where the higher one is going. Two coming head-on along it
+  // can't pass: the lower one has nowhere clear of the higher one's way, all
+  // the lane on east of it and the shed bay, so each stands for the other: a
+  // wait-for cycle. The next lowest that can, the higher one, backs into the
+  // north bay clear of the other's way, lets it through, and goes on: two
+  // drivers in a yard, one backs off to somewhere actually clear.
+  // Its walls: the south side west and east of the shed bay, the north side
+  // west and east of the north bay, the east end, the west being open, the
+  // north bay, and the shed bay, one wide.
   const auto yardLane = []
   {
-    return std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{
-        wall({-61.0f, -3.2f}, {30.0f, -2.2f}, 1), // south side, west of shed
-        wall({38.0f, -3.2f}, {40.0f, -2.2f}, 9),  // south side, east of shed
-        wall({-61.0f, 2.2f}, {-32.0f, 3.2f}, 2),  // north side, west of bay
-        wall({-22.0f, 2.2f}, {40.0f, 3.2f}, 3),   // north side, east of bay
-        wall({39.0f, -3.2f}, {40.0f, 3.2f}, 5),   // east end (the west's open)
-        wall({-33.0f, 2.2f}, {-32.0f, 11.0f}, 6), // the north bay
-        wall({-22.0f, 2.2f}, {-21.0f, 11.0f}, 7),
-        wall({-33.0f, 10.0f}, {-21.0f, 11.0f}, 8),
-        wall({29.0f, -12.0f}, {30.0f, -2.2f}, 10), // the shed bay: one wide
-        wall({38.0f, -12.0f}, {39.0f, -2.2f}, 11),
-        wall({29.0f, -12.0f}, {39.0f, -11.0f}, 12)});
+    return std::make_shared<BoxSpace>(
+        std::vector<SolidOutline>{wall({-61.0f, -3.2f}, {32.0f, -2.2f}, 1),
+                                  wall({36.0f, -3.2f}, {40.0f, -2.2f}, 9),
+                                  wall({-61.0f, 2.2f}, {-32.0f, 3.2f}, 2),
+                                  wall({-22.0f, 2.2f}, {40.0f, 3.2f}, 3),
+                                  wall({39.0f, -3.2f}, {40.0f, 3.2f}, 5),
+                                  wall({-33.0f, 2.2f}, {-32.0f, 11.0f}, 6),
+                                  wall({-22.0f, 2.2f}, {-21.0f, 11.0f}, 7),
+                                  wall({-33.0f, 10.0f}, {-21.0f, 11.0f}, 8),
+                                  wall({31.0f, -12.0f}, {32.0f, -2.2f}, 10),
+                                  wall({36.0f, -12.0f}, {37.0f, -2.2f}, 11),
+                                  wall({31.0f, -12.0f}, {37.0f, -11.0f}, 12)});
   };
-  // (The higher one's goal: in the shed bay, facing in.)
-  const AgentGoal shed{{{34.0f, -5.0f}, -kPi / 2}};
-  // Runs till all arrive (or `seconds`): touches, and whether all arrived.
+  // The higher one's goal: in the shed bay, facing in.
+  const AgentGoal shed{.pose = {{34.0f, -5.0f}, -PI / 2}};
+  // Runs till all arrive or `seconds` pass: touches, and whether all arrived.
   const auto runAll = [](Fleet& f, float seconds, int& touches)
   {
     touches = 0;
@@ -923,12 +1179,12 @@ int main()
        "with nowhere to go): the higher backs into the bay, both arrive")
   {
     Fleet f(deterministic());
-    f.setWorld({yardLane(), nullptr, nullptr});
+    f.setWorld({.space = yardLane()});
     f.add(1, car(), {{-10.0f, 0.0f}, 0.0f});
     f.setPriority(1, 5);
-    f.add(2, car(), {{10.0f, 0.0f}, kPi});
+    f.add(2, car(), {{10.0f, 0.0f}, PI});
     f.requestGoal(1, shed);
-    f.requestGoal(2, {{{-72.0f, 0.0f}, kPi}});
+    f.requestGoal(2, {.pose = {{-72.0f, 0.0f}, PI}});
     int touches = 0;
     const bool arrived = runAll(f, 240.0f, touches);
     CHECK(arrived);
@@ -937,7 +1193,7 @@ int main()
     CHECK(d.found >= 1);
     CHECK(d.broken == d.found);
     CHECK(d.longest <= 10.0f);
-    // (The lower one tried first and couldn't; the higher one gave way once.)
+    // The lower one tried first and couldn't; the higher one gave way once.
     CHECK(f.counters(2).waitSpots >= 1);
     CHECK(f.counters(2).deadlockYields == 0);
     CHECK(f.counters(1).deadlockYields == 1);
@@ -948,15 +1204,15 @@ int main()
        "queue, all arrive, nobody touches")
   {
     Fleet f(deterministic());
-    f.setWorld({yardLane(), nullptr, nullptr});
+    f.setWorld({.space = yardLane()});
     f.add(1, car(), {{-10.0f, 0.0f}, 0.0f});
     f.setPriority(1, 5);
-    f.add(2, car(), {{8.0f, 0.0f}, kPi});
+    f.add(2, car(), {{8.0f, 0.0f}, PI});
     f.setPriority(2, 3);
-    f.add(3, car(), {{18.0f, 0.0f}, kPi});
+    f.add(3, car(), {{18.0f, 0.0f}, PI});
     f.requestGoal(1, shed);
-    f.requestGoal(2, {{{-72.0f, 5.0f}, kPi}});
-    f.requestGoal(3, {{{-72.0f, -5.0f}, kPi}});
+    f.requestGoal(2, {.pose = {{-72.0f, 5.0f}, PI}});
+    f.requestGoal(3, {.pose = {{-72.0f, -5.0f}, PI}});
     int touches = 0;
     const bool arrived = runAll(f, 300.0f, touches);
     CHECK(arrived);
@@ -973,10 +1229,10 @@ int main()
   TEST("a 2-agent yard deadlock where the lowest can get out of the way: "
        "it yields, the higher one never does")
   {
-    // (The bay is east of both: the lower one, coming from the east, can
-    // back into it; the higher one, west of the lower one, can't reach it.)
+    // The bay is east of both: the lower one, coming from the east, can back
+    // into it; the higher one, west of the lower one, can't reach it.
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{
+    f.setWorld({.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
                     wall({-46.0f, -3.2f}, {61.0f, -2.2f}, 1),
                     wall({-46.0f, 2.2f}, {22.0f, 3.2f}, 2),
                     wall({32.0f, 2.2f}, {61.0f, 3.2f}, 3),
@@ -984,14 +1240,12 @@ int main()
                     wall({60.0f, -3.2f}, {61.0f, 3.2f}, 5),
                     wall({21.0f, 2.2f}, {22.0f, 11.0f}, 6),
                     wall({32.0f, 2.2f}, {33.0f, 11.0f}, 7),
-                    wall({21.0f, 10.0f}, {33.0f, 11.0f}, 8)}),
-                nullptr,
-                nullptr});
+                    wall({21.0f, 10.0f}, {33.0f, 11.0f}, 8)})});
     f.add(1, car(), {{-10.0f, 0.0f}, 0.0f});
     f.setPriority(1, 5);
-    f.add(2, car(), {{10.0f, 0.0f}, kPi});
-    f.requestGoal(1, {{{50.0f, 0.0f}, 0.0f}});
-    f.requestGoal(2, {{{-35.0f, 0.0f}, kPi}});
+    f.add(2, car(), {{10.0f, 0.0f}, PI});
+    f.requestGoal(1, {.pose = {{50.0f, 0.0f}, 0.0f}});
+    f.requestGoal(2, {.pose = {{-35.0f, 0.0f}, PI}});
     int touches = 0;
     const bool arrived = runAll(f, 240.0f, touches);
     CHECK(arrived);
@@ -1006,15 +1260,15 @@ int main()
        "one eases off and drives through behind it, never standing")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     f.add(1, car(), {{-30.0f, 0.0f}, 0.0f});
     f.setPriority(1, 5);
     f.setPath(1, straightPath(-30.0f, 40.0f, 0.0f));
-    f.add(2, car(), {{0.0f, -30.0f}, kPi / 2});
-    f.setPath(2, linePath({0.0f, -30.0f}, kPi / 2, 60.0f));
-    float slowest = 1.0e9f, fastest = 0.0f;
+    f.add(2, car(), {{0.0f, -30.0f}, PI / 2});
+    f.setPath(2, linePath({0.0f, -30.0f}, PI / 2, 60.0f));
+    float slowest = 1.0e9f;
+    float fastest = 0.0f;
     bool eased = false;
     int touches = 0;
 
@@ -1039,7 +1293,7 @@ int main()
     CHECK(eased);
     CHECK(touches == 0);
     CHECK(slowest > 0.5f);
-    // (Only its first frame, at rest before it set off.)
+    // Only its first frame, at rest before it set off.
     CHECK(f.counters(2).heldSeconds < 0.05f);
     CHECK(f.state(2) == Fleet::State::Arrived);
   }
@@ -1063,7 +1317,8 @@ int main()
                      std::numeric_limits<float>::infinity(),
                      0.0f,
                      &limits);
-    bool kept = true, faster = false;
+    bool kept = true;
+    bool faster = false;
 
     for (std::size_t i = 0; i < p.points.size(); ++i)
     {
@@ -1075,7 +1330,7 @@ int main()
     CHECK(faster);
   }
 
-  // --- Driven by hand (a player at the wheel) ---
+  // --- Driven by hand, as by a player at the wheel ---
 
   TEST("by hand, the throttle should pull away at the derived accel to the "
        "gear's top speed, and the wheel turn at its steer rate to full lock")
@@ -1091,7 +1346,7 @@ int main()
     for (int i = 0; i < 60; ++i)
       d.step(c, dt);
 
-    // (A second at its accel, straight ahead.)
+    // A second at its accel, straight ahead.
     CHECK(std::abs(d.speed() - m.accel) < 0.05f);
     CHECK(d.pose().position.x > 0.4f && std::abs(d.pose().position.y) < 1e-3f);
 
@@ -1148,7 +1403,8 @@ int main()
     Controls c;
     c.gear = -1;
     c.throttle = 1.0f;
-    float t = 0.0f, stoodAt = -1.0f;
+    float t = 0.0f;
+    float stoodAt = -1.0f;
     float lowest = 1.0f;
     const float dt = 1.0f / 60.0f;
 
@@ -1165,7 +1421,7 @@ int main()
     }
 
     CHECK(stoodAt > 0.0f);
-    // (It stood the shuttle before backing off.)
+    // It stood the shuttle before backing off.
     CHECK(t - stoodAt >= 0.5f - 2.0f * dt);
     CHECK(d.speed() < 0.0f);
 
@@ -1173,7 +1429,8 @@ int main()
       d.step(c, dt);
 
     CHECK(std::abs(d.speed() + m.reverseSpeed) < 1.0e-3f);
-    CHECK(d.pose().position.x < 3.0f); // (came back past where it stood)
+    // It came back past where it stood.
+    CHECK(d.pose().position.x < 3.0f);
   }
 
   TEST("by hand, a trailer should swing on its hitch as its paths' trailers "
@@ -1199,11 +1456,10 @@ int main()
        "the others, and stand where it is handed back")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
-    f.requestGoal(1, {{{30.0f, 0.0f}, 0.0f}});
+    f.requestGoal(1, {.pose = {{30.0f, 0.0f}, 0.0f}});
     CHECK(f.takeWheel(1));
     CHECK(f.handDriven(1));
     CHECK(f.goals(1).empty());
@@ -1219,13 +1475,13 @@ int main()
     CHECK(f.path(1) == nullptr);
     CHECK(f.solid(1));
     CHECK(f.state(1) == Fleet::State::Moving);
-    // (Its game's cap holds it, as on a path.)
+    // Its game's cap holds it, as on a path.
     f.setSpeedCap(1, 0.0f);
 
     for (int i = 0; i < 600; ++i)
       f.update(1.0 / 60.0);
 
-    CHECK(std::abs(f.speed(1)) < kStill);
+    CHECK(std::abs(f.speed(1)) < STILL);
     f.setSpeedCap(1, std::numeric_limits<float>::infinity());
     const Pose2 at = f.pose(1);
     f.handBack(1);
@@ -1236,7 +1492,7 @@ int main()
 
     CHECK(glm::length(f.pose(1).position - at.position) < 1.0e-4f);
     // Sent somewhere again, it plans and goes as any agent.
-    f.requestGoal(1, {{{at.position.x + 10.0f, 0.0f}, 0.0f}});
+    f.requestGoal(1, {.pose = {{at.position.x + 10.0f, 0.0f}, 0.0f}});
     run(f, 60.0f);
     CHECK(f.state(1) == Fleet::State::Arrived);
   }
@@ -1246,27 +1502,29 @@ int main()
   {
     auto scheduler = std::make_shared<PlanScheduler>();
     Fleet::Settings settings;
-    settings.nodeBudget = 300; // (searches on past several partial rounds)
+    // It searches on past several partial rounds.
+    settings.nodeBudget = 100;
     Fleet f(settings, scheduler);
-    const World world{std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{
-                          wall({10.0f, -8.0f}, {11.0f, 8.0f}, 7)}),
-                      nullptr,
-                      nullptr};
+    const World world{
+        .space = std::make_shared<BoxSpace>(
+            std::vector<SolidOutline>{wall({10.0f, -8.0f}, {11.0f, 8.0f}, 7)})};
     f.setWorld(world);
     f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
     PlanAsk ask;
     ask.world = world;
     ask.from = {{0.0f, 0.0f}, 0.0f};
-    ask.goals = {{{{22.0f, 0.0f}, 0.0f}}};
+    ask.goals = {{.pose = {{22.0f, 0.0f}, 0.0f}}};
     ask.nodeBudget = settings.nodeBudget;
     ask.budgetCap = settings.budgetCap;
     int partials = 0;
     const AgentPlan whole = AgentKinds::find("vehicle")->plan(
         car(), ask, [&](const AgentPlan&) { ++partials; });
     CHECK(whole.state == PlanState::Found);
-    CHECK(partials > 0); // (the search did hand over clear ways so far)
-    f.requestGoal(1, {{{22.0f, 0.0f}, 0.0f}});
-    bool movedEarly = false, planned = false;
+    // The search did hand over clear ways so far.
+    CHECK(partials > 0);
+    f.requestGoal(1, {.pose = {{22.0f, 0.0f}, 0.0f}});
+    bool movedEarly = false;
+    bool planned = false;
 
     // Frames till the plan's in, however long the machine takes to make it.
     while (!f.path(1))
@@ -1274,7 +1532,8 @@ int main()
       f.update(1.0 / 60.0);
       planned = planned || f.state(1) == Fleet::State::Planning;
 
-      if (!f.path(1)) // (no finished plan yet: it hasn't moved)
+      // With no finished plan yet, it hasn't moved.
+      if (!f.path(1))
         movedEarly = movedEarly || std::abs(f.speed(1)) > 0.0f ||
                      glm::length(f.pose(1).position) > 1e-4f;
 
@@ -1297,14 +1556,13 @@ int main()
   {
     auto scheduler = std::make_shared<PlanScheduler>();
     Fleet f(Fleet::Settings{}, scheduler);
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
     f.setPath(1, straightPath(0.0f, 30.0f, 0.0f));
     f.update(1.0 / 60.0);
     PlanAsk ask;
-    ask.goals = {{{{30.0f, 20.0f}, 1.5708f}}};
+    ask.goals = {{.pose = {{30.0f, 20.0f}, PI / 2}}};
     CHECK(f.planAhead(1, ask));
     CHECK(f.planningAhead(1));
     std::optional<AgentPlan> next;
@@ -1327,7 +1585,7 @@ int main()
                         glm::vec2(30.0f, 0.0f)) < 1e-3f);
     }
 
-    // (It drives the first to its end, then the one planned ahead.)
+    // It drives the first to its end, then the one planned ahead.
     run(f, 30.0f);
     CHECK(f.state(1) == Fleet::State::Arrived);
 
@@ -1343,9 +1601,8 @@ int main()
        "of it; a different way is")
   {
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
     f.add(2, car(), {{20.0f, 0.0f}, 0.0f});
     const auto handBacks = [&](int frames)
@@ -1367,11 +1624,11 @@ int main()
     };
     f.setPath(1, straightPath(0.0f, 40.0f, 0.0f));
     CHECK(handBacks(30 * 10) == 1);
-    // (Its game planned it again and got the same way: once only.)
+    // Its game planned it again and got the same way: once only.
     f.setPath(1, straightPath(0.0f, 40.0f, 0.0f));
     CHECK(handBacks(30 * 10) == 0);
     CHECK(f.pose(1).position.x < 20.0f - 4.6f);
-    // (A different way into it: handed back again.)
+    // A different way into it: handed back again.
     f.setPath(1, straightPath(f.pose(1).position.x, 30.0f, 0.0f));
     CHECK(handBacks(30 * 10) == 1);
   }
@@ -1379,21 +1636,21 @@ int main()
   TEST("a deadlock nobody can get out of: the lowest stands, a static "
        "obstacle; the same ones forming it again aren't news (logged once)")
   {
-    // (Nose to nose 0.1 m apart, each a game's way on into the other, their
-    // games holding them (speed cap 0): neither can go to a wait spot.)
+    // Nose to nose 0.1 m apart, each on a game's way on into the other, their
+    // games holding them with a speed cap of 0: neither can go to a wait
+    // spot.
     Fleet f(deterministic());
-    f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{}),
-                nullptr,
-                nullptr});
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
     f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
-    f.add(2, car(), {{7.3f, 0.0f}, kPi});
+    f.add(2, car(), {{7.3f, 0.0f}, PI});
     f.setSpeedCap(1, 0.0f);
     f.setSpeedCap(2, 0.0f);
     int warned = 0;
     const sfs::Logger::SinkId sink = sfs::Logger::addSink(
         [&](sfs::Logger::Level level, const std::string& message)
         {
-          if (level == sfs::Logger::Level::WARN &&
+          if (level == sfs::Logger::Level::Warn &&
               message.find("nobody in it can get out") != std::string::npos)
             ++warned;
         });
@@ -1401,7 +1658,7 @@ int main()
     for (int round = 0; round < 3; ++round)
     {
       f.setPath(1, straightPath(0.0f, 30.0f, 0.0f));
-      f.setPath(2, linePath({7.3f, 0.0f}, kPi, 30.0f));
+      f.setPath(2, linePath({7.3f, 0.0f}, PI, 30.0f));
 
       for (int frame = 0; frame < 30 * 8; ++frame)
       {
@@ -1413,8 +1670,8 @@ int main()
     }
 
     sfs::Logger::removeSink(sink);
-    // (Its members planned again each round (stuck no more), the same ones
-    // stand nobody able to give way again: no news.)
+    // Its members are planned again each round, stuck no more; the same ones
+    // standing with nobody able to give way again is no news.
     CHECK(f.deadlockStats().found >= 1u);
     CHECK(warned == 1);
   }
@@ -1426,38 +1683,40 @@ int main()
        "than the gap, nobody's stood at once, the machine never gives way, "
        "no deadlock")
   {
-    // (The yard near-miss: a loader (a wide bucket ahead of its body)
-    // coming east and turning right, south; a truck in its way facing it.
-    // Its way to a wait spot crossed the loader's turn; held by the
-    // loader's reservation half way out, it was stood at once in its way
-    // and the loader's bucket came within cm of it.)
+    // The yard near-miss: a loader with a wide bucket ahead of its body
+    // coming east and turning right, south, and a truck in its way facing it.
+    // The truck's way to a wait spot crossed the loader's turn; held by the
+    // loader's reservation half way out, it was stood at once in its way and
+    // the loader's bucket came within cm of it.
     AgentSpec loader = car();
-    loader.boxes = {{-3.0f, 2.35f, 1.75f, 0.0f, 0.0f, 4.0f},
-                    {1.9f, 4.4f, 3.17f, 0.0f, 0.6f, 2.8f}};
+    loader.boxes = {{.back = -3.0f, .front = 2.35f, .half = 1.75f, .top = 4.0f},
+                    {.back = 1.9f,
+                     .bottom = 0.6f,
+                     .front = 4.4f,
+                     .half = 3.17f,
+                     .top = 2.8f}};
     loader.minRadius = 6.0f;
     loader.wheelbase = 3.5f;
     loader.topSpeed = 4.0f;
     AgentSpec truck = car();
-    truck.boxes = {{-1.1f, 3.86f, 1.31f, 0.0f, 0.0f, 3.56f}};
+    truck.boxes = {
+        {.back = -1.1f, .front = 3.86f, .half = 1.31f, .top = 3.56f}};
     truck.topSpeed = 2.5f;
 
     for (const float from : {1.0f, 3.0f})
     {
       Fleet f(deterministic());
-      // (Walled in to the south but for the loader's way south.)
-      f.setWorld({std::make_shared<BoxSpace>(std::vector<BoxSpace::Solid>{
+      // Walled in to the south but for the loader's way south.
+      f.setWorld({.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
                       wall({-40.0f, -40.0f}, {2.0f, -5.0f}, 1),
-                      wall({12.0f, -40.0f}, {40.0f, -5.0f}, 2)}),
-                  nullptr,
-                  nullptr});
+                      wall({12.0f, -40.0f}, {40.0f, -5.0f}, 2)})});
       f.add(1, loader, {{-from, 0.0f}, 0.0f});
       f.setPriority(1, 5);
-      f.add(2, truck, {{10.0f, -1.0f}, kPi});
+      f.add(2, truck, {{10.0f, -1.0f}, PI});
       f.setPath(
-          1,
-          turnPath(loader, {-from, 0.0f}, 0.0f, from, 7.0f, -kPi / 2, 30.0f));
+          1, turnPath(loader, {-from, 0.0f}, 0.0f, from, 7.0f, -PI / 2, 30.0f));
       f.setPath(
-          2, turnPath(truck, {10.0f, -1.0f}, kPi, 20.0f, 6.0f, 0.0f, 0.0f));
+          2, turnPath(truck, {10.0f, -1.0f}, PI, 20.0f, 6.0f, 0.0f, 0.0f));
       float least = std::numeric_limits<float>::infinity();
       int touches = 0;
 
@@ -1491,6 +1750,520 @@ int main()
       CHECK(f.counters(2).hardStops == 0);
       CHECK(f.deadlockStats().found == 0);
     }
+  }
+
+  // Two rigs on a road, one behind the other, the road's way off it slow:
+  // the one in front slows for it while the one behind comes up at road
+  // speed, its stopping stretch, 65 m at 10.5 m/s, reaching the one in
+  // front. That stretch holds the one behind, never the one in front,
+  // whichever ranks higher.
+  TEST("a rig closing on another slowing for a way off the road: the one in "
+       "front is never stood or sent off for the stretch of the one "
+       "behind, and nobody touches")
+  {
+    struct Case
+    {
+      /** Metres the one behind starts behind the one in front. */
+      float behind;
+      /** Whether the one in front ranks first. */
+      bool frontFirst;
+      /** The way off's speed in m/s. */
+      float slow;
+    };
+    std::vector<Case> cases;
+
+    for (const float slow : {2.0f, 3.0f, 4.0f})
+      for (const bool frontFirst : {true, false})
+        cases.push_back(
+            {.behind = 120.0f, .frontFirst = frontFirst, .slow = slow});
+
+    cases.push_back({.behind = 115.0f, .frontFirst = true, .slow = 4.0f});
+    cases.push_back({.behind = 115.0f, .frontFirst = false, .slow = 4.0f});
+
+    for (const Case& c : cases)
+    {
+      const AgentSpec spec = rig();
+      Fleet f(deterministic());
+      f.setWorld(
+          {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
+      // Ranked by id at the same priority: the lower id goes first.
+      const Fleet::AgentId front = c.frontFirst ? 1 : 2;
+      const Fleet::AgentId back = c.frontFirst ? 2 : 1;
+      f.add(front, spec, {{100.0f, 0.0f}, 0.0f});
+      f.add(back, spec, {{100.0f - c.behind, 0.0f}, 0.0f});
+      f.setPath(front, road(spec, 100.0f, 700.0f, 300.0f, c.slow));
+      f.setPath(back, road(spec, 100.0f - c.behind, 700.0f, 300.0f, c.slow));
+      int touches = 0;
+      int handedBack = 0;
+
+      for (int frame = 0; frame < 30 * 55; ++frame)
+      {
+        f.update(1.0 / 30.0);
+
+        for (const Fleet::Event& e : f.takeEvents())
+          if (e.kind == Fleet::Event::Kind::NeedsPlan)
+          {
+            // Its game plans on from where it stands: the rest of the road.
+            ++handedBack;
+            const float x = f.pose(e.agent).position.x;
+            f.setPath(e.agent, road(spec, x, 700.0f, 300.0f, c.slow));
+          }
+
+        touches += touching(f, front, back);
+      }
+
+      CHECK(touches == 0);
+      CHECK(f.counters(front).hardStops == 0);
+      CHECK(f.counters(front).waitSpots == 0);
+      CHECK(f.counters(back).waitSpots == 0);
+      CHECK(handedBack == 0);
+      CHECK(f.pose(front).position.x > 330.0f);
+    }
+  }
+
+  // Going at speed, sent somewhere new, so it stands first and then plans
+  // from there, just as one stops in front of it nearer than its brakes
+  // reach: it stands short of that one at once, as at any stop it can't
+  // brake for, never rolling on into it at its own rate.
+  TEST("standing first to plan, it never runs on past where traffic has it "
+       "stand")
+  {
+    Fleet f(deterministic());
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
+    f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
+    f.setPath(1, straightPath(0.0f, 200.0f, 0.0f));
+
+    for (int frame = 0; frame < 30 * 20 && f.speed(1) < 5.5f; ++frame)
+      f.update(1.0 / 30.0);
+
+    CHECK(f.speed(1) >= 5.5f);
+    // Its front is 3 m from the other's back; braking from 5.5 m/s at
+    // 2 m/s^2 takes 7.5 m.
+    const float x = f.pose(1).position.x;
+    f.add(2, car(), {{x + 7.6f, 0.0f}, 0.0f});
+    f.requestGoal(1, {.pose = {{x + 60.0f, 8.0f}, 0.0f}});
+    int touches = 0;
+    float stoodAt = std::numeric_limits<float>::infinity();
+
+    for (int frame = 0; frame < 30 * 3; ++frame)
+    {
+      f.update(1.0 / 30.0);
+      f.takeEvents();
+      touches += touching(f, 1, 2);
+
+      if (std::abs(f.speed(1)) < STILL)
+        stoodAt = std::min(stoodAt, f.pose(1).position.x);
+    }
+
+    CHECK(touches == 0);
+    CHECK(stoodAt < x + 3.0f);
+  }
+
+  // The yard race: a truck is handed its way while a working loader is
+  // still rolling to its stop, the truck in its way: it's sent to a wait
+  // spot, and its way there passes where the loader will stand, not just
+  // where it was. Once both stand, neither noses on into the other.
+  TEST("a wait spot planned while the higher one still rolls to its stop is "
+       "clear of where it comes to stand: nobody touches")
+  {
+    AgentSpec loader = car();
+    loader.boxes = {{.back = -3.0f, .front = 2.35f, .half = 1.75f, .top = 4.0f},
+                    {.back = 1.9f,
+                     .bottom = 0.6f,
+                     .front = 4.4f,
+                     .half = 3.17f,
+                     .top = 2.8f}};
+    loader.minRadius = 6.0f;
+    loader.wheelbase = 3.5f;
+    loader.topSpeed = 4.0f;
+    AgentSpec truck = car();
+    truck.boxes = {
+        {.back = -1.1f, .front = 3.86f, .half = 1.31f, .top = 3.56f}};
+    truck.topSpeed = 2.5f;
+
+    struct Case
+    {
+      /** Seconds in the truck's way is handed to it. */
+      float handedAt;
+      /** Metres west of its turn the loader starts. */
+      float loaderFrom;
+      /** Where the truck stands. */
+      glm::vec2 truckAt;
+    };
+
+    for (const Case& c :
+         {Case{.handedAt = 3.5f, .loaderFrom = 1.0f, .truckAt = {9.5f, -7.0f}},
+          Case{.handedAt = 2.75f,
+          .loaderFrom = 1.0f,
+          .truckAt = {10.5f, -11.0f}},
+          Case{
+              .handedAt = 5.75f, .loaderFrom = 3.0f, .truckAt = {11.0f, -7.0f}},
+          Case{
+              .handedAt = 6.0f, .loaderFrom = 6.0f, .truckAt = {10.0f, -9.0f}}})
+    {
+      Fleet f(deterministic());
+      f.setWorld(
+          {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
+      f.add(1, loader, {{-c.loaderFrom, 0.0f}, 0.0f});
+      f.setPriority(1, 5);
+      f.add(2, truck, {c.truckAt, PI / 2});
+      // Its game is planning its way meanwhile: no static obstacle.
+      f.setPlanning(2, true);
+      f.setPath(1,
+                turnPath(loader,
+                         {-c.loaderFrom, 0.0f},
+                         0.0f,
+                         c.loaderFrom,
+                         7.0f,
+                         -PI / 2,
+                         30.0f));
+      bool handed = false;
+      int touches = 0;
+
+      for (float t = 0.0f; t < 60.0f; t += 1.0f / 30.0f)
+      {
+        if (!handed && t >= c.handedAt)
+        {
+          handed = true;
+          f.setPath(
+              2, turnPath(truck, c.truckAt, PI / 2, 3.0f, 6.0f, -PI, 20.0f));
+          f.setPlanning(2, false);
+        }
+
+        f.update(1.0 / 30.0);
+
+        for (const Fleet::Event& e : f.takeEvents())
+          if (e.kind == Fleet::Event::Kind::NeedsPlan && e.agent == 2)
+            f.setPlanning(2, true);
+
+        touches += touching(f, 1, 2);
+
+        if (f.state(1) == Fleet::State::Arrived)
+          break;
+      }
+
+      CHECK(handed);
+      CHECK(touches == 0);
+    }
+  }
+
+  // A lower car meets a higher one head-on in a lane with a dead end behind
+  // it: there's no wait spot. Having found none, it stands at its stop for
+  // the higher one's body, never edging on into it and asking again; the two
+  // wait on each other, and the deadlock is broken: the higher one backs
+  // off.
+  TEST("in the way with no wait spot to be had: it looks once per meeting, "
+       "stands, and the deadlock it's in is broken")
+  {
+    Fleet f(deterministic());
+    // A lane along x, walls either side, a dead end behind the lower car.
+    f.setWorld({.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
+                    wall({-40.0f, 2.4f}, {60.0f, 4.4f}, 1),
+                    wall({-40.0f, -4.4f}, {60.0f, -2.4f}, 2),
+                    wall({-14.0f, -2.4f}, {-12.0f, 2.4f}, 3)})});
+    AgentSpec spec = car();
+    spec.topSpeed = 4.0f;
+    f.add(1, spec, {{40.0f, 0.0f}, PI});
+    f.setPriority(1, 5);
+    f.add(2, spec, {{-8.0f, 0.0f}, 0.0f});
+    f.setPath(1, linePath({40.0f, 0.0f}, PI, 90.0f));
+    f.setPath(2, linePath({-8.0f, 0.0f}, 0.0f, 60.0f));
+    int yielding = 0;
+    int touches = 0;
+
+    for (int frame = 0; frame < 30 * 40; ++frame)
+    {
+      f.update(1.0 / 30.0);
+
+      for (const Fleet::Event& e : f.takeEvents())
+      {
+        if (e.kind == Fleet::Event::Kind::Yielding && e.agent == 2)
+          ++yielding;
+
+        if (e.kind == Fleet::Event::Kind::NeedsPlan)
+          f.setPlanning(e.agent, true);
+      }
+
+      touches += touching(f, 1, 2);
+    }
+
+    CHECK(touches == 0);
+    CHECK(yielding <= 3);
+    CHECK(f.counters(2).waitSpots <= 3);
+    CHECK(f.deadlockStats().found >= 1u);
+    CHECK(f.deadlockStats().broken == f.deadlockStats().found);
+  }
+
+  // A game hands its route over a stretch at a time, each next stretch
+  // while it drives the last: it drives on at its speed, never stopping
+  // for the new page of directions. A path that sets off the other way
+  // starts from a stand.
+  TEST("a path handed over on the move keeps its speed when it goes on in "
+       "the same gear; the other gear starts from a stand")
+  {
+    Fleet f(deterministic());
+    f.setWorld(
+        {.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{})});
+    f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
+    f.setPath(1, straightPath(0.0f, 400.0f, 0.0f));
+
+    for (int frame = 0; frame < 30 * 15; ++frame)
+      f.update(1.0 / 30.0);
+
+    const float speed = f.speed(1);
+    CHECK(speed > 5.0f);
+    f.setPath(1, restOf(*f.path(1), car(), f.along(1), speed));
+    CHECK(std::abs(f.speed(1) - speed) < 1.0e-3f);
+    f.update(1.0 / 30.0);
+    CHECK(f.speed(1) > speed - 0.2f);
+    const Pose2 at = f.pose(1);
+    f.setPath(
+        1, turnPath(car(), at.position, at.heading, -10.0f, 6.0f, 0.0f, 0.0f));
+    CHECK(std::abs(f.speed(1)) < STILL);
+  }
+
+  TEST("head-on in a lane beside an opening: the one giving way goes through "
+       "it keeping more room off its posts than with no room kept, and waits "
+       "outside a gateway the cost layer says nothing waits in")
+  {
+    // A lane 4.4 m wide along x, closed at x = 42; on its north side a fence
+    // with an opening 12 m wide round x = 20, open ground beyond. The higher
+    // one drives to the lane's end; the lower one, coming the other way,
+    // has nowhere to wait but through the opening. How close it comes to a
+    // post turns on where they meet: how fast it's going when it turns off,
+    // where it stands to wait, and whether it has to move on. So they're met
+    // at four places.
+    const std::vector<SolidOutline> fence = {
+        wall({-60.0f, 2.2f}, {14.0f, 2.4f}, 2),
+        wall({26.0f, 2.2f}, {43.0f, 2.4f}, 3)};
+    std::vector<SolidOutline> solids = fence;
+    solids.push_back(wall({-60.0f, -3.2f}, {43.0f, -2.2f}, 1));
+    solids.push_back(wall({42.0f, -3.2f}, {43.0f, 2.4f}, 4));
+    const auto space = std::make_shared<BoxSpace>(solids);
+    // The opening's posts: the fence's ends.
+    const BoxSpace posts({wall({13.8f, 2.2f}, {14.0f, 2.4f}, 5),
+                          wall({26.0f, 2.2f}, {26.2f, 2.4f}, 6)});
+    const Rect gateway{{12.0f, 2.2f}, {28.0f, 7.0f}};
+    struct Outcome
+    {
+      /** Whether both arrived. */
+      bool arrived = false;
+      /** The least gap to a post while the lower one gives way. */
+      float gap = std::numeric_limits<float>::infinity();
+      /** Frames the two touched. */
+      int touches = 0;
+      /** Where the lower one waited. */
+      std::optional<Pose2> waited;
+      /** Times the lower one was sent to a wait spot. */
+      int waitSpots = 0;
+    };
+    const auto meet = [&](std::optional<float> room, bool noWait, float from)
+    {
+      Fleet f(deterministic());
+      f.setWorld(
+          {.cost = noWait ? std::make_shared<NoWaitIn>(gateway) : nullptr,
+           .space = space});
+      AgentSpec spec = car();
+      spec.room = room;
+      f.add(1, spec, {{-30.0f, 0.0f}, 0.0f});
+      f.add(2, spec, {{from, 0.0f}, PI});
+      f.setPriority(1, 5);
+      f.requestGoal(1, {.pose = {{36.0f, 0.0f}, 0.0f}});
+      f.requestGoal(2, {.pose = {{-30.0f, 0.0f}, PI}});
+      Outcome out;
+
+      for (int i = 0; i < 30 * 200; ++i)
+      {
+        f.update(1.0 / 30.0);
+        f.takeEvents();
+        out.touches += touching(f, 1, 2);
+
+        if (f.state(2) == Fleet::State::Yielding || f.counters(2).waitSpots > 0)
+          out.gap = std::min(out.gap, gapOf(f.footprint(2), posts));
+
+        // Where it waits: where it stands giving way.
+        if (f.state(2) == Fleet::State::Yielding &&
+            std::abs(f.speed(2)) < 0.05f)
+          out.waited = f.pose(2);
+
+        if (f.state(1) == Fleet::State::Arrived &&
+            f.state(2) == Fleet::State::Arrived)
+          break;
+      }
+
+      out.waitSpots = f.counters(2).waitSpots;
+      out.arrived = f.state(1) == Fleet::State::Arrived &&
+                    f.state(2) == Fleet::State::Arrived;
+      return out;
+    };
+    const auto check = [](const Outcome& o)
+    {
+      CHECK(o.touches == 0);
+      CHECK(o.arrived);
+      CHECK(o.waitSpots >= 1);
+      CHECK(o.waited.has_value());
+    };
+    float roomyGaps = 0.0f;
+    float tightGaps = 0.0f;
+    int meetings = 0;
+
+    for (const float from : {30.0f, 32.0f, 34.0f, 36.0f})
+    {
+      const Outcome roomy = meet(std::nullopt, false, from);
+      const Outcome tight = meet(0.0f, false, from);
+      std::printf(
+          "  from x = %.0f: room %.1f m: gap %.2f m; none: gap %.2f m\n",
+          from,
+          vehicle::Tunables{}.room,
+          roomy.gap,
+          tight.gap);
+      check(roomy);
+      check(tight);
+      CHECK(roomy.gap >= tight.gap);
+      roomyGaps += roomy.gap;
+      tightGaps += tight.gap;
+      ++meetings;
+
+      // With nothing saying otherwise it waits in the gateway.
+      if (from == 34.0f)
+        CHECK(roomy.waited && gateway.contains(roomy.waited->position));
+    }
+
+    // Off a post with the lane's wall across the way, the room is weighed
+    // against the room on the other side, Dolgov's Voronoi field, and against
+    // the time: a corner swung past a post for a moment costs little, so it's
+    // on the whole that the room kept shows.
+    const float roomyMean = roomyGaps / static_cast<float>(meetings);
+    const float tightMean = tightGaps / static_cast<float>(meetings);
+    std::printf(
+        "  on average: room %.2f m, none %.2f m\n", roomyMean, tightMean);
+    CHECK(roomyMean >= 0.35f * vehicle::Tunables{}.room);
+    CHECK(roomyMean >= tightMean + 0.2f);
+    // Told not to wait in the gateway, it waits beyond.
+    const Outcome kept = meet(std::nullopt, true, 34.0f);
+    check(kept);
+    CHECK(kept.waited && !gateway.contains(kept.waited->position));
+  }
+
+  TEST("coming to a narrow lane's mouth in the way out of a lower one already "
+       "in it: it moves off to a wait spot clear of all that one claims")
+  {
+    // A lane 4.4 m wide from x 0 to x 30 through a long block, open ground
+    // either side. 2, ranked lower, is in it heading out west along y = 0.
+    // 1, ranked higher, turns up 15 m west of the lane on that line, coming
+    // to go through east: all its way to the lane is in 2's way out, so it
+    // moves off to a wait spot, which must be clear of all of 2's way as it
+    // was when 1 was sent, not only of what ranks above 1. Waiting on 2's
+    // way, it would have 2 plan round it.
+    Fleet f(deterministic());
+    f.setWorld({.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
+                    wall({0.0f, -100.0f}, {30.0f, -2.2f}, 1),
+                    wall({0.0f, 2.2f}, {30.0f, 100.0f}, 2)})});
+    f.add(2, car(), {{20.0f, 0.0f}, PI});
+    f.requestGoal(2, {.pose = {{-60.0f, 0.0f}, PI}});
+    const glm::vec2 start{-15.0f, 0.0f};
+    std::vector<Footprint> wayOut;
+    std::optional<bool> spotInItsWay;
+    int touches = 0;
+    bool left = false;
+
+    for (int i = 0; i < 30 * 200; ++i)
+    {
+      // 1 turns up once 2 is on its way out.
+      if (i == 60)
+      {
+        f.add(1, car(), {start, 0.0f});
+        f.setPriority(1, 5);
+        f.requestGoal(1, {.pose = {{45.0f, 0.0f}, 0.0f}});
+      }
+
+      f.update(1.0 / 30.0);
+      f.takeEvents();
+
+      if (!f.has(1))
+        continue;
+
+      touches += touching(f, 1, 2);
+
+      if (wayOut.empty() && f.counters(1).waitSpots > 0)
+        wayOut = f.traffic().claimed(2);
+
+      // Where it first stands once it has moved off: its wait spot.
+      left = left || glm::length(f.pose(1).position - start) > 1.0f;
+
+      if (left && !spotInItsWay && std::abs(f.speed(1)) < 0.05f)
+        spotInItsWay = hits(f.footprint(1), wayOut, f.traffic().margin());
+
+      if (f.state(1) == Fleet::State::Arrived &&
+          f.state(2) == Fleet::State::Arrived)
+        break;
+    }
+
+    CHECK(touches == 0);
+    CHECK(f.state(1) == Fleet::State::Arrived);
+    CHECK(f.state(2) == Fleet::State::Arrived);
+    CHECK(f.counters(1).waitSpots >= 1);
+    CHECK(!wayOut.empty());
+    CHECK(spotInItsWay == false);
+  }
+
+  TEST("in the way out of a lower one in a narrow lane, held by its game "
+       "with a speed cap of 0 so it can't move off: the lower one moves off "
+       "at once, not after the deadlock breaker, and nobody touches")
+  {
+    // The lane of the test above. 1, ranked higher, turns up 25 m west of it
+    // on 2's line with a way east through it, all of that in 2's way out, so
+    // it waits for the lane with nowhere clear: in the way. Its game holds it
+    // with a speed cap of 0, so its claim says it can't move off, and 2, held
+    // by its body, is sent to a wait spot instead, as two drivers at a
+    // single-track lane's mouth would settle it when one can't back off.
+    Fleet f(deterministic());
+    f.setWorld({.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
+                    wall({0.0f, -100.0f}, {30.0f, -2.2f}, 1),
+                    wall({0.0f, 2.2f}, {30.0f, 100.0f}, 2)})});
+    f.add(2, car(), {{20.0f, 0.0f}, PI});
+    f.requestGoal(2, {.pose = {{-60.0f, 0.0f}, PI}});
+    const glm::vec2 start{-25.0f, 0.0f};
+    const int turnsUp = 60;
+    int sentAt = -1;
+    int yieldsWhenSent = -1;
+    int touches = 0;
+
+    for (int i = 0; i < 30 * 12; ++i)
+    {
+      // 1 turns up once 2 is on its way out.
+      if (i == turnsUp)
+      {
+        f.add(1, car(), {start, 0.0f});
+        f.setPriority(1, 5);
+        f.setPath(1, straightPath(start.x, 45.0f, 0.0f));
+        f.setSpeedCap(1, 0.0f);
+      }
+
+      f.update(1.0 / 30.0);
+      f.takeEvents();
+
+      if (!f.has(1))
+        continue;
+
+      touches += touching(f, 1, 2);
+
+      if (sentAt < 0 && f.counters(2).waitSpots > 0)
+      {
+        sentAt = i;
+        yieldsWhenSent = f.counters(2).deadlockYields;
+      }
+    }
+
+    // Sent before the two could have stood deadlockAfter waiting on each
+    // other: by its schedule, not by the deadlock breaker.
+    const float sentAfter = static_cast<float>(sentAt - turnsUp) / 30.0f;
+    CHECK(sentAt >= turnsUp);
+    CHECK(sentAfter < f.settings().deadlockAfter);
+    CHECK(yieldsWhenSent == 0);
+    CHECK(f.counters(1).waitSpots == 0);
+    CHECK(touches == 0);
   }
 
   return testing::report("fleetTests");

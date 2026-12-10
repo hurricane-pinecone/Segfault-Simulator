@@ -13,6 +13,7 @@
 #include <glm/glm/ext/matrix_float4x3.hpp>
 #include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/quaternion_geometric.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 
 #include <cstdint>
 #include <cstring>
@@ -57,7 +58,7 @@ struct World
 
 const WorldTransformComponent& cacheOf(const Entity& entity)
 {
-  return *entity.getComponent<WorldTransformComponent>();
+  return *entity.getComponent<const WorldTransformComponent>();
 }
 
 // A system whose render() notes whether the entity's cache was made by then.
@@ -373,8 +374,9 @@ int main()
                 *root.getComponent<TransformComponent>()));
     CHECK(equal(hierarchy::cachedWorldTransform(child),
                 hierarchy::worldTransform(child)));
-    CHECK(equal(hierarchy::cachedWorldTransform(child),
-                TransformComponent::fromMatrix(cacheOf(child).matrix())));
+    // Its position the cached matrix's; its rotation and scale composed.
+    CHECK(hierarchy::cachedWorldTransform(child).position ==
+          glm::vec3(cacheOf(child).matrix()[3]));
   }
 
   TEST("SFS_CHECK_TRANSFORMS should catch a transform written after the pass")
@@ -404,7 +406,7 @@ int main()
     const Logger::SinkId sink = Logger::addSink(
         [&](Logger::Level level, const std::string& message)
         {
-          if (level == Logger::Level::WARN &&
+          if (level == Logger::Level::Warn &&
               message.find("SFS_CHECK_TRANSFORMS") != std::string::npos)
             ++warnings;
         });

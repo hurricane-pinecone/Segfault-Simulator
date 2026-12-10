@@ -1,30 +1,45 @@
 #include "engine/runtime/game/game.h"
 
+#include "engine/core/assets/assetDatabase.h"
+#include "engine/core/jobs/jobSystem.h"
 #include "engine/core/logger/logger.h"
-#include "engine/core/scripting/luaScripting.h"
 #include "engine/core/util/allocationMetrics.h"
-#include "engine/core/util/cpuTiming.h"
+#include "engine/core/util/debugFeatures.h"
 #include "engine/core/util/errorDialog.h"
 #include "engine/core/util/profiling.h"
+#include "engine/core/util/random.h"
+#include "engine/runtime/assetStore/assetStore.h"
+#include "engine/runtime/facilities/time.h"
+#include "engine/runtime/game/inputPump.h"
+#include "engine/runtime/game/runOptions.h"
+#include "engine/runtime/rendering/backend/iRenderBackend.h"
 #include "engine/runtime/rendering/backend/renderBackends.h"
 #include "engine/runtime/rendering/debug/ui.h"
-#include "engine/runtime/rendering/modules/uiModule.h"
-#include "engine/runtime/rendering/renderSystem.h"
 #include "engine/runtime/rendering/standardScene.h"
-#include "engine/runtime/rendering/visualStyles.h"
+#include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/scriptableObjects/scriptableObjects.h"
 
 #include <SDL.h>
 #include <SDL_error.h>
+#include <SDL_events.h>
+#include <SDL_hints.h>
+#include <SDL_messagebox.h>
+#include <SDL_rect.h>
 #include <SDL_ttf.h>
+#include <SDL_video.h>
 
-#include <algorithm>
 #include <cmath>
-#include <cstdlib>
+#include <cstdint>
+#include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 #ifdef __EMSCRIPTEN__
   #include <emscripten.h>
@@ -33,11 +48,79 @@
 namespace sfs
 {
 
-bool Game::init(int windowWidth, int windowHeight)
-{
-  this->windowWidth = windowWidth;
-  this->windowHeight = windowHeight;
+// A deterministic run's frames a second, unless its options say.
+constexpr double DETERMINISTIC_FRAME_RATE = 60.0;
+// The game seconds between the profiler's periodic lines in a run of fixed
+// frames.
+constexpr double PROFILE_LOG_SECONDS = 5.0;
 
+std::string_view exitCodes::name(int code)
+{
+  switch (code)
+  {
+  case PASSED:
+    return "passed";
+  case FAILED:
+    return "failed";
+  case COULD_NOT_START:
+    return "could not start";
+  case TIMED_OUT:
+    return "timed out";
+  case CRASHED:
+    return "crashed";
+  default:
+    return "the game's own";
+  }
+}
+
+Game::~Game()
+{
+  if (m_logStamped)
+    Logger::setClock({});
+}
+
+void Game::destroy()
+{
+  // How the run ended and its last state, while its scene is whole.
+  if (m_sceneManager)
+  {
+    logRunEnd();
+    m_stateTrace.finish(*m_sceneManager.current());
+  }
+
+  profiling::finish();
+
+  m_runLimits.stop();
+  onDestroy();
+
+  // Loaded scriptable objects first: they may be of the game module's types.
+  scriptableObjects().setCatalogue(nullptr);
+
+  // Scenes first: their systems may own GPU resources (meshes, textures) that
+  // must be released before the backend tears down the device.
+  m_sceneManager.destroyAll();
+  m_sceneManager.setSceneBackends(nullptr);
+  m_backends.reset();
+  m_jobWorkers.reset();
+
+  // Tear down GPU-backed resources while the context is still valid.
+  if (m_backend)
+  {
+    m_backend->shutdown();
+    m_backend.reset();
+  }
+
+  m_window.detach();
+
+  if (std::exchange(m_logStamped, false))
+    Logger::setClock({});
+
+  setErrorDialog({});
+  SDL_Quit();
+}
+
+bool Game::init(const std::string& title, int width, int height)
+{
 #ifdef ENGINE_WEB
   // Scope keyboard input to the canvas (default is the whole window). Otherwise
   // SDL swallows every keystroke on the page, so nothing else on it can be
@@ -51,87 +134,217 @@ bool Game::init(int windowWidth, int windowHeight)
   if (ownsWindow())
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
 
-  if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0)
+  if (SDL_Init(SDL_INIT_TIMER) != 0)
   {
     LOG_ERROR(std::string("Error initializing SDL: ") + SDL_GetError());
     return false;
   }
 
-  // No sound (no audio device, a broken driver, a headless machine) is no
-  // reason not to play: the game runs silent.
-  if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
+  // Text is laid out on the CPU, so a headless game has fonts too.
+  if (TTF_Init() != 0)
+    LOG_ERROR(std::string("Error initializing TTF: ") + TTF_GetError());
+
+  // The game's backend, or another that can show a picture here.
+  m_backend =
+      RenderBackends::start(makeRenderBackend(), title.c_str(), width, height);
+
+  if (!m_backend)
+    return false;
+
+  m_headless = m_backend->headless();
+  m_window.attach(m_backend->window(), width, height, ownsWindow());
+
+  if (m_headless)
+    LOG_INFO("Headless: no window, video, audio, input or error dialogs");
+
+  // No sound (no audio device, a broken driver) is no reason not to play: the
+  // game runs silent.
+  if (!m_headless && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
     LOG_WARN(std::string("No audio, the game runs without sound: ") +
              SDL_GetError());
-
-  if (TTF_Init() != 0)
-  {
-    LOG_ERROR(std::string("Error initializing TTF: ") + TTF_GetError());
-  }
-
-  m_backend = makeRenderBackend();
-
-  if (!m_backend ||
-      !m_backend->init("SegFaultSimulator", windowWidth, windowHeight))
-  {
-    // Another backend may have a driver here (the game's choice may not).
-    const std::string failed(m_backend ? m_backend->name() : "");
-
-    if (m_backend)
-      m_backend->shutdown();
-
-    m_backend.reset();
-
-    for (const std::string& name : RenderBackends::names())
-    {
-      if (name == failed)
-        continue;
-
-      std::unique_ptr<IRenderBackend> backend = RenderBackends::make(name);
-      LOG_INFO("Trying the " + name + " renderer instead");
-
-      if (backend &&
-          backend->init("SegFaultSimulator", windowWidth, windowHeight))
-      {
-        m_backend = std::move(backend);
-        break;
-      }
-
-      if (backend)
-        backend->shutdown();
-    }
-
-    if (!m_backend)
-    {
-      LOG_ERROR("Failed to initialize render backend");
-      return false;
-    }
-  }
-
-  LOG_INFO("Rendering with " + (m_backend->name().empty()
-                                    ? std::string("a custom backend")
-                                    : std::string(m_backend->name())));
-  window = m_backend->window();
-  updatePixelSize();
 
 #ifndef __EMSCRIPTEN__
   // Errors shown to the person playing (a fatal one, a failed sfs::expect in
   // development) are SDL message boxes over the game's window. They work
-  // without a window too.
-  setErrorDialog(
-      [this](const std::string& message)
-      {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
-                                 "Error",
-                                 message.c_str(),
-                                 ownsWindow() ? window : nullptr);
-      });
+  // without a window too; a headless game's errors are only logged.
+  if (!m_headless)
+    setErrorDialog(
+        [this](const std::string& message)
+        {
+          SDL_ShowSimpleMessageBox(
+              SDL_MESSAGEBOX_ERROR,
+              "Error",
+              message.c_str(),
+              m_window.owned() ? m_window.window() : nullptr);
+        });
 #endif
 
   onInit();
-
-  isRunning = true;
-
+  m_running = true;
   return true;
+}
+
+bool Game::isFullscreen() const { return m_window.isFullscreen(); }
+
+void Game::quit(int exitCode)
+{
+  m_exitCode = exitCode;
+  m_quitRequested = true;
+}
+
+int Game::run()
+{
+  m_frameClock.restart();
+
+#ifdef __EMSCRIPTEN__
+  // The page runs the loop: this pointer is for the static callback.
+  static Game* self = this;
+
+  const auto loop = []()
+  {
+    if (!self->m_running)
+    {
+      self->destroy();
+      emscripten_cancel_main_loop();
+      return;
+    }
+
+    self->frame();
+  };
+
+  emscripten_set_main_loop(loop, 0, 1);
+  return m_exitCode;
+#else
+  while (m_running)
+  {
+    if (waitWhileMinimized())
+      continue;
+
+    frame();
+    {
+      SFS_PROFILE_SCOPE("frame cap");
+      m_frameClock.waitOutFrame();
+    }
+    profiling::endFrame();
+  }
+
+  destroy();
+  return m_exitCode;
+#endif
+}
+
+void Game::setFixedFrameTime(double seconds)
+{
+  m_frameClock.setFixedFrameTime(seconds);
+
+  if (m_frameClock.fixedFrameTime() <= 0.0)
+  {
+    if (std::exchange(m_logStamped, false))
+      Logger::setClock({});
+
+    return;
+  }
+
+  // Stamped with what every run of the game shares: its game time and frame,
+  // and timed (repeats, flushes) by the sum of its fixed frames.
+  m_logStamped = true;
+  Logger::setClock({.seconds = [this] { return m_logRealTime.load(); },
+                    .stamp =
+                        [this]
+                    {
+                      char stamp[64];
+                      std::snprintf(
+                          stamp,
+                          sizeof(stamp),
+                          "g %.3f f %llu",
+                          m_logGameTime.load(),
+                          static_cast<unsigned long long>(m_logFrame.load()));
+                      return std::string(stamp);
+                    }});
+}
+
+bool Game::setRunOptions(const RunOptions& options)
+{
+  if (m_backends)
+  {
+    LOG_ERROR("A run's options are set before setup(), which starts the "
+              "scenes they're for");
+    return false;
+  }
+
+  if (const std::string_view flag = options.debugFlag();
+      !flag.empty() && !debugFeatures::enabled())
+  {
+    LOG_ERROR(std::string(flag) + " is a debug feature, which this build "
+                                  "doesn't allow (a development build does)");
+    return false;
+  }
+
+  m_arguments = options.arguments;
+  m_overrides = options.overrides;
+  m_workerThreads = options.threads;
+  const double deterministicRate =
+      options.deterministic ? DETERMINISTIC_FRAME_RATE : 0.0;
+  const double frameRate =
+      options.fixedFrameRate > 0.0 ? options.fixedFrameRate : deterministicRate;
+
+  m_profiling.report = options.profile;
+
+  // Fixed frames log the profiler's times at the same frames every run.
+  if (frameRate > 0.0)
+  {
+    m_profiling.framesPerLog =
+        static_cast<uint32_t>(std::lround(PROFILE_LOG_SECONDS * frameRate));
+    setFixedFrameTime(1.0 / frameRate);
+    LOG_INFO("Fixed frames: each is 1/" + std::to_string(frameRate) +
+             " s long, however long it takes");
+  }
+
+  if (options.deterministic)
+  {
+    m_lockstep = options.lockstep;
+    LOG_INFO("Deterministic: jobs and planning in lockstep, on " +
+             std::to_string(options.lockstep.workers) +
+             " virtual planning workers");
+  }
+
+  // Ids the engine draws (a scene file's new entries') come the same.
+  if (options.seed || options.deterministic)
+    random::seed(options.seed.value_or(0));
+
+  return m_runLimits.start(options) && m_stateTrace.start(options);
+}
+
+void Game::setup()
+{
+  sfs::ScopedMemoryTracking tracking{sfs::MemoryTrackingPhase::Setup};
+
+  profiling::configure(m_profiling);
+
+  // One pool for every scene's jobs, so scenes never add threads.
+  m_jobWorkers = std::make_unique<WorkerPool>(
+      m_workerThreads > 0 ? m_workerThreads : JobSystem::workerThreads());
+  const SceneBackends* backends = m_backend->sceneBackends();
+  m_backends.emplace(SceneBackends{.assetStore = backends->assetStore,
+                                   .lockstep = m_lockstep,
+                                   .renderer = backends->renderer,
+                                   .workers = m_jobWorkers.get()});
+  m_sceneManager.setSceneBackends(&*m_backends);
+  m_sceneManager.setGame(this);
+
+  onSetup();
+}
+
+void Game::setVsync(bool vsync)
+{
+  if (m_backend)
+    m_backend->setVsync(vsync);
+}
+
+void Game::endLoop(int exitCode)
+{
+  m_exitCode = exitCode;
+  m_running = false;
 }
 
 std::unique_ptr<IRenderBackend> Game::makeRenderBackend()
@@ -148,106 +361,6 @@ std::unique_ptr<IRenderBackend> Game::makeRenderBackend()
   return RenderBackends::make(names.front());
 }
 
-void Game::setup()
-{
-  sfs::ScopedMemoryTracking tracking{sfs::MemoryTrackingPhase::Setup};
-
-  m_backends = m_backend->sceneBackends();
-  sceneManager.setSceneBackends(m_backends);
-  sceneManager.setGame(this);
-
-  onSetup();
-}
-
-void Game::run()
-{
-  previousTime = SDL_GetPerformanceCounter();
-
-#ifdef __EMSCRIPTEN__
-
-  // Store this pointer for the static loop
-  static Game* self = this;
-
-  auto loop = []()
-  {
-    if (!self->isRunning)
-    {
-      self->destroy();
-      emscripten_cancel_main_loop(); // stop browser loop
-      return;
-    }
-
-    self->frame();
-  };
-
-  emscripten_set_main_loop(loop, 0, 1);
-
-#else
-
-  while (isRunning)
-  {
-    if (waitWhileMinimized())
-      continue;
-
-    const Uint64 frameStart = SDL_GetPerformanceCounter();
-    frame();
-    {
-      SFS_CPU_SCOPE("frame cap");
-      capFrameRate(frameStart);
-    }
-    cpuTiming::endFrame();
-  }
-
-  destroy();
-
-#endif
-}
-
-void Game::frame()
-{
-  const Uint64 now = SDL_GetPerformanceCounter();
-  const double deltaTime =
-      std::min(static_cast<double>(now - previousTime) /
-                   static_cast<double>(SDL_GetPerformanceFrequency()),
-               MAX_FRAME_TIME);
-  previousTime = now;
-
-  // A throw escaping a frame (a script's bug, a fatalError()) would otherwise
-  // end the program with no word of why: say what it was, and stop.
-  try
-  {
-    SFS_CPU_SCOPE("frame");
-    {
-      SFS_CPU_SCOPE("input");
-      processInput();
-    }
-    {
-      SFS_CPU_SCOPE("update");
-      update(deltaTime);
-    }
-    {
-      SFS_CPU_SCOPE("render");
-      render();
-    }
-
-    if (std::exchange(m_collectUnusedAssets, false) && m_backends)
-      m_backends->assetStore.collectUnused();
-
-    if (m_backend && m_backend->deviceLost())
-      onFatalError("The graphics device stopped working (it was lost: a "
-                   "driver crash or update, or the GPU was removed).");
-  }
-  catch (const std::exception& error)
-  {
-    onFatalError(std::string("The game stopped because of an error: ") +
-                 error.what());
-  }
-  catch (...)
-  {
-    onFatalError("The game stopped because of an unknown error.");
-  }
-}
-
 void Game::onFatalError(const std::string& message)
 {
   LOG_ERROR(message);
@@ -255,72 +368,7 @@ void Game::onFatalError(const std::string& message)
   // SFS_NO_ERROR_DIALOG): then the log says it, and the game ends rather than
   // waiting on a dialog.
   showErrorDialog(message + "\n\nThe log has the details.");
-  isRunning = false;
-}
-
-bool Game::waitWhileMinimized()
-{
-  if (!window || !ownsWindow() ||
-      (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) == 0)
-    return false;
-
-  // Wake for the next event (left queued: a frame handles it as usual, e.g.
-  // the window coming back, or quitting), or now and then to check. The time
-  // asleep doesn't count as a frame's.
-  const bool event = SDL_WaitEventTimeout(nullptr, 100) == 1;
-  previousTime = SDL_GetPerformanceCounter();
-  return !event && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0;
-}
-
-void Game::capFrameRate(Uint64 frameStart)
-{
-  if (m_maxFrameRate <= 0.0)
-    return;
-
-  const double frequency = static_cast<double>(SDL_GetPerformanceFrequency());
-  const double frameTime = 1.0 / m_maxFrameRate;
-  const auto elapsed = [&]
-  {
-    return static_cast<double>(SDL_GetPerformanceCounter() - frameStart) /
-           frequency;
-  };
-
-  // Sleep most of what's left (a sleep can overshoot by a millisecond or
-  // two), then wait out the rest.
-  while (frameTime - elapsed() > 0.002)
-    SDL_Delay(1);
-
-  while (elapsed() < frameTime)
-  {
-  }
-}
-
-void Game::setVsync(bool vsync)
-{
-  if (m_backend)
-    m_backend->setVsync(vsync);
-}
-
-void Game::updatePixelSize()
-{
-  m_pixelWidth = windowWidth;
-  m_pixelHeight = windowHeight;
-
-  if (window)
-    SDL_GetWindowSizeInPixels(window, &m_pixelWidth, &m_pixelHeight);
-}
-
-bool Game::devConsoleEnabled() const
-{
-  const LuaScripting* lua = activeLua();
-  return lua && lua->consoleEnabled();
-}
-
-Game::SceneView Game::sceneView() const
-{
-  // In window coordinates, as SDL's mouse events are.
-  return SceneView{window ? SDL_GetWindowID(window) : 0,
-                   SDL_Rect{0, 0, windowWidth, windowHeight}};
+  endLoop(exitCodes::CRASHED);
 }
 
 void Game::onLoadScene(const std::filesystem::path& scene)
@@ -365,7 +413,10 @@ bool Game::playScene(const std::filesystem::path& scene)
     m_collectUnusedAssets = true;
   }
 
-  StandardScene& next = replaceScene();
+  StandardScene* next = replaceScene();
+
+  if (!next)
+    return false;
 
   // Scriptable objects come from the same catalogue. Taking a new one destroys
   // every loaded asset, so only once the old scene, which may still point at
@@ -373,7 +424,31 @@ bool Game::playScene(const std::filesystem::path& scene)
   if (scriptableObjects().catalogue() != store.database())
     scriptableObjects().setCatalogue(store.database());
 
-  return next.play(gameFolder() / scene);
+  // The run's overrides are for the scene it starts in.
+  const std::vector<SceneOverride> overrides = std::exchange(m_overrides, {});
+  return next->play(gameFolder() / scene, overrides);
+}
+
+StandardScene* Game::replaceScene()
+{
+  if (!m_backends)
+  {
+    LOG_ERROR("A scene was played before setup() gave the scenes their "
+              "backends; the current one is kept");
+    return nullptr;
+  }
+
+  m_sceneManager.destroyAll();
+  return m_sceneManager.createScene<StandardScene>();
+}
+
+SceneView Game::sceneView() const
+{
+  // In window coordinates, as SDL's mouse events are.
+  const glm::ivec2 size = m_window.size();
+  return SceneView{
+      .rect = SDL_Rect{0, 0, size.x, size.y},
+      .windowId = m_window.window() ? SDL_GetWindowID(m_window.window()) : 0};
 }
 
 ScriptableObjects& Game::scriptableObjects()
@@ -385,12 +460,6 @@ void Game::setAssetDatabase(const AssetDatabase* database)
 {
   if (m_backends)
     m_backends->assetStore.setDatabase(database);
-}
-
-StandardScene& Game::replaceScene()
-{
-  sceneManager.destroyAll();
-  return *sceneManager.createScene<StandardScene>();
 }
 
 void Game::applyRequests()
@@ -406,245 +475,224 @@ void Game::applyRequests()
     onQuit();
 }
 
-bool Game::canChangeWindow()
+void Game::checkRun()
 {
-  if (ownsWindow() && window)
-    return true;
-
-  if (!m_windowChangeLogged)
-    LOG_INFO("The game changed its window (title, size or fullscreen); that's "
-             "ignored in the "
-             "editor and applies in the exported game");
-
-  m_windowChangeLogged = true;
-  return false;
-}
-
-void Game::setWindowTitle(const std::string& title)
-{
-  if (canChangeWindow())
-    SDL_SetWindowTitle(window, title.c_str());
-}
-
-void Game::setFullscreen(bool fullscreen)
-{
-  if (canChangeWindow())
-    SDL_SetWindowFullscreen(
-        window, fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
-}
-
-bool Game::isFullscreen() const
-{
-  return window && ownsWindow() &&
-         (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
-}
-
-void Game::setWindowSize(int width, int height)
-{
-  if (width <= 0 || height <= 0)
+  if (!m_running || !m_sceneManager)
     return;
 
-  if (canChangeWindow())
-    SDL_SetWindowSize(
-        window, width, height); // the resize event updates the backend
+  Scene& scene = *m_sceneManager.current();
+  m_stateTrace.afterFrame(scene);
+  const facility::Time time = scene.time();
+  const std::optional<int> ended =
+      m_runLimits.reached(time.frame(), time.gameTime());
+
+  if (ended)
+    endLoop(*ended);
+}
+
+void Game::frame()
+{
+  const double deltaTime = m_frameClock.tick();
+  stampLog();
+
+  // A throw escaping a frame (a script's bug, a fatalError()) would otherwise
+  // end the program with no word of why: say what it was, and stop.
+  try
+  {
+    SFS_PROFILE_SCOPE("frame");
+    {
+      SFS_PROFILE_SCOPE("input");
+      processInput();
+    }
+    {
+      SFS_PROFILE_SCOPE("update");
+      update(deltaTime);
+    }
+    {
+      SFS_PROFILE_SCOPE("render");
+      render();
+    }
+
+    checkRun();
+
+    if (std::exchange(m_collectUnusedAssets, false) && m_backends)
+      m_backends->assetStore.collectUnused();
+
+    if (m_backend && m_backend->deviceLost())
+      onFatalError("The graphics device stopped working (it was lost: a "
+                   "driver crash or update, or the GPU was removed).");
+  }
+  catch (const std::exception& error)
+  {
+    onFatalError(std::string("The game stopped because of an error: ") +
+                 error.what());
+  }
+  catch (...)
+  {
+    onFatalError("The game stopped because of an unknown error.");
+  }
+
+  Logger::update();
+}
+
+void Game::handleWindowEvent(const SDL_Event& event)
+{
+  // With ImGui panels dragged out into their own OS windows, SDL only sends
+  // SDL_QUIT once the last window closes, so closing the main window must
+  // quit explicitly.
+  if ((event.type == SDL_QUIT || m_window.isClose(event)) && onCloseRequested())
+    m_running = false;
+
+  if (m_window.handleResize(event))
+    m_backend->onResize(m_window.pixelSize().x, m_window.pixelSize().y);
+}
+
+void Game::logRunEnd()
+{
+  if (!m_headless && !m_runLimits.limited())
+    return;
+
+  const facility::Time time = m_sceneManager.current()->time();
+  char line[160];
+  std::snprintf(line,
+                sizeof(line),
+                "The run ends with exit code %d (%.*s) after %llu frames, "
+                "%.3f game seconds",
+                m_exitCode,
+                static_cast<int>(exitCodes::name(m_exitCode).size()),
+                exitCodes::name(m_exitCode).data(),
+                static_cast<unsigned long long>(time.frame()),
+                time.gameTime());
+  LOG_INFO(line);
+}
+
+void Game::pollEvents(bool console)
+{
+  SDL_Event event;
+
+  while (SDL_PollEvent(&event))
+  {
+    // The console gets first refusal on input. Available on web too: it
+    // shares the VM the on-page editor drives.
+    if (m_devTools.handleConsoleEvent(event, console))
+      continue;
+
+    m_backend->imguiProcessEvent(event);
+    onEvent(event);
+
+    if (sceneReceivesInput() && m_sceneManager &&
+        m_devTools.handleKey(event,
+                             *m_sceneManager.current(),
+                             m_window.owned() ? m_window.window() : nullptr))
+      continue;
+
+    handleWindowEvent(event);
+    m_input.pump(event);
+  }
+
+  // Reading the keyboard's state calls into SDL, which isn't tracked.
+  m_input.endFrame();
 }
 
 void Game::processInput()
 {
-  ZoneScopedN("Game::processInput");
-
-  input.mouse().beginFrame();
-  input.keyboard().beginFrame();
-
   // Mouse positions are relative to where the scene is drawn, in the pixels
   // it's drawn in: a window of the game's own may count its size in points
   // on a high-DPI screen (as SDL's mouse events do), so they're scaled.
-  const SceneView view = sceneView();
-  const bool mouse = sceneReceivesMouse();
-  const glm::vec2 scale =
-      ownsWindow() && windowWidth > 0 && windowHeight > 0
-          ? glm::vec2(static_cast<float>(m_pixelWidth) / windowWidth,
-                      static_cast<float>(m_pixelHeight) / windowHeight)
-          : glm::vec2(1.0f);
-  const auto setMouse = [&](int x, int y)
-  {
-    input.mouse().setPosition(
-        static_cast<int>(std::lround((x - view.rect.x) * scale.x)),
-        static_cast<int>(std::lround((y - view.rect.y) * scale.y)));
-  };
-  input.mouse().setViewSize(
-      static_cast<int>(std::lround(view.rect.w * scale.x)),
-      static_cast<int>(std::lround(view.rect.h * scale.y)));
+  m_input.beginFrame(sceneView(), m_window.pixelScale(), sceneReceivesMouse());
+  const bool console = m_devTools.consoleEnabled();
 
-  SDL_Event sdlEvent;
+  // A headless game has no window, keyboard or mouse: its input stays empty.
+  if (!m_headless)
+    pollEvents(console);
 
-  while (SDL_PollEvent(&sdlEvent))
-  {
+  sfs::ScopedMemoryTracking tracking{sfs::MemoryTrackingPhase::Input};
 
-    // The console gets first refusal on input: while open it owns the keyboard
-    // so typing a command doesn't leak through to ImGui or the game. Available
-    // on web too -- it shares the VM the on-page editor drives.
-    if (devConsoleEnabled() && m_console.handleEvent(sdlEvent))
-      continue;
+  // While the console is open it has keyboard focus; the game must not also
+  // act on the keys being typed (input is polled, not event-driven).
+  if (console && m_devTools.consoleOpen())
+    return;
 
-    m_backend->imguiProcessEvent(sdlEvent);
-    onEvent(sdlEvent);
+  const Input& input = m_input.input();
 
-    if (handleDevKey(sdlEvent))
-      continue;
+  if (sceneReceivesInput() && m_sceneManager)
+    m_sceneManager.current()->processInput(input);
 
-    if (sdlEvent.type == SDL_QUIT && onCloseRequested())
-    {
-      isRunning = false;
-    }
-
-    // With ImGui panels dragged out into their own OS windows, SDL only sends
-    // SDL_QUIT once the last window closes, so closing the main window must
-    // quit explicitly.
-    if (sdlEvent.type == SDL_WINDOWEVENT &&
-        sdlEvent.window.event == SDL_WINDOWEVENT_CLOSE &&
-        sdlEvent.window.windowID == SDL_GetWindowID(window) &&
-        onCloseRequested())
-    {
-      isRunning = false;
-    }
-
-    // A new size, or the window moved to a screen of another density: the
-    // surface follows, in pixels (never 0 by 0: a window shrunk to nothing
-    // keeps its last).
-    if (sdlEvent.type == SDL_WINDOWEVENT &&
-        (sdlEvent.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
-         sdlEvent.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED) &&
-        sdlEvent.window.windowID == SDL_GetWindowID(window))
-    {
-      int width = windowWidth, height = windowHeight;
-      SDL_GetWindowSize(window, &width, &height);
-
-      if (width > 0 && height > 0)
-      {
-        windowWidth = width;
-        windowHeight = height;
-        updatePixelSize();
-
-        if (m_pixelWidth > 0 && m_pixelHeight > 0)
-          m_backend->onResize(m_pixelWidth, m_pixelHeight);
-      }
-    }
-
-    // Only the window the scene is drawn in (not, say, a detached editor
-    // panel) gives the game mouse input.
-    if (sdlEvent.type == SDL_MOUSEMOTION)
-    {
-      if (sdlEvent.motion.windowID != view.windowId)
-        continue;
-
-      setMouse(sdlEvent.motion.x, sdlEvent.motion.y);
-    }
-
-    // A press elsewhere isn't the game's; a release anywhere is (a drag that
-    // ends over a detached editor panel mustn't leave the button held).
-    const bool button = sdlEvent.type == SDL_MOUSEBUTTONDOWN ||
-                        sdlEvent.type == SDL_MOUSEBUTTONUP;
-    const bool inView = button && sdlEvent.button.windowID == view.windowId;
-
-    if (sdlEvent.type == SDL_MOUSEBUTTONDOWN && !inView)
-      continue;
-
-    if (sdlEvent.type == SDL_MOUSEBUTTONDOWN && mouse)
-    {
-      setMouse(sdlEvent.button.x, sdlEvent.button.y);
-      input.mouse().pressButton(
-          static_cast<sfs::MouseButton>(sdlEvent.button.button));
-    }
-
-    if (sdlEvent.type == SDL_MOUSEBUTTONUP)
-    {
-      if (inView)
-        setMouse(sdlEvent.button.x, sdlEvent.button.y);
-
-      input.mouse().releaseButton(
-          static_cast<sfs::MouseButton>(sdlEvent.button.button));
-    }
-
-    if (sdlEvent.type == SDL_MOUSEWHEEL && mouse)
-    {
-      input.mouse().addScroll(sdlEvent.wheel.x, sdlEvent.wheel.y);
-    }
-
-    // Seen as events too, so a tap shorter than a frame still registers.
-    if (sdlEvent.type == SDL_KEYDOWN && !sdlEvent.key.repeat)
-      input.keyboard().pressKey(sdlEvent.key.keysym.scancode);
-  }
-
-  // input.update contains SDL stuff which we don't want to track
-  input.update();
-  {
-    sfs::ScopedMemoryTracking tracking{sfs::MemoryTrackingPhase::Input};
-
-    // While the console is open it has keyboard focus; the game must not also
-    // act on the keys being typed (input is polled, not event-driven).
-    if (!(devConsoleEnabled() && m_console.isOpen()))
-    {
-      if (sceneReceivesInput() && sceneManager)
-        sceneManager.current()->processInput(input);
-
-      onProcessInput(input);
-    }
-  }
+  onProcessInput(input);
 }
 
-bool Game::handleDevKey(const SDL_Event& event)
+void Game::render()
 {
-  if (!m_devKeys || event.type != SDL_KEYDOWN || event.key.repeat ||
-      (event.key.keysym.sym != SDLK_F8 && event.key.keysym.sym != SDLK_F9) ||
-      !sceneReceivesInput() || !sceneManager)
-    return false;
-
-  Scene& scene = *sceneManager.current();
-  RenderSystem* render = scene.tryGetSystem<RenderSystem>();
-
-  // F9: temporal anti-aliasing on or off (to compare), shown in the title.
-  if (render && event.key.keysym.sym == SDLK_F9)
+  // Headless, nothing is shown, but the scene's render pass still runs on the
+  // CPU: render modules keep what game code reads (a grass field's maps
+  // around the camera, the UI's layout), and the transform pass caches world
+  // matrices. The null renderer drops the draws.
+  if (m_headless)
   {
-    const bool on = !render->effectiveTemporalAntiAliasing();
-    render->forceTemporalAntiAliasing(on);
-    LOG_INFO(std::string("Temporal anti-aliasing ") + (on ? "on" : "off"));
+    if (m_sceneManager)
+      m_sceneManager.current()->render();
 
-    if (window && ownsWindow())
-    {
-      std::string title = SDL_GetWindowTitle(window);
-      title = title.substr(0, title.find(" [TAA"));
-      SDL_SetWindowTitle(
-          window, (title + (on ? " [TAA on]" : " [TAA off]")).c_str());
-    }
-
-    return true;
+    return;
   }
 
-  const AssetDatabase* assets = scene.assetStore().database();
+  // In pixels (the window's size on most screens).
+  {
+    SFS_PROFILE_SCOPE("render/begin frame");
+    m_backend->beginFrame(m_window.pixelSize().x, m_window.pixelSize().y);
+  }
 
-  if (!render || !assets)
-    return false;
+  // Without a scene the frame still ends (and shows), empty.
+  if (m_sceneManager)
+  {
+    Scene& scene = *m_sceneManager.current();
+    // The console shows over the scene's UI, where it has one.
+    m_devTools.showConsole(scene, m_devTools.consoleEnabled());
+    scene.render();
+    SFS_PROFILE_SCOPE("render/game");
+    sfs::ScopedMemoryTracking tracking{sfs::MemoryTrackingPhase::Render};
+    onRender();
+  }
 
-  const bool back = (event.key.keysym.mod & KMOD_SHIFT) != 0;
-  cycleVisualStyle(*render, *assets, back ? -1 : 1);
-  return true;
+#if !defined(NDEBUG) && !defined(ENGINE_WEB)
+  if (m_devTools.debugUiVisible() && m_backend->imguiAvailable())
+    renderDebugUI(
+        *m_backend, m_sceneManager.current(), [this] { onDebugUI(); });
+#endif
+
+  SFS_PROFILE_SCOPE("render/end frame (submit, present)");
+  m_backend->endFrame();
+}
+
+void Game::stampLog()
+{
+  if (!m_logStamped)
+    return;
+
+  // The scene's clock counts a frame as it begins, inside its update: the
+  // frame about to run is the next one. Repeats and flushes are timed on the
+  // loop's real time, which doesn't start again with a new scene.
+  m_logRealTime.store(m_frameClock.realTime());
+
+  if (!m_sceneManager)
+    return;
+
+  const facility::Time time = m_sceneManager.current()->time();
+  m_logFrame.store(time.frame() + 1);
+  m_logGameTime.store(time.gameTime());
 }
 
 void Game::update(double deltaTime)
 {
-  ZoneScopedN("Game::update");
-
   sfs::ScopedMemoryTracking tracking{sfs::MemoryTrackingPhase::Update};
 
   // Edited scriptable objects reloaded, and the catalogue's changes taken in,
   // before anything reads them this frame.
   scriptableObjects().sync();
 
-  if (sceneManager)
+  if (m_sceneManager)
   {
-    sceneManager.current()->update(deltaTime);
-    SFS_CPU_SCOPE("update/game");
+    m_sceneManager.current()->update(deltaTime);
+    SFS_PROFILE_SCOPE("update/game");
     onUpdate(deltaTime);
   }
 
@@ -652,66 +700,15 @@ void Game::update(double deltaTime)
   applyRequests();
 }
 
-void Game::render()
+bool Game::waitWhileMinimized()
 {
-  ZoneScopedN("Game::render");
+  if (m_frameClock.fixedFrameTime() > 0.0 || !m_window.minimized())
+    return false;
 
-  // In pixels (the window's size on most screens).
-  {
-    SFS_CPU_SCOPE("render/begin frame");
-    m_backend->beginFrame(m_pixelWidth, m_pixelHeight);
-  }
-
-  // Without a scene the frame still ends (and shows), empty.
-  if (sceneManager)
-  {
-    // The console shows over the scene's UI, where it has one.
-    if (auto* render = sceneManager.current()->tryGetSystem<RenderSystem>())
-      if (auto* ui = render->module<UiModule>())
-        ui->setOverlay(devConsoleEnabled() ? &m_console.layer() : nullptr);
-
-    sceneManager.current()->render();
-
-    {
-      ZoneScopedN("Game::onRender");
-      sfs::ScopedMemoryTracking tracking{sfs::MemoryTrackingPhase::Render};
-      onRender();
-    }
-  }
-
-#if !defined(NDEBUG) && !defined(ENGINE_WEB)
-  if (m_debugUiVisible && m_backend->imguiAvailable())
-    renderDebugUI(*m_backend, sceneManager.current(), [this] { onDebugUI(); });
-#endif
-
-  {
-    SFS_CPU_SCOPE("render/end frame (submit, present)");
-    m_backend->endFrame();
-  }
-}
-
-void Game::destroy()
-{
-  onDestroy();
-
-  // Loaded scriptable objects first: they may be of the game module's types.
-  scriptableObjects().setCatalogue(nullptr);
-
-  // Scenes first: their systems may own GPU resources (meshes, textures) that
-  // must be released before the backend tears down the device.
-  sceneManager.destroyAll();
-
-  // Tear down GPU-backed resources while the context is still valid.
-  if (m_backend)
-  {
-    m_backend->shutdown();
-    m_backend.reset();
-  }
-
-  window = nullptr;
-
-  setErrorDialog({});
-  SDL_Quit();
+  // The time asleep doesn't count as a frame's.
+  const bool woken = GameWindow::waitForEvent();
+  m_frameClock.restart();
+  return !woken && m_window.minimized();
 }
 
 } // namespace sfs

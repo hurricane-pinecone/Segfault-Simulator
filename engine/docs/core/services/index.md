@@ -66,9 +66,9 @@ m_services`, in the order added.
   (`EventHost::attach()`), appends it, then runs `create()` between
   `EventHost::declaring(true)` and `(false)`, so handles made anywhere else
   are refused and logged.
-- `runServices()`: a Tracy `services` zone; for each service, skipped if
+- `runServices()`: a `services` profiling scope; for each service, skipped if
   disabled or `!hasUnconsumedEvents()`; otherwise a `service/<Type>`
-  cpuTiming scope around `begin()`, `dispatch()`, `end()` on its
+  profiling scope around `begin()`, `dispatch()`, `end()` on its
   `EventOwner`, the same calls `updateSystem()` makes, with no update between.
 - `Scene::update()` calls `runServices()` at the start of every step, after
   `advanceGameTime()` and before the systems' updates.

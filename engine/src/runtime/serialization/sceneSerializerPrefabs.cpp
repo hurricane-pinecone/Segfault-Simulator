@@ -41,8 +41,13 @@ using json = nlohmann::json;
 namespace
 {
 constexpr const char* CHILDREN_KEY = "children";
-constexpr int MAX_NESTING =
-    16; // deeper than this is a prefab containing itself
+// Prefabs nested deeper than this are a prefab containing itself.
+constexpr int MAX_NESTING = 16;
+// How far apart two numbers may be, relative to their size, and still be the
+// same value (a float saved and read back).
+constexpr double SAME_NUMBER_TOLERANCE = 1.0e-5;
+// A path that names nothing: an added entity's when its "$parent" is missing.
+const std::string NO_PATH;
 // The first prefab format whose model prefabs give their nodes stable ids.
 constexpr int STABLE_NODE_ID_FORMAT = 2;
 // What an old model node id that's past the model's nodes becomes ("old:9"),
@@ -103,33 +108,13 @@ json componentsOf(const json& entry)
   return out;
 }
 
-// RFC 7386: objects merge, null removes, anything else replaces.
-void mergePatch(json& target, const json& patch)
-{
-  if (!patch.is_object())
-  {
-    target = patch;
-    return;
-  }
-
-  if (!target.is_object())
-    target = json::object();
-
-  for (const auto& [key, value] : patch.items())
-  {
-    if (value.is_null())
-      target.erase(key);
-    else
-      mergePatch(target[key], value);
-  }
-}
-
 bool sameValue(const json& a, const json& b)
 {
   if (a.is_number() && b.is_number())
   {
     const double x = a.get<double>(), y = b.get<double>();
-    return std::abs(x - y) <= 1.0e-5 * std::max(1.0, std::abs(x));
+    return std::abs(x - y) <=
+           SAME_NUMBER_TOLERANCE * std::max(1.0, std::abs(x));
   }
 
   if (a.is_array() && b.is_array())
@@ -254,9 +239,9 @@ public:
     if (!data || !data->is_object() || !data->contains("root") ||
         !(*data)["root"].is_object())
     {
-      const std::string label = !name.empty()           ? name
-                                : prefab != entry.end() ? prefab->dump()
-                                                        : std::string("(none)");
+      const std::string written =
+          prefab != entry.end() ? prefab->dump() : std::string("(none)");
+      const std::string label = name.empty() ? written : name;
 
       if (!cycle)
         LOG_ERROR("Can't read the prefab " + label +
@@ -352,12 +337,11 @@ public:
           continue;
 
         const auto parentPath = extra.find("$parent");
-        static const std::string kNone;
         const std::string parentKey = pathKey(
             key,
             parentPath != extra.end() && parentPath->is_string()
                 ? parentPath->get_ref<const std::string&>()
-                : kNone,
+                : NO_PATH,
             pointer,
             [&] { return "/$added/" + std::to_string(i) + "/$parent"; },
             false);
@@ -594,15 +578,16 @@ private:
     value = entityRefs::followPath(base, path);
   }
 
-  // mergePatch() of an instance's override onto an entity's components, the
-  // override's references rebased from `base` (the instance) first.
+  // An instance's override merged onto an entity's components (JSON Merge
+  // Patch, RFC 7386), the override's references rebased from `base` (the
+  // instance) first.
   void mergeOverride(json& components,
                      const json& patch,
                      const std::string& base) const
   {
     if (!patch.is_object())
     {
-      mergePatch(components, patch);
+      components.merge_patch(patch);
       return;
     }
 
@@ -623,7 +608,7 @@ private:
       if (!type &&
           !(value.is_object() && value.contains(entityRefs::TARGET_KEY)))
       {
-        mergePatch(components[name], value);
+        components[name].merge_patch(value);
         continue;
       }
 
@@ -633,7 +618,7 @@ private:
         rebaseFields(rebased, *type, base);
 
       rebaseTarget(name, rebased, base);
-      mergePatch(components[name], rebased);
+      components[name].merge_patch(rebased);
     }
   }
 
@@ -798,14 +783,6 @@ private:
   int m_added = 0;
 };
 
-Entity nearestInstance(Entity entity)
-{
-  for (; entity.isValid(); entity = hierarchy::parentOf(entity))
-    if (entity.hasComponent<PrefabInstanceComponent>())
-      return entity;
-
-  return {};
-}
 } // namespace
 
 std::vector<SceneSerializer::ExpandedEntity>
@@ -815,9 +792,9 @@ SceneSerializer::expandEntry(const json& entry) const
 
   for (PrefabNode& node : expandBase(entry))
     if (!node.removed && node.missing.is_null())
-      entities.push_back({std::move(node.key),
-                          std::move(node.parent),
-                          std::move(node.components)});
+      entities.push_back({.components = std::move(node.components),
+                          .key = std::move(node.key),
+                          .parent = std::move(node.parent)});
 
   return entities;
 }
@@ -830,7 +807,11 @@ SceneSerializer::expandPrefab(std::string_view prefab) const
 
 Entity SceneSerializer::instanceRootOf(const Entity& entity)
 {
-  return nearestInstance(entity);
+  for (Entity at = entity; at.isValid(); at = hierarchy::parentOf(at))
+    if (at.hasComponent<PrefabInstanceComponent>())
+      return at;
+
+  return {};
 }
 
 Entity SceneSerializer::instantiate(std::string_view prefab,
@@ -1385,7 +1366,7 @@ json SceneSerializer::savePrefab(const Entity& root,
     rootEntry[CHILDREN_KEY] = std::move(children);
 
   return {
-      {"formatVersion", kPrefabFormatVersion}, {"root", std::move(rootEntry)}};
+      {"formatVersion", PREFAB_FORMAT_VERSION}, {"root", std::move(rootEntry)}};
 }
 
 } // namespace sfs

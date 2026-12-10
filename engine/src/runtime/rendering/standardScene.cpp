@@ -9,6 +9,7 @@
 #include "engine/runtime/animation/animationSystem.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/assetStore/modelData.h"
+#include "engine/runtime/rendering/iRenderer.h"
 #include "engine/runtime/rendering/modules/decalModule.h"
 #include "engine/runtime/rendering/modules/deformationModule.h"
 #include "engine/runtime/rendering/modules/grassModule.h"
@@ -21,14 +22,19 @@
 #include "engine/runtime/rendering/renderSystem.h"
 #include "engine/runtime/scriptableObjects/scriptableObjects.h"
 #include "engine/runtime/scripting/scriptRegistry.h"
+#include "engine/runtime/serialization/sceneOverride.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
+#include "engine/runtime/systems/deformationSystem.h"
 #include "engine/runtime/systems/prefabSystem.h"
 
 #include <glm/glm/ext/vector_float3.hpp>
 #include <nlohmann/json.hpp>
 
+#include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -81,19 +87,34 @@ void StandardScene::filterInput(Input& input)
 
 void StandardScene::onInit()
 {
-  m_render = &addSystem<RenderSystem>(renderer());
+  IRenderer* renderer = tryRenderer();
+
+  // A host with no renderer (a tool) can't draw or load meshes: the scene
+  // stays empty, and play() refuses scene files.
+  if (!renderer)
+  {
+    LOG_ERROR("StandardScene: its render backend has no renderer, so it "
+              "draws nothing and plays no scene file");
+    return;
+  }
+
+  m_render = &addSystem<RenderSystem>(*renderer);
   // What any style draws: meshes and grass (and the puddles and tracks on
   // terrains), sprites (flat in a 2D game, upright in 3D), particles and the
   // marks they leave, and UI.
   m_render->withModule<MeshModule>();
-  m_render->withModule<GrassModule>(renderer());
-  m_render->withModule<PuddleModule>(renderer());
+  m_render->withModule<GrassModule>(*renderer);
+  m_render->withModule<PuddleModule>(*renderer);
   // After the puddles, which bake with its tracks.
-  m_render->withModule<DeformationModule>(renderer());
+  m_render->withModule<DeformationModule>(*renderer);
   m_render->withModule<SpriteModule>(assetStore());
   auto& decals = m_render->withModule<DecalModule>(assetStore());
   m_render->withModule<ParticleModule>(assetStore()).enableStains(decals);
   m_render->withModule<UiModule>(*this);
+  // Deformers press deformable surfaces (drawn by DeformationModule): before
+  // any game system, so each step presses what moved up to the end of the
+  // last.
+  addSystem<DeformationSystem>(m_render->meshes(), assetStore());
   // Animators pose their joints and skinned meshes (drawn by MeshModule).
   addSystem<AnimationSystem>(m_render->meshes(), assetStore());
   // Prefab copies made while the game runs (needs the render system's meshes).
@@ -151,17 +172,36 @@ MeshHandle StandardScene::builtinMesh(BuiltinMesh mesh) const
   return {};
 }
 
-bool StandardScene::play(const std::filesystem::path& file)
+bool StandardScene::play(const std::filesystem::path& file,
+                         std::span<const SceneOverride> overrides)
 {
+  if (!m_render)
+  {
+    LOG_ERROR("StandardScene: can't play '" + file.generic_string() +
+              "' with no renderer");
+    return false;
+  }
+
   for (const Entity& entity : entities())
     destroyEntity(entity);
 
   flushEntities();
 
-  if (!serializer().loadFile(file, *this, &m_scripts))
+  const SceneSerializer files = serializer();
+
+  if (!files.loadFile(file, *this, &m_scripts))
     return false;
 
   flushEntities();
+
+  // Set before any script reads them, as if the file had them.
+  if (!SceneOverride::applyAll(overrides, *this, files))
+  {
+    LOG_ERROR("StandardScene: '" + file.generic_string() +
+              "' isn't played: its overrides couldn't all be set");
+    return false;
+  }
+
   // Scriptable objects load into this scene's meshes (afresh, if another's were
   // used).
   detail::scriptableObjects().setMeshes(&m_render->meshes());
@@ -171,7 +211,8 @@ bool StandardScene::play(const std::filesystem::path& file)
 
 SceneSerializer StandardScene::serializer()
 {
-  SceneSerializer out(reflect::types(), &m_render->meshes());
+  SceneSerializer out(
+      reflect::types(), m_render ? &m_render->meshes() : nullptr);
   AssetStore& store = assetStore();
   out.setPrefabSource(
       [&store](std::string_view name) -> std::optional<nlohmann::json>

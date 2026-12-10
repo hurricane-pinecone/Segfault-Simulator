@@ -4,29 +4,23 @@
 #include "engine/core/ecs/ecs.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/reflection/reflection.h"
-#include "engine/core/rendering/grass.h"
-#include "engine/core/rendering/mesh.h"
 #include "engine/core/util/atomicFile.h"
 #include "engine/core/util/jsonTokens.h"
 #include "engine/core/util/readFileText.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/assetStore/modelData.h"
-#include "engine/runtime/rendering/frame.h"
-#include "engine/runtime/rendering/iRenderer.h"
 #include "engine/runtime/rendering/meshLibrary.h"
-#include "engine/runtime/rendering/uiDraw.h"
+#include "engine/runtime/rendering/nullRenderer.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/serialization/legacyComponentNames.h"
 #include "engine/runtime/serialization/prefabComponents.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
 #include "scene/parts.h"
 
-#include <glm/glm/ext/vector_int2.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <functional>
@@ -63,68 +57,6 @@ enum class Mode
 {
   Fill,
   Heal,
-};
-
-// Draws nothing. The fill's meshes are all stand-ins that keep their names
-// (MeshLibrary::missing()), which never reach a renderer.
-class NoRenderer final : public sfs::IRenderer
-{
-public:
-  void beginFrame(const sfs::FrameParams& /*frame*/) override {}
-
-  sfs::GrassHandle createGrass(const sfs::GrassGround& /*ground*/) override
-  {
-    return {};
-  }
-
-  sfs::MaterialHandle
-  createMaterial(const sfs::MeshMaterial& /*material*/) override
-  {
-    return {};
-  }
-
-  sfs::MeshHandle createMesh(const sfs::MeshData& /*mesh*/) override
-  {
-    return {};
-  }
-
-  void destroyGrass(sfs::GrassHandle /*grass*/) override {}
-
-  void destroyMaterial(sfs::MaterialHandle /*material*/) override {}
-
-  void destroyMesh(sfs::MeshHandle /*mesh*/) override {}
-
-  void drawGrass(const sfs::GrassBatch& /*batch*/) override {}
-
-  void drawMesh(const sfs::MeshBatch& /*batch*/) override {}
-
-  void drawUi(const sfs::UiDrawList& /*list*/) override {}
-
-  void endFrame() override {}
-
-  uint32_t shadowMapResolution() const override { return 0; }
-
-  void updateGrassGround(sfs::GrassHandle /*grass*/,
-                         const sfs::GrassGround& /*ground*/) override
-  {
-  }
-
-  void updateGrassMaps(sfs::GrassHandle /*grass*/,
-                       const sfs::GrassMapsImage& /*image*/) override
-  {
-  }
-
-  void updateGrassTrample(sfs::GrassHandle /*grass*/,
-                          const sfs::GrassTrampleImage& /*image*/) override
-  {
-  }
-
-  void updateMaterial(sfs::MaterialHandle /*handle*/,
-                      const sfs::MeshMaterial& /*material*/) override
-  {
-  }
-
-  glm::ivec2 viewportSize() const override { return {0, 0}; }
 };
 
 // How deep the value at a pointer sits (the document is 0).
@@ -437,11 +369,16 @@ std::optional<std::string> editInPlace(const std::string& text,
   std::vector<sfs::TextEdit> merged;
 
   for (sfs::TextEdit& edit : edits)
+  {
     if (!merged.empty() && edit.begin == edit.end &&
         merged.back().begin == edit.begin && merged.back().end == edit.end)
+    {
       merged.back().text += edit.text;
-    else
-      merged.push_back(std::move(edit));
+      continue;
+    }
+
+    merged.push_back(std::move(edit));
+  }
 
   std::optional<std::string> edited = sfs::applyTextEdits(text, merged);
 
@@ -470,7 +407,7 @@ FillPartsReport run(const sfs::AssetDatabase& database,
   // Meshes aren't loaded: each is a stand-in that keeps its name, so a mesh
   // field loads and saves as what it names, and a model's node doesn't look
   // overridden by an empty mesh.
-  NoRenderer renderer;
+  sfs::NullRenderer renderer;
   sfs::MeshLibrary meshes(renderer);
   meshes.setMissingExpected(true);
   sfs::SceneSerializer serializer(sfs::reflect::types(), &meshes);
@@ -499,11 +436,10 @@ FillPartsReport run(const sfs::AssetDatabase& database,
     sfs::Entity root = serializer.instantiate(name, scene);
     scene.flushEntities();
 
-    if (root.isValid() && root.hasComponent<sfs::PrefabInstanceComponent>())
-      root.removeComponent<sfs::PrefabInstanceComponent>();
-    else
-      root = {};
+    if (!root.isValid() || !root.hasComponent<sfs::PrefabInstanceComponent>())
+      return sfs::Entity{};
 
+    root.removeComponent<sfs::PrefabInstanceComponent>();
     return root;
   };
   // A nested instance of another .prefab: that prefab's own file holds its
@@ -539,7 +475,7 @@ FillPartsReport run(const sfs::AssetDatabase& database,
       continue;
 
     ++report.prefabs;
-    const std::string name = "asset:" + record->id.toString();
+    const std::string name = sfs::assetMeshName(record->id);
     const json read = text ? json::parse(*text, nullptr, false) : json();
     const sfs::Entity root = open(name);
 
@@ -711,7 +647,7 @@ FillPartsReport healModelPrefabs(const sfs::AssetDatabase& database,
   names.reserve(models.size());
 
   for (const sfs::AssetId& model : models)
-    names.push_back("\"asset:" + model.toString() + "\"");
+    names.push_back("\"" + sfs::assetMeshName(model) + "\"");
 
   std::vector<const sfs::AssetRecord*> prefabs;
 

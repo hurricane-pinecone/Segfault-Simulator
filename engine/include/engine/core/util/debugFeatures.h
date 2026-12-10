@@ -38,6 +38,35 @@ void allow(bool allowed);
 bool enabled();
 
 /**
+ * A debug setting from the environment (an `SFS_...` variable a debug
+ * feature or a measuring switch reads): its value while debug features are
+ * enabled(), else null, so a release export ignores it. Read where the
+ * feature starts, once the app has allowed debug features (allow()).
+ * @param name the variable's name
+ * @return its value, or null when it's unset or debug features are off
+ */
+const char* environment(const char* name);
+
+/**
+ * Whether a debug switch is on in the environment: set to anything but empty
+ * or "0" while debug features are enabled().
+ * @param name the variable's name
+ * @return whether it's on
+ */
+bool flag(const char* name);
+
+/**
+ * Whether a headless run presents anyway (SFS_HEADLESS_PRESENT=1): its
+ * presentation systems are added and run, and the render modules update and
+ * draw as if they were seen (into the null renderer, so still nothing shows),
+ * to check that leaving them out changes nothing in play: a run with it and
+ * one without play the same. Read once, as the program starts; always false
+ * when enabled() is false.
+ * @return whether it's on
+ */
+bool presentHeadless();
+
+/**
  * Whether the transform check runs: after the transform pass, every cached
  * world matrix (WorldTransformComponent) is compared with one composed afresh,
  * as is each cached read in the render phase (hierarchy::cachedWorldMatrix());

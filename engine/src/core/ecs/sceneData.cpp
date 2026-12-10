@@ -1,6 +1,6 @@
 #include "engine/core/ecs/sceneData.h"
 
-#include "../util/typeIds.h"
+#include "core/util/typeIds.h"
 
 #include <string_view>
 

@@ -61,8 +61,8 @@ private:
 - `create()` runs once, as the service is added. It registers the service's
   handlers (`events().on<E>(this, ...)`, `onRange<E>()`, `onLatest<E>()`,
   `onLatestRange<E>()`), which the service keeps nothing for, makes its
-  requesters, kept as members, and builds what it builds once (a scheduler
-  it owns). Handlers registered and handles made anywhere else are refused
+  requesters, kept as members, and builds what it builds once (a lookup
+  table it owns). Handlers registered and handles made anywhere else are refused
   and logged. A service must have a `create()`: one without would never run,
   so it doesn't compile.
 - A handler is best a member function of the service,
@@ -220,11 +220,12 @@ is between tasks for exactly one step.
 
 ## A planner
 
-A service that answers requests with slow work owns its scheduler, built in
-`create()`, and starts a job per request in its handler. The job answers
-through the Responder it copied, from its worker: progress, then success or
-failure. The request carries a snapshot of what it plans over, so the
-service reads nothing else and nothing waits.
+A service that answers requests with slow work starts a job per request on
+the scene's [planning scheduler](../../runtime/navigation/scheduler.md)
+(`navigation().scheduler()`), in its handler. The job answers through the
+Responder it copied, from its worker: progress, then success or failure. The
+request carries a snapshot of what it plans over, so the service reads
+nothing else and nothing waits.
 
 ```cpp
 class PathPlannerService : public sfs::Service
@@ -232,7 +233,6 @@ class PathPlannerService : public sfs::Service
 protected:
   void create() override
   {
-    m_scheduler = std::make_unique<sfs::nav::PlanScheduler>();
     events().on<PathRequest>(this, &PathPlannerService::onPathRequest);
   }
 
@@ -240,10 +240,20 @@ private:
   void onPathRequest(const sfs::Entity& agent, const PathRequest& request,
                      const sfs::Responder<PathRequest>& responder)
   {
+    const std::shared_ptr<sfs::nav::PlanScheduler> scheduler =
+        navigation().scheduler();
+
+    if (!scheduler)
+    {
+      responder.fail(PathFailedResponse{});
+      return;
+    }
+
     sfs::nav::PlanScheduler::Request job;
     job.owner = agent.getId(); // the scheduler's fair turn
     job.label = "path";
     job.collected = false;     // it answers through the responder
+    job.deadline = sfs::nav::PlanScheduler::Deadline::in(request.neededIn);
     job.wanted = [responder] { return !responder.superseded(); };
     job.step = [grid = request.grid, responder](auto&)
     {
@@ -251,22 +261,21 @@ private:
       // respond(...) or fail(...)
       return sfs::nav::PlanScheduler::Step::Done;
     };
-    m_scheduler->submit(std::move(job));
+    scheduler->submit(std::move(job));
   }
-
-  // Last: destroyed first, so its workers are joined before anything a job
-  // holds goes.
-  std::unique_ptr<sfs::nav::PlanScheduler> m_scheduler;
 };
 ```
 
-- Declare the scheduler last, or reset it in the destructor: it's destroyed
-  first among the members, so its workers are joined while the rest live.
+- Use the scene's scheduler rather than one of the service's own: its tasks
+  share the game's workers with every other plan, by deadline and fair turn,
+  and in a deterministic run it plays in lockstep with the scene.
 - `collected = false`: nobody collects a job that answers through its
   responder, so the scheduler forgets it as it ends (see
   [Plan scheduler](../../runtime/navigation/scheduler.md)).
-- A plain `sfs::WorkerPool` member works too, for jobs without deadlines or
-  fair turns.
+- `Deadline::in(gameSeconds)`: needed so many game seconds on; the scheduler
+  turns it into real time at the game's pace.
+- A [background job](../../runtime/jobs/index.md) (`jobs().submit()`) works
+  too, for work without deadlines or fair turns.
 
 ## What it can't do, and what to do instead
 
@@ -329,8 +338,8 @@ systems.
   its toggle and settings (`settings()`, as a system's).
 - Scene Settings > Debug > Events shows a service's consumers under its name,
   with their unread counts and stuck warnings.
-- `SFS_CPU_TIMING` times each run as `service/<Type>`; Tracy has a `services`
-  zone per step.
+- The [profiler](../../runtime/profiling/index.md) times each run as
+  `service/<Type>`, inside a `services` scope per step.
 
 ## Reference
 

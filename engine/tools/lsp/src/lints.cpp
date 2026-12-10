@@ -88,16 +88,39 @@ constexpr std::array<std::string_view, 5> SYSTEM_LOOKUPS = {"getSystem",
                                                             "forEachSystem",
                                                             "renderSystem"};
 
+// Reads of the wall clock by any name, which game code never makes: SDL's, and
+// the C library's that no game names its own.
+constexpr std::array<std::string_view, 6> WALL_CLOCK_CALLS = {
+    "SDL_GetTicks",
+    "SDL_GetTicksNS",
+    "SDL_GetPerformanceCounter",
+    "clock_gettime",
+    "gettimeofday",
+    "timespec_get"};
+
+// The C library's reads of the wall clock whose names a game may use for its
+// own (the time() facility, a clock() of its own): read only as std:: or
+// ::time(), or a time() given an argument (the facility takes none).
+constexpr std::array<std::string_view, 2> C_CLOCK_CALLS = {"clock", "time"};
+
+// The engine's names for the steady clock its real-time deadlines use: a now()
+// on them reads the wall clock as std::chrono's clocks' does.
+constexpr std::array<std::string_view, 2> ENGINE_CLOCKS = {
+    "PlanScheduler::Clock",
+    "StepClock::Clock"};
+
 // The engine's facility classes, in sfs::facility.
-constexpr std::array<std::string_view, 9> FACILITIES = {"Animation",
-                                                        "Assets",
-                                                        "Cameras",
-                                                        "DebugDraw",
-                                                        "Graphics",
-                                                        "Meshes",
-                                                        "Navigation",
-                                                        "Physics3D",
-                                                        "Prefabs"};
+constexpr std::array<std::string_view, 11> FACILITIES = {"Animation",
+                                                         "Assets",
+                                                         "Cameras",
+                                                         "DebugDraw",
+                                                         "Graphics",
+                                                         "Jobs",
+                                                         "Meshes",
+                                                         "Navigation",
+                                                         "Physics3D",
+                                                         "Prefabs",
+                                                         "Time"};
 
 // Of those, the ones a hook may make on its own entity.
 constexpr std::array<std::string_view, 3> OWN_ENTITY_CHANGES = {
@@ -248,6 +271,9 @@ struct Linter::Walk : lint::LintFile
   // facility here (`using sfs::facility::X;`, aliases), for keeps-facility.
   bool usingFacility = false;
   std::vector<std::string_view> facilityNames;
+  // The file's aliases of a wall clock (`using Clock = std::chrono::
+  // steady_clock;`, or a typedef), for wall-clock.
+  std::vector<std::string_view> clockAliases;
   std::vector<Term> terms;
   std::vector<Group> groups;
   // checkComponentNames()'s scratch: the components a term names.
@@ -273,6 +299,7 @@ struct Linter::Walk : lint::LintFile
     checkedSystems.clear();
     usingFacility = false;
     facilityNames.clear();
+    clockAliases.clear();
     terms.clear();
     groups.clear();
     responseSends.clear();
@@ -374,6 +401,7 @@ struct Linter::Walk : lint::LintFile
     case Kind::TypeDefinition:
       readHandleAlias(node);
       noteFacilityAlias(node);
+      noteClockAlias(node);
       noteUsing(node, source, *path, usings);
       return 0;
     default:
@@ -657,6 +685,11 @@ struct Linter::Walk : lint::LintFile
       return;
     }
 
+    if (index->enabled() &&
+        (contains(WALL_CLOCK_CALLS, name) ||
+         (name == "time" && namedCount(field(call, "arguments")) > 0)))
+      reportWallClock(call, name);
+
     const FunctionScope* function =
         functions.empty() ? nullptr : &functions.back();
     const bool hasArguments = !ts_node_is_null(arguments);
@@ -884,13 +917,25 @@ struct Linter::Walk : lint::LintFile
   // system's own consumer<E>().
   void readQualifiedCall(TSNode call)
   {
-    TSNode name = field(call, "function");
+    const TSNode function = field(call, "function");
+    TSNode name = function;
     std::string_view scope;
 
     while (kind(name) == Kind::QualifiedIdentifier)
     {
       scope = text(field(name, "scope"));
       name = field(name, "name");
+    }
+
+    const bool cLibrary = (scope.empty() || scope == "std") &&
+                          contains(C_CLOCK_CALLS, text(name));
+
+    if (index->enabled() && kind(name) == Kind::Identifier &&
+        (contains(WALL_CLOCK_CALLS, text(name)) || cLibrary ||
+         (text(name) == "now" && readsWallClock(text(function), scope))))
+    {
+      reportWallClock(call, text(function));
+      return;
     }
 
     if (kind(name) != Kind::TemplateFunction || lastName(scope) != "EventVerbs")
@@ -2267,6 +2312,57 @@ struct Linter::Walk : lint::LintFile
 
     return lowered.find("registry") != std::string::npos ||
            lowered.find("scene") != std::string::npos;
+  }
+
+  // Notes an alias of a wall clock (`using Clock = std::chrono::steady_clock;`,
+  // or a typedef), so wall-clock knows a now() on it.
+  void noteClockAlias(TSNode node)
+  {
+    const bool alias = kind(node) == Kind::AliasDeclaration;
+    const std::string_view type = text(field(node, "type"));
+    const std::string_view name =
+        alias ? text(field(node, "name")) : text(field(node, "declarator"));
+
+    if (!name.empty() && namesWallClock(type))
+      clockAliases.push_back(name);
+  }
+
+  // Whether a type's name is a wall clock's: a std::chrono clock
+  // (steady_clock, system_clock, high_resolution_clock...: its last name ends
+  // in `_clock`), or the engine's name for the steady clock.
+  static bool namesWallClock(std::string_view type)
+  {
+    if (lastName(type).ends_with("_clock"))
+      return true;
+
+    return std::any_of(ENGINE_CLOCKS.begin(),
+                       ENGINE_CLOCKS.end(),
+                       [type](std::string_view clock)
+                       { return type.find(clock) != std::string_view::npos; });
+  }
+
+  // wall-clock's clocks: `scope::now` names a wall clock (namesWallClock()),
+  // or one of the file's aliases of one, `called` being the whole call's name.
+  bool readsWallClock(std::string_view called, std::string_view scope) const
+  {
+    return namesWallClock(called.substr(0, called.rfind("::"))) ||
+           std::find(clockAliases.begin(),
+                     clockAliases.end(),
+                     lastName(scope)) != clockAliases.end();
+  }
+
+  // wall-clock: a read of the wall clock in a project's code.
+  void reportWallClock(TSNode call, std::string_view called)
+  {
+    report(RuleId::WallClock,
+           call,
+           "Game code should not read the wall clock, as this " +
+               std::string(called) +
+               "() does: a run on a fixed frame time would play differently "
+               "each time. Time gameplay by the time() facility's gameTime() "
+               "or frame(); realTime() only for what follows the player's own "
+               "time, such as a display's refresh, and diagnostics with "
+               "sfs::Stopwatch.");
   }
 
   // ------------------------------------------------------------- services

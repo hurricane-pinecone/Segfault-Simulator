@@ -303,7 +303,7 @@ Add these to your shell config (`~/.zshrc`):
 ```bash
 alias crun='conan install . --build=missing -s build_type=Debug && cmake --preset debug && cmake --build --preset debug && (cd build/Debug/bin && ./SfsEditor)'
 alias crun-release='conan install . --build=missing -s build_type=Release && cmake --preset release && cmake --build --preset release && (cd build/Release/bin && ./SfsEditor)'
-alias crun-profile='conan install . --build=missing -s build_type=RelWithDebInfo && cmake --preset conan-relwithdebinfo && cmake --build --preset conan-relwithdebinfo'
+alias crun-profile='conan install . --build=missing -s build_type=Release -s "&:build_type=RelWithDebInfo" && cmake --preset relwithdebinfo && cmake --build --preset relwithdebinfo'
 alias crun-tests='cmake -S . -B build-core -DENGINE_CORE_ONLY=ON -DCMAKE_BUILD_TYPE=Debug && cmake --build build-core && ctest --test-dir build-core --output-on-failure'
 alias crun-web='emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release && cmake --build build-web'
 ```
@@ -401,8 +401,11 @@ chmod +x scripts/run_leaks.sh
 
 ![Tracy](../docs/images/tracy.png)
 
-Tracy is enabled only in `RelWithDebInfo` builds. Install the profiler UI
-(macOS):
+Tracy is enabled only in `RelWithDebInfo` builds, and records only while the
+profiler is connected (`TRACY_ON_DEMAND`). Where the CPU's timestamp counter
+isn't invariant (some virtual machines, WSL among them) it times with the
+system's monotonic clock (`TRACY_TIMER_FALLBACK`) rather than stopping at
+startup. Install the profiler UI (macOS):
 
 ```bash
 brew install tracy
@@ -416,9 +419,8 @@ alias:
 crun-profile
 ```
 
-Include the shared profiling wrapper so Tracy is compiled out of other build
-types automatically:
-
-```cpp
-#include "engine/core/util/profiling.h"
-```
+Code marks what Tracy shows with the engine's profiler (`SFS_PROFILE_SCOPE`,
+`SFS_PROFILE_FUNCTION`, `SFS_PROFILE_COUNT` in
+`engine/core/util/profiling.h`, docs/runtime/profiling): the same scopes feed
+the engine's own timing (`SFS_PROFILE=1`, `--profile`) in every build and
+Tracy in this one. Nothing outside `profiling.cpp` includes Tracy.

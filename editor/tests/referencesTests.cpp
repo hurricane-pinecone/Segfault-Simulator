@@ -198,10 +198,10 @@ int main()
     w.scene.flushEntities();
     CHECK(!rig.getComponent<PartsComponent>()->arm.isValid());
     CHECK(references::keptValue(
-              rig, partsType(), partsType().fields[0], references::kNoItem) !=
+              rig, partsType(), partsType().fields[0], references::NO_ITEM) !=
           nullptr);
     CHECK(*references::keptValue(
-              rig, partsType(), partsType().fields[0], references::kNoItem) ==
+              rig, partsType(), partsType().fields[0], references::NO_ITEM) ==
           "99");
 
     CHECK(parts::heal(rig, "Rig.prefab").changed == 1u);
@@ -345,7 +345,7 @@ int main()
 
     // The first is cleared, and copied to the other, as the Inspector does.
     const json before = value(a, arm);
-    references::forgetKept(a, type, arm, references::kNoItem);
+    references::forgetKept(a, type, arm, references::NO_ITEM);
     CHECK(value(a, arm) != before); // so the copy happens
     CHECK(references::copy(
         type, arm, a, type.component.get(a), b, type.component.get(b), false));
@@ -445,8 +445,8 @@ int main()
     const fieldEdits::ListEdit drop{fieldEdits::ListOp::Remove, 2};
     references::editKeptItems(rig, partsType(), blades, drop, items.size());
     fieldEdits::applyListEdit(items, drop);
-    references::forgetKept(rig, partsType(), arm, references::kNoItem);
-    CHECK(references::keptValue(rig, partsType(), arm, references::kNoItem) ==
+    references::forgetKept(rig, partsType(), arm, references::NO_ITEM);
+    CHECK(references::keptValue(rig, partsType(), arm, references::NO_ITEM) ==
           nullptr);
 
     const json saved = w.serializer().instanceEntry(rig);

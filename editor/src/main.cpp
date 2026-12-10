@@ -3,6 +3,7 @@
 #include "editorApp.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/util/cpuFeatures.h"
+#include "engine/core/util/debugFeatures.h"
 
 #include <SDL_messagebox.h>
 
@@ -88,10 +89,14 @@ int main(int argc, char* argv[])
     return 1;
   }
 
+  // Its debug features (drawing colliders, measuring switches, ...) work in
+  // any build of the editor, editing and playing: allowed before the renderer
+  // starts, which reads its switches as it does.
+  sfs::debugFeatures::allow(true);
   EditorApp editor(argc > 1 ? std::filesystem::path(argv[1])
                             : std::filesystem::path());
 
-  if (!editor.init(1600, 900))
+  if (!editor.init("SfsEditor", 1600, 900))
     return 1;
 
   editor.setup();

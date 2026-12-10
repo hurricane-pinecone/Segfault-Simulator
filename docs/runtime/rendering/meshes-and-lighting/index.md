@@ -368,8 +368,8 @@ every 0.5 s while something drives over it), the deformation's window moves,
 or the terrain's puddle settings change; not every frame. Each time costs
 the GPU a fraction of a millisecond (timed as `puddles` with
 `SFS_GPU_TIMING`). The water is drawn only: nothing on the CPU knows where it
-stands (a game reads the deformation map, `DeformationModule::offsetAt()`,
-for its ruts and hollows).
+stands (a game reads the deformation map, `deformation().offsetAt()`, for
+its ruts and hollows).
 
 The map holds, per texel, how far up its hollow's water line it is (0 its
 bottom, 1 the line) and how deep the hollow's water is there. The
@@ -407,37 +407,51 @@ mesh its own terrain material. The CPU side is in
 #### Deformation
 
 A `deformable` terrain is pressed in where things go over it, and stays so:
-tyre tracks with their lugs in them, a sledge's runners, footprints.
-`DeformationModule` (one of a standard scene's render modules) keeps a
-**deformation map** for each such entity (`engine/core/rendering/deformation.h`):
+tyre tracks with their lugs in them, a sledge's runners, footprints. It's
+gameplay as much as looks (a game settles vehicles into their ruts and finds
+its puddles from it), so it's kept and pressed by `DeformationSystem`, a
+system every standard scene has, stepped with the game's other systems,
+headless or not; `DeformationModule`, a render module, only draws it. Each
+such entity gets a `DeformableSurfaceComponent` (hidden: never saved, shown or
+hashed) holding its **deformation map** (`engine/core/rendering/deformation.h`,
+which has the map, `DeformationMap`, the ground's surface, `GroundSurface`, and
+a mesh's underside, `underside()`, in their own headers):
 how far its ground is pressed in (negative) or pushed up, 3 cm a texel, in
 world space. It's sparse, in tiles of 64 x 64 texels (1.9 m, 16 KB) made only
 where something has touched the ground, so a big field costs nothing until
-it's driven over; it's plain data on the CPU.
+it's driven over; it's plain data on the CPU. The system looks for deformable
+surfaces once a frame (an entity drawn with a terrain material that's
+`deformable`) and presses at the start of each step, before any game system,
+so what it presses is what moved up to the end of the last step (the first
+step presses nothing), and what a game reads in a step is the same at any
+frame rate.
 
 **Deformers.** A `DeformerComponent` presses in wherever its meshes touch the
 ground: the entity's own and, with `children`, its children's (put one on a
 bulldozer prefab's root and its tracks and blade all deform; its body never
-reaches the ground). Each frame only meshes with a deformer of their own, or
-with a parent, are looked at, in id order: a mesh with neither, such as a lone
-tree or the ground, costs the deformation nothing. As one of its meshes moves,
+reaches the ground). Each step only the deformers' meshes are looked at, in id
+order: each enabled deformer's own, and with `children` those below it that
+have no deformer of their own. A mesh under no deformer, such as a lone tree or
+the ground, costs the deformation nothing, and a mesh that hasn't moved costs
+only the check that it hasn't. As one of its meshes moves,
 the mesh's underside (what's seen of it from below, near the ground: lugs,
 treads, a roller), looked at sixteen times a texel so edges slope rather than
 step, presses the ground down to `sinkDepth` below it. It presses again once
-it's gone a little way, not each frame, so what it costs goes with the distance
-driven, not the frame rate, and a parked one costs nothing: one rolling (a
+it's gone a little way, not each step, so what it costs goes with the distance
+driven, not the step rate, and a parked one costs nothing (where each of its
+meshes last pressed is kept on its `DeformerComponent`, hidden): one rolling (a
 wheel, a disc) pressed where it is, often enough that its ruts come within a
 millimetre of as deep (each 8 cm on a wheel of 80 cm radius, 5 cm on one of 30);
 one sliding (a blade, a sledge's runner) each 6 cm (its underside found afresh,
 as it bobs), or as soon as it's lowered or turned enough to move any of it a
 texel, pressed all along the way it went, a texel at a time (its underside moved
 back along it), so it cuts an unbroken groove rather than a row of dimples, its
-ridges even along it. With the game going fast (`Registry::timeScale()`), a mesh
-goes further between frames: a rolling one is pressed each stride along the way
-it went too, and either is pressed at most 16 times a frame (4 rolling), each
-press the lowest of its share of the places, so tracks stay unbroken at any
-speed; one that went further than 25 m/s of game time could take it (or a metre)
-was put there, not driven, and is pressed only where it lands. A mesh is made
+ridges even along it. A mesh that went further in a step than it presses at is
+pressed each stride along the way it went too, and either is pressed at most 16
+times a step (4 rolling), each press the lowest of its share of the places, so
+tracks stay unbroken; one that went further than 25 m/s of the step's game time
+could take it (or a metre) was put there, not driven, and is pressed only where
+it lands. A mesh is made
 ready for this once (its triangles grouped, so those nowhere near the ground
 aren't looked at, nor, on a closed solid, those facing up); a skinned one is
 taken as it's posed. The soil pressed out rises in a low ridge to the sides
@@ -467,8 +481,8 @@ dry ground shallow), asked where a deformer presses: at the corners of blocks
 of 4 x 4 texels (12 cm), blended between them (a step in it, at the edge of a
 game's grid cell, slopes over a block).
 
-**From a game.** Through `graphics().module<sfs::DeformationModule>()` (the
-graphics [facility](../../facilities/index.md)), got where it's used:
+**From a game.** Through `deformation()` (the deformation
+[facility](../../facilities/index.md)), got where it's used:
 
 - `stamp(ground, center, heading, size, depth, shape)` presses a shape in (a
   footprint, a hoof): `shape` an image asset whose red is the imprint, from
@@ -494,9 +508,9 @@ graphics [facility](../../facilities/index.md)), got where it's used:
   save, to replicate, to react to) without disturbing the GPU's.
 
 ```cpp
-auto* deformation = graphics().module<sfs::DeformationModule>();
-deformation->setSoftness(ground, [&](glm::vec2 at) { return soil.wetness(at); });
-deformation->clearRegion(ground, plot.outline); // levelled
+const sfs::facility::Deformation deformation = this->deformation();
+deformation.setSoftness(ground, [&](glm::vec2 at) { return soil.wetness(at); });
+deformation.clearRegion(ground, plot.outline); // levelled
 ```
 
 **Drawing.** Near the camera it's real geometry: a patch of fine rings (4 cm
@@ -513,17 +527,19 @@ square (61 m, 8 MB of half floats), that wraps, so as the camera moves only
 the tiles coming into it are uploaded. With nothing pressed in near the
 camera, nothing more is drawn.
 
-Grass growing on a deformable terrain is worn away where it's pressed in
-(its Coverage, through `GrassModule`), and its [puddles](#puddles) fill the
-ruts. `setWearsGrass(ground, false)` turns that off, for a game with its own
-rules for what traffic does to grass. `setContacts(ground, callback)` tells
-a game where each deformer touches the ground as it moves (a `Contact`: the
+Its [puddles](#puddles) fill the ruts. What traffic does to grass on it is
+the game's to decide (through its contacts). `setContacts(ground, callback)`
+tells a game where each deformer touches the ground as it moves (a
+`DeformerContact`: the
 deformer's entity and the mesh that touched, the underside's world XY
 rectangle, how far it moved since it last pressed, its `sinkDepth`, how
 much it pressed in, 0 on ground too hard to mark, how deep it pressed the
 ground below its own surface, and how soft the ground under it is), e.g. to
-pack its soil, wear paths, or tell a wheel bogging down in mud. The callback is called from inside the module, so it notes what
-it needs and doesn't call the module back. The renderer takes the window with `IRenderer::setTerrainDeformation()`
+pack its soil, wear paths, or tell a wheel bogging down in mud. The callback is
+called from inside the DeformationSystem's update, at the start of a step, so it
+notes what it needs (or sends an event, heard that step) and doesn't call the
+facility back. Drawing changes no map: where nothing is presented (a headless
+run) the module does nothing at all, and the ground still deforms the same. The renderer takes the window with `IRenderer::setTerrainDeformation()`
 and `writeTerrainDeformation()`; a surface places a mesh's vertices itself with
 an optional `surfaceVertex()` (see `meshSurface.wgsl`).
 
@@ -1202,16 +1218,18 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
   entity, or changing its blades' density, height or variation, grows the
   blades in view again once (see Growing blades); other settings cost nothing.
 - **Big meshes:** a mesh more than 2.5 times as wide as
-  `GrassModule::windowReach()` (1.2 times the draw distance, plus
-  `windowSlack()`: 0.15 of it, at least 8) grows grass only in a window that
-  far either side of the camera (`grassWindow()`), so its ground, maps and
-  trample map stay small however big the land is. Once the camera is
-  `windowSlack()` from the window's middle, a worker thread builds the next
-  window around it, and the module swaps it in when it's ready
-  (`IRenderer::updateGrassGround`), so there's no hitch. A window's texels sit
-  on multiples of `kGrassTexel` from the mesh's origin, and blades are placed
-  from the origin too, so they don't move when the window does. A field set
-  into a hole in the land (a park in a landscape, say) meets the land's
+  `GrassModule::windowReach()` (1.2 times the draw distance, plus a slack of
+  0.15 of it, at least 8) grows grass only in a window that far either side of
+  the camera (`grassWindow()`), so its ground, maps and trample map stay small
+  however big the land is. Once the camera is that slack from the window's
+  middle, a [background job](../../jobs/index.md) builds the next window
+  around it, and the module swaps it in when it's ready
+  (`IRenderer::updateGrassGround`), so there's no hitch; in a
+  [lockstep](../../jobs/index.md#deterministic-runs) scene that's the frame
+  after the job started. A window's texels sit on multiples of `kGrassTexel`
+  from the mesh's origin, and blades are placed from the origin too, so they
+  don't move when the window does. A smaller mesh set into a hole in the land
+  (a park in a landscape, say) meets the land's
   grass with no seam, as long as their edge lies on that lattice. Each window's
   maps start from `paint`; a game's changes to them last as long as the
   window.
@@ -1483,7 +1501,7 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
   field reads as deep at any distance, past the reach of its shadows.
   `GrassComponent::selfShadow` sets how strong it is.
 
-- **Measuring:** with `SFS_GRASS_STATS` set (natively), the grow pass counts
+- **Measuring:** with `SFS_GRASS_STATS=1` (natively), the grow pass counts
   its blades at each step (looked at, kept by distance, covered, in view,
   each list, shadow casters) and the device counts the vertices, triangles
   and fragments the blades' draws shade; the averages are logged every 60
@@ -1497,20 +1515,59 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
 ## Debug settings
 
 `RenderSystem::settings()` exposes shadow, haze and projection controls as `ModuleSetting`s, so the debug panel shows them like any
-other system's settings. Set the `SFS_GPU_TIMING` environment variable to have the
+other system's settings. The environment variables below are
+[debug features](../debug-drawing/index.md#debug-features): they work in the
+editor, Debug builds and development exports, and a release export ignores
+them. Engine code reads one with `sfs::debugFeatures::environment("SFS_...")`
+(its value, or null) or `flag()` (on when set to anything but empty or `0`).
+
+### Timing
+
+Set `SFS_GPU_TIMING=1` (any value but `0`) to have the
 WebGPU renderer time its sun shadow, grass growth, puddle and lit passes with
 GPU timestamp queries, where the device has them, and log their averages in
 milliseconds every few seconds (the puddles' over the frames they ran in;
-0 when they didn't). `stats()` reports the last frame's draw calls,
-instances, shadow instances, point lights, and how many of those came from
-emission and cast shadows.
+0 when they didn't). Inside the lit pass, each big draw (20,000 triangles or
+more, its instances counted) gets a row of its own, labelled by its mesh's
+name and the mesh's own triangles: `lit: props:crate (12k tris)`, or
+`lit: props:bush (160 tris)` under a thousand; the smaller draws between them
+share `lit: small draws`. The label stays the same however many instances
+the draw has, so a mesh drawn a little more or less from frame to frame keeps
+one row. The name is the one a mesh was added to the `MeshLibrary` under
+(`IRenderer::setMeshName()`); a mesh without one is `unnamed`.
 
-`SFS_CPU_TIMING` does the same for the CPU side, logging named scopes'
-(`SFS_CPU_SCOPE("name")`, `engine/core/util/cpuTiming.h`) time and call count
-every few seconds; nested scopes count inside the ones around them. To catch a
-hitch rather than wait for the periodic log, `SFS_SLOW_FRAME_MS=<ms>` (with or
-without `SFS_CPU_TIMING`) logs a single "Slow frame" line, with its biggest
-scopes, for any frame that takes longer than that end to end.
+`stats()` reports the last frame's draw calls, instances, the instances of the
+biggest draw (`largestBatch`: what one big draw's row covers), shadow
+instances, point lights, and how many of those came from emission and cast
+shadows.
+
+The CPU side is the [profiler's](../../profiling/index.md) (`SFS_PROFILE=1`,
+`SFS_SLOW_FRAME_MS=<ms>`, `--profile`). The WebGPU renderer times each of its
+steps under the step's name (`gpu/sun shadows`, `gpu/lit`...) and counts the
+draw calls each records under the same name, which sizes what the per-draw
+cost of recording adds up to.
+
+### Measuring switches
+
+Each of these changes one thing about how a frame is drawn, so what it costs
+can be measured (and a screenshot pair compared) without a code change. Unset,
+the frame is drawn as ever. The WebGPU context, renderer and render modules
+read them as they start.
+
+| Variable | What changes |
+| --- | --- |
+| `SFS_SCENE_SAMPLES=1`, `2` or `4` | The samples a pixel the lit pass draws with (4 by default). At 1 the lit pass draws straight into the scene's textures, and temporal anti-aliasing is on whatever the frame says, to smooth the edges instead; Other counts than 1 and 4 need the adapter's own format features (natively, the device is made with them), and the renderer checks as it starts that the device can draw the scene's formats with that many: where it can't (many devices offer 1, 4 and 8 only), the switch is ignored and logged. Ignored on OpenGL, which always draws one. |
+| `SFS_BLOOM_FROM_SCENE=1` | The lit pass draws no second target for the light that blooms (each material's Bloom), only the scene; bloom takes the scene's own light above the threshold (`BloomSettings::threshold`), so every bright thing blooms, whatever its material's Bloom. |
+| `SFS_RAIN_MAP_EXCLUDE=<names>` | The meshes named (comma separated globs of their names, e.g. `props:bush*,props:reed`) are left out of rain's overhead map: rain falls through them as through grass, and lands on what's under them. |
+| `SFS_FAR_CASCADES_EXCLUDE=<names>` | The meshes named (as above) cast no shadow into the far half of the sun's cascades (cascades 2 and 3 of 4; cascade 1 of 2), only the near ones. |
+| `SFS_DEFORMATION_NO_PATCH=1` | Deformed ground is drawn without its patch (the fine mesh displaced around the camera): the ground isn't cut away under it, and its parallax shows the ruts all over the window. |
+| `SFS_DEFORMATION_NO_PRESS=1` | Deformers (`DeformerComponent`) press nothing, and report no contacts: the ground keeps the shape it has (`stamp()` from code still changes it). The ground's shape is also what anything reading it (`deformation().offsetAt()`, `heightAt()`) sees, so this changes more than the picture: a game whose play reads the ruts plays differently. |
+| `SFS_GRASS_NO_TRAMPLE=1` | Nothing tramples grass: benders aren't gathered and trample maps aren't kept up (each field's is sent once, flat). |
+
+The three deformation and grass switches together leave out what wheels
+pressing the ground cost, patch, press and trample, for measuring them as a
+whole. The two that leave meshes out leave them in the frame's plan (culled
+and copied for those passes as ever) and skip only their draws.
 
 ## Read more
 

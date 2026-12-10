@@ -14,6 +14,63 @@
 namespace sfs
 {
 
+/** A skinned mesh below an animator, as AnimationSystem's bound it. */
+struct AnimatorSkin
+{
+  /** Its MeshRendererComponent's mesh. */
+  MeshHandle base;
+  /** Each of its skin's joints' place in the animator's nodes (-1: none). */
+  std::vector<int> joints;
+  /** The entity it's on. */
+  Entity mesh;
+  /** Its entity's place in the animator's nodes. */
+  std::size_t node = 0;
+};
+
+/**
+ * What AnimationSystem has found below an animator and keeps to pose it
+ * (AnimatorComponent::binding): not saved, and never written by a game.
+ */
+struct AnimatorBinding
+{
+  /** Whether its clips move each node (it starts from its rest pose). */
+  std::vector<char> animated;
+  /** Each node's place in `nodes`, by its name. */
+  std::unordered_map<std::string, int> byName;
+  /** Its clips, once loaded. */
+  std::shared_ptr<const AnimationSet> clips;
+  /** Whether every mesh below it had loaded when it was bound. */
+  bool complete = true;
+  /** Updates since it was bound. */
+  uint32_t framesSinceBind = 0;
+  /**
+   * The entities below it (down to another animator), parents first, the
+   * animator first of all.
+   */
+  std::vector<Entity> nodes;
+  /** Each node's parent's place in `nodes` (-1 for the animator). */
+  std::vector<int> parents;
+  /** Whether its clip plays while editing. */
+  bool preview = false;
+  /** Its skinned meshes. */
+  std::vector<AnimatorSkin> skins;
+  /** The `source` its clips were loaded for. */
+  std::string sourceSeen;
+  /**
+   * Which of the updates it's posed on while off screen, drawn from the
+   * names of it and its ancestors.
+   */
+  uint64_t stagger = 0;
+  /** Whether it's to be bound again. */
+  bool stale = true;
+  /** Each clip's channels' nodes (-1: none), for the set in `targetsOf`. */
+  std::unordered_map<const AnimationClip*, std::vector<int>> targets;
+  /** The set `animated` and `targets` were worked out for. */
+  const AnimationSet* targetsOf = nullptr;
+  /** Its `time` as last written, to tell a seek from outside. */
+  float timeWritten = -1.0f;
+};
+
 /**
  * Plays a model's animation clips (a glTF's animations: Blender's actions)
  * on the entities below it: put it on a skinned model's root (or any entity
@@ -45,16 +102,6 @@ namespace sfs
  * @param std::string source - the model asset ("asset:<id>") whose clips it
  *        plays; empty: its skinned meshes' own model's
  */
-// A skinned mesh below an animator, as AnimationSystem's bound it
-// (AnimatorComponent::skins).
-struct AnimatorSkin
-{
-  Entity mesh;
-  std::size_t node = 0;    // its place in the animator's nodes
-  MeshHandle base;         // its MeshRendererComponent's mesh
-  std::vector<int> joints; // each skin joint's node (-1: none found)
-};
-
 struct [[sfs::component]] AnimatorComponent
 {
   std::string clip;
@@ -65,38 +112,14 @@ struct [[sfs::component]] AnimatorComponent
   [[sfs::range(0, 2)]] float fade = 0.2f;
   std::string source;
 
-  // As it's playing (not saved; AnimationSystem's): its clips' layers; the
-  // engine's own note of a play() or restart() not yet taken up (and play()'s
-  // fade, -1: the `fade` field's), never written by a game; whether it has
-  // started, and whether a clip that doesn't loop has reached its end.
+  /** Its clips' layers as they play (AnimationSystem's). */
   [[sfs::hide]] AnimationPlayback playback;
-  [[sfs::hide]] float fadeRequest = -1.0f;
-  [[sfs::hide]] bool restart = false;
+  /** Whether it has been updated once. */
   [[sfs::hide]] bool started = false;
+  /** Whether a clip that doesn't loop has reached its end. */
   [[sfs::hide]] bool finished = false;
-  // As AnimationSystem's bound it: its clips once loaded and the `source`
-  // they were loaded for; its `time` as last written (to tell a seek from
-  // outside); previewed (editing). Its entities: those below it (down to
-  // another animator), parents first, itself first of all; their names'
-  // places; its skinned meshes; whether all were found (false while a mesh
-  // is still loading); whether its clips move each node (from its
-  // RestPoseComponent); each clip's channels' nodes (-1: none); updates since
-  // it was bound, and whether it's to be bound again.
-  [[sfs::hide]] std::shared_ptr<const AnimationSet> clips;
-  [[sfs::hide]] std::string sourceSeen;
-  [[sfs::hide]] float timeWritten = -1.0f;
-  [[sfs::hide]] bool preview = false;
-  [[sfs::hide]] std::vector<Entity> nodes;
-  [[sfs::hide]] std::vector<int> parents; // -1 for the animator
-  [[sfs::hide]] std::unordered_map<std::string, int> byName;
-  [[sfs::hide]] std::vector<AnimatorSkin> skins;
-  [[sfs::hide]] bool complete = true;
-  [[sfs::hide]] std::vector<char> animated;
-  [[sfs::hide]] const AnimationSet* targetsOf = nullptr;
-  [[sfs::hide]] std::unordered_map<const AnimationClip*, std::vector<int>>
-      targets;
-  [[sfs::hide]] uint32_t framesSinceBind = 0;
-  [[sfs::hide]] bool stale = true;
+  /** What's below it, as AnimationSystem's bound it. */
+  [[sfs::hide]] AnimatorBinding binding;
 };
 
 } // namespace sfs

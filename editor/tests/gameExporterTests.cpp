@@ -37,6 +37,7 @@ int main()
   touch(editor / PLAYER);
   touch(editor / LIBRARY);
   touch(editor / "assets" / "fonts" / "engine.ttf");
+  touch(editor / "THIRD_PARTY_NOTICES.txt", "licences");
   touch(editor / "SfsEditor.log"); // not a library: stays behind
 
   std::optional<Project> project =
@@ -53,8 +54,8 @@ int main()
   options.windowHeight = 720;
   const GameExporter exporter(editor);
 
-  TEST(
-      "an export should hold the renamed player, libraries, module and content")
+  TEST("an export should hold the renamed player, libraries, module, "
+       "content and third-party notices")
   {
     CHECK(project.has_value());
     const fs::path executable = exporter.run(*project, options);
@@ -66,6 +67,7 @@ int main()
     CHECK(fs::exists(options.output / "scenes" / "main.scene"));
     CHECK(fs::exists(options.output / "assets" / "tree.png"));
     CHECK(fs::exists(options.output / "assets" / "fonts" / "engine.ttf"));
+    CHECK(fs::exists(options.output / "THIRD_PARTY_NOTICES.txt"));
     CHECK(!fs::exists(options.output / "SfsEditor.log"));
   }
 

@@ -13,6 +13,9 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 
 namespace sfs::facility
 {
@@ -22,35 +25,63 @@ namespace
 std::atomic<bool> s_warned{false};
 } // namespace
 
+bool Graphics::headless() const
+{
+  return !m_render || !m_render->renderer().presents();
+}
+
 Graphics Graphics::in(Registry* registry)
 {
-  RenderSystem* render =
-      registry ? registry->tryGetSystem<RenderSystem>() : nullptr;
-  return Graphics(render);
+  return Graphics(registry ? registry->tryGetSystem<RenderSystem>() : nullptr);
+}
+
+void Graphics::setTemporalAntiAliasing(std::optional<bool> on) const
+{
+  if (RenderSystem* render = backend())
+    render->forceTemporalAntiAliasing(on);
+}
+
+bool Graphics::setVisualStyle(std::string_view name) const
+{
+  RenderSystem* render = backend();
+  return render && render->setVisualStyle(name);
 }
 
 const RenderStats& Graphics::stats() const
 {
   static const RenderStats none;
-  RenderModuleHost<RenderContext>* host = backend();
-  return host ? static_cast<RenderSystem*>(host)->stats() : none;
+  const RenderSystem* render = backend();
+  return render ? render->stats() : none;
+}
+
+bool Graphics::temporalAntiAliasing() const
+{
+  const RenderSystem* render = backend();
+  return render && render->effectiveTemporalAntiAliasing();
 }
 
 void Graphics::updateTexture(const std::shared_ptr<const TextureData>& texture,
                              glm::ivec2 from,
                              glm::ivec2 to) const
 {
-  if (RenderModuleHost<RenderContext>* host = backend())
-    static_cast<RenderSystem*>(host)->renderer().updateTexture(
-        texture, from, to);
+  if (RenderSystem* render = backend())
+    render->renderer().updateTexture(texture, from, to);
 }
 
-RenderModuleHost<RenderContext>* Graphics::backend() const
+std::string Graphics::visualStyle() const
 {
-  if (!m_host)
+  const RenderSystem* render = backend();
+  return render ? render->visualStyleName() : std::string();
+}
+
+RenderSystem* Graphics::backend() const
+{
+  if (!m_render)
     warnAbsent(s_warned, "graphics", "RenderSystem");
 
-  return m_host;
+  return m_render;
 }
+
+RenderModuleHost<RenderContext>* Graphics::host() const { return backend(); }
 
 } // namespace sfs::facility

@@ -88,6 +88,17 @@ public:
 
   void release();
 
+  /**
+   * The samples a pixel SFS_SCENE_SAMPLES (1, 2 or 4) asks the lit pass to
+   * draw with, for measuring what multisampling costs: a debug switch. 2
+   * needs the adapter's own format features (natively, the device is made
+   * with them); without them it's 0. Whether the device can draw a format
+   * with that many is the renderer's to check.
+   * @return the count asked for and possible, or 0 when none is (the
+   * renderer's own choice)
+   */
+  uint32_t sceneSamples() const { return m_sceneSamples; }
+
   // Wait for the display when presenting (vsync), capping the frame rate at
   // its refresh rate (a shipped game, an editor). Off by default, so frame
   // timings show what the GPU can do. Before init(), or after: then the
@@ -124,6 +135,7 @@ private:
   WGPUPresentMode m_forcedPresent = WGPUPresentMode_Undefined;
   bool m_hasTimestamps = false;
   bool m_hasPassTimestamps = false;
+  uint32_t m_sceneSamples = 0;
   int m_width = 0; // the main surface's configured size (0: not yet)
   int m_height = 0;
   uint32_t m_maxTextureSize = 8192;

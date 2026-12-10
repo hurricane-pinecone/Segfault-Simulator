@@ -3,7 +3,6 @@
 #include "engine/core/components/cameraComponent.h"
 #include "engine/core/components/cameraFeedComponent.h"
 #include "engine/core/components/cameraFollowComponent.h"
-#include "engine/core/components/deformerComponent.h"
 #include "engine/core/components/grassBenderComponent.h"
 #include "engine/core/components/grassComponent.h"
 #include "engine/core/components/lightningComponent.h"
@@ -13,6 +12,7 @@
 #include "engine/core/components/sphereCollider3DComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/hierarchy/hierarchy.h"
+#include "engine/core/jobs/jobSystem.h"
 #include "engine/core/rendering/camera.h"
 #include "engine/core/rendering/colorGrading.h"
 #include "engine/core/rendering/grass.h"
@@ -40,7 +40,6 @@
 #include "engine/runtime/rendering/frame.h"
 #include "engine/runtime/rendering/framePlan.h"
 #include "engine/runtime/rendering/meshLibrary.h"
-#include "engine/runtime/rendering/modules/deformationModule.h"
 #include "engine/runtime/rendering/modules/grassModule.h"
 #include "engine/runtime/rendering/modules/meshModule.h"
 #include "engine/runtime/rendering/modules/renderModule.h"
@@ -66,12 +65,14 @@
 #include <glm/glm/trigonometric.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -84,12 +85,20 @@ namespace
 // The camera looks along +X at the origin from 20 units away.
 struct Harness
 {
+  // Whether its scene's jobs run in lockstep.
+  bool lockstep = false;
   AssetStore store;
   MockRenderer renderer;
-  Scene scene{0, SceneBackends{.assetStore = store, .renderer = &renderer}};
+  Scene scene{
+      0,
+      SceneBackends{.assetStore = store,
+                    .lockstep = lockstep
+                                    ? std::optional(JobSystem::LockstepTiming{})
+                                    : std::nullopt,
+                    .renderer = &renderer}};
   RenderSystem& system = scene.addSystem<RenderSystem>(renderer);
 
-  Harness()
+  explicit Harness(bool lockstep = false) : lockstep(lockstep)
   {
     // Lit as a new scene is: a sun and the light all round.
     scene.addSceneData<DirectionalLighting>();
@@ -158,7 +167,6 @@ int main()
   TEST("the scene should expose the backend's renderer")
   {
     Harness h;
-    CHECK(&h.scene.renderer() == &h.renderer);
     CHECK(h.scene.tryRenderer() == &h.renderer);
   }
 
@@ -177,6 +185,28 @@ int main()
     CHECK(h.renderer.batches[0].instances == 5u);
     CHECK(h.system.stats().drawCalls == 1u);
     CHECK(h.system.stats().instances == 5u);
+  }
+
+  TEST("the renderer should be told a named mesh's name, and the stats the "
+       "instances of the biggest batch")
+  {
+    Harness h;
+    const MeshHandle crate =
+        h.system.meshes().add(meshes::box({1, 1, 1}), "test:crate");
+    const MeshHandle ball = h.system.meshes().add(meshes::sphere(0.5f, 8, 6));
+
+    for (int i = 0; i < 3; ++i)
+      h.spawn(crate, {0.0f, static_cast<float>(i) - 1.0f, 0.0f});
+
+    h.spawn(ball, {2.0f, 0.0f, 0.0f});
+    h.frame();
+
+    const MeshHandle gpu = h.system.meshes().gpuHandle(crate);
+    CHECK(h.renderer.names.size() == 1u);
+    CHECK(h.renderer.names.contains(gpu.id) &&
+          h.renderer.names.at(gpu.id) == "test:crate");
+    CHECK(h.system.stats().drawCalls == 2u);
+    CHECK(h.system.stats().largestBatch == 3u);
   }
 
   TEST("modules' commands should draw whole every frame, built afresh or "
@@ -291,59 +321,22 @@ int main()
     CHECK(plan.shadowDraws().size() == 2u);
   }
 
-  TEST("deformers' meshes should press the ground, theirs and their "
-       "children's, in id order")
+  TEST("a renderer that presents nothing should be given nothing to draw, "
+       "its grass's maps still kept")
   {
     Harness h;
-    DeformationModule& deformation =
-        h.system.withModule<DeformationModule>(h.renderer);
-    MeshMaterial soil;
-    auto terrain = std::make_shared<TerrainMaterial>();
-    terrain->deformable = true;
-    soil.terrain = terrain;
-    h.system.meshes().setMaterial("soil", soil);
+    h.renderer.headlessRun = true;
+    GrassModule& grassModule = h.system.withModule<GrassModule>(h.renderer);
     const MeshHandle box = h.system.meshes().add(meshes::box({1, 1, 1}));
-    Entity ground = h.spawn(
-        h.system.meshes().add(meshes::plane({40.0f, 40.0f})), {0, 0, 0});
-    ground.getComponent<MeshRendererComponent>()->materials = {"soil"};
-    std::vector<std::pair<Entity::EntityId, Entity::EntityId>> pressed;
-    deformation.setContacts(
-        ground,
-        [&](const DeformationModule::Contact& contact) {
-          pressed.emplace_back(contact.deformer.getId(), contact.mesh.getId());
-        });
-
-    // Boxes (their base at their origin) sat a little into the ground,
-    // apart: a deformer covering its
-    // children and grandchildren, one of whose children has its own covering
-    // only itself, a disabled one, and a mesh with none.
-    const auto boxAt = [&](glm::vec3 at, const Entity& parent)
-    {
-      Entity e = h.spawn(box, at);
-
-      if (parent.isValid())
-        hierarchy::setParent(e, parent);
-
-      return e;
-    };
-    boxAt({0.0f, -8.0f, -0.05f}, {});
-    Entity root = boxAt({0.0f, 0.0f, -0.05f}, {});
-    root.addComponent<DeformerComponent>();
-    Entity child = boxAt({3.0f, 0.0f, 0.0f}, root);
-    Entity grandchild = boxAt({0.0f, 3.0f, 0.0f}, child);
-    Entity own = boxAt({-3.0f, 0.0f, 0.0f}, root);
-    own.addComponent<DeformerComponent>(DeformerComponent{.children = false});
-    boxAt({0.0f, -3.0f, 0.0f}, own);
-    Entity off = boxAt({8.0f, 8.0f, -0.05f}, {});
-    off.addComponent<DeformerComponent>(DeformerComponent{.enabled = false});
+    h.spawn(box, {0, 0, 0});
+    const MeshHandle plane = h.system.meshes().add(meshes::plane({4.0f, 4.0f}));
+    Entity lawn = h.spawn(plane, {0.0f, 0.0f, 0.0f});
+    lawn.addComponent<GrassComponent>(GrassComponent{.density = 20.0f});
 
     h.frame();
-    const std::vector<std::pair<Entity::EntityId, Entity::EntityId>> expected =
-        {{root.getId(), root.getId()},
-         {root.getId(), child.getId()},
-         {root.getId(), grandchild.getId()},
-         {own.getId(), own.getId()}};
-    CHECK((pressed == expected));
+    CHECK(h.renderer.batches.empty());
+    CHECK(h.renderer.grassDrawn.empty());
+    CHECK(grassModule.maps(lawn) != nullptr);
   }
 
   TEST("different meshes should draw separately")
@@ -589,7 +582,7 @@ int main()
     };
     meshes.setProvider(provider);
     Entity entity = h.spawn(meshes.resolve("asset:crate"), {0.0f, 0.0f, 0.0f});
-    const auto* renderer = entity.getComponent<MeshRendererComponent>();
+    const auto* renderer = entity.getComponent<const MeshRendererComponent>();
     h.frame();
     CHECK(renderer->bounds.empty());
     ready = true;
@@ -697,8 +690,8 @@ int main()
     h.frame();
     const glm::vec2 drawn = glm::vec2(h.renderer.viewportSize());
     const Ray before = h.system.screenRay(drawn * 0.5f);
-    h.renderer.viewport =
-        h.renderer.viewport * 3; // e.g. the window, between frames
+    // E.g. the window, between frames.
+    h.renderer.setViewportSize(h.renderer.viewportSize() * 3);
     const Ray after = h.system.screenRay(drawn * 0.5f);
     CHECK(testing::approx(
         glm::dot(before.direction, after.direction), 1.0f, 1e-5f));
@@ -710,7 +703,7 @@ int main()
     Harness h;
     h.frame();
     const glm::vec2 drawn = glm::vec2(h.renderer.viewportSize());
-    h.renderer.viewport = h.renderer.viewport * 3;
+    h.renderer.setViewportSize(h.renderer.viewportSize() * 3);
     const auto pixel = h.system.worldToScreen(h.system.camera().target);
     CHECK(pixel && testing::approx(pixel->x, drawn.x * 0.5f, 0.05f));
     CHECK(pixel && testing::approx(pixel->y, drawn.y * 0.5f, 0.05f));
@@ -1126,7 +1119,7 @@ int main()
     // (Round it, the band where grass gives out: kGrassEdgeBand more a side.)
     CHECK(area.x > 0 && area.x <= 6 + 2 * kGrassEdgeBand && area.y > 0 &&
           area.y <= 6 + 2 * kGrassEdgeBand);
-    CHECK(lawn.getComponent<GrassComponent>()->paint == bare.toJson());
+    CHECK(lawn.getComponent<const GrassComponent>()->paint == bare.toJson());
 
     // Painting over it starts the maps over from the paint: unpainted.
     lawn.getComponent<GrassComponent>()->paint = nlohmann::json::object();
@@ -1374,6 +1367,34 @@ int main()
     CHECK(!grassModule.windowed(small));
   }
 
+  TEST("in lockstep a grass window built as the camera moves on should be "
+       "used the frame after, however soon it was ready")
+  {
+    Harness h(true);
+    GrassModule& grassModule = h.system.withModule<GrassModule>(h.renderer);
+    const MeshHandle land =
+        h.system.meshes().add(meshes::plane({2000.0f, 2000.0f}));
+    Entity field = h.spawn(land, {0.0f, 0.0f, 0.0f});
+    field.addComponent<GrassComponent>(
+        GrassComponent{.density = 20.0f, .drawDistance = 40.0f});
+    h.frame();
+    CHECK(grassModule.windowed(field));
+    const float reach = GrassModule::windowReach(40.0f);
+
+    // Started this frame: long built, but not used until the next.
+    h.system.camera().target = {300.0f, 0.0f, 0.0f};
+    h.frame();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    h.scene.render();
+    CHECK(h.renderer.groundUpdates.empty());
+    h.frame();
+    CHECK(h.renderer.groundUpdates.size() == 1u);
+    const glm::vec2 moved(h.system.camera().position());
+    const GrassGround* ground = grassModule.ground(field);
+    CHECK(ground && ground->grid().min.x <= moved.x - reach + 0.5f &&
+          ground->grid().max.x >= moved.x + reach - 0.5f);
+  }
+
   TEST("a terrain's triplanar layers should get a side-projection exponent "
        "from its sharpness; the others none")
   {
@@ -1586,7 +1607,8 @@ int main()
 
     // The scene's input, the UI first (as StandardScene does).
     Input input;
-    input.mouse().setViewSize(h.renderer.viewport.x, h.renderer.viewport.y);
+    input.mouse().setViewSize(
+        h.renderer.viewportSize().x, h.renderer.viewportSize().y);
     const auto send = [&]
     {
       Input seen = input;
@@ -1608,8 +1630,9 @@ int main()
     CHECK(game.presses == 0);
 
     // Off the UI: the game's click.
-    input.mouse().setPosition(static_cast<int>(h.renderer.viewport.x - 5),
-                              static_cast<int>(h.renderer.viewport.y - 5));
+    input.mouse().setPosition(
+        static_cast<int>(h.renderer.viewportSize().x - 5),
+        static_cast<int>(h.renderer.viewportSize().y - 5));
     input.mouse().pressButton(MouseButton::Left);
     send();
     input.mouse().releaseButton(MouseButton::Left);
@@ -1737,7 +1760,7 @@ int main()
   TEST("a zero-size viewport should skip the frame")
   {
     Harness h;
-    h.renderer.viewport = {0, 0};
+    h.renderer.setViewportSize({0, 0});
     h.frame();
     CHECK(h.renderer.frames == 0);
   }
@@ -2185,11 +2208,12 @@ int main()
     int flashing = 0;
 
     for (const Entity& one : storm)
-      flashing += one.getComponent<LightningComponent>()->finished ? 0 : 1;
+      flashing +=
+          one.getComponent<const LightningComponent>()->finished ? 0 : 1;
 
     CHECK(flashing == 4);
     CHECK(storm[0].getComponent<LightningComponent>()->finished);
-    CHECK(!storm[5].getComponent<LightningComponent>()->finished);
+    CHECK(!storm[5].getComponent<const LightningComponent>()->finished);
 
     // One with nowhere to strike is finished at once.
     Entity nowhere = h.scene.createEntity();

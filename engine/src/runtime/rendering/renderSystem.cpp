@@ -33,8 +33,8 @@
 #include "engine/core/sceneData/shaderGlobals.h"
 #include "engine/core/sceneData/wind.h"
 #include "engine/core/util/clamp.h"
-#include "engine/core/util/cpuTiming.h"
 #include "engine/core/util/debugFeatures.h"
+#include "engine/core/util/profiling.h"
 #include "engine/runtime/rendering/commands.h"
 #include "engine/runtime/rendering/debug/colliderLines.h"
 #include "engine/runtime/rendering/frame.h"
@@ -70,6 +70,7 @@
 #include <string_view>
 #include <tuple>
 #include <typeindex>
+#include <typeinfo>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -155,7 +156,10 @@ void RenderSystem::update(double deltaTime)
   updateLightning(seconds);
   refreshMeshBounds();
   makeFeedPictures();
-  updateModules(deltaTime);
+
+  // What the modules animate is only seen.
+  if (m_renderer.presents())
+    updateModules(deltaTime);
 }
 
 AmbientOcclusionSettings RenderSystem::effectiveAmbientOcclusion() const
@@ -266,8 +270,10 @@ glm::vec3 RenderSystem::stepCamera()
   // Or with SFS_CAMERA_TOUR="eye x,y,z,target x,y,z;..." (or '|' between) the
   // view for each shot of the sequence, from each eye looking at its target
   // (the last held), likewise half way between them.
-  static const char* const kStep = std::getenv("SFS_CAMERA_STEP");
-  static const char* const kTour = std::getenv("SFS_CAMERA_TOUR");
+  static const char* const kStep =
+      debugFeatures::environment("SFS_CAMERA_STEP");
+  static const char* const kTour =
+      debugFeatures::environment("SFS_CAMERA_TOUR");
   ++m_renderedFrames;
 
   if ((!kStep && !kTour) || m_space2D)
@@ -275,7 +281,7 @@ glm::vec3 RenderSystem::stepCamera()
 
   static const auto setting = [](const char* name, int fallback)
   {
-    const char* value = std::getenv(name);
+    const char* value = debugFeatures::environment(name);
     return value ? std::atoi(value) : fallback;
   };
   static const int first = setting("SFS_SCREENSHOT_FRAME", 60);
@@ -376,71 +382,21 @@ std::optional<bool> drawCollidersFromEnvironment()
 void RenderSystem::render()
 {
   m_stats = {};
-
-  // Late as possible, so this frame's moves of the camera entity are seen.
-  if (m_followSceneCamera && m_space2D)
-  {
-    // A 2D game's camera: over its point of the plane, looking straight at
-    // it (up the screen: the plane's up), shaken across it.
-    if (const Entity camera = sceneCamera();
-        const auto* lens = camera.getComponent<const CameraComponent>())
-    {
-      glm::vec2 point = hierarchy::cachedWorldTransform(camera).position2D();
-
-      if (const CameraFollowComponent* cameraFollow =
-              camera.getComponent<const CameraFollowComponent>())
-        point +=
-            cameraFollow->shakeOffset * glm::vec2(1.0f, m_space2D->ySign());
-
-      const glm::vec3 centre = m_space2D->place(point);
-      const float back = std::max(lens->farPlane * 0.5f, 1.0f);
-      m_camera.setPose(glm::vec3(centre.x, centre.y, back),
-                       glm::vec3(0.0f, 0.0f, -1.0f),
-                       back,
-                       glm::vec3(0.0f, 1.0f, 0.0f));
-      m_camera.projection = lens->orthographic
-                                ? Camera::Projection::Orthographic
-                                : Camera::Projection::Perspective;
-      const float magnify = std::max(lens->zoom, 0.01f);
-      m_camera.orthoHeight = lens->orthoHeight / magnify;
-      m_camera.fieldOfView = glm::radians(lens->fieldOfView);
-      m_camera.nearPlane = lens->nearPlane;
-      m_camera.farPlane = lens->farPlane;
-    }
-    else
-    {
-      // No camera entity: the view the scene was saved with, over the same
-      // point and as zoomed in, but always straight at the plane.
-      constexpr float BACK = 50000.0f;
-      m_camera.setPose(glm::vec3(m_camera.target.x, m_camera.target.y, BACK),
-                       glm::vec3(0.0f, 0.0f, -1.0f),
-                       BACK,
-                       glm::vec3(0.0f, 1.0f, 0.0f));
-      m_camera.projection = Camera::Projection::Orthographic;
-      m_camera.nearPlane = 1.0f;
-      m_camera.farPlane = BACK * 2.0f;
-    }
-  }
-  else if (m_followSceneCamera)
-    if (const Entity camera = sceneCamera();
-        const CameraComponent* lens =
-            camera.getComponent<const CameraComponent>())
-    {
-      viewThrough(*lens, hierarchy::cachedWorldMatrix(camera), m_camera);
-
-      // A follow's shake moves the view across itself (as it moves a flat
-      // or isometric camera across the ground).
-      if (const CameraFollowComponent* cameraFollow =
-              camera.getComponent<const CameraFollowComponent>())
-      {
-        const glm::vec2 shake = cameraFollow->shakeOffset;
-        const glm::vec3 right = m_camera.groundRight();
-        const glm::vec3 up = glm::cross(right, m_camera.viewDirection());
-        m_camera.target += right * shake.x + up * shake.y;
-      }
-    }
-
+  followSceneCamera();
   const glm::vec3 grassCameraOffset = stepCamera();
+
+  // Nothing's seen (a headless run): only what game code reads from the
+  // modules is kept current, from the camera as it is.
+  if (!m_renderer.presents())
+  {
+    m_context.viewportSize = m_renderer.viewportSize();
+    m_context.space2D = m_space2D ? &*m_space2D : nullptr;
+    m_context.camera = &m_camera;
+    m_context.meshes = &m_meshes;
+    prepareModules(m_context);
+    m_debugLines.clear();
+    return;
+  }
 
   if (!buildContext(m_renderer.viewportSize()))
   {
@@ -450,13 +406,12 @@ void RenderSystem::render()
 
   const std::optional<FeedView> feed = chooseFeed();
 
+  prepareModules(m_context);
   m_commands.clear();
 
   for (auto& [type, module] : m_modules)
   {
-    const cpuTiming::Scope timed(
-        cpuTiming::enabled() ? cpuTiming::label("render/emit ", typeid(*module))
-                             : nullptr);
+    const profiling::Scope timed("render/emit ", typeid(*module));
     module->emit(m_context, m_commands);
   }
 
@@ -478,7 +433,7 @@ void RenderSystem::render()
     return std::tuple(std::numeric_limits<int>::max(), 0, 0u);
   };
   {
-    SFS_CPU_SCOPE("render/sort commands");
+    SFS_PROFILE_SCOPE("render/sort commands");
     std::stable_sort(m_commands.begin(),
                      m_commands.end(),
                      [&](const AnyRenderCommand& a, const AnyRenderCommand& b)
@@ -555,7 +510,8 @@ void RenderSystem::render()
   frame.time = static_cast<float>(m_time);
   // Held at a moment (SFS_HOLD_TIME=<seconds>), so the wind's still from
   // frame to frame: for comparing screenshots.
-  static const char* const kHoldTime = std::getenv("SFS_HOLD_TIME");
+  static const char* const kHoldTime =
+      debugFeatures::environment("SFS_HOLD_TIME");
 
   if (kHoldTime)
     frame.time = static_cast<float>(std::atof(kHoldTime));
@@ -568,7 +524,7 @@ void RenderSystem::render()
     m_renderer.beginFeed(*feed, m_feedFilming->texture());
 
   {
-    SFS_CPU_SCOPE("render/submit commands");
+    SFS_PROFILE_SCOPE("render/submit commands");
 
     for (const AnyRenderCommand& command : m_commands)
       std::visit([this](const auto& concrete) { submit(concrete); }, command);
@@ -577,7 +533,7 @@ void RenderSystem::render()
   // Debug lines (debug features only): the game's, and the colliders.
   if (debugFeatures::enabled())
   {
-    SFS_CPU_SCOPE("render/debug lines");
+    SFS_PROFILE_SCOPE("render/debug lines");
 
     if (effectiveDrawColliders() && registry)
       m_stats.colliders =
@@ -593,7 +549,7 @@ void RenderSystem::render()
 
   m_debugLines.clear();
   {
-    SFS_CPU_SCOPE("render/renderer end frame");
+    SFS_PROFILE_SCOPE("render/renderer end frame");
     m_renderer.endFrame();
   }
 
@@ -788,7 +744,7 @@ std::optional<FeedView> RenderSystem::chooseFeed()
   if (m_space2D)
     return std::nullopt;
 
-  SFS_CPU_SCOPE("render/camera feed");
+  SFS_PROFILE_SCOPE("render/camera feed");
   const double now = std::chrono::duration<double>(
                          std::chrono::steady_clock::now().time_since_epoch())
                          .count();
@@ -908,6 +864,74 @@ void RenderSystem::fitShadows(const ShadowSettings& shadows, float aspect)
   m_lightViewProjection = m_cascades.cascades[0].viewProjection;
   m_context.shadowFrustum = Frustum::fromViewProjection(
       cascadeBounds(m_worldLighting.sun.direction, m_cascades));
+}
+
+void RenderSystem::followSceneCamera()
+{
+  // Late as possible, so this frame's moves of the camera entity are seen.
+  if (!m_followSceneCamera)
+    return;
+
+  const Entity camera = sceneCamera();
+  const CameraComponent* lens = camera.getComponent<const CameraComponent>();
+  const CameraFollowComponent* cameraFollow =
+      camera.getComponent<const CameraFollowComponent>();
+
+  if (!m_space2D)
+  {
+    if (!lens)
+      return;
+
+    viewThrough(*lens, hierarchy::cachedWorldMatrix(camera), m_camera);
+
+    // A follow's shake moves the view across itself (as it moves a flat
+    // or isometric camera across the ground).
+    if (cameraFollow)
+    {
+      const glm::vec2 shake = cameraFollow->shakeOffset;
+      const glm::vec3 right = m_camera.groundRight();
+      const glm::vec3 up = glm::cross(right, m_camera.viewDirection());
+      m_camera.target += right * shake.x + up * shake.y;
+    }
+
+    return;
+  }
+
+  if (!lens)
+  {
+    // No camera entity: the view the scene was saved with, over the same
+    // point and as zoomed in, but always straight at the plane.
+    constexpr float BACK = 50000.0f;
+    m_camera.setPose(glm::vec3(m_camera.target.x, m_camera.target.y, BACK),
+                     glm::vec3(0.0f, 0.0f, -1.0f),
+                     BACK,
+                     glm::vec3(0.0f, 1.0f, 0.0f));
+    m_camera.projection = Camera::Projection::Orthographic;
+    m_camera.nearPlane = 1.0f;
+    m_camera.farPlane = BACK * 2.0f;
+    return;
+  }
+
+  // A 2D game's camera: over its point of the plane, looking straight at it
+  // (up the screen: the plane's up), shaken across it.
+  glm::vec2 point = hierarchy::cachedWorldTransform(camera).position2D();
+
+  if (cameraFollow)
+    point += cameraFollow->shakeOffset * glm::vec2(1.0f, m_space2D->ySign());
+
+  const glm::vec3 centre = m_space2D->place(point);
+  const float back = std::max(lens->farPlane * 0.5f, 1.0f);
+  m_camera.setPose(glm::vec3(centre.x, centre.y, back),
+                   glm::vec3(0.0f, 0.0f, -1.0f),
+                   back,
+                   glm::vec3(0.0f, 1.0f, 0.0f));
+  m_camera.projection = lens->orthographic ? Camera::Projection::Orthographic
+                                           : Camera::Projection::Perspective;
+  const float magnify = std::max(lens->zoom, 0.01f);
+  m_camera.orthoHeight = lens->orthoHeight / magnify;
+  m_camera.fieldOfView = glm::radians(lens->fieldOfView);
+  m_camera.nearPlane = lens->nearPlane;
+  m_camera.farPlane = lens->farPlane;
 }
 
 void RenderSystem::makeFeedPictures()
@@ -1878,6 +1902,8 @@ void RenderSystem::submit(const MeshDrawCommand& command)
 
   m_stats.drawCalls += 1;
   m_stats.instances += command.instances.size();
+  m_stats.largestBatch =
+      std::max(m_stats.largestBatch, command.instances.size());
   m_stats.shadowInstances += command.shadowInstances.size();
   m_stats.lightShadowInstances += command.lightShadowInstances.size();
 }

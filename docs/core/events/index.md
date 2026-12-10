@@ -8,8 +8,8 @@ hear it and do their own part.
 An event tells *other* systems something. When a system changes an entity's
 own state (its health, its target, its path), it writes the component; it
 doesn't send itself an event. And work that can't be done now (a long search,
-a bake) goes to a worker job (`sfs::WorkerPool`, or the
-[plan scheduler](../../runtime/navigation/scheduler.md)), not into an event
+a bake) goes to a [background job](../../runtime/jobs/index.md) (`jobs()`, or
+the [plan scheduler](../../runtime/navigation/scheduler.md)), not into an event
 queue.
 
 ## Declaring an event type
@@ -402,8 +402,8 @@ void PathfindingSystem::update(double)
 
 Each takes only its role's type: anything else is a compile error. The
 first final response taken in wins, and a later one is refused. Copy a
-responder into a job and respond from a worker thread: the response reaches
-the asker at the next frame step. Until then the request stays open (its
+responder into a [job](../../runtime/jobs/index.md) and respond from a worker
+thread: the response reaches the asker at the next frame step. Until then the request stays open (its
 `respond()` returned true, but `waiting()` and `open()` are still true), so
 a final sent on the scene's thread in the meantime wins and the worker's is
 dropped. Requests from different requesters about the same
@@ -543,21 +543,25 @@ id.
 
 ## Threads
 
-The scene's thread sends, makes consumers and reads. A worker job sends news
-through a broadcast, taken on the scene's thread and copied into the job:
+The scene's thread sends, makes consumers and reads. A
+[background job](../../runtime/jobs/index.md) sends news through a broadcast,
+taken on the scene's thread and copied into the job:
 
 ```cpp
 sfs::EventBroadcast<LevelBakedEvent> broadcast =
-    registry->events().broadcast<LevelBakedEvent>();
-pool.submit([broadcast, level] {
+    events().broadcast<LevelBakedEvent>();
+jobs().submit([broadcast, level] {
   bake(level);
   broadcast.send(LevelBakedEvent{level});
 });
 ```
 
 Broadcast events arrive at the next frame boundary, in each thread's order.
-A worker responds to a request through a copied responder. Don't let a job
-holding either outlive its scene.
+A worker responds to a request through a copied responder. In a
+[lockstep](../../runtime/jobs/index.md#deterministic-runs) scene, what a job
+sends is held until the frame after it was submitted, and then taken in job by
+job in the order they were submitted, so a run plays the same every time. A
+scene's jobs end with it.
 
 ## Events or components
 

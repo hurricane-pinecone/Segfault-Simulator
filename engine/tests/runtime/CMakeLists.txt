@@ -27,6 +27,8 @@ add_runtime_test(physicsSystem3DTests systems/physicsSystem3DTests.cpp)
 add_runtime_test(colliderFitTests systems/colliderFitTests.cpp)
 add_runtime_test(prefabSystemTests systems/prefabSystemTests.cpp)
 add_runtime_test(transformSystemTests systems/transformSystemTests.cpp)
+add_runtime_test(deformationSystemTests systems/deformationSystemTests.cpp)
+add_runtime_test(gameTests game/gameTests.cpp)
 
 # navigation/
 add_runtime_test(steeringTests navigation/vehicle/steeringTests.cpp)
@@ -52,6 +54,9 @@ add_runtime_test(mouseInputTests input/mouseInputTests.cpp)
 add_runtime_test(facilitiesTests facilities/facilitiesTests.cpp)
 sfs_event_traits(facilitiesTests FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/facilities/facilitiesTests.cpp")
+add_runtime_test(jobsTests facilities/jobsTests.cpp)
+sfs_event_traits(jobsTests FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/facilities/jobsTests.cpp")
 
 # sceneManager/
 add_runtime_test(sceneTests sceneManager/sceneTests.cpp)
@@ -68,6 +73,7 @@ add_runtime_test(assetStoreTests assetStore/assetStoreTests.cpp)
 
 # game/
 add_runtime_test(gameManifestTests game/gameManifestTests.cpp)
+add_runtime_test(runTests game/runTests.cpp)
 
 # rendering/
 add_runtime_test(renderSystemTests rendering/renderSystemTests.cpp)

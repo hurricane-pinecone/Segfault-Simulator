@@ -67,10 +67,10 @@ public:
   float length(const EntityView& animator, std::string_view clip = {}) const;
 
   /**
-   * Plays a clip from its start, cross-fading from what's playing over
-   * `fade` seconds (0: at once), taken up at the animation's next update.
-   * Playing the clip that's playing just carries on (restart() goes back to
-   * its start).
+   * Plays a clip from its start, at once, cross-fading from what's playing
+   * over `fade` seconds (0: at once). Playing the clip that's playing just
+   * carries on (restart() goes back to its start); before its first update
+   * an animator starts where its `time` says, as the scene does.
    * @param animator the entity with the AnimatorComponent
    * @param clip the clip, by name
    * @param fade seconds of cross-fade, for this change only

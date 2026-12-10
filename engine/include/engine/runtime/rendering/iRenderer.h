@@ -6,6 +6,7 @@
 #include "engine/core/rendering/grass.h"
 #include "engine/core/rendering/mesh.h"
 #include "engine/core/rendering/puddles.h"
+#include "engine/core/util/debugFeatures.h"
 #include "engine/runtime/rendering/frame.h"
 #include "engine/runtime/rendering/uiDraw.h"
 
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string_view>
 
 namespace sfs
 {
@@ -26,13 +28,20 @@ namespace sfs
  */
 struct RendererCapabilities
 {
-  bool grass = true;              // drawGrass (grown by a compute pass)
-  bool materialGraphs = true;     // materials with a compiled graph shader
-  bool pointLightShadows = true;  // PointLight::castsShadow
-  bool postEffects = true;        // bloom
-  bool depthOfField = true;       // DepthOfFieldSettings
-  bool antiAliasing = true;       // multisampled edges
-  uint32_t sunShadowCascades = 4; // most cascades the sun's shadow may have
+  /** Multisampled edges. */
+  bool antiAliasing = true;
+  /** DepthOfFieldSettings. */
+  bool depthOfField = true;
+  /** drawGrass(), whose blades a compute pass grows. */
+  bool grass = true;
+  /** Materials with a compiled graph shader. */
+  bool materialGraphs = true;
+  /** PointLight::castsShadow. */
+  bool pointLightShadows = true;
+  /** Bloom. */
+  bool postEffects = true;
+  /** The most cascades the sun's shadow may have. */
+  uint32_t sunShadowCascades = 4;
 };
 
 /**
@@ -56,7 +65,7 @@ public:
    * the draws. A backend that can't draws nothing (the picture stays as it
    * was).
    */
-  virtual void beginFeed(const FeedView& view, const UiTexture& into)
+  inline virtual void beginFeed(const FeedView& view, const UiTexture& into)
   {
     (void)view;
     (void)into;
@@ -66,7 +75,7 @@ public:
   virtual void beginFrame(const FrameParams& frame) = 0;
 
   /** What it can draw. Everything, unless a backend says otherwise. */
-  virtual RendererCapabilities capabilities() const { return {}; }
+  inline virtual RendererCapabilities capabilities() const { return {}; }
 
   /**
    * Upload the ground a grass field grows on (see grass.h), to draw with
@@ -102,7 +111,7 @@ public:
    * @return its handle, or an invalid one if `mesh` isn't skinned or the
    * backend can't skin (it then draws the original, undeformed)
    */
-  virtual MeshHandle createSkinnedMesh(MeshHandle mesh)
+  inline virtual MeshHandle createSkinnedMesh(MeshHandle mesh)
   {
     (void)mesh;
     return {};
@@ -127,7 +136,7 @@ public:
    * frame's exposure). All of a frame's in one draw. The span need only live
    * until the call returns. A backend without them draws none.
    */
-  virtual void drawLines(std::span<const DebugLineVertex> vertices)
+  inline virtual void drawLines(std::span<const DebugLineVertex> vertices)
   {
     (void)vertices;
   }
@@ -146,14 +155,47 @@ public:
   virtual void endFrame() = 0;
 
   /**
+   * Whether nothing it draws is ever seen: a renderer that only stands in for
+   * one (NullRenderer, in a headless run). Visual-only work may then be
+   * skipped; gameplay never depends on it.
+   * @return whether it's headless
+   */
+  inline virtual bool headless() const { return false; }
+
+  /**
+   * Whether what's drawn with it is presented: it isn't headless, or a
+   * headless run presents anyway (debugFeatures::presentHeadless()). Where
+   * nothing's presented, the engine skips what's only seen: presentation
+   * systems (System::presentation()), and render modules' updates and drawing.
+   * @return whether it's presented
+   */
+  inline bool presents() const
+  {
+    return !headless() || debugFeatures::presentHeadless();
+  }
+
+  /**
+   * Name a mesh, for tools: what a GPU capture or a timing row shows it as,
+   * and what debug switches pick meshes by (see the renderer's measuring
+   * switches). A renderer may ignore it.
+   * @param mesh the mesh (unknown or invalid handles are ignored)
+   * @param name its name, e.g. the mesh library's
+   */
+  inline virtual void setMeshName(MeshHandle mesh, std::string_view name)
+  {
+    (void)mesh;
+    (void)name;
+  }
+
+  /**
    * A skinned copy's pose: its palette (a matrix a joint of its skin, see
    * skinPalette()) and the bounds it has posed (its own space), shown from
    * the next frame it's drawn in. Its vertices are deformed only in frames
    * it's drawn in after a new pose.
    */
-  virtual void setSkinPose(MeshHandle skinned,
-                           std::span<const glm::mat4> palette,
-                           const Aabb& bounds)
+  inline virtual void setSkinPose(MeshHandle skinned,
+                                  std::span<const glm::mat4> palette,
+                                  const Aabb& bounds)
   {
     (void)skinned;
     (void)palette;
@@ -169,8 +211,9 @@ public:
    * window's texels are written with writeTerrainDeformation(); they start
    * flat. Ignored for other materials.
    */
-  virtual void setTerrainDeformation(MaterialHandle material,
-                                     const TerrainDeformation& deformation)
+  inline virtual void
+  setTerrainDeformation(MaterialHandle material,
+                        const TerrainDeformation& deformation)
   {
     (void)material;
     (void)deformation;
@@ -184,8 +227,8 @@ public:
    * GPU) when they change, or the material's deformation window moves.
    * Ignored for other materials.
    */
-  virtual void setTerrainPuddles(MaterialHandle material,
-                                 const TerrainPuddles& puddles)
+  inline virtual void setTerrainPuddles(MaterialHandle material,
+                                        const TerrainPuddles& puddles)
   {
     (void)material;
     (void)puddles;
@@ -198,7 +241,7 @@ public:
    * Whether a UI drew from GPU-drawn texture `id` (UiTexture::gpu) in the
    * last couple of frames: a camera feed's filmed only while it's shown.
    */
-  virtual bool textureShown(uint32_t id) const
+  inline virtual bool textureShown(uint32_t id) const
   {
     (void)id;
     return false;
@@ -228,8 +271,8 @@ public:
    * The field it grows by (GrassVigourField; empty: none), with its batch's
    * GrassVigourSettings. A backend without it grows grass as its maps say.
    */
-  virtual void updateGrassVigour(GrassHandle /*grass*/,
-                                 const GrassVigourImage& /*image*/)
+  inline virtual void updateGrassVigour(GrassHandle /*grass*/,
+                                        const GrassVigourImage& /*image*/)
   {
   }
 
@@ -245,9 +288,10 @@ public:
    * showed until a material using them is made again. Nothing if the
    * texture isn't uploaded.
    */
-  virtual void updateTexture(const std::shared_ptr<const TextureData>& texture,
-                             glm::ivec2 from,
-                             glm::ivec2 to)
+  inline virtual void
+  updateTexture(const std::shared_ptr<const TextureData>& texture,
+                glm::ivec2 from,
+                glm::ivec2 to)
   {
     (void)texture;
     (void)from;
@@ -259,12 +303,12 @@ public:
 
   /**
    * One tile of a terrain material's deformation window (setTerrainDeformation
-   * first): DeformationMap::kTile square from world texel `from` (a multiple
+   * first): DeformationMap::TILE square from world texel `from` (a multiple
    * of the tile), as half floats (DeformationMap::halves()).
    */
-  virtual void writeTerrainDeformation(MaterialHandle material,
-                                       glm::ivec2 from,
-                                       std::span<const uint16_t> halves)
+  inline virtual void writeTerrainDeformation(MaterialHandle material,
+                                              glm::ivec2 from,
+                                              std::span<const uint16_t> halves)
   {
     (void)material;
     (void)from;

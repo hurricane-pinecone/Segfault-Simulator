@@ -388,8 +388,8 @@ backtick). The development keys are on:
   <project> [folder]`), which writes `"development": true` to its
   `game.json` (`GameManifest::development`).
 
-A release game exported normally never has them. Code can turn them on or off
-with `Game::setDevKeys()`.
+A release game exported normally never has them: they are debug features, on
+exactly when `debugFeatures::enabled()` is.
 
 ### Terrain materials
 

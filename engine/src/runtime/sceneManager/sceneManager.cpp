@@ -1,8 +1,8 @@
 #include "engine/runtime/sceneManager/sceneManager.h"
 
+#include "engine/core/logger/logger.h"
 #include "engine/runtime/sceneManager/scene.h"
 
-#include <memory>
 #include <string>
 
 namespace sfs
@@ -27,15 +27,28 @@ void SceneManager::destroyAll()
 
 void SceneManager::destroyScene(SceneId id)
 {
-  auto it = m_scenes.find(id);
+  const auto it = m_scenes.find(id);
 
   if (it == m_scenes.end())
+  {
+    LOG_WARN("There's no scene " + std::to_string(id) + " to destroy");
     return;
+  }
 
-  if (m_currentScene && m_currentScene->id() == id)
+  if (it->second.get() == m_currentScene)
+  {
+    LOG_WARN("Scene '" + it->second->name() +
+             "' is the current one: switch to another (load()) before "
+             "destroying it");
     return;
+  }
 
-  m_nameToId.erase(it->second->name());
+  // Its name finds it only if it was the first with that name.
+  const auto named = m_nameToId.find(it->second->name());
+
+  if (named != m_nameToId.end() && named->second == id)
+    m_nameToId.erase(named);
+
   // Its objects' onDestroy, while the scene is whole.
   it->second->destroyObjects();
   m_scenes.erase(it);
@@ -43,21 +56,26 @@ void SceneManager::destroyScene(SceneId id)
 
 void SceneManager::destroyScene(const std::string& name)
 {
-  auto it = m_nameToId.find(name);
+  const auto it = m_nameToId.find(name);
 
   if (it == m_nameToId.end())
+  {
+    LOG_WARN("There's no scene named '" + name + "' to destroy");
     return;
+  }
 
   destroyScene(it->second);
-  m_nameToId.erase(name);
 }
 
 void SceneManager::load(SceneId id)
 {
-  auto it = m_scenes.find(id);
+  const auto it = m_scenes.find(id);
 
   if (it == m_scenes.end())
+  {
+    LOG_WARN("There's no scene " + std::to_string(id) + " to load");
     return;
+  }
 
   if (m_currentScene)
     m_currentScene->onExit();
@@ -68,10 +86,13 @@ void SceneManager::load(SceneId id)
 
 void SceneManager::load(const std::string& name)
 {
-  auto it = m_nameToId.find(name);
+  const auto it = m_nameToId.find(name);
 
   if (it == m_nameToId.end())
+  {
+    LOG_WARN("There's no scene named '" + name + "' to load");
     return;
+  }
 
   load(it->second);
 }

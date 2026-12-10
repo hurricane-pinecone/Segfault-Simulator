@@ -2,7 +2,8 @@
 
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/logger/logger.h"
-#include "engine/runtime/rendering/renderSystem.h"
+#include "engine/runtime/assetStore/modelData.h"
+#include "engine/runtime/facilities/graphics.h"
 
 #include <algorithm>
 #include <string>
@@ -20,14 +21,14 @@ visualStyleAssets(const AssetDatabase& assets)
 
   for (const AssetRecord& record : assets.records())
     if (record.kind == AssetKind::VisualStyle && record.id.valid())
-      out.emplace_back(
-          "asset:" + record.id.toString(), record.path.generic_string());
+      out.emplace_back(assetMeshName(record.id), record.path.generic_string());
 
   return out;
 }
 
-std::string
-cycleVisualStyle(RenderSystem& render, const AssetDatabase& assets, int step)
+std::string cycleVisualStyle(const facility::Graphics& graphics,
+                             const AssetDatabase& assets,
+                             int step)
 {
   const auto styles = visualStyleAssets(assets);
 
@@ -37,11 +38,11 @@ cycleVisualStyle(RenderSystem& render, const AssetDatabase& assets, int step)
     return {};
   }
 
+  const std::string active = graphics.visualStyle();
   const auto current =
       std::find_if(styles.begin(),
                    styles.end(),
-                   [&](const auto& style)
-                   { return style.first == render.visualStyleName(); });
+                   [&](const auto& style) { return style.first == active; });
   const int count = static_cast<int>(styles.size());
   int next = 0;
 
@@ -51,7 +52,7 @@ cycleVisualStyle(RenderSystem& render, const AssetDatabase& assets, int step)
   else if (step < 0)
     next = count - 1;
 
-  render.setVisualStyle(styles[next].first);
+  graphics.setVisualStyle(styles[next].first);
   LOG_INFO("Visual style: " + styles[next].second);
   return styles[next].second;
 }

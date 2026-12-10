@@ -7,14 +7,18 @@ Running Lua against the live game, and the guarantees around it.
 A developer console toggled with the **backtick** (`` ` ``) key runs commands
 against the live VM without a rebuild. The engine's `Game` base owns it, and it
 draws as [game UI](../../../runtime/ui/index.md): a `ui::Layer` shown over the
-scene by its `UiModule` (`UiModule::setOverlay`). It needs no ImGui, so it ships in
-every build of your game (debug or release), on the web too, with nothing extra
-to wire up. It shows in any scene whose `RenderSystem` has a `UiModule`, which
-`StandardScene` always does.
+scene by its `UiModule` (`UiModule::setOverlay`). It needs no ImGui, so it works
+on the web too, with nothing extra to wire up. It shows in any scene whose
+`RenderSystem` has a `UiModule`, which `StandardScene` always does.
 
-It is **opt-in**, since it needs a VM to run against: call `setConsoleEnabled(true)`
-on your `LuaScripting` once after `init()`. The host then exposes it
-automatically, with no per-frame code.
+It runs any Lua against the live game, so it's a
+[debug feature](../../../runtime/rendering/debug-drawing/index.md): it works only while
+`debugFeatures::enabled()` (the editor's Play, a debug build, an export made as
+a development build). A release game never has it.
+
+It is also **opt-in**, since it needs a VM to run against: call
+`setConsoleEnabled(true)` on your `LuaScripting` once after `init()`. The host
+then exposes it automatically, with no per-frame code.
 
 You type into a single input line at the bottom. Output appears above it, one
 screen line per newline in the result. A table result prints one key per line.
@@ -38,8 +42,9 @@ Anything bound onto the VM is callable here — your bound globals, the engine
 tables (`particles.spawn("embers", 10, 8)`), and any live config table
 (`weather.set{ fogDensity = 0.5 }`).
 
-> The flag is read every frame, so it can be flipped live — e.g. enable the
-> console only in debug builds.
+> The flag is read every frame, so it can be flipped live, e.g. from a
+> setting. The engine adds the debug-features gate itself: a shipped game
+> never has the console, whatever the flag says.
 
 ## Driving eval yourself
 
@@ -82,6 +87,12 @@ endpoint for anonymous code.
   bytecode). Add a text-only `load` wrapper yourself if a script needs it.
 - **Single-threaded.** A `lua_State` is not thread-safe; only drive eval from the
   main thread (where the game loop runs).
+- **Reproducible.** `math.random` is seeded from the engine's random source
+  (`sfs::random`) as the VM starts, and string hashes use a fixed seed, so a
+  [deterministic run](../../../runtime/headless/index.md#deterministic-runs)
+  draws the same numbers and `pairs()` visits string and number keys in the same
+  order every time. Keys that are tables, functions or userdata are ordered by
+  address, which changes between runs: sort them first when the order matters.
 
 ## Lifetimes and ownership
 

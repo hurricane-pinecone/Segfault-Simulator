@@ -34,9 +34,11 @@ add_library(sfs-lsp-lib STATIC
     src/runProcess.cpp
     src/server.cpp
     # --fix writes files the way the engine does (engine-core's, with the
-    # logger it reports through).
+    # logger it reports through, and the job capture that logger holds lines
+    # in for a deterministic run).
     "${PROJECT_SOURCE_DIR}/engine/src/core/util/atomicFile.cpp"
     "${PROJECT_SOURCE_DIR}/engine/src/core/logger/logger.cpp"
+    "${PROJECT_SOURCE_DIR}/engine/src/core/jobs/jobCapture.cpp"
 )
 target_include_directories(sfs-lsp-lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(sfs-lsp-lib PRIVATE "${PROJECT_SOURCE_DIR}/engine/include")

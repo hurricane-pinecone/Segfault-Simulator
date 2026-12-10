@@ -772,7 +772,7 @@ nlohmann::json AssetStore::modelPrefab(const std::vector<ModelNode>& nodes,
   if (nodes.empty())
   {
     root["MeshRendererComponent"] = {{"mesh", assetMeshName(id)}};
-    return {{"formatVersion", SceneSerializer::kPrefabFormatVersion},
+    return {{"formatVersion", SceneSerializer::PREFAB_FORMAT_VERSION},
             {"model", true},
             {"root", std::move(root)}};
   }
@@ -825,7 +825,7 @@ nlohmann::json AssetStore::modelPrefab(const std::vector<ModelNode>& nodes,
   for (const std::size_t top : tops)
     root["children"].push_back(build(top));
 
-  return {{"formatVersion", SceneSerializer::kPrefabFormatVersion},
+  return {{"formatVersion", SceneSerializer::PREFAB_FORMAT_VERSION},
           {"model", true},
           {"root", std::move(root)}};
 }

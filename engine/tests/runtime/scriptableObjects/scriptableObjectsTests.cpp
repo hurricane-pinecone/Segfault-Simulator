@@ -139,7 +139,7 @@ struct Warnings
             [this, text = std::move(text)](Logger::Level level,
                                            const std::string& message)
             {
-              if (level == Logger::Level::WARN &&
+              if (level == Logger::Level::Warn &&
                   message.find(text) != std::string::npos)
                 ++count;
             }))

@@ -116,17 +116,14 @@ if (sfs::Wind* wind = registry->sceneData<sfs::Wind>())
 
 A `ParticleEngine` with no registry (a tool, a test) has no wind.
 
-A `WindZoneComponent` saved before zones were local (it has no `radius`) blew
-everywhere: that's the scene's `Wind` now. Loading one logs a note; move its
-wind into the scene's Wind and remove it.
-
 ### Pausing
 
-A scene's `ParticleModule` follows the registry: it simulates the frame's real
-time times `Registry::timeScale()`, so a game at 4x has its particles at 4x
-too, and while `Registry::paused()` every particle is frozen where it is and
-all emission stops. A game pauses or speeds up its particles only through the
-registry.
+A scene's `ParticleModule` follows the scene's clock: it simulates the frame's
+real time times its time scale (`time().timeScale()`), so a game at 4x has its
+particles at 4x too, and while the game is paused (`time().paused()`) every
+particle is frozen where it is and all emission stops. A game pauses or speeds
+up its particles only through the registry (`registry->setTimeScale()`,
+`registry->setPaused()`).
 
 `particles.setTimeScale(scale)` is a further multiplier on top (1 by default),
 for a standalone `ParticleEngine` (a tool, a test): `0` freezes it, `4` runs

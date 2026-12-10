@@ -5,10 +5,12 @@
 #include "engine/runtime/rendering/meshLibrary.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/scripting/sceneScripts.h"
+#include "engine/runtime/serialization/sceneOverride.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
 
 #include <cstdint>
 #include <filesystem>
+#include <span>
 
 namespace sfs
 {
@@ -18,7 +20,8 @@ class RenderSystem;
 /**
  * The standard scene that scene files describe, in any style (flat, isometric
  * or 3D: the file's render settings say which): a RenderSystem drawing
- * meshes, sprites, particles, decals, grass and UI; the built-in primitive
+ * meshes, sprites, particles, decals, grass, puddles, ground deformation
+ * (tracks) and UI; the built-in primitive
  * meshes (saved by name as "builtin:cube" etc.) plus those the loaded game
  * module's MeshSources build; and the game systems the scene runs when it
  * plays.
@@ -35,6 +38,7 @@ class RenderSystem;
 class StandardScene : public Scene
 {
 public:
+  /** The primitive meshes every standard scene has, saved by name. */
   enum class BuiltinMesh
   {
     Cube,
@@ -45,7 +49,11 @@ public:
 
   using Scene::Scene;
 
-  /** A built-in primitive mesh (registered when the scene initialises). */
+  /**
+   * A built-in primitive mesh, registered as the scene initialises.
+   * @param mesh which
+   * @return its handle; invalid in a scene with no renderer
+   */
   MeshHandle builtinMesh(BuiltinMesh mesh) const;
 
   /**
@@ -53,34 +61,43 @@ public:
    * game systems and services: what playing a scene file means, in a game or
    * the editor.
    *
-   * @return false (logged) if the file can't be loaded
+   * @param file the scene file
+   * @param overrides values set once the file has loaded, before its scripts
+   *        start (a test run's `--set`; see SceneOverride)
+   * @return false (logged) if the file can't be loaded, an override can't be
+   *         set, or the scene has no renderer
    */
-  bool play(const std::filesystem::path& file);
-
-  /**
-   * The scene's render system, for its host (the editor, the game loop):
-   * game code uses the facilities (graphics(), meshes(), cameras(), ...).
-   */
-  RenderSystem& renderSystem() { return *m_render; }
+  bool play(const std::filesystem::path& file,
+            std::span<const SceneOverride> overrides = {});
 
   /**
    * The game systems and services (System and Service scripts, by name) this
    * scene runs when it plays. Saved with the scene.
    * @return them, to read or change
    */
-  SceneScripts& sceneScripts() { return m_scripts; }
+  inline SceneScripts& sceneScripts() { return m_scripts; }
 
   /**
    * A serializer for this scene: meshes by the scene's library, prefabs
    * ("asset:<id>") from its asset store.
+   * @return the serializer
    */
   SceneSerializer serializer();
 
+  /**
+   * The scene's render system, for its host (the editor, the game loop):
+   * game code uses the facilities (graphics(), meshes(), cameras(), ...).
+   * @return it; null in a scene made with no renderer
+   */
+  inline RenderSystem* tryRenderSystem() const { return m_render; }
+
 protected:
-  // Its UI (UiModule) takes clicks on it first.
+  /** Its UI (UiModule) takes clicks on it first, then cursor picking. */
   void filterInput(Input& input) override;
 
-  /** Sets up rendering and the built-in meshes; overrides must call it first.
+  /**
+   * Sets up rendering and the built-in meshes; overrides must call it first.
+   * With no renderer it logs an error and sets up nothing.
    */
   void onInit() override;
 
@@ -92,14 +109,15 @@ private:
   // library.
   MeshLibrary::Provider modelMeshes();
 
+  MeshHandle m_cube;
+  MeshHandle m_cylinder;
+  MeshHandle m_plane;
+  // Null in a scene with no renderer.
   RenderSystem* m_render = nullptr;
   SceneScripts m_scripts;
-  uint64_t m_seenLoads = 0; // the asset store's loadGeneration() last seen
-
-  MeshHandle m_cube;
+  // The asset store's loadGeneration() last seen.
+  uint64_t m_seenLoads = 0;
   MeshHandle m_sphere;
-  MeshHandle m_plane;
-  MeshHandle m_cylinder;
 };
 
 } // namespace sfs

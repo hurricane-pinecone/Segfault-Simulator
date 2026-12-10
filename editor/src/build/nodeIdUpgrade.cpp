@@ -350,8 +350,9 @@ NodeIdUpgradeReport upgrade(const fs::path& project, bool write)
     if (file.edits.empty())
       continue;
 
-    const int version = file.scene ? sfs::SceneSerializer::kSceneFormatVersion
-                                   : sfs::SceneSerializer::kPrefabFormatVersion;
+    const int version = file.scene
+                            ? sfs::SceneSerializer::SCENE_FORMAT_VERSION
+                            : sfs::SceneSerializer::PREFAB_FORMAT_VERSION;
     std::optional<std::string> text = upgradedText(file, version);
 
     if (!text)

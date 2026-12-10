@@ -46,8 +46,9 @@ Backends are pluggable: see [Render backends](./backends/index.md).
 ## Setting up a scene's rendering
 
 A scene file (one made in the editor) is played by `StandardScene`, which sets
-all of this up for you: a `RenderSystem` with the mesh, grass, sprite, decal,
-particle and UI modules, in the style the file names.
+all of this up for you: a `RenderSystem` with the mesh, sprite, particle,
+decal, grass, puddle, ground deformation (tracks) and UI modules, in the style
+the file names.
 
 A scene written in code adds a `RenderSystem` itself, with the backend's
 renderer, and registers the modules it wants:
@@ -60,7 +61,12 @@ renderer, and registers the modules it wants:
 
 void MyScene::onInit()
 {
-  auto& render = addSystem<sfs::RenderSystem>(renderer());
+  sfs::IRenderer* renderer = tryRenderer();
+
+  if (!renderer) // a tool's or test's scene made with none
+    return;
+
+  auto& render = addSystem<sfs::RenderSystem>(*renderer);
   render.withModule<sfs::MeshModule>();
   render.withModule<sfs::SpriteModule>(assetStore());
   render.withModule<sfs::UiModule>(*this);
@@ -77,8 +83,7 @@ A scene reaches the backend's renderer and the asset store through the
 
 | Accessor | Returns |
 | --- | --- |
-| `renderer()` | The renderer. A fatal error if the backend has none. |
-| `tryRenderer()` | The renderer, or null (for code that also runs headless). |
+| `tryRenderer()` | The renderer (a headless game's null renderer takes the draws and shows nothing), or null when the scene was made with none (a tool or a test): a scene that draws checks for it. |
 | `assetStore()` | The asset store: images, sprites, fonts, models, materials |
 
 ## A frame

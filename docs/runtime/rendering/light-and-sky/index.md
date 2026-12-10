@@ -241,7 +241,3 @@ each only if the scene hasn't got that scene data already, and logs it once:
 Saving writes them as scene data. A render block that isn't an object is
 logged and skipped, the others converted as ever.
 
-A `WindZoneComponent` saved before zones were local blew everywhere, as the
-scene's `Wind` does now: loading one logs a note (it now blows within its
-`radius` of its entity, and nowhere without a `TransformComponent`). Move its
-wind into the Wind.

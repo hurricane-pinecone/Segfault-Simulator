@@ -26,6 +26,8 @@ bool envSet(const char* name)
 }
 
 std::atomic<bool> g_checkTransforms{envSet("SFS_CHECK_TRANSFORMS")};
+// presentHeadless()'s switch, read once.
+const bool g_presentHeadless = envSet("SFS_HEADLESS_PRESENT");
 
 // logEvents()'s list, from SFS_LOG_EVENTS until setLogEvents() replaces it.
 struct EventLogList
@@ -56,6 +58,15 @@ bool enabled()
 {
   return compiled() && g_allowed.load(std::memory_order_relaxed);
 }
+
+const char* environment(const char* name)
+{
+  return enabled() ? std::getenv(name) : nullptr;
+}
+
+bool flag(const char* name) { return enabled() && envSet(name); }
+
+bool presentHeadless() { return enabled() && g_presentHeadless; }
 
 bool checkTransforms()
 {

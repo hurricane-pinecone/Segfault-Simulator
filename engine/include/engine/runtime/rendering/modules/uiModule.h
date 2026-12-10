@@ -162,9 +162,6 @@ private:
   // ("asset:<id>"), the project's folder, or beside the program; empty if
   // there's none.
   std::string resolveFile(const std::string& file) const;
-  // A font's file as a path to open: an asset ("asset:<id>"), the project's
-  // assets folder, or the engine's (beside the program).
-  std::string resolveFont(const std::string& file) const;
   // A hit's node in its layer's newest tree (its callbacks' source).
   const ui::Node* sourceOf(const Found& found) const;
 

@@ -20,12 +20,13 @@
 #include "engine/core/ecs/facilityAccess.h"
 #include "engine/core/ecs/hierarchyLinks.h"
 #include "engine/core/ecs/links.h"
+#include "engine/core/ecs/pool.h"
+#include "engine/core/ecs/query.h"
 #include "engine/core/ecs/relationTraits.h"
+#include "engine/core/ecs/service.h"
+#include "engine/core/ecs/stepClock.h"
+#include "engine/core/ecs/system.h"
 #include "engine/core/events/events.h"
-#include "pool.h"
-#include "query.h"
-#include "service.h"
-#include "system.h"
 
 #include <array>
 #include <atomic>
@@ -53,6 +54,7 @@ bool setParent(Entity child, const Entity& parent);
 class Registry
 {
 public:
+  /** An empty registry: no entities, systems, services or scene data. */
   Registry() = default;
   /**
    * Destroys the services first, in the order they were added, then the
@@ -63,6 +65,11 @@ public:
    */
   ~Registry();
 
+  /**
+   * Makes an entity, with no components. It joins the lists (queries, the
+   * systems' entities) at the next flush (flushEntities()).
+   * @return its handle
+   */
   Entity createEntity();
 
   /**
@@ -74,7 +81,7 @@ public:
     if (id >= m_generations.size() || !alive(id))
       return {};
 
-    Entity entity{id, m_generations[id], entityDebugIds[id]};
+    Entity entity{id, m_generations[id], m_entityDebugIds[id]};
     entity.setRegistry(this);
     return entity;
   }
@@ -89,12 +96,17 @@ public:
    */
   Entity getEntity(const EntityView& view);
 
+  /**
+   * Destroys an entity at the next flush (flushEntities()); its children
+   * become roots. A handle that isn't valid is ignored.
+   * @param entity the entity
+   */
   void destroyEntity(const Entity& entity);
 
   /**
    * Whether the handle is to a living entity of this registry: its id is in
    * use (not destroyed and flushed) by the same generation. One load and one
-   * compare: a free id's generation carries kDead, which no handle has.
+   * compare: a free id's generation carries DEAD, which no handle has.
    * @param entity the handle, of this registry
    * @return whether it refers to a living entity
    */
@@ -169,7 +181,7 @@ public:
 #endif
       // Bounded, so even a wrong id gives null rather than a stray read.
       const std::vector<Signature>& signatures =
-          m_registry->entityComponentSignatures;
+          m_registry->m_entityComponentSignatures;
 
       if (!m_pool || id >= signatures.size() ||
           !signatures[id].test(m_componentId))
@@ -200,13 +212,19 @@ public:
    */
   bool matches(Entity::EntityId id, const QuerySignature& signature) const
   {
-    return id < entityComponentSignatures.size() &&
-           signature.matches(entityComponentSignatures[id]);
+    return id < m_entityComponentSignatures.size() &&
+           signature.matches(m_entityComponentSignatures[id]);
   }
 
   /** Every living entity, in id order. */
   std::vector<Entity> entities();
 
+  /**
+   * Carries out the entities made and destroyed since the last flush: the
+   * new ones join the lists, the destroyed ones leave them and go (with the
+   * sources of their `delete`-policy relationships). The scene calls it as
+   * each frame starts.
+   */
   void flushEntities();
 
   /**
@@ -327,6 +345,15 @@ public:
     return isValid(entity) ? stored<TComponent>(entity.getId()) : nullptr;
   }
 
+  /**
+   * Adds a system made from `args`: given the registry, then its create()
+   * runs, then it's told of the entities it follows. It updates from the next
+   * frame on, after the systems added before it. A presentation system added
+   * while nothing's presented (setPresenting()) is left out: made and given
+   * back, but never set up, followed, run or found by a lookup.
+   * @param args what its constructor takes
+   * @return the system
+   */
   template <typename TSystem, typename... TArgs>
   TSystem& addSystem(TArgs&&... args);
 
@@ -368,6 +395,11 @@ public:
   template <typename TSystem>
   TSystem* tryGetSystem() const;
 
+  /**
+   * Calls fn(System&) for each system, in the order they were added (the
+   * scene's frame, debug views, the editor).
+   * @param fn what to call
+   */
   template <typename Fn>
   void forEachSystem(Fn&& fn);
 
@@ -416,42 +448,41 @@ public:
   void lateUpdateSystem(System& system, double deltaTime);
 
   /**
-   * Game time: how fast the systems' time runs against real time (2: twice
-   * as fast, 0: stopped; see System::TimeStep). Scene::update() reads it once
-   * a frame, so a change made during one takes effect from the next.
+   * The registry's clocks and how its frames are stepped, read through the
+   * `time()` facility (StepClock).
+   * @return its clock
    */
-  void setTimeScale(double scale) { m_timeScale = scale > 0.0 ? scale : 0.0; }
-  double timeScale() const { return m_timeScale; }
+  inline const StepClock& clock() const { return m_clock; }
 
   /**
-   * The longest step a Stepped system takes (0, the default: a frame's game
-   * time in one step), and the most steps a frame: past that many the game
-   * falls behind (runs slower than its time scale) rather than take longer
-   * steps, so a slow frame can't make the next one slower still.
+   * How fast the systems' time runs against real time
+   * (StepClock::setTimeScale()).
+   * @param scale the time scale (below 0: 0)
    */
-  void setMaxTimeStep(double seconds, int mostSteps = 16)
+  inline void setTimeScale(double scale) { m_clock.setTimeScale(scale); }
+
+  /**
+   * The longest step a Stepped system takes, and the most steps a frame
+   * (StepClock::setMaxTimeStep()).
+   * @param seconds the longest step, in game seconds (0: a frame's)
+   * @param mostSteps the most steps a frame
+   */
+  inline void setMaxTimeStep(double seconds, int mostSteps = 16)
   {
-    m_maxTimeStep = seconds > 0.0 ? seconds : 0.0;
-    m_mostTimeSteps = mostSteps > 1 ? mostSteps : 1;
+    m_clock.setMaxTimeStep(seconds, mostSteps);
   }
-  double maxTimeStep() const { return m_maxTimeStep; }
-  int mostTimeSteps() const { return m_mostTimeSteps; }
+
+  /** @param paused whether the game is paused (StepClock::paused()) */
+  inline void setPaused(bool paused) { m_clock.setPaused(paused); }
 
   /**
-   * Game seconds since this registry began updating: the sum of the game
-   * time its systems have been given. A Stepped system reads the time at the
-   * end of the step it is given; Frame and Real systems read the frame's end.
+   * Whether what the registry's scene shows is seen (as it starts: yes). A
+   * host that shows nothing (a headless run) says so before it adds any
+   * system: from then on a presentation system (System::presentation()) is
+   * left out as it's added, made but never set up, followed or run.
+   * @param presenting whether it's seen
    */
-  double gameTime() const { return m_gameTime; }
-
-  /**
-   * Whether the game is paused. The engine's own moving parts (animations,
-   * particles) stand still while it is. Systems keep the game time the time
-   * scale gives them, and each decides what a pause stops for it by reading
-   * paused(). Like the time scale, it takes effect from the next frame.
-   */
-  void setPaused(bool paused) { m_paused = paused; }
-  bool paused() const { return m_paused; }
+  inline void setPresenting(bool presenting) { m_presenting = presenting; }
 
   /**
    * Goes up whenever an entity gains or loses a TComponent (one destroyed
@@ -729,26 +760,23 @@ private:
   friend class QueryIterator;
   friend bool hierarchy::setParent(Entity child, const Entity& parent);
 
-  // Scene adds each step's game time before that step's systems run.
-  void advanceGameTime(double seconds) { m_gameTime += seconds; }
-
-  uint32_t entityCount = 0;
-  uint64_t nextDebugId = 1;
+  uint32_t m_entityCount = 0;
+  uint64_t m_nextDebugId = 1;
 
   // Recycled lowest-first, so recreating a cleared set of entities (a scene
   // reload, an undo) reproduces their ids and order exactly, whatever order
   // they were freed in.
-  std::set<uint32_t> freeEntityIds;
-  std::vector<uint64_t> entityDebugIds;
+  std::set<uint32_t> m_freeEntityIds;
+  std::vector<uint64_t> m_entityDebugIds;
   // Set on a free id's generation (bit 31), which no handle carries, so one
   // compare tells a living handle. The flush that removes an entity sets
-  // (generation + 1) | kDead, and createEntity() clears it as it reuses the
+  // (generation + 1) | DEAD, and createEntity() clears it as it reuses the
   // id: generations wrap at 2^31.
-  static constexpr uint32_t kDead = 1u << 31;
-  // By id: its generation, kDead set while the id is free.
+  static constexpr uint32_t DEAD = 1u << 31;
+  // By id: its generation, DEAD set while the id is free.
   std::vector<uint32_t> m_generations;
   // Whether the id (in range) is in use by a living entity.
-  bool alive(Entity::EntityId id) const { return !(m_generations[id] & kDead); }
+  bool alive(Entity::EntityId id) const { return !(m_generations[id] & DEAD); }
   // The hierarchy, its nodes sized with the arrays above.
   HierarchyLinks m_links;
   // By component id, R's or Targeted<R>'s: the table of relationship R, or
@@ -772,30 +800,34 @@ private:
   // Goes up when an entity is created or removed: with the links' version,
   // what tells whether the preorder index is out of date.
   uint64_t m_entitySetVersion = 0;
-  std::set<Entity> entitiesToBeAdded;
-  std::set<Entity> entitiesToBeRemoved;
+  std::set<Entity> m_entitiesToBeAdded;
+  std::set<Entity> m_entitiesToBeRemoved;
 
   // vector index = component type id
   // ComponentPool index = entity id
-  std::vector<std::unique_ptr<IPool>> componentPools;
+  std::vector<std::unique_ptr<IPool>> m_componentPools;
 
   // Vector of component signatures, which allows us to tell which components
   // are turned on per entity
-  std::vector<Signature> entityComponentSignatures;
+  std::vector<Signature> m_entityComponentSignatures;
 
-  std::vector<std::unique_ptr<System>> systems;
+  std::vector<std::unique_ptr<System>> m_systems;
+  // Presentation systems added while nothing's presented (setPresenting()):
+  // kept, so what addSystem() gave stays valid, but never set up or run.
+  std::vector<std::unique_ptr<System>> m_leftOut;
+  bool m_presenting = true;
 
   // tryGetSystem()'s answers, by detail::systemLookupId(): the system found
-  // for that type, already cast to it, kNoSuchSystem, or kNotLookedUp since
+  // for that type, already cast to it, NO_SUCH_SYSTEM, or NOT_LOOKED_UP since
   // the systems last changed; and the type each was found for, to check a
   // remembered answer against in debug builds. They are atomic, so lookups
   // from other threads are safe while the systems don't change. A type whose
   // id is past the slots is looked up by a scan every time.
-  static constexpr std::size_t kSystemSlots = 256;
-  static constexpr std::uintptr_t kNotLookedUp = 0;
-  static constexpr std::uintptr_t kNoSuchSystem = 1;
-  mutable std::array<std::atomic<std::uintptr_t>, kSystemSlots> m_systemSlots{};
-  mutable std::array<std::atomic<const std::type_info*>, kSystemSlots>
+  static constexpr std::size_t SYSTEM_SLOTS = 256;
+  static constexpr std::uintptr_t NOT_LOOKED_UP = 0;
+  static constexpr std::uintptr_t NO_SUCH_SYSTEM = 1;
+  mutable std::array<std::atomic<std::uintptr_t>, SYSTEM_SLOTS> m_systemSlots{};
+  mutable std::array<std::atomic<const std::type_info*>, SYSTEM_SLOTS>
       m_systemSlotTypes{};
   // Goes up each time the systems change, so a lookup that scanned while they
   // did leaves no answer behind.
@@ -833,11 +865,8 @@ private:
   std::deque<std::vector<uint32_t>> m_bitLists;
   uint32_t m_bitsDepth = 0;
 
-  double m_timeScale = 1.0;
-  double m_maxTimeStep = 0.0;
-  int m_mostTimeSteps = 16;
-  double m_gameTime = 0.0;
-  bool m_paused = false;
+  // Its time, moved on a frame and a step at a time by its scene.
+  StepClock m_clock;
 
   // In the order added; destroyed first, by ~Registry().
   std::vector<std::unique_ptr<Service>> m_services;
@@ -852,6 +881,10 @@ private:
   // (null for a registry with no scene): read through detail::HostAccess.
   AssetStore* m_assetStore = nullptr;
 
+  // The job system its scene runs jobs on (null for a registry with no
+  // scene): read through detail::HostAccess.
+  JobSystem* m_jobs = nullptr;
+
   // Outlives the services and systems, and their readers, because
   // ~Registry() destroys them in its body, before any member.
   Events m_events;
@@ -859,7 +892,7 @@ private:
 
 } // namespace sfs
 
-#include "entity.inl"   // IWYU pragma: export
-#include "queryView.h"  // IWYU pragma: export
-#include "registry.inl" // IWYU pragma: export
-#include "service.inl"  // IWYU pragma: export
+#include "engine/core/ecs/entity.inl"   // IWYU pragma: export
+#include "engine/core/ecs/queryView.h"  // IWYU pragma: export
+#include "engine/core/ecs/registry.inl" // IWYU pragma: export
+#include "engine/core/ecs/service.inl"  // IWYU pragma: export

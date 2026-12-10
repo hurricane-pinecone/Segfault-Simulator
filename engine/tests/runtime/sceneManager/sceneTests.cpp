@@ -3,6 +3,7 @@
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/components/animatorComponent.h"
 #include "engine/core/components/inputContextComponent.h"
+#include "engine/core/components/meshRendererComponent.h"
 #include "engine/core/components/nameComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/ecs/entity.h"
@@ -16,18 +17,24 @@
 #include "engine/core/particles/particleEffect.h"
 #include "engine/core/particles/particleEngine.h"
 #include "engine/core/reflection/reflection.h"
-#include "engine/core/util/fatalError.h"
+#include "engine/core/rendering/aabb.h"
+#include "engine/core/rendering/mesh.h"
 #include "engine/runtime/assetStore/assetStore.h"
+#include "engine/runtime/facilities/animation.h"
+#include "engine/runtime/facilities/time.h"
 #include "engine/runtime/game/gameObject.h"
 #include "engine/runtime/input/input.h"
 #include "engine/runtime/input/keyboardInput.h"
+#include "engine/runtime/rendering/meshLibrary.h"
 #include "engine/runtime/rendering/modules/particleModule.h"
 #include "engine/runtime/rendering/renderSystem.h"
 #include "engine/runtime/rendering/standardScene.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/sceneManager/sceneManager.h"
 
+#include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <SDL_scancode.h>
 
 #include <cmath>
@@ -35,6 +42,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -131,8 +139,8 @@ protected:
   void update(double deltaTime) override
   {
     given += deltaTime;
-    seen.push_back(registry->gameTime());
-    agreed = agreed && std::abs(registry->gameTime() - given) < 1e-9;
+    seen.push_back(time().gameTime());
+    agreed = agreed && std::abs(time().gameTime() - given) < 1e-9;
   }
 
 private:
@@ -227,7 +235,7 @@ public:
 protected:
   void update(double) override
   {
-    const Turn* turn = turning.getComponent<Turn>();
+    const Turn* turn = turning.getComponent<const Turn>();
     const int number = turn ? turn->number : 0;
     seen.push_back(number);
     send(turning, TurnEvent{number + 1});
@@ -329,6 +337,7 @@ public:
 protected:
   void onUpdate(double) override
   {
+    // sfs-ignore-next-line(event-handle-outside-create): what the test checks
     scene().events().on<BeatEvent>(
         this, [this](const BeatEvent&) { ++handled; });
   }
@@ -521,7 +530,7 @@ int main()
     const Scoreboard* read = world.scene.sceneData<const Scoreboard>();
     static_assert(std::is_same_v<decltype(read), const Scoreboard*>);
     CHECK(read == &board && read->home == 2);
-    CHECK(world.scene.sceneData<Scoreboard>() == &board);
+    CHECK(world.scene.sceneData<const Scoreboard>() == &board);
     world.scene.removeSceneData<Scoreboard>();
     CHECK(world.scene.sceneData<const Scoreboard>() == nullptr);
   }
@@ -735,28 +744,11 @@ int main()
     CHECK(destroys == 2);
   }
 
-  TEST("renderer() and game() without them should be fatal errors, not aborts")
+  TEST("a scene with no renderer or game should say so, not stop the game")
   {
     World world;
-    bool renderer = false, game = false;
-    try
-    {
-      (void)world.scene.renderer();
-    }
-    catch (const FatalError&)
-    {
-      renderer = true;
-    }
-    try
-    {
-      (void)world.scene.game();
-    }
-    catch (const FatalError&)
-    {
-      game = true;
-    }
-    CHECK(renderer);
-    CHECK(game);
+    CHECK(world.scene.tryRenderer() == nullptr);
+    CHECK(world.scene.tryGame() == nullptr);
   }
 
   TEST("gameTime should be the sum of the game time given, read on each step "
@@ -770,7 +762,7 @@ int main()
       Timed& frame = world.scene.addSystem<Timed>(System::TimeStep::Frame);
       registry.setTimeScale(scale);
       registry.setMaxTimeStep(1.0 / 30.0);
-      CHECK(registry.gameTime() == 0.0);
+      CHECK(registry.clock().gameTime() == 0.0);
 
       for (int i = 0; i < 10; ++i)
         world.scene.update(1.0 / 60.0);
@@ -779,8 +771,8 @@ int main()
       CHECK(frame.agreed);
       CHECK(frame.seen.size() == 10u);
       CHECK(stepped.seen.size() > frame.seen.size() || scale == 1.0);
-      CHECK(testing::approx(registry.gameTime(), 10.0 / 60.0 * scale));
-      CHECK(testing::approx(frame.seen.back(), registry.gameTime()));
+      CHECK(testing::approx(registry.clock().gameTime(), 10.0 / 60.0 * scale));
+      CHECK(testing::approx(frame.seen.back(), registry.clock().gameTime()));
     }
   }
 
@@ -824,7 +816,8 @@ int main()
     box.addComponent<TransformComponent>();
     hierarchy::setParent(box, rig);
 
-    ParticleModule* particles = scene.renderSystem().module<ParticleModule>();
+    ParticleModule* particles =
+        scene.tryRenderSystem()->module<ParticleModule>();
     CHECK(particles != nullptr);
 
     if (!particles)
@@ -839,24 +832,129 @@ int main()
 
     // Running: the clip plays and the particles fly.
     scene.update(0.1);
-    const float playedTo = rig.getComponent<AnimatorComponent>()->time;
+    const float playedTo = rig.getComponent<const AnimatorComponent>()->time;
     const std::vector<glm::vec2> flown = particlePlaces(*particles);
     CHECK(playedTo > 0.0f);
     CHECK(flown.size() == 3u);
 
     registry.setPaused(true);
-    CHECK(registry.paused());
-    const double before = registry.gameTime();
+    CHECK(registry.clock().paused());
+    const double before = registry.clock().gameTime();
     scene.update(0.25);
     CHECK(testing::approx(stepped.given, 0.35));
-    CHECK(testing::approx(registry.gameTime(), before + 0.25));
-    CHECK(rig.getComponent<AnimatorComponent>()->time == playedTo);
+    CHECK(testing::approx(registry.clock().gameTime(), before + 0.25));
+    CHECK(rig.getComponent<const AnimatorComponent>()->time == playedTo);
     CHECK(particlePlaces(*particles) == flown);
 
     registry.setPaused(false);
     scene.update(0.1);
-    CHECK(rig.getComponent<AnimatorComponent>()->time > playedTo);
+    CHECK(rig.getComponent<const AnimatorComponent>()->time > playedTo);
     CHECK(particlePlaces(*particles) != flown);
+  }
+
+  TEST("an animator off screen should be posed on the same updates whatever "
+       "ids its entities get, and play() and restart() take effect at once")
+  {
+    const std::filesystem::path project =
+        std::filesystem::temp_directory_path() / "sfsSceneTests" / "skinned";
+    std::filesystem::create_directories(project / "assets");
+    writeMovingModel(project / "assets" / "box.gltf");
+    std::ofstream(project / "assets" / "box.gltf.meta")
+        << R"({"formatVersion": 1, "id": "0123456789abcdef0123456789abcd02"})";
+    const AssetDatabase database(project,
+                                 AssetDatabase::Mode::ReadOnly,
+                                 AssetDatabase::projectFolders());
+    const AssetRecord* record = database.findByPath("assets/box.gltf");
+    CHECK(record != nullptr);
+
+    if (!record)
+      continue;
+
+    // One triangle skinned whole to the clip's node, "Box": with no camera
+    // it's never drawn, so its animator is posed as one off screen.
+    MeshData body;
+    body.vertices.resize(3);
+    body.vertices[1].position = {1.0f, 0.0f, 0.0f};
+    body.vertices[2].position = {0.0f, 1.0f, 0.0f};
+    body.indices = {0, 1, 2};
+    auto skin = std::make_shared<MeshSkin>();
+    skin->joints = {"Box"};
+    skin->inverseBind = {glm::mat4(1.0f)};
+    skin->jointBounds = {Aabb{glm::vec3(0.0f), glm::vec3(1.0f, 1.0f, 0.0f)}};
+    body.skin = skin;
+    body.skinWeights.assign(
+        3, SkinWeights{{0, 0, 0, 0}, {1.0f, 0.0f, 0.0f, 0.0f}});
+
+    // Where "Box" is after each of 24 updates, with `pads` entities made
+    // before the model's, so its entities' ids are `pads` higher.
+    const auto played = [&](int pads, bool reorder)
+    {
+      std::vector<float> places;
+      AssetStore store;
+      store.setDatabase(&database);
+      testing3d::MockRenderer renderer;
+      SceneBackends backends{.assetStore = store, .renderer = &renderer};
+      SceneManager manager;
+      manager.setSceneBackends(&backends);
+      StandardScene& scene = *manager.createScene<StandardScene>();
+
+      for (int i = 0; i < pads; ++i)
+        scene.createEntity();
+
+      Entity rig = scene.createEntity();
+      rig.addComponent<NameComponent>("Rig");
+      rig.addComponent<TransformComponent>();
+      AnimatorComponent animator;
+      animator.clip = "Move";
+      animator.source = "asset:" + record->id.toString();
+      rig.addComponent<AnimatorComponent>(animator);
+      const MeshHandle mesh = scene.tryRenderSystem()->meshes().add(body);
+      Entity box = scene.createEntity();
+      Entity skinned = scene.createEntity();
+
+      if (reorder)
+        std::swap(box, skinned);
+
+      box.addComponent<NameComponent>("Box");
+      box.addComponent<TransformComponent>();
+      hierarchy::setParent(box, rig);
+      skinned.addComponent<NameComponent>("Body");
+      skinned.addComponent<TransformComponent>();
+      skinned.addComponent<MeshRendererComponent>(mesh);
+      hierarchy::setParent(skinned, rig);
+
+      for (int i = 0; i < 24; ++i)
+      {
+        scene.update(1.0 / 60.0);
+        places.push_back(
+            box.getComponent<const TransformComponent>()->position.x);
+      }
+
+      // Played again from its start: at once, before any update.
+      scene.animation().restart(rig);
+      const AnimatorComponent& now =
+          *rig.getComponent<const AnimatorComponent>();
+      CHECK(now.playback.current() != nullptr);
+      CHECK((now.playback.current() && now.playback.current()->time == 0.0f));
+      scene.animation().play(rig, "Still", 0.5f);
+      CHECK(
+          (now.playback.current() && now.playback.current()->clip == "Still"));
+      CHECK(now.playback.layers().size() == 2u);
+      return places;
+    };
+
+    const std::vector<float> first = played(0, false);
+    CHECK(played(13, false) == first);
+    CHECK(played(5, true) == first);
+
+    // Off screen it's posed now and then, not every update.
+    std::size_t moves = 0;
+
+    for (std::size_t i = 1; i < first.size(); ++i)
+      moves += first[i] != first[i - 1] ? 1 : 0;
+
+    CHECK(moves >= 2u);
+    CHECK(moves <= 4u);
   }
 
   TEST("an input context should take its keys from lower contexts and from "

@@ -29,6 +29,7 @@
 #include "engine/core/sceneData/shaderGlobals.h"
 #include "engine/core/sceneData/wind.h"
 #include "engine/core/util/atomicFile.h"
+#include "engine/core/util/jsonValue.h"
 #include "engine/runtime/rendering/meshLibrary.h"
 #include "engine/runtime/rendering/renderSystem.h"
 #include "engine/runtime/rendering/space2D.h"
@@ -49,7 +50,6 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -80,8 +80,10 @@ constexpr const char* SCENE_DATA_KEY = "sceneData";
 double cleanFloat(float value)
 {
   char buffer[32];
-  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
-  return std::strtod(std::string(buffer, result.ptr).c_str(), nullptr);
+  const auto written = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  double cleaned = value;
+  std::from_chars(buffer, written.ptr, cleaned);
+  return cleaned;
 }
 
 // --- glm <-> JSON arrays -----------------------------------------------------
@@ -129,23 +131,6 @@ glm::vec3 vec3Or(const json& object, const char* key, glm::vec3 fallback)
 {
   if (object.contains(key))
     vecFromJson<3>(object[key], &fallback.x);
-
-  return fallback;
-}
-
-template <typename T>
-T valueOr(const json& object, const char* key, T fallback)
-{
-  if (object.contains(key) && !object[key].is_null())
-  {
-    try
-    {
-      return object[key].get<T>();
-    }
-    catch (const json::exception&)
-    {
-    }
-  }
 
   return fallback;
 }
@@ -320,7 +305,8 @@ json fieldToJson(const reflect::FieldInfo& field,
     const std::string_view name =
         meshes ? meshes->nameOf(mesh) : std::string_view();
 
-    if (mesh.valid() && name.empty())
+    // With no library there's nothing to name it by (a state's snapshot).
+    if (meshes && mesh.valid() && name.empty())
       LOG_ERROR("Saving field '" + field.name +
                 "': the mesh has no name, so it can't be saved");
 
@@ -677,7 +663,7 @@ json styleToJson(const std::optional<Space2D>& space)
 
 void styleFromJson(const json& in, RenderSystem& render)
 {
-  const std::string kind = valueOr<std::string>(in, "kind", "3d");
+  const std::string kind = jsonValueOr<std::string>(in, "kind", "3d");
 
   if (kind != "flat" && kind != "isometric")
   {
@@ -688,11 +674,11 @@ void styleFromJson(const json& in, RenderSystem& render)
   Space2D space = render.space2D().value_or(Space2D{});
   space.projection = kind == "isometric" ? Space2D::Projection::Isometric
                                          : Space2D::Projection::Flat;
-  space.pixelsPerUnit = valueOr(in, "pixelsPerUnit", space.pixelsPerUnit);
+  space.pixelsPerUnit = jsonValueOr(in, "pixelsPerUnit", space.pixelsPerUnit);
   space.tilePixels = vec2Or(in, "tilePixels", space.tilePixels);
-  space.heightPixels = valueOr(in, "heightPixels", space.heightPixels);
-  space.yDown = valueOr(in, "yDown", space.yDown);
-  space.ySort = valueOr(in, "ySort", space.ySort);
+  space.heightPixels = jsonValueOr(in, "heightPixels", space.heightPixels);
+  space.yDown = jsonValueOr(in, "yDown", space.yDown);
+  space.ySort = jsonValueOr(in, "ySort", space.ySort);
   render.setSpace2D(space);
 }
 
@@ -810,18 +796,19 @@ void renderFromJson(const json& value, RenderSystem& render)
   if (const json& in = value.value("shadows", json::object()); in.is_object())
   {
     ShadowSettings shadows = render.shadowSettings();
-    shadows.enabled = valueOr(in, "enabled", shadows.enabled);
-    shadows.distance = valueOr(in, "distance", shadows.distance);
-    shadows.depthBias = valueOr(in, "depthBias", shadows.depthBias);
-    shadows.softness = valueOr(in, "softness", shadows.softness);
-    shadows.pointLights = valueOr(in, "pointLights", shadows.pointLights);
+    shadows.enabled = jsonValueOr(in, "enabled", shadows.enabled);
+    shadows.distance = jsonValueOr(in, "distance", shadows.distance);
+    shadows.depthBias = jsonValueOr(in, "depthBias", shadows.depthBias);
+    shadows.softness = jsonValueOr(in, "softness", shadows.softness);
+    shadows.pointLights = jsonValueOr(in, "pointLights", shadows.pointLights);
     shadows.pointResolution =
-        valueOr(in, "pointResolution", shadows.pointResolution);
+        jsonValueOr(in, "pointResolution", shadows.pointResolution);
     shadows.cascades = std::clamp(
-        valueOr(in, "cascades", shadows.cascades), 1u, kMaxShadowCascades);
+        jsonValueOr(in, "cascades", shadows.cascades), 1u, kMaxShadowCascades);
     shadows.cascadeDistance =
-        valueOr(in, "cascadeDistance", shadows.cascadeDistance);
-    shadows.cascadeSplit = valueOr(in, "cascadeSplit", shadows.cascadeSplit);
+        jsonValueOr(in, "cascadeDistance", shadows.cascadeDistance);
+    shadows.cascadeSplit =
+        jsonValueOr(in, "cascadeSplit", shadows.cascadeSplit);
     render.setShadowSettings(shadows);
   }
 
@@ -846,18 +833,18 @@ void renderFromJson(const json& value, RenderSystem& render)
   if (const json& in = value.value("rain", json::object()); in.is_object())
     render.setRainSettings(RainSettings::fromJson(in, render.rainSettings()));
 
-  render.setTemporalAntiAliasing(
-      value.value("temporalAntiAliasing", render.temporalAntiAliasing()));
+  render.setTemporalAntiAliasing(jsonValueOr(
+      value, "temporalAntiAliasing", render.temporalAntiAliasing()));
   // Saved only when on: none is off (older files, and undoing a tick).
   const json& debug = value.value("debug", json::object());
   render.setDrawColliders(debug.is_object() &&
-                          valueOr(debug, "drawColliders", false));
+                          jsonValueOr(debug, "drawColliders", false));
 
   if (const json& in = value.value("haze", json::object()); in.is_object())
   {
     HazeSettings haze = render.hazeSettings();
-    haze.strength = valueOr(in, "strength", haze.strength);
-    haze.distance = valueOr(in, "distance", haze.distance);
+    haze.strength = jsonValueOr(in, "strength", haze.strength);
+    haze.distance = jsonValueOr(in, "distance", haze.distance);
     render.setHazeSettings(haze);
   }
 
@@ -873,14 +860,14 @@ void renderFromJson(const json& value, RenderSystem& render)
   {
     Camera& camera = render.camera();
     camera.target = vec3Or(in, "target", camera.target);
-    camera.yaw = valueOr(in, "yaw", camera.yaw);
-    camera.pitch = valueOr(in, "pitch", camera.pitch);
-    camera.distance = valueOr(in, "distance", camera.distance);
-    camera.projection = valueOr(in, "orthographic", false)
+    camera.yaw = jsonValueOr(in, "yaw", camera.yaw);
+    camera.pitch = jsonValueOr(in, "pitch", camera.pitch);
+    camera.distance = jsonValueOr(in, "distance", camera.distance);
+    camera.projection = jsonValueOr(in, "orthographic", false)
                             ? Camera::Projection::Orthographic
                             : Camera::Projection::Perspective;
-    camera.fieldOfView = valueOr(in, "fieldOfView", camera.fieldOfView);
-    camera.orthoHeight = valueOr(in, "orthoHeight", camera.orthoHeight);
+    camera.fieldOfView = jsonValueOr(in, "fieldOfView", camera.fieldOfView);
+    camera.orthoHeight = jsonValueOr(in, "orthoHeight", camera.orthoHeight);
   }
 }
 
@@ -922,14 +909,14 @@ void convertRenderSceneData(const json& value, Scene& scene)
     DirectionalLighting& light = scene.addSceneData<DirectionalLighting>();
     light.direction = vec3Or(lighting, "sunDirection", light.direction);
     light.color = vec3Or(lighting, "sunColor", light.color);
-    light.intensity = valueOr(lighting, "sunStrength", light.intensity);
+    light.intensity = jsonValueOr(lighting, "sunStrength", light.intensity);
     converted = true;
   }
 
   if (!lighting.empty() && !scene.sceneData<const AmbientLighting>())
   {
     AmbientLighting& ambient = scene.addSceneData<AmbientLighting>();
-    ambient.intensity = valueOr(lighting, "ambient", ambient.intensity);
+    ambient.intensity = jsonValueOr(lighting, "ambient", ambient.intensity);
     ambient.skyColor = vec3Or(lighting, "skyColor", ambient.skyColor);
     converted = true;
   }
@@ -941,7 +928,7 @@ void convertRenderSceneData(const json& value, Scene& scene)
     CelestialBodies& bodies = scene.addSceneData<CelestialBodies>();
     bodies.sunDirection = vec3Or(lighting, "sunDirection", bodies.sunDirection);
     bodies.moonDirection = moon;
-    bodies.moonPhase = valueOr(lighting, "moonPhase", bodies.moonPhase);
+    bodies.moonPhase = jsonValueOr(lighting, "moonPhase", bodies.moonPhase);
     converted = true;
   }
 
@@ -949,14 +936,14 @@ void convertRenderSceneData(const json& value, Scene& scene)
       !scene.sceneData<const Clouds>())
   {
     Clouds& clouds = scene.addSceneData<Clouds>();
-    clouds.cover = valueOr(lighting, "cloudCover", clouds.cover);
-    clouds.darkness = valueOr(weather, "cloudDarkness", clouds.darkness);
+    clouds.cover = jsonValueOr(lighting, "cloudCover", clouds.cover);
+    clouds.darkness = jsonValueOr(weather, "cloudDarkness", clouds.darkness);
     converted = true;
   }
 
   if (weather.contains("rain") && !scene.sceneData<const Rain>())
   {
-    scene.addSceneData<Rain>().intensity = valueOr(weather, "rain", 0.0f);
+    scene.addSceneData<Rain>().intensity = jsonValueOr(weather, "rain", 0.0f);
     converted = true;
   }
 
@@ -964,8 +951,8 @@ void convertRenderSceneData(const json& value, Scene& scene)
       !scene.sceneData<const Wind>())
   {
     Wind& sceneWind = scene.addSceneData<Wind>();
-    sceneWind.direction = valueOr(wind, "direction", sceneWind.direction);
-    sceneWind.gustiness = valueOr(wind, "gustiness", sceneWind.gustiness);
+    sceneWind.direction = jsonValueOr(wind, "direction", sceneWind.direction);
+    sceneWind.gustiness = jsonValueOr(wind, "gustiness", sceneWind.gustiness);
 
     // How hard things swayed is what shows: the speed that sways them as
     // hard (windSway()'s curve backwards). Without it, the speed the
@@ -985,8 +972,8 @@ void convertRenderSceneData(const json& value, Scene& scene)
       !scene.sceneData<const ShaderGlobals>())
   {
     ShaderGlobals& globals = scene.addSceneData<ShaderGlobals>();
-    setShaderGlobal(globals, "wetness", valueOr(weather, "wetness", 0.0f));
-    setShaderGlobal(globals, "puddles", valueOr(weather, "puddles", 0.0f));
+    setShaderGlobal(globals, "wetness", jsonValueOr(weather, "wetness", 0.0f));
+    setShaderGlobal(globals, "puddles", jsonValueOr(weather, "puddles", 0.0f));
     converted = true;
   }
 
@@ -1082,10 +1069,10 @@ bool SceneSerializer::load(const json& in,
     return false;
   }
 
-  if (valueOr(in, "formatVersion", 0) > kSceneFormatVersion)
+  if (jsonValueOr(in, "formatVersion", 0) > SCENE_FORMAT_VERSION)
   {
     LOG_ERROR("Scene was saved by a newer engine (format " +
-              std::to_string(valueOr(in, "formatVersion", 0)) + ")");
+              std::to_string(jsonValueOr(in, "formatVersion", 0)) + ")");
     return false;
   }
 
@@ -1113,13 +1100,18 @@ bool SceneSerializer::load(const json& in,
              "); their data is kept and loads once they're built");
   }
 
-  if (in.contains("render"))
-  {
-    if (RenderSystem* render = scene.tryGetSystem<RenderSystem>())
-      renderFromJson(in["render"], *render);
+  const auto render = in.find("render");
 
-    if (in["render"].is_object())
-      convertRenderSceneData(in["render"], scene);
+  if (render != in.end() && !render->is_object())
+    LOG_WARN("A scene's \"render\" settings aren't an object: they're left "
+             "as they were");
+
+  if (render != in.end() && render->is_object())
+  {
+    if (RenderSystem* renderSystem = scene.tryGetSystem<RenderSystem>())
+      renderFromJson(*render, *renderSystem);
+
+    convertRenderSceneData(*render, scene);
   }
 
   if (scripts)
@@ -1180,16 +1172,6 @@ void SceneSerializer::loadComponents(const json& entry,
     type->component.add(entity);
     loadFields(
         *type, type->component.get(entity), fields, entity, &pending, source);
-
-    // A wind zone saved before zones were local (it has no radius) blew
-    // everywhere: what the scene's Wind is now.
-    if (typeName == "WindZoneComponent" && fields.is_object() &&
-        !fields.contains("radius"))
-      LOG_WARN("Loading " + std::string(source) +
-               ": a WindZoneComponent from before zones were local blew "
-               "everywhere; it now blows within its radius of its entity "
-               "(nowhere without a TransformComponent). Move its wind into "
-               "the scene's Wind (Scene Data) and remove it");
   }
 
   if (!unresolved.empty())
@@ -1292,7 +1274,7 @@ void SceneSerializer::loadFields(const reflect::TypeInfo& type,
     if (field.kind == reflect::FieldKind::Entity)
     {
       field.in<Entity>(object) = Entity();
-      refer(field, kNoItem, value);
+      refer(field, NO_ITEM, value);
       continue;
     }
 
@@ -1364,7 +1346,7 @@ void SceneSerializer::loadRelation(const reflect::TypeInfo& type,
     pending.push_back({entity,
                        &type,
                        nullptr,
-                       kNoItem,
+                       NO_ITEM,
                        target->get<std::string>(),
                        source,
                        component});
@@ -1491,7 +1473,7 @@ json SceneSerializer::save(Scene& scene,
       entities.push_back(saveSubtree(root, ids, refs));
   }
 
-  json out = {{"formatVersion", kSceneFormatVersion},
+  json out = {{"formatVersion", SCENE_FORMAT_VERSION},
               {"systems", scripts.systems},
               {"entities", std::move(entities)}};
 
@@ -1539,7 +1521,7 @@ json SceneSerializer::saveComponents(const Entity& entity,
                   entity,
                   type,
                   nullptr,
-                  kNoItem);
+                  NO_ITEM);
 
     components[type.name] = std::move(fields);
   }
@@ -1618,7 +1600,7 @@ json SceneSerializer::saveFields(const reflect::TypeInfo& type,
                                           entity,
                                           type,
                                           &field,
-                                          kNoItem)
+                                          NO_ITEM)
                                 : json(nullptr);
     else if (field.kind == reflect::FieldKind::EntityList)
     {

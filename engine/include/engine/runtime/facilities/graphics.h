@@ -13,11 +13,15 @@
 #include <glm/glm/ext/vector_int2.hpp>
 
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace sfs
 {
 
+class RenderSystem;
 struct TextureData;
 
 namespace facility
@@ -47,14 +51,26 @@ public:
   template <typename TModule, typename... TArgs>
   inline TModule* addModule(TArgs&&... args) const
   {
-    RenderModuleHost<RenderContext>* host = backend();
-    return host ? &host->template withModule<TModule>(
-                      std::forward<TArgs>(args)...)
-                : nullptr;
+    RenderModuleHost<RenderContext>* modules = host();
+    return modules ? &modules->template withModule<TModule>(
+                         std::forward<TArgs>(args)...)
+                   : nullptr;
   }
 
   /** @return whether the scene renders behind this facade */
-  inline bool available() const { return m_host != nullptr; }
+  inline bool available() const { return m_render != nullptr; }
+
+  /**
+   * Whether nothing the scene draws is seen: a headless run (the null render
+   * backend, docs/runtime/headless) that doesn't present anyway
+   * (IRenderer::presents()), or a scene that doesn't render. For the rare
+   * visual work inside a system that does more: a whole system that's only
+   * seen is a presentation system (System::presentation()), which a headless
+   * scene leaves out by itself. Gameplay must never depend on it. Unlike the
+   * other calls, it doesn't warn when the scene doesn't render.
+   * @return whether it's headless
+   */
+  bool headless() const;
 
   /**
    * The rendering of a registry's scene, as the accessors give it.
@@ -72,12 +88,34 @@ public:
   template <typename TModule>
   inline TModule* module() const
   {
-    RenderModuleHost<RenderContext>* host = backend();
-    return host ? host->template module<TModule>() : nullptr;
+    RenderModuleHost<RenderContext>* modules = host();
+    return modules ? modules->template module<TModule>() : nullptr;
   }
+
+  /**
+   * Turns temporal anti-aliasing on or off over what the scene and its visual
+   * style say (a graphics setting, a development key), or back to theirs.
+   * Takes effect from the next frame.
+   * @param on whether it's on; nothing: the scene's and its style's
+   */
+  void setTemporalAntiAliasing(std::optional<bool> on) const;
+
+  /**
+   * Switches to a visual style: the next frame draws with it.
+   * @param name its name ("asset:<id>" of a .style asset; empty: none)
+   * @return whether it's active (true for none); false when the scene doesn't
+   *         render
+   */
+  bool setVisualStyle(std::string_view name) const;
 
   /** @return what the last frame drew; zeros when the scene doesn't render */
   const RenderStats& stats() const;
+
+  /**
+   * @return whether frames are drawn with temporal anti-aliasing (the scene's
+   *         setting, its style's, or setTemporalAntiAliasing()'s)
+   */
+  bool temporalAntiAliasing() const;
 
   /**
    * Shows a texture's changed pixels (a splat map being painted) on every
@@ -90,17 +128,24 @@ public:
                      glm::ivec2 from,
                      glm::ivec2 to) const;
 
+  /**
+   * @return the visual style's name ("asset:<id>"; empty: none, or the scene
+   *         doesn't render)
+   */
+  std::string visualStyle() const;
+
 private:
-  inline explicit Graphics(RenderModuleHost<RenderContext>* host) : m_host(host)
-  {
-  }
+  inline explicit Graphics(RenderSystem* render) : m_render(render) {}
 
-  // The scene's render modules; null (and warned about once) when it
-  // doesn't render.
-  RenderModuleHost<RenderContext>* backend() const;
+  // The scene's RenderSystem; null (and warned about once) when it doesn't
+  // render.
+  RenderSystem* backend() const;
 
-  // The RenderSystem, as the host of its modules.
-  RenderModuleHost<RenderContext>* m_host = nullptr;
+  // The RenderSystem, as the host of its modules; null (and warned about
+  // once) when the scene doesn't render.
+  RenderModuleHost<RenderContext>* host() const;
+
+  RenderSystem* m_render = nullptr;
 };
 
 } // namespace facility

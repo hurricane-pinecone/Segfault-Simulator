@@ -405,6 +405,10 @@ private:
   // Fill m_context for a viewport; false if there is nothing to draw into.
   bool buildContext(const glm::ivec2& viewport);
 
+  // Point m_camera through the scene camera's lens, as it is now (a 2D
+  // game's straight at its plane), when the view follows it.
+  void followSceneCamera();
+
   // Fit the sun's shadow (its one map, or its cascades) for this frame.
   void fitShadows(const ShadowSettings& shadows, float aspect);
 

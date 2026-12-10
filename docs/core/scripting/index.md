@@ -36,7 +36,7 @@ void YourGame::setupLua()
   m_lua = std::make_unique<sfs::LuaScripting>();
   m_lua->init();
   sfs::setActiveLua(m_lua.get()); // publish as the active VM (sfs::activeLua())
-  m_lua->setConsoleEnabled(true); // optional in-app console (backtick)
+  m_lua->setConsoleEnabled(true); // backtick console: editor, debug, dev exports
 
   GameLuaApi api(*this);          // your ILuaApi; transient
   m_lua->registerApi(api);        // calls api.registerBindings(*m_lua)

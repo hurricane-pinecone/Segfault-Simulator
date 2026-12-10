@@ -7,6 +7,7 @@
 #include "engine/core/events/events.h"
 #include "engine/core/events/keyed.h"
 #include "engine/core/events/requestTickets.h"
+#include "engine/core/jobs/jobCapture.h"
 
 #include <atomic>
 #include <cstdint>
@@ -41,9 +42,12 @@ class EventRange;
  * that responds at once pays no reference count, even if it destroys the
  * requester first; copying or moving it out of the row (into a job, a list)
  * takes a hold on the channel. A held responder holds the channel, not the
- * events: once they're gone, responses fail. It holds the response types'
- * storage, so it mustn't outlive the code that defines them: a job holding
- * one is cancelled and joined with its scene.
+ * events: once they're gone, responses fail. In a lockstep run
+ * (JobSystem::setLockstep()) a job's responses are held and staged as the
+ * job is delivered, in order; they report true unless the responder is to
+ * nothing, and are dropped then if the request has been superseded. It holds
+ * the response types' storage, so it mustn't outlive the code that defines
+ * them: a job holding one is cancelled and joined with its scene.
  */
 template <typename TRequest>
 class Responder
@@ -168,6 +172,11 @@ public:
    * Whether a newer request from the same requester about the key, a
    * cancel, or the key entity's or the requester's going has superseded
    * this request, or its events are gone (three relaxed loads). Any thread.
+   * In a lockstep run it's answered the same in every run: a scheduler's
+   * task (nav::PlanScheduler) runs while the game waits at a frame boundary
+   * and reads it as it stood there; a background job (JobSystem) runs beside
+   * the game's frame, so it reads false until the job is delivered, and a
+   * job never waits for it to turn.
    * A request already closed by a final response (answered by entity before
    * this responder's row was read, say) isn't superseded, but its responses
    * are refused.
@@ -175,6 +184,12 @@ public:
    */
   bool superseded() const
   {
+    // A lockstep job reads the same whenever its thread runs: its responses
+    // are checked, and a superseded request's dropped, as it's delivered.
+    if (const detail::JobCapture* capture = detail::JobCapture::current();
+        m_channel && capture && !capture->readsLive()) [[unlikely]]
+      return false;
+
     // A closed channel's owner is 0: its events are gone.
     return !m_channel ||
            m_channel->owner.load(std::memory_order_relaxed) == 0 ||
@@ -201,17 +216,44 @@ private:
   {
   }
 
+  // A responder holding the channel, for a held response's commit.
+  Responder(std::shared_ptr<detail::KeyedChannel> channel,
+            const Entity& key,
+            uint32_t generation,
+            uint32_t ticket)
+      : m_channel(std::move(channel)), m_key(key), m_generation(generation),
+        m_ticket(ticket)
+  {
+  }
+
   // Sends a response as its queue holds it: on the owning thread straight to
-  // the queue, from a worker to the response inbox.
+  // the queue, from a worker to the response inbox, and from a lockstep job
+  // to the inbox as the job is delivered (JobCapture).
   template <typename A>
   bool deliver(A&& response, bool last) const
   {
     if (!m_channel)
       return false;
 
+    if (detail::JobCapture* capture = detail::JobCapture::current())
+    {
+      capture->hold(
+          [responder = held(),
+           key = m_key,
+           generation = m_generation,
+           ticket = m_ticket,
+           response = std::forward<A>(response),
+           last]() mutable
+          {
+            Responder(std::move(responder), key, generation, ticket)
+                .stage(std::move(response), last);
+          });
+      return true;
+    }
+
     detail::KeyedChannel& channel = *m_channel;
     // A closed channel's owner is 0. The owning thread's queue checks the
-    // request is current itself; a worker checks here.
+    // request is current itself; a worker checks as it stages.
     const std::uintptr_t owner = channel.owner.load(std::memory_order_relaxed);
 
     if (owner == 0)
@@ -225,41 +267,7 @@ private:
                  std::move(response), m_key, m_generation, last, m_ticket);
     }
 
-    if (!channel.tickets->current(m_ticket, m_generation))
-      return false;
-
-    std::shared_ptr<detail::EventInbox<A>> inbox;
-    {
-      const std::lock_guard lock(channel.mutex);
-
-      if (!channel.open)
-        return false;
-
-      inbox = channel.template responseInbox<A>(
-          detail::moduleTypeId<A, &detail::eventTypeId>(),
-          &Events::template adopt<A>);
-    }
-
-    if (!inbox)
-      return false;
-
-    const std::lock_guard lock(inbox->mutex);
-
-    if (!inbox->open)
-      return false;
-
-    inbox->staged.events.push_back(std::move(response));
-    inbox->staged.keys.push_back(m_key);
-    inbox->staged.stamps.push_back(m_generation |
-                                   (last ? detail::kLastResponse : 0u));
-    inbox->staged.tickets.push_back(m_ticket);
-    inbox->count.store(static_cast<uint32_t>(inbox->staged.events.size()),
-                       std::memory_order_relaxed);
-
-    if (inbox->log) [[unlikely]]
-      detail::logWorkerSend(inbox->name);
-
-    return true;
+    return stage(std::move(response), last);
   }
 
   // A hold on the channel: this one's, or a new one for a borrowed responder.
@@ -285,6 +293,51 @@ private:
           kRole != detail::ResponseRole::Progress);
     else
       return false;
+  }
+
+  // Stages a response in the request type's response inbox, taken in at the
+  // next frame or step, if the request is still current.
+  template <typename A>
+  bool stage(A&& response, bool last) const
+  {
+    detail::KeyedChannel& channel = *m_channel;
+
+    if (channel.owner.load(std::memory_order_relaxed) == 0 ||
+        !channel.tickets->current(m_ticket, m_generation))
+      return false;
+
+    std::shared_ptr<detail::EventInbox<A>> inbox;
+    {
+      const std::lock_guard lock(channel.mutex);
+
+      if (!channel.open)
+        return false;
+
+      inbox = channel.template responseInbox<A>(
+          detail::moduleTypeId<A, &detail::eventTypeId>(),
+          &Events::template adopt<A>);
+    }
+
+    if (!inbox)
+      return false;
+
+    const std::lock_guard lock(inbox->mutex);
+
+    if (!inbox->open)
+      return false;
+
+    inbox->staged.events.push_back(std::forward<A>(response));
+    inbox->staged.keys.push_back(m_key);
+    inbox->staged.stamps.push_back(m_generation |
+                                   (last ? detail::kLastResponse : 0u));
+    inbox->staged.tickets.push_back(m_ticket);
+    inbox->count.store(static_cast<uint32_t>(inbox->staged.events.size()),
+                       std::memory_order_relaxed);
+
+    if (inbox->log) [[unlikely]]
+      detail::logWorkerSend(inbox->name);
+
+    return true;
   }
 
   // held(), leaving this responder empty.

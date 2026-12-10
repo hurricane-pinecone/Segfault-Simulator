@@ -97,13 +97,24 @@ and shell aliases are in [engine/README.md](engine/README.md).
 
 ### Presets
 
-`CMakePresets.json` has `debug`, `release` and `relwithdebinfo` (with Tracy profiling). Each builds into
-`build/<BuildType>/` after a `conan install` of the same build type:
+`CMakePresets.json` has `debug`, `release` and `relwithdebinfo`. Each builds into `build/<BuildType>/` after a
+`conan install` of the same build type:
 
 ```bash
 conan install . --build=missing -s build_type=Release
 cmake --preset release
 cmake --build --preset release
+```
+
+`relwithdebinfo` is optimised, with symbols, the debug features compiled in and Tracy profiling on demand: the build
+for profiling and for fast [headless runs](https://hurricane-pinecone.github.io/Segfault-Simulator/docs/runtime/headless/#fast-builds).
+Its dependencies are the Release ones. Its `relwithdebinfo-player` build preset builds only the player and the SDK
+(`build/RelWithDebInfo/sdk`) that game modules build against:
+
+```bash
+conan install . --build=missing -s build_type=Release -s "&:build_type=RelWithDebInfo"
+cmake --preset relwithdebinfo
+cmake --build --preset relwithdebinfo-player
 ```
 
 Pass options at configure time, such as `cmake --preset debug -DENGINE_BUILD_SAMPLE=OFF`. The defaults below are for
@@ -117,6 +128,7 @@ a top-level build:
 | `ENGINE_BUILD_SAMPLE` | `ON` | Build the sample games in a web build. |
 | `ENGINE_SHARED` | `ON` (`OFF` with MSVC) | Build the engine as shared libraries. The editor needs this. |
 | `ENGINE_SANITIZE` | `OFF` | Build with AddressSanitizer and UndefinedBehaviorSanitizer. |
+| `ENGINE_TSAN` | `OFF` | Build the engine and its tests with ThreadSanitizer. Needs `ENGINE_BUILD_EDITOR=OFF` (or `ENGINE_CORE_ONLY=ON`); not with `ENGINE_SANITIZE`. |
 | `SFS_CODEGEN_EXECUTABLE` | empty | A host `sfs-codegen`, needed when cross-compiling or building for the web. |
 
 ### Using the engine in your own CMake project

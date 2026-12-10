@@ -113,17 +113,21 @@ if(ENGINE_SANITIZE)
     endforeach()
 endif()
 
-# ThreadSanitizer build, for the engine-core tests that run threads (events,
-# the worker pool). Core-only: Conan's prebuilt libraries aren't instrumented,
-# and TSan can't see the synchronisation in code it doesn't instrument. It
-# can't be combined with ENGINE_SANITIZE (AddressSanitizer).
-option(ENGINE_TSAN "Build engine-core and its tests with ThreadSanitizer" OFF)
+# ThreadSanitizer build, for the tests that run threads: events, the job
+# system and worker pool in engine-core, and navigation, planning and headless
+# runs in the runtime. Conan's prebuilt libraries aren't instrumented, and TSan
+# can't see the synchronisation in code it doesn't instrument, so only tests
+# whose threads are all the engine's own say anything (Jolt runs
+# single-threaded here; a GPU backend's threads aren't the engine's). The
+# editor and player are left out: they'd need the flags too, and their tests
+# are the GPU's. It can't be combined with ENGINE_SANITIZE (AddressSanitizer).
+option(ENGINE_TSAN "Build the engine and its tests with ThreadSanitizer" OFF)
 if(ENGINE_TSAN)
     if(ENGINE_SANITIZE)
         message(FATAL_ERROR "ENGINE_TSAN and ENGINE_SANITIZE can't be combined: configure one or the other")
     endif()
-    if(NOT ENGINE_CORE_ONLY)
-        message(FATAL_ERROR "ENGINE_TSAN builds engine-core and its tests only: configure with -DENGINE_CORE_ONLY=ON")
+    if(ENGINE_BUILD_EDITOR AND NOT ENGINE_CORE_ONLY)
+        message(FATAL_ERROR "ENGINE_TSAN builds the engine and its tests only: configure with -DENGINE_BUILD_EDITOR=OFF")
     endif()
     add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
     add_link_options(-fsanitize=thread)
@@ -253,6 +257,39 @@ if(SFS_DEBUG_FEATURES)
     target_compile_definitions(engine-core PUBLIC SFS_DEBUG_FEATURES=1)
 else()
     target_compile_definitions(engine-core PUBLIC SFS_DEBUG_FEATURES=0)
+endif()
+
+# Tracy, in RelWithDebInfo builds only: the profiler (profiling.h) sends its
+# scopes to it while it's connected. Only profiling.cpp includes it, so it's
+# the core library's own: neither the engine's headers nor a game see it.
+if(NOT ENGINE_WEB_BUILD AND CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+    target_include_directories(engine-core PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/lib/tracy/public"
+    )
+
+    target_sources(engine-core PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/lib/tracy/public/TracyClient.cpp"
+    )
+
+    # On demand: a game built this way (an export inherits the editor's build
+    # type) only profiles while the Tracy profiler is connected; without it, it
+    # would record from startup, its memory growing until one connects, and
+    # listen on the network for anyone to. Never TRACY_ENABLE without it.
+    # Tracy times with the CPU's timestamp counter, and without the fallback it
+    # stops the program at startup on a CPU (or virtual machine, WSL among
+    # them) whose counter doesn't run at a constant rate; with it, it reads
+    # the system's monotonic clock there instead.
+    target_compile_definitions(engine-core PRIVATE
+        TRACY_ENABLE
+        TRACY_ON_DEMAND
+        TRACY_TIMER_FALLBACK
+    )
+
+    target_link_libraries(engine-core PRIVATE ${CMAKE_DL_LIBS})
+
+    if(WIN32)
+        target_link_libraries(engine-core PRIVATE ws2_32 dbghelp)
+    endif()
 endif()
 
 # Lua's POSIX build uses mkstemp for temp files instead of the unsafe tmpnam.
@@ -394,26 +431,6 @@ target_compile_options(engine PRIVATE
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/include/assets
      DESTINATION ${CMAKE_BINARY_DIR}/bin)
 
-if(NOT ENGINE_WEB_BUILD AND CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
-    target_include_directories(engine PUBLIC
-        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/lib/tracy/public>"
-        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/lib/tracy/public>"
-    )
-
-    target_sources(engine PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/lib/tracy/public/TracyClient.cpp"
-    )
-
-    # On demand: a game built this way (an export inherits the editor's build
-    # type) only profiles while the Tracy profiler is connected; without it, it
-    # would record from startup, its memory growing until one connects, and
-    # listen on the network for anyone to. Never TRACY_ENABLE without it.
-    target_compile_definitions(engine PUBLIC
-        TRACY_ENABLE
-        TRACY_ON_DEMAND
-    )
-endif()
-
 if(ENGINE_WEB_BUILD)
     target_compile_options(engine PUBLIC
         -sUSE_SDL=2
@@ -546,6 +563,46 @@ if(NOT ENGINE_WEB_BUILD)
         SOURCE_SUBDIR do-not-build
     )
     FetchContent_MakeAvailable(sdl2webgpu)
+
+    # The third-party notices, beside the editor's and the player's
+    # executables, which an export copies too: the vendored libraries, the
+    # fetched ones and every Conan package the build links, each with its
+    # licence text.
+    set(ENGINE_NOTICES "${CMAKE_BINARY_DIR}/bin/THIRD_PARTY_NOTICES.txt")
+    get_filename_component(conanGenerators "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
+    set(conanLicenses "${conanGenerators}/third-party-licenses.txt")
+    set(fetchedLicenses
+        "WebGPU-distribution|wgpu-v24.0.0.2|MIT|${webgpu_SOURCE_DIR}/LICENSE.txt"
+        "sdl2webgpu|eda8bed|MIT|${sdl2webgpu_SOURCE_DIR}/LICENSE.txt"
+        "wgpu-native|24.0.0.2|MIT OR Apache-2.0|-")
+    list(JOIN fetchedLicenses "@@" fetchedLicenses)
+    if(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+        set(noticesTracy ON)
+    else()
+        set(noticesTracy OFF)
+    endif()
+    file(GLOB noticesInputs "${CMAKE_CURRENT_SOURCE_DIR}/lib/*/LICENSE*"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/lib/*/copying.txt")
+    if(EXISTS "${conanLicenses}")
+        list(APPEND noticesInputs "${conanLicenses}")
+    endif()
+    add_custom_command(
+        OUTPUT "${ENGINE_NOTICES}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DOUTPUT=${ENGINE_NOTICES}"
+            "-DENGINE_LIB=${CMAKE_CURRENT_SOURCE_DIR}/lib"
+            "-DTRACY=${noticesTracy}"
+            "-DFETCHED=${fetchedLicenses}"
+            "-DCONAN_LICENSES=${conanLicenses}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/thirdPartyNotices.cmake"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/thirdPartyNotices.cmake"
+                ${noticesInputs}
+        COMMENT "Writing the third-party notices"
+        VERBATIM)
+    add_custom_target(engine-notices ALL DEPENDS "${ENGINE_NOTICES}")
+    # Built with the engine, so whatever builds it (the player, the SDK) has
+    # the notices beside it.
+    add_dependencies(engine engine-notices)
 endif()
 
 # Embed the WGSL shaders, the engine's one shader language: real .wgsl
@@ -717,9 +774,9 @@ if(NOT ENGINE_WEB_BUILD)
     )
 
     # Vendored header-only dependencies the public headers expose (glm, imgui,
-    # tracy, nlohmann, FastNoiseLite, Lua). Staged under include/lib so the same
-    # include roots used in-tree (lib, lib/glm, lib/imgui, lib/tracy/public)
-    # resolve identically against the install prefix.
+    # nlohmann, FastNoiseLite, Lua). Staged under include/lib so the same
+    # include roots used in-tree (lib, lib/glm, lib/imgui) resolve identically
+    # against the install prefix.
     install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/lib/"
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lib
         FILES_MATCHING
@@ -740,6 +797,11 @@ if(NOT ENGINE_WEB_BUILD)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/engineAssets.cmake"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/sfs-engine/cmake
     )
+
+    # The libraries' licences, for whatever a consumer ships.
+    if(ENGINE_NOTICES)
+        install(FILES "${ENGINE_NOTICES}" DESTINATION ${CMAKE_INSTALL_DATADIR}/sfs-engine)
+    endif()
 
     # sfs_generate_reflection / sfs_add_game_module, for projects built against
     # the package (included by engineConfig.cmake).

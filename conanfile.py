@@ -1,3 +1,4 @@
+import io
 import os
 
 from conan import ConanFile
@@ -15,6 +16,62 @@ def deploy_runtime_libraries(conanfile):
     for dependency in conanfile.dependencies.host.values():
         for bindir in dependency.cpp_info.bindirs:
             copy(conanfile, "*.dll", bindir, destination)
+
+
+def write_dependency_licenses(conanfile):
+    """Write every library the build ships from Conan, with its licence texts
+    (its package's licenses folder), to <generators>/third-party-licenses.txt.
+    The build joins it with the vendored libraries' into the third-party
+    notices shipped beside the editor, the player and every export
+    (engine/cmake/thirdPartyNotices.cmake). That includes the static libraries
+    linked into a shared one (libjpeg in SDL_image), whose binaries Conan skips
+    installing; their texts come from the local cache. Tools that only run
+    while building (applications: autoconf, m4, ...) and the system's own
+    libraries (opengl/system, ...) aren't shipped, so they're left out."""
+    found = {}
+    pending = list(conanfile.dependencies.host.values())
+    while pending:
+        dependency = pending.pop()
+        if dependency.ref.name in found:
+            continue
+        found[dependency.ref.name] = dependency
+        pending.extend(dependency.dependencies.host.values())
+
+    sections = []
+    for name in sorted(found):
+        dependency = found[name]
+        if str(dependency.package_type) in ("application", "build-scripts") or str(dependency.ref.version) == "system":
+            continue
+        heading = f"{name} {dependency.ref.version}"
+        if dependency.license:
+            licenses = dependency.license if isinstance(dependency.license, str) else ", ".join(dependency.license)
+            heading += f" ({licenses})"
+        texts = []
+        folder = os.path.join(cached_package_folder(conanfile, dependency), "licenses")
+        for root, _, files in sorted(os.walk(folder)):
+            for file in sorted(files):
+                with open(os.path.join(root, file), encoding="utf-8", errors="replace") as text:
+                    texts.append(text.read().rstrip() + "\n")
+        if not texts:
+            texts.append("(its package has no licence files)\n")
+        sections.append(heading + "\n" + "-" * len(heading) + "\n\n" + "\n".join(texts))
+    with open(os.path.join(conanfile.generators_folder, "third-party-licenses.txt"), "w", encoding="utf-8") as out:
+        out.write("\n\n".join(sections))
+
+
+def cached_package_folder(conanfile, dependency):
+    """A dependency's package folder: the installed one, or for a binary Conan
+    skipped installing, its folder in the local cache (empty when it isn't
+    there)."""
+    if dependency.package_folder:
+        return dependency.package_folder
+    answer = io.StringIO()
+    try:
+        conanfile.run(f"conan cache path {dependency.pref}", stdout=answer, stderr=io.StringIO(), quiet=True)
+    except Exception:
+        conanfile.output.warning(f"No licence texts for {dependency.ref}: its package isn't in the cache")
+        return ""
+    return answer.getvalue().strip()
 
 
 class SfsEngineConan(ConanFile):
@@ -99,6 +156,7 @@ class SfsEngineConan(ConanFile):
         CMakeDeps(self).generate()
         CMakeToolchain(self).generate()
         deploy_runtime_libraries(self)
+        write_dependency_licenses(self)
 
     def build(self):
         cmake = CMake(self)

@@ -1,4 +1,3 @@
-
 #include "engine/runtime/sceneManager/scene.h"
 
 #include "engine/core/components/contactReportComponent.h"
@@ -7,27 +6,29 @@
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/hierarchyLinks.h"
 #include "engine/core/ecs/registry.h"
+#include "engine/core/ecs/stepClock.h"
 #include "engine/core/ecs/system.h"
 #include "engine/core/events/eventOwner.h"
 #include "engine/core/events/events.h"
 #include "engine/core/events/eventVerbs.h"
 #include "engine/core/hierarchy/hierarchy.h"
+#include "engine/core/jobs/jobSystem.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/reflection/reflection.h"
-#include "engine/core/util/cpuTiming.h"
-#include "engine/core/util/fatalError.h"
 #include "engine/core/util/profiling.h"
+#include "engine/runtime/game/collision.h"
+#include "engine/runtime/game/game.h"
 #include "engine/runtime/game/gameObject.h"
 #include "engine/runtime/input/input.h"
 #include "engine/runtime/input/keyboardInput.h"
+#include "engine/runtime/rendering/iRenderer.h"
 #include "engine/runtime/systems/collision2D.h"
-#include "engine/runtime/systems/collision3D.h"
+#include "engine/runtime/systems/transformSystem.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 
 #include <algorithm>
 #include <climits>
-#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -40,59 +41,52 @@
 namespace sfs
 {
 
-namespace
+Scene::Scene(SceneId id, const SceneBackends& backends)
+    : Scene(id, backends, "scene_" + std::to_string(id))
 {
-// An active input context's keys, as read before input is handed out.
-struct KeyClaim
-{
-  Entity owner;
-  int priority = 0;
-  std::vector<Key> keys;
-};
-
-// A scene asked for a renderer its backend doesn't have: a setup bug, not a
-// runtime condition, so name it and stop (as getSystem does).
-template <typename T>
-T& requireBackend(T* backend, const char* name)
-{
-  if (backend)
-    return *backend;
-
-  fatalError(std::string("Scene: the render backend provides no ") + name);
 }
 
-// The active contexts' claims, logging an unknown key name once a context.
-std::vector<KeyClaim> activeClaims(Registry& registry)
+Scene::Scene(SceneId id, const SceneBackends& backends, const std::string& name)
+    : m_assetStore(backends.assetStore), m_id(id), m_jobs(backends.workers),
+      m_name(name), m_renderer(backends.renderer)
 {
-  std::vector<KeyClaim> claims;
+  m_registry.m_assetStore = &m_assetStore;
+  m_registry.m_jobs = &m_jobs;
+  // A scene drawn by nothing seen (a headless run), or by nothing at all (a
+  // tool's), leaves its presentation systems out.
+  m_registry.setPresenting(m_renderer && m_renderer->presents());
 
-  for (auto [entity, context] : registry.query<InputContextComponent>())
+  if (backends.lockstep)
   {
-    if (!context.active || context.keys.empty())
-      continue;
-
-    KeyClaim claim{entity, context.priority, {}};
-    claim.keys.reserve(context.keys.size());
-
-    for (const std::string& name : context.keys)
-      if (const std::optional<Key> key = keyFromName(name))
-        claim.keys.push_back(*key);
-      else if (!context.loggedUnknown)
-      {
-        context.loggedUnknown = true;
-        LOG_WARN("InputContextComponent: no key is named '" + name + "'");
-      }
-
-    claims.push_back(std::move(claim));
+    m_jobs.setLockstep(true);
+    m_jobs.setLockstepTiming(*backends.lockstep);
   }
 
-  return claims;
+  addSystem<TransformSystem>();
 }
-} // namespace
+
+Scene::~Scene()
+{
+  m_gameObjects.clear();
+  // No job is left running when what it may read (the registry's systems and
+  // render modules) goes.
+  m_jobs.stop();
+}
 
 void* Scene::addSceneData(const reflect::TypeInfo& type)
 {
   return type.sceneData.add ? type.sceneData.add(m_registry) : nullptr;
+}
+
+GameObject& Scene::adoptObject(std::unique_ptr<GameObject> object,
+                               const Entity& entity)
+{
+  GameObject& ref = *object;
+  ref.m_entity = entity;
+  ref.m_scene = this;
+  m_gameObjects.push_back(std::move(object));
+  create(ref);
+  return ref;
 }
 
 Entity Scene::createEntity() { return m_registry.createEntity(); }
@@ -114,72 +108,6 @@ void Scene::destroyBranch(const Entity& entity)
 void Scene::destroyEntity(const Entity& entity)
 {
   m_registry.destroyEntity(entity);
-}
-
-Game& Scene::game() const
-{
-  if (m_game)
-    return *m_game;
-
-  fatalError("Scene: game() called on a scene that isn't running in a game");
-}
-
-Entity Scene::getEntity(Entity::EntityId id)
-{
-  return m_registry.getEntity(id);
-}
-
-Entity Scene::getEntity(const EntityView& view)
-{
-  return m_registry.getEntity(view);
-}
-
-const std::vector<Entity>& Scene::holdersOf(const reflect::TypeInfo& type)
-{
-  static const std::vector<Entity> kNone;
-  return type.component.holders ? type.component.holders(m_registry) : kNone;
-}
-
-SceneId Scene::id() const { return m_id; }
-const std::string& Scene::name() const { return m_name; }
-
-void Scene::removeSceneData(const reflect::TypeInfo& type)
-{
-  if (type.sceneData.remove)
-    type.sceneData.remove(m_registry);
-}
-
-IRenderer& Scene::renderer() const
-{
-  return requireBackend(m_renderer, "renderer");
-}
-
-void* Scene::sceneDataOf(const reflect::TypeInfo& type)
-{
-  return type.sceneData.get ? type.sceneData.get(m_registry) : nullptr;
-}
-
-Registry& Scene::registry() { return m_registry; }
-const Registry& Scene::registry() const { return m_registry; }
-
-namespace
-{
-bool named(const Entity& entity, std::string_view name)
-{
-  const NameComponent* component = entity.getComponent<const NameComponent>();
-  return component && component->name == name;
-}
-} // namespace
-
-GameObject& Scene::adoptObject(std::unique_ptr<GameObject> object,
-                               const Entity& entity)
-{
-  GameObject& ref = *object;
-  ref.m_entity = entity;
-  ref.m_scene = this;
-  m_gameObjects.push_back(std::move(object));
-  create(ref);
-  return ref;
 }
 
 void Scene::destroyObject(GameObject* object)
@@ -218,7 +146,6 @@ Entity Scene::findEntity(std::string_view nameOrPath)
 {
   const std::size_t slash = nameOrPath.find('/');
   const std::string_view first = nameOrPath.substr(0, slash);
-  Entity found;
 
   if (slash == std::string_view::npos)
   {
@@ -231,12 +158,16 @@ Entity Scene::findEntity(std::string_view nameOrPath)
   }
 
   // A path: its first part is matched among the roots, the rest down from it.
+  Entity found;
+
   for (const Entity& root : hierarchy::roots(m_registry))
-    if (named(root, first))
-    {
-      found = root;
-      break;
-    }
+  {
+    if (!named(root, first))
+      continue;
+
+    found = root;
+    break;
+  }
 
   std::string_view rest = nameOrPath;
 
@@ -250,11 +181,13 @@ Entity Scene::findEntity(std::string_view nameOrPath)
     found = {};
 
     for (const Entity& child : hierarchy::childrenOf(parent))
-      if (named(child, part))
-      {
-        found = child;
-        break;
-      }
+    {
+      if (!named(child, part))
+        continue;
+
+      found = child;
+      break;
+    }
   }
 
   return found;
@@ -267,6 +200,26 @@ void Scene::flushEntities()
   deleteDestroyedObjects();
 }
 
+Entity Scene::getEntity(Entity::EntityId id)
+{
+  return m_registry.getEntity(id);
+}
+
+Entity Scene::getEntity(const EntityView& view)
+{
+  return m_registry.getEntity(view);
+}
+
+const std::vector<Entity>& Scene::holdersOf(const reflect::TypeInfo& type)
+{
+  static const std::vector<Entity> NONE;
+  return type.component.holders ? type.component.holders(m_registry) : NONE;
+}
+
+SceneId Scene::id() const { return m_id; }
+
+const std::string& Scene::name() const { return m_name; }
+
 void Scene::notifyContact(const Contact3D& contact, bool begun)
 {
   const auto tell = [&](const Entity& self, const Entity& other)
@@ -274,7 +227,7 @@ void Scene::notifyContact(const Contact3D& contact, bool begun)
     if (!self.isValid())
       return;
 
-    const Collision3D collision{other};
+    const Collision3D collision{.other = other};
 
     // By index: a handler may create objects (which would invalidate an
     // iterator); ones it adds aren't told about this contact.
@@ -311,7 +264,7 @@ void Scene::notifyContact(const Contact2D& contact, bool begun)
     if (!self.isValid())
       return;
 
-    const Collision2D collision{other, normal};
+    const Collision2D collision{.normal = normal, .other = other};
 
     // By index, as above.
     for (std::size_t i = 0, count = m_gameObjects.size();
@@ -320,7 +273,7 @@ void Scene::notifyContact(const Contact2D& contact, bool begun)
     {
       GameObject& object = *m_gameObjects[i];
 
-      if (object.m_entity != self)
+      if (object.m_destroyed || object.m_entity != self)
         continue;
 
       if (contact.trigger)
@@ -331,20 +284,24 @@ void Scene::notifyContact(const Contact2D& contact, bool begun)
               : object.onCollisionExit2D(collision);
     }
   };
-  tell(contact.a, contact.b, contact.normal);
-  tell(contact.b, contact.a, -contact.normal);
+  {
+    const ObjectCalls calls(*this);
+    tell(contact.a, contact.b, contact.normal);
+    tell(contact.b, contact.a, -contact.normal);
+  }
+  deleteDestroyedObjects();
 }
 
 void Scene::processInput(const Input& input)
 {
-  ZoneScopedN("Scene::processInput");
+  SFS_PROFILE_SCOPE("input/scene");
 
   // What the scene takes first (its UI's clicks) the objects don't see.
   Input seen = input;
   filterInput(seen);
   // The keys input contexts claim, read once: each object gets the keyboard
   // without the keys claimed by contexts that outrank its own.
-  const std::vector<KeyClaim> claims = activeClaims(m_registry);
+  claimKeys();
   Input own;
   {
     const ObjectCalls calls(*this);
@@ -356,20 +313,27 @@ void Scene::processInput(const Input& input)
       if (object.m_destroyed)
         continue;
 
-      if (claims.empty())
+      const auto* context =
+          object.m_entity.getComponent<const InputContextComponent>();
+      const int rank = context && context->active ? context->priority : INT_MIN;
+      const auto outranks = [&](const KeyClaim& claim)
+      { return claim.owner != object.m_entity && claim.priority > rank; };
+      const auto claims = m_keyClaims.begin();
+      const auto claimsEnd =
+          claims + static_cast<std::ptrdiff_t>(m_keyClaimCount);
+
+      // Most objects aren't outranked: they get the input as it is, uncopied.
+      if (std::none_of(claims, claimsEnd, outranks))
       {
         object.onProcessInput(seen);
         continue;
       }
 
-      const Entity& entity = object.entity();
-      const auto* context = entity.getComponent<const InputContextComponent>();
-      const int rank = context && context->active ? context->priority : INT_MIN;
       own = seen;
 
-      for (const KeyClaim& claim : claims)
-        if (claim.owner != entity && claim.priority > rank)
-          for (const Key key : claim.keys)
+      for (auto claim = claims; claim != claimsEnd; ++claim)
+        if (outranks(*claim))
+          for (const Key key : claim->keys)
             own.keyboard().withhold(key);
 
       object.onProcessInput(own);
@@ -380,31 +344,46 @@ void Scene::processInput(const Input& input)
   deleteDestroyedObjects();
 }
 
-void Scene::render()
-
+void Scene::removeSceneData(const reflect::TypeInfo& type)
 {
-  ZoneScopedN("Scene::render");
+  if (type.sceneData.remove)
+    type.sceneData.remove(m_registry);
+}
 
+void Scene::render()
+{
   m_registry.forEachSystem(
       [](System& system)
       {
         if (!system.enabled())
           return;
 
-        const cpuTiming::Scope timed(
-            cpuTiming::enabled() ? cpuTiming::label("render/", typeid(system))
-                                 : nullptr);
+        const profiling::Scope timed("render/", typeid(system));
         system.render();
       });
 
   onRender();
 }
 
+void* Scene::sceneDataOf(const reflect::TypeInfo& type)
+{
+  return type.sceneData.get ? type.sceneData.get(m_registry) : nullptr;
+}
+
 void Scene::update(double deltaTime)
 {
-  ZoneScopedN("Scene::update");
+  {
+    SFS_PROFILE_SCOPE("scene/flush");
+    flushEntities();
+  }
 
-  flushEntities();
+  // The last frame's lockstep jobs, before the events' frame starts: what
+  // they sent is taken in with it and seen from its first step.
+  {
+    SFS_PROFILE_SCOPE("scene/deliver jobs");
+    m_jobs.deliver();
+  }
+
   // The events' frame starts here: what the flush sent (objects' onDestroy)
   // belongs to the frame before, what's sent from now on to this one.
   m_registry.events().update();
@@ -413,6 +392,40 @@ void Scene::update(double deltaTime)
     updateObjects(deltaTime);
   }
   deleteDestroyedObjects();
+}
+
+void Scene::claimKeys()
+{
+  m_keyClaimCount = 0;
+
+  for (auto [entity, context] : m_registry.query<InputContextComponent>())
+  {
+    if (!context.active || context.keys.empty())
+      continue;
+
+    if (m_keyClaimCount == m_keyClaims.size())
+      m_keyClaims.emplace_back();
+
+    KeyClaim& claim = m_keyClaims[m_keyClaimCount++];
+    claim.owner = entity;
+    claim.priority = context.priority;
+    claim.keys.clear();
+
+    for (const std::string& name : context.keys)
+    {
+      if (const std::optional<Key> key = keyFromName(name))
+      {
+        claim.keys.push_back(*key);
+        continue;
+      }
+
+      if (context.loggedUnknown)
+        continue;
+
+      context.loggedUnknown = true;
+      LOG_WARN("InputContextComponent: no key is named '" + name + "'");
+    }
+  }
 }
 
 void Scene::create(GameObject& object)
@@ -456,43 +469,44 @@ void Scene::deleteDestroyedObjects()
 void Scene::destroyObjectsOfDeadEntities()
 {
   for (const std::unique_ptr<GameObject>& object : m_gameObjects)
-    if (!object->m_destroyed && object->m_entity != Entity{} &&
-        !object->m_entity.isValid())
-    {
-      object->m_destroyed = true;
-      m_objectsDestroyed = true;
-    }
+  {
+    if (object->m_destroyed || object->m_entity == Entity{} ||
+        object->m_entity.isValid())
+      continue;
+
+    object->m_destroyed = true;
+    m_objectsDestroyed = true;
+  }
+}
+
+bool Scene::named(const Entity& entity, std::string_view name)
+{
+  const NameComponent* component = entity.getComponent<const NameComponent>();
+  return component && component->name == name;
 }
 
 void Scene::updateObjects(double deltaTime)
 {
   // The frame's game time, in as many steps as the Stepped systems need
-  // (the others run once, on the last).
-  double gameTime = deltaTime * m_registry.timeScale();
+  // (the others run once, on the last). A game with a fixed frame time sets
+  // the frame's length rather than measuring it.
+  const bool fixed = m_game && m_game->fixedFrameTime() > 0.0;
+  const StepClock::Steps steps =
+      m_registry.m_clock.beginFrame(deltaTime, fixed);
   {
-    ZoneScopedN("Scene: systems update");
-    int steps = 1;
-    const double maxStep = m_registry.maxTimeStep();
+    SFS_PROFILE_SCOPE("scene/steps");
 
-    if (maxStep > 0.0 && gameTime > maxStep)
+    for (int i = 0; i < steps.count; ++i)
     {
-      steps = std::min(static_cast<int>(std::ceil(gameTime / maxStep)),
-                       m_registry.mostTimeSteps());
-      gameTime = std::min(gameTime, maxStep * steps);
-    }
-
-    const double step = gameTime / steps;
-
-    for (int i = 0; i < steps; ++i)
-    {
-      const bool last = i + 1 == steps;
+      const bool last = i + 1 == steps.count;
 
       // Responses workers sent during the last step are read at this one, as
-      // a plan that finishes mid-frame would be by polling.
-      if (i > 0)
+      // a plan that finishes mid-frame would be by polling; in lockstep only
+      // at a frame's start, whenever they finished.
+      if (i > 0 && !m_jobs.lockstep())
         m_registry.events().takeIn();
 
-      m_registry.advanceGameTime(step);
+      m_registry.m_clock.advanceGameTime(steps.step);
       // Services first, so what they change reaches the systems this step.
       m_registry.runServices();
       m_registry.forEachSystem(
@@ -506,15 +520,12 @@ void Scene::updateObjects(double deltaTime)
             if (kind != System::TimeStep::Stepped && !last)
               return;
 
-            const cpuTiming::Scope timed(
-                cpuTiming::enabled()
-                    ? cpuTiming::label("update/", typeid(system))
-                    : nullptr);
-            m_registry.updateSystem(system,
-                                    kind == System::TimeStep::Stepped ? step
-                                    : kind == System::TimeStep::Frame
-                                        ? gameTime
-                                        : deltaTime);
+            const double frameTime =
+                kind == System::TimeStep::Frame ? steps.gameTime : deltaTime;
+            const profiling::Scope timed("update/", typeid(system));
+            m_registry.updateSystem(
+                system,
+                kind == System::TimeStep::Stepped ? steps.step : frameTime);
           });
     }
   }
@@ -528,9 +539,7 @@ void Scene::updateObjects(double deltaTime)
     if (object.m_destroyed)
       continue;
 
-    const cpuTiming::Scope timed(
-        cpuTiming::enabled() ? cpuTiming::label("update/", typeid(object))
-                             : nullptr);
+    const profiling::Scope timed("update/", typeid(object));
     // Its event handlers run first, with the span its onUpdate reads.
     detail::EventOwner& owner = detail::EventHost::owner(object);
     owner.begin();
@@ -544,24 +553,22 @@ void Scene::updateObjects(double deltaTime)
   }
 
   {
-    SFS_CPU_SCOPE("update/scene");
+    SFS_PROFILE_SCOPE("update/scene");
     onUpdate(deltaTime);
   }
 
-  ZoneScopedN("Scene: systems late update");
+  SFS_PROFILE_SCOPE("scene/late update");
   m_registry.forEachSystem(
       [&](System& system)
       {
         if (!system.enabled())
           return;
 
-        const cpuTiming::Scope timed(
-            cpuTiming::enabled()
-                ? cpuTiming::label("lateUpdate/", typeid(system))
-                : nullptr);
-        m_registry.lateUpdateSystem(
-            system,
-            system.timeStep() == System::TimeStep::Real ? deltaTime : gameTime);
+        const profiling::Scope timed("lateUpdate/", typeid(system));
+        m_registry.lateUpdateSystem(system,
+                                    system.timeStep() == System::TimeStep::Real
+                                        ? deltaTime
+                                        : steps.gameTime);
       });
 }
 

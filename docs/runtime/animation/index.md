@@ -47,8 +47,9 @@ the scene plays:
 | `source` | The model asset (`asset:<id>`) whose clips it plays; empty: its skinned meshes' own model. Another model's clips play on this one's joints by name (a shared animation library for characters with the same skeleton) |
 
 Game code drives it through the [animation facility](../facilities/index.md),
-`animation()`, for one-off orders (`play(entity, clip, fade)` starts a clip
-with a cross-fade of its own, `restart(entity)` starts the one playing again)
+`animation()`, for one-off orders, taken up at once (`play(entity, clip, fade)`
+starts a clip with a cross-fade of its own, `restart(entity)` starts the one
+playing again)
 and what it knows of the clips (`length(entity, clip)`, `clipNames(entity)`),
 and through the component's fields for the steady state (`speed`, `playing`,
 `time`). The component's hidden fields (`playback`, `finished`...) are the
@@ -79,9 +80,9 @@ Animation events are not supported yet.
 
 Every scene has an `AnimationSystem` (StandardScene adds it). Each update it:
 
-1. moves each animator's time on by the update's seconds times its `speed`
-   (times `AnimationSystem::setTimeScale()`, the host's), or not at all while the game is
-   paused (`Registry::setPaused()`); `speed` 0 holds one;
+1. moves each animator's time on by the update's seconds (game time: the
+   scene's time scale is in them already) times its `speed`, or not at all
+   while the game is paused (`time().paused()`); `speed` 0 holds one;
 2. samples its clips and blends them by their cross-fade weights. The nodes its
    clips move start from their rest pose, so a channel one clip has and the
    next doesn't goes back to rest. The rest pose is each node's
@@ -96,7 +97,12 @@ Every scene has an `AnimationSystem` (StandardScene adds it). Each update it:
    entity.
 
 An animator none of whose meshes was drawn since its last pose (off screen and
-out of every shadow) is posed only every 8th update; its time runs anyway.
+out of every shadow, or in a [headless run](../headless/index.md), where
+nothing is drawn) is posed only every 8th update; its time runs anyway. Which
+of the 8 comes from its own and its ancestors' names, never its entity's id,
+so a scene plays the same whatever ids its entities get. Its nodes'
+transforms are then up to 7 updates old, so play by its time and clip, never
+by where a node of it is.
 
 ## GPU skinning
 

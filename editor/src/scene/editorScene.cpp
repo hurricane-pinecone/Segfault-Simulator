@@ -29,11 +29,16 @@
 void EditorScene::onInit()
 {
   sfs::StandardScene::onInit();
+
+  // With no renderer nothing was set up to show or edit.
+  if (!tryRenderSystem())
+    return;
+
   // Edited, not played: animators show their pose without moving their
   // joints (Play's startScripts() turns them live).
   getSystem<sfs::AnimationSystem>().setLive(false);
 
-  sfs::Camera& camera = renderSystem().camera();
+  sfs::Camera& camera = tryRenderSystem()->camera();
   camera.yaw = 0.9f;
   camera.pitch = 0.55f;
   camera.distance = 14.0f;
@@ -133,7 +138,11 @@ void EditorScene::resetToDefault(Style style)
   if (style == Style::ThreeD)
     addSceneData<sfs::Wind>();
 
-  sfs::RenderSystem& render = renderSystem();
+  sfs::RenderSystem* render = tryRenderSystem();
+
+  // With no renderer it has no space to set up and nothing to show.
+  if (!render)
+    return;
 
   if (style != Style::ThreeD)
   {
@@ -143,7 +152,7 @@ void EditorScene::resetToDefault(Style style)
     if (style == Style::Isometric)
       space.projection = sfs::Space2D::Projection::Isometric;
 
-    render.setSpace2D(space);
+    render->setSpace2D(space);
     sfs::Camera view;
     view.orthoHeight = 360.0f;
     createCamera("Camera", view, &space);
@@ -152,7 +161,7 @@ void EditorScene::resetToDefault(Style style)
     return;
   }
 
-  render.clearSpace2D();
+  render->clearSpace2D();
 
   sfs::Entity ground = createPrimitive(Primitive::Plane, "Ground");
   auto* groundRenderer = ground.getComponent<sfs::MeshRendererComponent>();

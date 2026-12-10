@@ -91,6 +91,9 @@ nav:
       - runtime/index.md
       - Game & scenes: runtime/game-and-scenes/index.md
       - Engine facilities: runtime/facilities/index.md
+      - Background jobs: runtime/jobs/index.md
+      - Headless, deterministic and automated runs: runtime/headless/index.md
+      - Profiling: runtime/profiling/index.md
       - Scene files: runtime/serialization/index.md
       - Rendering:
           - runtime/rendering/index.md

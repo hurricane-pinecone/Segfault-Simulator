@@ -323,10 +323,10 @@ namespace
 {
 ImU32 levelColor(sfs::Logger::Level level)
 {
-  if (level == sfs::Logger::Level::ERROR)
+  if (level == sfs::Logger::Level::Error)
     return ImGui::GetColorU32(ImVec4(1.0f, 0.45f, 0.40f, 1.0f));
 
-  if (level == sfs::Logger::Level::WARN)
+  if (level == sfs::Logger::Level::Warn)
     return ImGui::GetColorU32(ImVec4(1.0f, 0.80f, 0.35f, 1.0f));
 
   return ImGui::GetColorU32(ImGuiCol_Text);

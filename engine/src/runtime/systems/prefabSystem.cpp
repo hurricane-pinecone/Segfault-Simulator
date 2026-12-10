@@ -57,7 +57,8 @@ Entity PrefabSystem::spawn(std::string_view prefab,
   else
     root.addComponent<TransformComponent>(transform);
 
-  startObjects(m_scene, m_made, &m_scene.renderSystem().meshes());
+  RenderSystem* render = m_scene.tryRenderSystem();
+  startObjects(m_scene, m_made, render ? &render->meshes() : nullptr);
   return root;
 }
 

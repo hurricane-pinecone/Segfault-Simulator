@@ -1,6 +1,7 @@
 #include "engine/core/jobs/workerPool.h"
 
 #include "engine/core/logger/logger.h"
+#include "engine/core/util/threadPriority.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -17,7 +18,12 @@ namespace sfs
 WorkerPool::WorkerPool(unsigned threads)
 {
   for (unsigned i = 0; i < std::max(threads, 1u); ++i)
-    m_threads.emplace_back([this] { run(); });
+    m_threads.emplace_back(
+        [this]
+        {
+          lowerThisThreadPriority();
+          run();
+        });
 }
 
 WorkerPool::~WorkerPool()
@@ -39,7 +45,7 @@ std::size_t WorkerPool::pending() const
   return m_queue.size() + m_running;
 }
 
-void WorkerPool::submit(std::function<void()> job)
+void WorkerPool::submit(std::move_only_function<void()> job)
 {
   {
     const std::lock_guard lock(m_mutex);
@@ -52,7 +58,7 @@ void WorkerPool::run()
 {
   for (;;)
   {
-    std::function<void()> job;
+    std::move_only_function<void()> job;
     {
       std::unique_lock lock(m_mutex);
       m_wake.wait(lock, [this] { return m_stopping || !m_queue.empty(); });
@@ -64,6 +70,7 @@ void WorkerPool::run()
       m_queue.pop_front();
       ++m_running;
     }
+
     // A job that throws mustn't end the program (an exception leaving a
     // thread does) or the pool: it's logged, and the next job runs.
     try
@@ -78,6 +85,9 @@ void WorkerPool::run()
     {
       LOG_ERROR("A background job failed (unknown error)");
     }
+
+    // Destroyed outside the lock: what it captured may be big.
+    job = nullptr;
     const std::lock_guard lock(m_mutex);
     --m_running;
   }

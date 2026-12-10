@@ -55,8 +55,8 @@ All are in `sfs::hierarchy`.
 | `worldPosition(entity)` | The world position of the entity's origin |
 | `parentWorldMatrix(entity)` | The parent's world matrix (identity for a root) |
 | `setWorldMatrix(entity, m)` | Sets the local transform so the world matrix becomes `m` |
-| `worldTransform(entity)` | The entity's transform in the world, as a `TransformComponent`: its own for a root, else its world matrix taken apart. 2D code reads a world `position2D()`, height (`position.z`), `yaw()` and `scale2D()` from it |
-| `setWorldTransform(entity, t)` | Sets the local transform so the world transform becomes `t` (exactly, for a root) |
+| `worldTransform(entity)` | The entity's transform in the world, as a `TransformComponent`, composed as transforms compose: its own for a root; else its position its world matrix's, its rotation its ancestors' rotations times its own, and its scale theirs times its own. Exact under parents that only group or move their children. 2D code reads a world `position2D()`, height (`position.z`), `yaw()` and `scale2D()` from it |
+| `setWorldTransform(entity, t)` | Sets the local transform so the world transform becomes `t`: `worldTransform` undone, so a world transform read, changed in part and set again leaves the rest as it was (exactly, for a root and under parents that only group or move their children) |
 
 Everything that places an entity uses world matrices, in every style: meshes,
 sprites, point lights, the camera, particle emitters, camera following,
@@ -76,9 +76,18 @@ way) stays mirrored: taken apart, a mirrored matrix gives a negative x scale.
 A parent doesn't need a `TransformComponent`. Without one it only groups its
 children, which then sit in world space.
 
+Code that moves an entity each frame (a controller placing its agent, a
+follower) reads its world transform, changes what it sets and writes it back
+with `worldTransform` and `setWorldTransform`, which never take a matrix
+apart. Taking a matrix apart rounds its rotation and scale a little, and done
+every frame the rounding adds up: a rigid body's scale would slowly drift.
+`setWorldMatrix` takes its matrix apart, so it's for placing an entity once,
+not every frame.
+
 A transform can't hold shear, so `setParentKeepWorld` and `setWorldMatrix` can't
-match a rotated child of a parent scaled differently along each axis exactly.
-Uniform scales are exact.
+match a rotated child of a parent scaled differently along each axis exactly,
+and `worldTransform` gives such a child its scale axis by axis, as Unreal's
+transforms do. Uniform scales are exact.
 
 ## World matrices
 
@@ -149,30 +158,30 @@ full recompute every frame. Tests turn it on with
 The walks read the registry's links where they are, and allocate nothing:
 
 ```cpp
-for (const sfs::Entity& wheel : sfs::hierarchy::childrenOf(truck))
+for (const sfs::Entity& part : sfs::hierarchy::childrenOf(robot))
   ...;
 
-// The children with a Wheel: a row of one component converts to it, as a
-// query's does; `auto [wheel, spin]` unpacks the entity too.
-for (Wheel& spin : sfs::hierarchy::childrenOf<Wheel>(truck))
+// The children with a Rotor: a row of one component converts to it, as a
+// query's does; `auto [rotor, spin]` unpacks the entity too.
+for (Rotor& spin : sfs::hierarchy::childrenOf<Rotor>(robot))
   spin.angle += spin.speed * dt;
 
 // A part by its tag component, one level down or anywhere below. A finder
 // takes several terms, as a query does.
-const sfs::Entity cab = sfs::hierarchy::findChild<Cab>(truck);
-const sfs::Entity hitch = sfs::hierarchy::findDescendant<HitchPoint>(truck);
-const sfs::Entity lamp = sfs::hierarchy::findChild<Lamp, sfs::Excluding<Broken>>(truck);
-if (auto* animator = sfs::hierarchy::findChild<sfs::AnimatorComponent>(guard)
-                         .getComponent<sfs::AnimatorComponent>())
-  animator->play("wave");
+const sfs::Entity head = sfs::hierarchy::findChild<Head>(robot);
+const sfs::Entity mount = sfs::hierarchy::findDescendant<WeaponMount>(robot);
+const sfs::Entity lamp = sfs::hierarchy::findChild<Lamp, sfs::Excluding<Broken>>(robot);
+const sfs::Entity rig = sfs::hierarchy::findChild<sfs::AnimatorComponent>(guard);
+if (rig.isValid())
+  animation().play(rig, "wave");
 
 // Into a buffer you keep, so walking again allocates nothing.
-sfs::hierarchy::findChildren<Wheel>(truck, m_wheels);
+sfs::hierarchy::findChildren<Rotor>(robot, m_rotors);
 
-// Everything below, parents first, leaving out what's below a nested machine.
-const sfs::hierarchy::DescendantRange parts = sfs::hierarchy::descendants(truck);
+// Everything below, parents first, leaving out what's below a nested robot.
+const sfs::hierarchy::DescendantRange parts = sfs::hierarchy::descendants(robot);
 for (auto it = parts.begin(); it != parts.end(); ++it)
-  if ((*it).hasComponent<Machine>())
+  if ((*it).hasComponent<Robot>())
     it.skipChildren(); // its parts are its own
 ```
 

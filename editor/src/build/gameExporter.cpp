@@ -19,6 +19,8 @@ constexpr const char* EXECUTABLE_SUFFIX = "";
 #endif
 
 constexpr const char* PLAYER_NAME = "SfsPlayer";
+// The libraries' licences, beside the editor and copied into each export.
+constexpr const char* NOTICES_NAME = "THIRD_PARTY_NOTICES.txt";
 
 bool isSharedLibrary(const fs::path& path)
 {
@@ -38,7 +40,7 @@ bool replaceable(const fs::path& folder)
     return true;
 
   return fs::is_empty(folder, error) ||
-         fs::exists(folder / sfs::GameManifest::kFileName, error);
+         fs::exists(folder / sfs::GameManifest::FILE_NAME, error);
 }
 
 // Copy a file, or a folder's contents merged into `to`. Explicit rather than
@@ -59,7 +61,7 @@ bool copyInto(const fs::path& from, const fs::path& to)
 
   bool ok = true;
 
-  if (fs::is_directory(from))
+  if (fs::is_directory(from, error))
   {
     for (auto it = fs::recursive_directory_iterator(from, error);
          ok && !error && it != fs::recursive_directory_iterator();
@@ -123,21 +125,22 @@ fs::path GameExporter::run(const Project& project, const Options& options) const
 {
   const fs::path player =
       m_editorFolder / (std::string(PLAYER_NAME) + EXECUTABLE_SUFFIX);
+  std::error_code error;
 
-  if (!fs::exists(player))
+  if (!fs::exists(player, error))
   {
     LOG_ERROR("Can't export: the player (" + player.string() + ") is missing");
     return {};
   }
 
-  if (!fs::exists(options.module))
+  if (!fs::exists(options.module, error))
   {
     LOG_ERROR("Can't export: the game module hasn't been built");
     return {};
   }
 
   if (options.startScene.empty() ||
-      !fs::exists(project.root() / options.startScene))
+      !fs::exists(project.root() / options.startScene, error))
   {
     LOG_ERROR("Can't export: choose a start scene");
     return {};
@@ -150,7 +153,6 @@ fs::path GameExporter::run(const Project& project, const Options& options) const
     return {};
   }
 
-  std::error_code error;
   fs::remove_all(options.output, error);
   fs::create_directories(options.output, error);
 
@@ -184,14 +186,23 @@ fs::path GameExporter::run(const Project& project, const Options& options) const
   ok = ok &&
        copyInto(options.module, options.output / options.module.filename());
 
+  // The libraries' licences go wherever the game does.
+  if (fs::exists(m_editorFolder / NOTICES_NAME, error))
+    ok = ok &&
+         copyInto(m_editorFolder / NOTICES_NAME, options.output / NOTICES_NAME);
+  else
+    LOG_WARN("The export has no " + std::string(NOTICES_NAME) +
+             ": the editor's folder has none (build the engine-notices "
+             "target)");
+
   // The engine's own assets (fonts) first, so the project's can override them.
-  if (fs::exists(m_editorFolder / "assets"))
+  if (fs::exists(m_editorFolder / "assets", error))
     ok = ok && copyInto(m_editorFolder / "assets", options.output / "assets");
 
   for (const fs::path& folder : {project.scenesFolder(),
                                  project.assetsFolder(),
                                  project.prefabsFolder()})
-    if (fs::exists(folder))
+    if (fs::exists(folder, error))
       ok = ok && copyInto(folder, options.output / folder.filename());
 
   if (!ok)

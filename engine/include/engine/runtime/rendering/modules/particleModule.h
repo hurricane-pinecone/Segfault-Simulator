@@ -47,7 +47,7 @@ public:
   std::vector<ModuleSetting> settings(const RenderContext&) override;
   /**
    * Simulate `deltaTime` real seconds at the registry's time scale, or not at
-   * all while it is paused (Registry::paused()).
+   * all while it is paused (time().paused()).
    */
   void update(double deltaTime) override;
 

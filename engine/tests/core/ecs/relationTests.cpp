@@ -57,7 +57,7 @@ struct ErrorLog
     sink = Logger::addSink(
         [this](Logger::Level level, const std::string& message)
         {
-          if (level == Logger::Level::ERROR)
+          if (level == Logger::Level::Error)
             errors.push_back(message);
         });
   }

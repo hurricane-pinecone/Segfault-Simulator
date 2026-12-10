@@ -85,8 +85,8 @@ int main()
 
     for (int i = 0; i < 300; ++i)
     {
-      const Pose2 a{{0, 0}, u(rng) * kPi};
-      const Pose2 b{{25.0f * u(rng), 25.0f * u(rng)}, u(rng) * kPi};
+      const Pose2 a{{0, 0}, u(rng) * PI};
+      const Pose2 b{{25.0f * u(rng), 25.0f * u(rng)}, u(rng) * PI};
       ++pairs;
       Steering::Words all;
       all.verify = true; // (a rare degenerate word misses: dropped)
@@ -122,7 +122,7 @@ int main()
   {
     // Facing back the way it came, a metre to the side: no forward word fits
     // in less than a loop; C|C|C does it in place.
-    const auto words = steer.paths({{0, 0}, 0.0f}, {{0, 1}, kPi}, {});
+    const auto words = steer.paths({{0, 0}, 0.0f}, {{0, 1}, PI}, {});
     float shortest = 1e9f;
     int cuspy = 0;
 

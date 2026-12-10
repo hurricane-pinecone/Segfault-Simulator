@@ -6,13 +6,15 @@
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/components/vehicleComponent.h"
 #include "engine/core/ecs/entity.h"
+#include "engine/core/ecs/facilityAccess.h"
 #include "engine/core/ecs/moduleSettings.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
-#include "engine/core/util/cpuTiming.h"
 #include "engine/core/util/debugFeatures.h"
+#include "engine/core/util/profiling.h"
 #include "engine/runtime/facilities/debugDraw.h"
 #include "engine/runtime/facilities/physics3D.h"
+#include "engine/runtime/facilities/time.h"
 #include "engine/runtime/navigation/agentEvent.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/coarseGraph.h"
@@ -33,8 +35,10 @@
 #include <glm/glm/ext/matrix_transform.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
+#include <glm/glm/ext/vector_float4.hpp>
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/matrix.hpp>
+#include <glm/glm/trigonometric.hpp>
 
 #include <algorithm>
 #include <any>
@@ -42,10 +46,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -59,23 +63,38 @@ namespace sfs
 namespace
 {
 
-constexpr float DEGREES = 3.14159265358979f / 180.0f;
+// How soon a new coarse graph is needed, in real seconds: soon, not now, as
+// nobody stands for it.
+constexpr std::chrono::seconds GRAPH_NEEDED_IN{3};
 
-// An agent's frame: its reference point (the axle) on the ground, facing
-// the entity's +X.
+/**
+ * An agent's frame: its reference point, the axle, on the ground, facing the
+ * entity's +X.
+ * @param e The agent's entity.
+ * @param axle Its reference point in the entity's own frame.
+ * @return The frame, in the world.
+ */
 glm::mat4 frameOf(const Entity& e, const glm::vec3& axle)
 {
   return hierarchy::worldMatrix(e) * glm::translate(glm::mat4(1.0f), axle);
 }
 
-// A box collider's corners in `frame`, as a Box3 (its bounds there).
+/**
+ * A box collider's corners in a frame, as a Box3 bounding them there.
+ * @param frameInverse The inverse of the frame's world matrix.
+ * @param e The collider's entity.
+ * @param c The collider.
+ * @param heightOffset Metres added to its bottom and top.
+ * @return The box; none when it has no extent on the ground.
+ */
 std::optional<nav::Box3> boxIn(const glm::mat4& frameInverse,
                                const Entity& e,
                                const BoxCollider3DComponent& c,
                                float heightOffset)
 {
   const glm::mat4 m = frameInverse * hierarchy::worldMatrix(e);
-  glm::vec3 lo(1e9f), hi(-1e9f);
+  glm::vec3 lo(1e9f);
+  glm::vec3 hi(-1e9f);
 
   for (int i = 0; i < 8; ++i)
   {
@@ -101,7 +120,13 @@ std::optional<nav::Box3> boxIn(const glm::mat4& frameInverse,
   return b;
 }
 
-// Whether two agents plan the same (all but their boxes and priority).
+/**
+ * Whether two agents plan the same: everything their spec gives but their
+ * boxes and trailer, which specOf() makes from their parts.
+ * @param a One agent's spec.
+ * @param b The other's.
+ * @return True when they plan the same.
+ */
 bool sameParams(const nav::AgentSpec& a, const nav::AgentSpec& b)
 {
   const auto tie = [](const nav::AgentSpec& c)
@@ -116,11 +141,20 @@ bool sameParams(const nav::AgentSpec& a, const nav::AgentSpec& b)
                     c.accel,
                     c.brake,
                     c.lateralAccel,
-                    c.mayReverse);
+                    c.shuttleSeconds,
+                    c.mayReverse,
+                    c.modes,
+                    c.room);
   };
   return tie(a) == tie(b);
 }
 
+/**
+ * Whether two hitches tow the same the same way.
+ * @param a One hitch; none for nothing towed.
+ * @param b The other.
+ * @return True when they're the same.
+ */
 bool sameHitch(const std::optional<NavHitch>& a,
                const std::optional<NavHitch>& b)
 {
@@ -134,17 +168,33 @@ bool sameHitch(const std::optional<NavHitch>& a,
          a->mount == b->mount;
 }
 
+/**
+ * A debug line colour.
+ * @param r Red, 0 to 1.
+ * @param g Green, 0 to 1.
+ * @param b Blue, 0 to 1.
+ * @param a Opacity, 0 to 1.
+ * @return The colour, packed for debugDraw().
+ */
 uint32_t color(float r, float g, float b, float a = 1.0f)
 {
   return facility::DebugDraw::pack({r, g, b, a});
 }
 
+/**
+ * Draws a footprint's outline.
+ * @param lines Where it's drawn.
+ * @param f The footprint.
+ * @param z The height it's drawn at.
+ * @param c Its colour.
+ */
 void drawFootprint(facility::DebugDraw lines,
                    const nav::Footprint& f,
                    float z,
                    uint32_t c)
 {
-  const glm::vec2 fw = nav::unit(f.heading), l{-fw.y, fw.x};
+  const glm::vec2 fw = nav::unit(f.heading);
+  const glm::vec2 l = nav::leftOf(fw);
   std::array<glm::vec2, 4> p{f.centre + fw * f.half.x + l * f.half.y,
                              f.centre - fw * f.half.x + l * f.half.y,
                              f.centre - fw * f.half.x - l * f.half.y,
@@ -159,13 +209,16 @@ void drawFootprint(facility::DebugDraw lines,
 // What an agent plans by, besides its boxes.
 struct NavigationSystem::Params
 {
-  nav::AgentSpec spec;
+  /** Its reference point in its entity's own frame. */
   glm::vec3 axle{0.0f};
+  /** Its spec, its boxes and trailer left to specOf(). */
+  nav::AgentSpec spec;
 };
 
 NavigationSystem::~NavigationSystem()
 {
-  m_fleet.reset(); // (its jobs cancelled first)
+  // The fleet goes first, cancelling its jobs on the scheduler.
+  m_fleet.reset();
   m_scheduler.reset();
 }
 
@@ -174,9 +227,17 @@ void NavigationSystem::create()
   registerComponent<NavAgentComponent>();
   registerComponent<TransformComponent>();
   nav::vehicle::addKind();
-  m_scheduler = std::make_shared<nav::PlanScheduler>();
+  // Its tasks run on the scene's workers, in lockstep when the scene is, on
+  // the scene's real-time clock (virtual under fixed frames).
+  nav::PlanScheduler::Settings scheduling;
+  scheduling.jobs = detail::HostAccess::jobs(*registry);
+  scheduling.now = [clock = registry]
+  { return facility::Time::in(clock).realNow(); };
+  scheduling.pace = [clock = registry]
+  { return facility::Time::in(clock).pace(); };
+  m_scheduler = std::make_shared<nav::PlanScheduler>(std::move(scheduling));
   m_fleet = std::make_unique<nav::Fleet>(nav::Fleet::Settings{}, m_scheduler);
-  // (Its log lines name agents by their entities' names.)
+  // Its log lines name agents by their entities' names.
   m_fleet->setNamer(
       [this](uint64_t id)
       {
@@ -188,7 +249,7 @@ void NavigationSystem::create()
                 t ? registry->getComponent<NameComponent>(t->entity) : nullptr)
           return name->name;
 
-        return "agent " + std::to_string(id);
+        return std::string();
       });
 }
 
@@ -198,11 +259,11 @@ void NavigationSystem::update(double deltaTime)
     return;
 
   {
-    SFS_CPU_SCOPE("navigation/sync agents");
+    SFS_PROFILE_SCOPE("navigation/sync agents");
     syncAgents();
   }
   {
-    SFS_CPU_SCOPE("navigation/sync world");
+    SFS_PROFILE_SCOPE("navigation/sync world");
     syncWorld();
   }
   m_fleet->update(deltaTime);
@@ -229,13 +290,13 @@ void NavigationSystem::update(double deltaTime)
 
 void NavigationSystem::onEntityRemoved(const Entity& entity)
 {
-  // (Out of the fleet, if it was in it.)
   const auto id = static_cast<nav::Fleet::AgentId>(entity.getId());
 
   if (m_fleet->has(id))
   {
     m_fleet->remove(id);
-    m_revision = ~0ull; // (its parts back among the statics)
+    // Its parts are back among the statics.
+    m_revision = ~0ull;
   }
 }
 
@@ -262,28 +323,30 @@ std::vector<ModuleSetting> NavigationSystem::settings()
     s.type = ModuleSetting::Type::Text;
     s.getText = [this]
     {
-      int n[6] = {}, agents = 0;
+      using State = nav::Fleet::State;
+      // How many are in each state, Blocked being the last.
+      std::array<int, static_cast<std::size_t>(State::Blocked) + 1> n{};
+      int agents = 0;
 
       forEachTracked(
           [&](Entity::EntityId id, const std::optional<Tracked>& t)
           {
             if (t->inFleet)
             {
-              ++n[static_cast<int>(m_fleet->state(id))];
+              ++n[static_cast<std::size_t>(m_fleet->state(id))];
               ++agents;
             }
           });
 
-      return std::to_string(agents) + " (" + std::to_string(n[2]) +
-             " moving, " + std::to_string(n[1]) + " planning, " +
-             std::to_string(n[3]) + " giving way, " + std::to_string(n[5]) +
+      const auto count = [&](State state)
+      { return std::to_string(n[static_cast<std::size_t>(state)]); };
+      return std::to_string(agents) + " (" + count(State::Moving) +
+             " moving, " + count(State::Planning) + " planning, " +
+             count(State::Yielding) + " giving way, " + count(State::Blocked) +
              " blocked)";
     };
     out.push_back(std::move(s));
   }
-  static const char* names[] = {
-      "idle", "planning", "moving", "giving way", "arrived", "blocked"};
-
   forEachTracked(
       [&](Entity::EntityId id, const std::optional<Tracked>& t)
       {
@@ -300,7 +363,7 @@ std::vector<ModuleSetting> NavigationSystem::settings()
           std::snprintf(buf,
                         sizeof buf,
                         "%s, %.1f m/s, plans %d (for traffic %d)",
-                        names[static_cast<int>(m_fleet->state(id))],
+                        nav::toString(m_fleet->state(id)),
                         std::abs(m_fleet->speed(id)),
                         c.plans,
                         c.replans);
@@ -410,7 +473,20 @@ void NavigationSystem::setCostLayer(const std::string& name,
 void NavigationSystem::setGround(std::function<float(glm::vec2)> ground)
 {
   m_ground = std::move(ground);
-  m_revision = ~0ull; // (rebuilt)
+  ++m_groundKey;
+
+  if (m_givenSpace || !m_statics)
+    return;
+
+  // The coarse graph is a corridor only, so it stays as it was made, and one
+  // being made for the old space is taken for the new one.
+  const std::shared_ptr<const nav::Space> old = m_space;
+  m_space = spaceOver(m_statics);
+
+  if (m_graphFor == old)
+    m_graphFor = m_space;
+
+  m_worldDirty = true;
 }
 
 void NavigationSystem::setLaneGraph(const std::string& name,
@@ -468,8 +544,8 @@ nav::Fleet::State NavigationSystem::state(const Entity& agent) const
 
 bool NavigationSystem::takeWheel(const Entity& agent)
 {
-  // (From where it stands now: put somewhere since the last update, it's
-  // driven from there.)
+  // Driven from where it stands now, even when put somewhere since the last
+  // update.
   if (const std::optional<Tracked> t = trackedOf(agent);
       t && t->inFleet && !m_fleet->path(agent.getId()) &&
       !m_fleet->handDriven(agent.getId()))
@@ -521,8 +597,8 @@ void NavigationSystem::draw()
 
         if (m_drawPaths)
         {
-          const uint32_t forward = color(0.2f, 0.9f, 0.3f),
-                         back = color(1.0f, 0.55f, 0.1f);
+          const uint32_t forward = color(0.2f, 0.9f, 0.3f);
+          const uint32_t back = color(1.0f, 0.55f, 0.1f);
 
           if (const nav::AgentPath* path = m_fleet->path(id))
           {
@@ -605,8 +681,8 @@ void NavigationSystem::draw()
 template <typename TFn>
 void NavigationSystem::forEachTracked(TFn&& fn) const
 {
-  // One walk inside another (a game's callback giving an order) lists the
-  // agents in a list of its own, so the outer walk's stays as it was.
+  // One walk inside another, as when a game's callback gives an order, lists
+  // the agents in a list of its own, so the outer walk's stays as it was.
   std::vector<TrackedEntry> own;
   const bool nested = m_walkingTracked;
   std::vector<TrackedEntry>& list = nested ? own : m_tracked;
@@ -631,7 +707,7 @@ std::optional<NavigationSystem::Params> NavigationSystem::paramsOf(Tracked& t)
 
   if (!c)
   {
-    LOG_ERROR("NavigationSystem: agent " + std::to_string(agent.getId()) +
+    LOG_ERROR("NavigationSystem: " + m_fleet->nameOf(agent.getId()) +
               " has no NavAgentComponent for its parameters: left out");
     return std::nullopt;
   }
@@ -641,8 +717,8 @@ std::optional<NavigationSystem::Params> NavigationSystem::paramsOf(Tracked& t)
     std::string& said = t.complaint;
 
     if (said != why)
-      LOG_ERROR("NavigationSystem: agent " + std::to_string(agent.getId()) +
-                " " + why + ": left out");
+      LOG_ERROR("NavigationSystem: " + m_fleet->nameOf(agent.getId()) + " " +
+                why + ": left out");
 
     said = why;
     return std::nullopt;
@@ -650,6 +726,7 @@ std::optional<NavigationSystem::Params> NavigationSystem::paramsOf(Tracked& t)
   Params p;
   p.spec.kind = c->kind;
   p.spec.search = c->search;
+  p.spec.room = c->room;
 
   if (c->kind == "vehicle")
   {
@@ -672,7 +749,7 @@ std::optional<NavigationSystem::Params> NavigationSystem::paramsOf(Tracked& t)
     nav::vehicle::Rig rig = m_rig ? m_rig(agent) : nav::vehicle::Rig{};
     rig.effort = c->effort;
     nav::vehicle::applySpec(p.spec, *spec, rig);
-    // (Its reference point: the spec's, else the axle measured (the rig's).)
+    // Its reference point is the spec's, else the rig's measured axle.
     p.axle = spec->axle != glm::vec3(0.0f) ? spec->axle
                                            : glm::vec3(rig.axle, 0.0f, 0.0f);
   }
@@ -702,6 +779,18 @@ bool NavigationSystem::partOfAgent(const Entity& e) const
   return part;
 }
 
+std::shared_ptr<const nav::Space> NavigationSystem::spaceOver(
+    std::shared_ptr<const CollisionWorld3D> statics) const
+{
+  nav::CollisionSpace::Options o;
+  o.ground = m_ground;
+  o.groundKey = m_groundKey;
+  o.layers = m_layers;
+  return std::make_shared<nav::CollisionSpace>(
+      std::vector<std::shared_ptr<const CollisionWorld3D>>{std::move(statics)},
+      std::move(o));
+}
+
 nav::AgentSpec NavigationSystem::specOf(const Tracked& t,
                                         const nav::AgentSpec& params) const
 {
@@ -718,7 +807,7 @@ nav::AgentSpec NavigationSystem::specOf(const Tracked& t,
   const bool tows = t.hitch && registry->isValid(towed);
   const glm::mat4 frame = frameOf(agent, t.axle);
   const glm::mat4 own = glm::inverse(frame);
-  // (Rotation and position only: a part's scale stays in its own corners.)
+  // Rotation and position only: a part's scale stays in its own corners.
   const auto unscaled = [](glm::mat4 m)
   {
     for (int k = 0; k < 3; ++k)
@@ -742,9 +831,10 @@ nav::AgentSpec NavigationSystem::specOf(const Tracked& t,
     if (tows && t.hitch->rigid &&
         (e == towed || hierarchy::isAncestor(towed, e)))
     {
-      // (Mounted: one of its own boxes in the agent's own frame, level
-      // (nav::mountedBox()): as its mount holds it (NavHitch::mount), else
-      // where it's held now relative to the agent; from the reference point.)
+      // Mounted: one of its own boxes in the agent's own level frame, from
+      // the reference point, measured by nav::mountedBox(). It's placed as
+      // NavHitch::mount holds it, else where it's held now relative to the
+      // agent.
       const glm::mat4 part =
           t.hitch->mount
               ? *t.hitch->mount * towedOwn * hierarchy::worldMatrix(e)
@@ -762,7 +852,7 @@ nav::AgentSpec NavigationSystem::specOf(const Tracked& t,
     {
       if (auto b = boxIn(trailerFrame, e, box, 0.0f))
       {
-        // (From its axle: the trailer swings on it, Towed's frame.)
+        // From its axle, Towed's frame, as the trailer swings on it.
         b->back -= t.hitch->axle;
         b->front -= t.hitch->axle;
 
@@ -770,7 +860,7 @@ nav::AgentSpec NavigationSystem::specOf(const Tracked& t,
           trailerBox = *b;
         else
         {
-          // (One box for the trailer: the bounds of its colliders.)
+          // One box for the trailer, the bounds of its colliders.
           nav::Box3& tb = *trailerBox;
           const float lo = std::min(tb.shift - tb.half, b->shift - b->half);
           const float hi = std::max(tb.shift + tb.half, b->shift + b->half);
@@ -800,12 +890,22 @@ nav::AgentSpec NavigationSystem::specOf(const Tracked& t,
     tw.hitchBehind = t.hitch->hitchBehind;
     tw.drawbar = t.hitch->drawbar;
     tw.box = *trailerBox;
-    tw.forwardLimit = t.hitch->forwardLimit * DEGREES;
-    tw.reverseLimit = t.hitch->reverseLimit * DEGREES;
+    tw.forwardLimit = glm::radians(t.hitch->forwardLimit);
+    tw.reverseLimit = glm::radians(t.hitch->reverseLimit);
     s.trailer = tw;
   }
 
   return s;
+}
+
+void NavigationSystem::submitGraph(
+    const char* label,
+    std::function<std::any(const std::atomic<bool>&)> build)
+{
+  m_graphFor = m_space;
+  m_graphJob = m_scheduler->submitOne(
+      0, label, time().realNow() + GRAPH_NEEDED_IN, std::move(build));
+  m_edgesDirty = false;
 }
 
 void NavigationSystem::syncAgents()
@@ -823,12 +923,13 @@ void NavigationSystem::syncAgents()
 
         if (!c)
         {
-          LOG_ERROR("NavigationSystem: agent " + std::to_string(id) +
+          LOG_ERROR("NavigationSystem: " + m_fleet->nameOf(id) +
                     " has no NavAgentComponent at its sync: skipped");
           return;
         }
 
-        // (Left out, or nothing it can plan by (logged): out of the fleet.)
+        // Left out, or with nothing it can plan by, which is logged: out of
+        // the fleet.
         const std::optional<Params> params =
             c->active ? paramsOf(t) : std::optional<Params>{};
 
@@ -859,7 +960,8 @@ void NavigationSystem::syncAgents()
           t.hitch = hitch;
           m_fleet->add(id, specOf(t, params->spec), {at, yaw});
           t.inFleet = true;
-          m_revision = ~0ull; // (its parts leave the statics)
+          // Its parts leave the statics.
+          m_revision = ~0ull;
         }
         else
         {
@@ -870,9 +972,9 @@ void NavigationSystem::syncAgents()
 
           if (reshaped || !given || !sameParams(*given, params->spec))
           {
-            // Re-derived (a hitch, a load, the grip, its spec or fields
-            // changed).
-            SFS_CPU_SCOPE("navigation/spec");
+            // Re-derived when a hitch, a load, the grip, its spec or its fields
+            // changed.
+            SFS_PROFILE_SCOPE("navigation/spec");
             t.layers = c->layers;
             t.axle = axle;
             t.hitch = hitch;
@@ -885,11 +987,11 @@ void NavigationSystem::syncAgents()
 
         m_fleet->setPriority(id, m_priority ? m_priority(e) : c->priority);
 
-        // Moved by something else while it has no path (placed, teleported):
-        // where it is now.
+        // Moved by something else while it has no path, as when placed or
+        // teleported: it is where it is now.
         if (!m_fleet->path(id) && !m_fleet->handDriven(id))
         {
-          // (Its trailer as it was left: the angle between the two.)
+          // Its trailer as it was left: the angle between the two.
           float swung = 0.0f;
 
           if (hitch && !hitch->rigid && registry->isValid(hitch->towed) &&
@@ -945,30 +1047,23 @@ void NavigationSystem::syncWorld()
           }
         });
 
-    nav::CollisionSpace::Options o;
-    o.layers = any ? layers : ~0u;
-    o.ground = m_ground;
-    auto statics =
+    m_layers = any ? layers : ~0u;
+    m_statics =
         solids.snapshot([this](const EntityView& e)
                         { return !partOfAgent(registry->getEntity(e)); });
-    m_space = std::make_shared<nav::CollisionSpace>(
-        std::vector<std::shared_ptr<const CollisionWorld3D>>{statics}, o);
+    m_space = spaceOver(m_statics);
     rebuilt = true;
   }
 
   if (rebuilt && m_space)
   {
-    // The coarse graph of the new statics, on the scheduler (needed soon,
-    // not now: long trips plan without a corridor till it's in, nobody
-    // stands for it).
+    // The coarse graph of the new statics. Long trips plan without a corridor
+    // till it's in.
     if (m_graphJob)
       m_scheduler->cancel(m_graphJob);
 
-    m_graphFor = m_space;
-    m_graphJob = m_scheduler->submitOne(
-        0,
+    submitGraph(
         "coarse graph",
-        nav::PlanScheduler::Clock::now() + std::chrono::seconds(3),
         [space = m_space, edges = m_coarseEdges](const std::atomic<bool>&)
         {
           auto built = nav::CoarseGraph::build(*space, space->bounds());
@@ -978,27 +1073,19 @@ void NavigationSystem::syncWorld()
 
           return std::any(std::shared_ptr<const nav::CoarseGraph>(built));
         });
-    m_edgesDirty = false;
     m_worldDirty = true;
   }
 
-  // The game's edges changed: the graph made again with them (on the
-  // scheduler, from the one there is), once no graph's being made.
+  // The game's edges changed: the graph is made again with them, from the
+  // one there is, once no graph's being made.
   if (m_edgesDirty && !m_graphJob && m_space && m_fleet->world().graph)
-  {
-    m_graphFor = m_space;
-    m_graphJob = m_scheduler->submitOne(
-        0,
-        "coarse graph edges",
-        nav::PlanScheduler::Clock::now() + std::chrono::seconds(3),
-        [graph = m_fleet->world().graph,
-         edges = m_coarseEdges](const std::atomic<bool>&)
-        {
-          return std::any(
-              std::shared_ptr<const nav::CoarseGraph>(graph->withEdges(edges)));
-        });
-    m_edgesDirty = false;
-  }
+    submitGraph("coarse graph edges",
+                [graph = m_fleet->world().graph,
+                 edges = m_coarseEdges](const std::atomic<bool>&)
+                {
+                  return std::any(std::shared_ptr<const nav::CoarseGraph>(
+                      graph->withEdges(edges)));
+                });
 
   std::shared_ptr<const nav::CoarseGraph> graph = m_fleet->world().graph;
 
@@ -1022,10 +1109,12 @@ void NavigationSystem::syncWorld()
 
   if (m_worldDirty && m_space)
   {
+    // The old graph is of the old statics.
     if (rebuilt)
-      graph = nullptr; // (the old one's for the old statics)
+      graph = nullptr;
 
-    m_fleet->setWorld({m_space, combinedCost(), graph});
+    m_fleet->setWorld(
+        {.cost = combinedCost(), .graph = graph, .space = m_space});
     m_worldDirty = false;
   }
 }
@@ -1045,7 +1134,11 @@ NavigationSystem::trackedOf(const Entity& agent) const
   if (!c)
     return std::nullopt;
 
-  Tracked t{agent, c->givenAxle, c->givenHitch, c->givenLayers, c->complaint};
+  Tracked t{.axle = c->givenAxle,
+            .complaint = c->complaint,
+            .entity = agent,
+            .hitch = c->givenHitch,
+            .layers = c->givenLayers};
   t.inFleet = m_fleet->has(static_cast<nav::Fleet::AgentId>(agent.getId()));
   return t;
 }
@@ -1068,8 +1161,9 @@ void NavigationSystem::writeBack()
         world.position.y = p.position.y - axle.y;
         hierarchy::setWorldTransform(e, world);
 
+        // A mounted one is held where it's mounted by the game.
         if (!t->hitch || t->hitch->rigid)
-          return; // (a mounted one: the game holds it where it's mounted)
+          return;
 
         const Entity towed = t->hitch->towed;
         const std::optional<nav::Pose2> tp = m_fleet->towedPose(id);
@@ -1080,7 +1174,7 @@ void NavigationSystem::writeBack()
 
         TransformComponent tw = hierarchy::worldTransform(towed);
         tw.setYaw(tp->heading);
-        // (Its pose is its axle's; its origin that far behind: NavHitch::axle.)
+        // Its pose is its axle's; its origin is NavHitch::axle behind that.
         const glm::vec2 origin =
             tp->position - nav::unit(tp->heading) * t->hitch->axle;
         tw.position.x = origin.x;

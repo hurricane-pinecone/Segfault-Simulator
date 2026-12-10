@@ -1,7 +1,7 @@
 // CollisionWorld3D: a frozen copy of solid bodies, queried from any thread.
-// Included by physicsSystem3D.cpp, the one unit that includes Jolt (its build
-// options are that file's: see engine/CMakeLists.txt), after Jolt.h and the
-// headers below. Needs only Jolt and glm.
+// It is included by physicsSystem3D.cpp, the one unit that includes Jolt and
+// whose build options engine/CMakeLists.txt sets, after Jolt.h and the headers
+// below. It needs only Jolt and glm.
 
 #include "engine/runtime/systems/collisionWorld3D.h"
 
@@ -26,6 +26,10 @@ namespace sfs
 namespace collisionWorld
 {
 
+/**
+ * Readies Jolt for the frozen worlds, once per process: its allocator, its
+ * factory and its types. PhysicsSystem3D calls it too, before its own world.
+ */
 void ready()
 {
   static std::once_flag once;
@@ -39,22 +43,26 @@ void ready()
 }
 
 // One layer for everything: a frozen world has no moving bodies to keep apart,
-// and queries filter by the bodies' own layers (BodyFilter) instead.
+// and queries filter by the bodies' own layers in a BodyFilter instead.
 class OneLayer final : public JPH::BroadPhaseLayerInterface
 {
 public:
-  JPH::uint GetNumBroadPhaseLayers() const override { return 1; }
   JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer) const override
   {
     return JPH::BroadPhaseLayer(0);
   }
+
 #if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
   const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer) const override
   {
     return "all";
   }
 #endif
+
+  JPH::uint GetNumBroadPhaseLayers() const override { return 1; }
 };
+
+// Every layer meets the one broad phase layer.
 class AnyVsLayer final : public JPH::ObjectVsBroadPhaseLayerFilter
 {
 public:
@@ -63,6 +71,8 @@ public:
     return true;
   }
 };
+
+// Every layer meets every other.
 class AnyPair final : public JPH::ObjectLayerPairFilter
 {
 public:
@@ -72,22 +82,25 @@ public:
   }
 };
 
-// A shape's primitive as Jolt sizes it (no smaller than MIN), and how it's
-// placed in its body's frame. Exact: no rounded corners (a planner's
-// centimetres are real ones).
+// A shape's primitive as Jolt sizes it, no smaller than MIN, and how it's
+// placed in its body's frame. It is exact, with no rounded corners, as a
+// planner's centimetres are real ones.
 struct Primitive
 {
+  // A capsule's half height between its two half spheres.
+  float halfCylinder = 0.0f;
+  // A box's half sizes.
+  JPH::Vec3 halfExtent = JPH::Vec3::sZero();
   CollisionShape3D::Kind kind = CollisionShape3D::Kind::Box;
-  JPH::Vec3 halfExtent = JPH::Vec3::sZero(); // a box's
-  float radius = 0.0f;                       // a sphere's or a capsule's
-  float halfCylinder = 0.0f;                 // a capsule's
   JPH::Vec3 offset = JPH::Vec3::sZero();
+  // A sphere's or a capsule's radius.
+  float radius = 0.0f;
   JPH::Quat turn = JPH::Quat::sIdentity();
 };
 
 Primitive primitiveOf(const CollisionShape3D& shape)
 {
-  constexpr float MIN = 0.005f;
+  constexpr float MIN = CollisionShape3D::MIN_HALF;
   Primitive primitive;
   primitive.kind = shape.kind;
   primitive.offset = JPH::Vec3(shape.offset.x, shape.offset.y, shape.offset.z);
@@ -109,7 +122,7 @@ Primitive primitiveOf(const CollisionShape3D& shape)
     primitive.radius = std::max(shape.size.x, MIN);
     primitive.halfCylinder =
         std::max(shape.size.y * 0.5f - primitive.radius, MIN);
-    // (Jolt's stand along Y; ours along Z.)
+    // Jolt's capsules stand along Y and ours along Z.
     primitive.turn = primitive.turn * JPH::Quat::sRotation(JPH::Vec3::sAxisX(),
                                                            0.5f * JPH::JPH_PI);
     break;
@@ -159,7 +172,10 @@ JPH::RefConst<JPH::Shape> build(const CollisionShape3D& shape)
 class LocalShape
 {
 public:
-  /** Builds `shape`'s primitive. */
+  /**
+   * Builds a shape's primitive in place.
+   * @param shape the shape
+   */
   explicit LocalShape(const CollisionShape3D& shape)
       : m_primitive(primitiveOf(shape))
   {
@@ -177,7 +193,7 @@ public:
       break;
     }
 
-    // (Never freed through a reference: it isn't on Jolt's heap.)
+    // It is never freed through a reference, as it isn't on Jolt's heap.
     m_shape->SetEmbedded();
   }
 
@@ -185,8 +201,8 @@ public:
   LocalShape& operator=(const LocalShape&) = delete;
 
   /**
-   * Where the primitive's centre goes for the shape to be at a pose (its
-   * centre of mass is its origin).
+   * Where the primitive's centre goes for the shape to be at a pose. Its
+   * centre of mass is its origin.
    * @param position the pose's position
    * @param rotation the pose's rotation
    * @return the primitive's world transform
@@ -202,15 +218,18 @@ public:
             turn * m_primitive.offset);
   }
 
-  /** @return the built primitive */
+  /**
+   * The primitive, for a query.
+   * @return the built primitive
+   */
   const JPH::Shape* shape() const { return m_shape; }
 
 private:
-  Primitive m_primitive;
   std::optional<JPH::BoxShape> m_box;
-  std::optional<JPH::SphereShape> m_sphere;
   std::optional<JPH::CapsuleShape> m_capsule;
+  Primitive m_primitive;
   JPH::Shape* m_shape = nullptr;
+  std::optional<JPH::SphereShape> m_sphere;
 };
 
 JPH::RefConst<JPH::Shape> build(std::span<const CollisionShape3D> shapes)
@@ -221,11 +240,16 @@ JPH::RefConst<JPH::Shape> build(std::span<const CollisionShape3D> shapes)
   if (shapes.size() == 1)
     return build(shapes.front());
 
+  // Each part carries its index in `shapes`, as the compound orders its parts
+  // its own way.
   JPH::StaticCompoundShapeSettings compound;
 
-  for (const CollisionShape3D& shape : shapes)
-    if (JPH::RefConst<JPH::Shape> part = build(shape))
-      compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), part);
+  for (std::size_t i = 0; i < shapes.size(); ++i)
+    if (JPH::RefConst<JPH::Shape> part = build(shapes[i]))
+      compound.AddShape(JPH::Vec3::sZero(),
+                        JPH::Quat::sIdentity(),
+                        part,
+                        static_cast<JPH::uint32>(i));
 
   JPH::ShapeSettings::ShapeResult result = compound.Create();
   return result.HasError() ? nullptr : result.Get();
@@ -241,7 +265,7 @@ CollisionWorld3D::Probe::Probe(std::span<const CollisionShape3D> shapes)
   if (!shape)
     return;
 
-  // (Held by a shared_ptr that keeps the Jolt reference.)
+  // A shared_ptr holds the Jolt reference.
   auto* held = new JPH::RefConst<JPH::Shape>(shape);
   m_shape = std::shared_ptr<const void>(
       held,
@@ -251,11 +275,38 @@ CollisionWorld3D::Probe::Probe(std::span<const CollisionShape3D> shapes)
 
 struct CollisionWorld3D::Impl
 {
-  collisionWorld::OneLayer layers;
-  collisionWorld::AnyVsLayer anyVsLayer;
-  collisionWorld::AnyPair anyPair;
-  JPH::PhysicsSystem physics;
-  std::vector<Body> bodies;
+  // Every body shape a query overlaps, each once at its deepest, straight into
+  // a caller's list: nothing is allocated once the list has room.
+  class AllShapes final : public JPH::CollideShapeCollector
+  {
+  public:
+    AllShapes(const Impl& impl, std::vector<Hit>& out)
+        : m_impl(impl), m_out(out)
+    {
+    }
+
+    void AddHit(const JPH::CollideShapeResult& result) override
+    {
+      const std::optional<Hit> hit = m_impl.hitOf(result);
+
+      if (!hit)
+        return;
+
+      const auto same = std::find_if(
+          m_out.begin(),
+          m_out.end(),
+          [&](const Hit& h) { return h.id == hit->id && h.part == hit->part; });
+
+      if (same == m_out.end())
+        m_out.push_back(*hit);
+      else if (hit->depth > same->depth)
+        *same = *hit;
+    }
+
+  private:
+    const Impl& m_impl;
+    std::vector<Hit>& m_out;
+  };
 
   // Leaves out bodies not in `mask` and those whose ids are in `ignore`.
   class Filter final : public JPH::BodyFilter
@@ -264,9 +315,10 @@ struct CollisionWorld3D::Impl
     Filter(const std::vector<Body>& bodies,
            uint32_t mask,
            std::span<const uint64_t> ignore)
-        : m_bodies(bodies), m_mask(mask), m_ignore(ignore)
+        : m_bodies(bodies), m_ignore(ignore), m_mask(mask)
     {
     }
+
     bool ShouldCollideLocked(const JPH::Body& body) const override
     {
       const Body& b = m_bodies[static_cast<std::size_t>(body.GetUserData())];
@@ -280,11 +332,11 @@ struct CollisionWorld3D::Impl
 
   private:
     const std::vector<Body>& m_bodies;
-    uint32_t m_mask;
     std::span<const uint64_t> m_ignore;
+    uint32_t m_mask;
   };
 
-  // (Jolt places a query shape by its centre of mass, not its origin.)
+  // Jolt places a query shape by its centre of mass, not its origin.
   static JPH::RMat44 centreOfMass(const JPH::Shape* shape,
                                   const glm::vec3& position,
                                   const glm::quat& rotation)
@@ -296,6 +348,72 @@ struct CollisionWorld3D::Impl
         .PreTranslated(shape->GetCenterOfMass());
   }
 
+  // Asks Jolt which bodies a probe at a pose overlaps, into `collector`:
+  // false, asking nothing, for an empty probe or world.
+  template <typename Collector>
+  bool collide(const Probe& probe,
+               const glm::vec3& position,
+               const glm::quat& rotation,
+               uint32_t layers,
+               std::span<const uint64_t> ignore,
+               Collector& collector) const
+  {
+    const JPH::Shape* shape = shapeOf(probe);
+
+    if (!shape || bodies.empty())
+      return false;
+
+    const JPH::CollideShapeSettings settings;
+    const Filter filter(bodies, layers, ignore);
+    physics.GetNarrowPhaseQueryNoLock().CollideShape(
+        shape,
+        JPH::Vec3::sReplicate(1.0f),
+        centreOfMass(shape, position, rotation),
+        settings,
+        JPH::RVec3::sZero(),
+        collector,
+        {},
+        {},
+        filter);
+    return true;
+  }
+
+  // A Jolt overlap as a Hit: nothing if its body can't be read.
+  std::optional<Hit> hitOf(const JPH::CollideShapeResult& result) const
+  {
+    const JPH::BodyLockRead lock(
+        physics.GetBodyLockInterfaceNoLock(), result.mBodyID2);
+
+    if (!lock.Succeeded())
+      return std::nullopt;
+
+    const Body& body =
+        bodies[static_cast<std::size_t>(lock.GetBody().GetUserData())];
+    const JPH::Vec3 point = result.mContactPointOn2;
+    return Hit{.depth = result.mPenetrationDepth,
+               .id = body.id,
+               .layer = body.layer,
+               .part = partOf(lock.GetBody(), result.mSubShapeID2),
+               .point = glm::vec3(point.GetX(), point.GetY(), point.GetZ())};
+  }
+
+  // Which of a body's shapes a query's sub-shape id names: its index in
+  // Body::shapes, which a compound's parts carry.
+  static uint32_t partOf(const JPH::Body& body, const JPH::SubShapeID& id)
+  {
+    const JPH::Shape* shape = body.GetShape();
+
+    if (shape->GetSubType() != JPH::EShapeSubType::StaticCompound)
+      return 0;
+
+    const auto* compound = static_cast<const JPH::StaticCompoundShape*>(shape);
+    JPH::SubShapeID rest;
+    const JPH::uint32 index = compound->GetSubShapeIndexFromID(id, rest);
+    return index < compound->GetNumSubShapes()
+               ? compound->GetCompoundUserData(index)
+               : 0;
+  }
+
   static const JPH::Shape* shapeOf(const Probe& probe)
   {
     return probe.m_shape ? static_cast<const JPH::RefConst<JPH::Shape>*>(
@@ -303,6 +421,12 @@ struct CollisionWorld3D::Impl
                                ->GetPtr()
                          : nullptr;
   }
+
+  collisionWorld::AnyPair anyPair;
+  collisionWorld::AnyVsLayer anyVsLayer;
+  std::vector<Body> bodies;
+  collisionWorld::OneLayer layers;
+  JPH::PhysicsSystem physics;
 };
 
 CollisionWorld3D::CollisionWorld3D(std::span<const Body> bodies)
@@ -311,8 +435,8 @@ CollisionWorld3D::CollisionWorld3D(std::span<const Body> bodies)
   collisionWorld::ready();
   m->bodies.assign(bodies.begin(), bodies.end());
   const JPH::uint count = static_cast<JPH::uint>(m->bodies.size());
-  // (No pairs or contacts ever: it's never stepped. Jolt's tables want a few
-  // buckets all the same.)
+  // It never has pairs or contacts, as it's never stepped, but Jolt's tables
+  // want a few buckets all the same.
   m->physics.Init(std::max<JPH::uint>(count, 1),
                   0,
                   64,
@@ -361,82 +485,9 @@ CollisionWorld3D::CollisionWorld3D(std::span<const Body> bodies)
 
 CollisionWorld3D::~CollisionWorld3D() = default;
 
-bool CollisionWorld3D::overlaps(const Probe& probe,
-                                const glm::vec3& position,
-                                const glm::quat& rotation,
-                                uint32_t layers,
-                                std::span<const uint64_t> ignore) const
+const std::vector<CollisionWorld3D::Body>& CollisionWorld3D::bodies() const
 {
-  const JPH::Shape* shape = Impl::shapeOf(probe);
-
-  if (!shape || m->bodies.empty())
-    return false;
-
-  JPH::CollideShapeSettings settings;
-  JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hit;
-  const Impl::Filter filter(m->bodies, layers, ignore);
-  m->physics.GetNarrowPhaseQueryNoLock().CollideShape(
-      shape,
-      JPH::Vec3::sReplicate(1.0f),
-      Impl::centreOfMass(shape, position, rotation),
-      settings,
-      JPH::RVec3::sZero(),
-      hit,
-      {},
-      {},
-      filter);
-  return hit.HadHit();
-}
-
-std::optional<CollisionWorld3D::Hit>
-CollisionWorld3D::overlap(const Probe& probe,
-                          const glm::vec3& position,
-                          const glm::quat& rotation,
-                          uint32_t layers,
-                          std::span<const uint64_t> ignore) const
-{
-  const JPH::Shape* shape = Impl::shapeOf(probe);
-
-  if (!shape || m->bodies.empty())
-    return std::nullopt;
-
-  JPH::CollideShapeSettings settings;
-  JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
-  const Impl::Filter filter(m->bodies, layers, ignore);
-  m->physics.GetNarrowPhaseQueryNoLock().CollideShape(
-      shape,
-      JPH::Vec3::sReplicate(1.0f),
-      Impl::centreOfMass(shape, position, rotation),
-      settings,
-      JPH::RVec3::sZero(),
-      hits,
-      {},
-      {},
-      filter);
-
-  if (!hits.HadHit())
-    return std::nullopt;
-
-  const JPH::CollideShapeResult* deepest = &hits.mHits.front();
-
-  for (const JPH::CollideShapeResult& each : hits.mHits)
-    if (each.mPenetrationDepth > deepest->mPenetrationDepth)
-      deepest = &each;
-
-  const JPH::BodyLockInterfaceNoLock& locks =
-      m->physics.GetBodyLockInterfaceNoLock();
-  JPH::BodyLockRead lock(locks, deepest->mBodyID2);
-
-  if (!lock.Succeeded())
-    return std::nullopt;
-
-  const Body& body =
-      m->bodies[static_cast<std::size_t>(lock.GetBody().GetUserData())];
-  const JPH::Vec3 point = deepest->mContactPointOn2;
-  return Hit{body.id,
-             body.layer,
-             glm::vec3(point.GetX(), point.GetY(), point.GetZ()),
-             deepest->mPenetrationDepth};
+  return m->bodies;
 }
 
 std::optional<float>
@@ -474,11 +525,47 @@ CollisionWorld3D::cast(const Probe& probe,
   return std::clamp(hit.mHit.mFraction, 0.0f, 1.0f);
 }
 
-std::size_t CollisionWorld3D::size() const { return m->bodies.size(); }
-
-const std::vector<CollisionWorld3D::Body>& CollisionWorld3D::bodies() const
+std::optional<CollisionWorld3D::Hit>
+CollisionWorld3D::overlap(const Probe& probe,
+                          const glm::vec3& position,
+                          const glm::quat& rotation,
+                          uint32_t layers,
+                          std::span<const uint64_t> ignore) const
 {
-  return m->bodies;
+  // An overlap's early-out fraction is less its penetration, so the closest
+  // hit Jolt keeps is the deepest.
+  JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> deepest;
+
+  if (!m->collide(probe, position, rotation, layers, ignore, deepest) ||
+      !deepest.HadHit())
+    return std::nullopt;
+
+  return m->hitOf(deepest.mHit);
 }
+
+void CollisionWorld3D::overlapAll(const Probe& probe,
+                                  const glm::vec3& position,
+                                  const glm::quat& rotation,
+                                  uint32_t layers,
+                                  std::span<const uint64_t> ignore,
+                                  std::vector<Hit>& out) const
+{
+  out.clear();
+  Impl::AllShapes all(*m, out);
+  m->collide(probe, position, rotation, layers, ignore, all);
+}
+
+bool CollisionWorld3D::overlaps(const Probe& probe,
+                                const glm::vec3& position,
+                                const glm::quat& rotation,
+                                uint32_t layers,
+                                std::span<const uint64_t> ignore) const
+{
+  JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hit;
+  return m->collide(probe, position, rotation, layers, ignore, hit) &&
+         hit.HadHit();
+}
+
+std::size_t CollisionWorld3D::size() const { return m->bodies.size(); }
 
 } // namespace sfs

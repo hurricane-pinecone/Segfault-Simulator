@@ -1,20 +1,44 @@
 #include "engine/runtime/game/gameManifest.h"
 
 #include "engine/core/logger/logger.h"
+#include "engine/core/util/jsonValue.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <optional>
+#include <string>
 
 namespace sfs
 {
 
+std::filesystem::path
+GameManifest::projectStartScene(const std::filesystem::path& folder)
+{
+  const std::filesystem::path file = folder / PROJECT_FILE_NAME;
+  const std::optional<nlohmann::json> json =
+      SceneSerializer::readJsonFile(file);
+
+  if (!json || !json->is_object())
+  {
+    LOG_ERROR("No project file can be read at " + file.string());
+    return {};
+  }
+
+  const std::string scene = jsonValueOr(*json, "startScene", std::string());
+
+  if (scene.empty())
+    LOG_ERROR(file.string() + " names no start scene");
+
+  return scene;
+}
+
 std::optional<GameManifest>
 GameManifest::read(const std::filesystem::path& folder)
 {
-  const std::filesystem::path file = folder / kFileName;
+  const std::filesystem::path file = folder / FILE_NAME;
   const std::optional<nlohmann::json> json =
       SceneSerializer::readJsonFile(file);
 
@@ -24,32 +48,27 @@ GameManifest::read(const std::filesystem::path& folder)
     return std::nullopt;
   }
 
-  if (json->value("formatVersion", 0) > kFormatVersion)
+  if (jsonValueOr(*json, "formatVersion", 0) > FORMAT_VERSION)
   {
     LOG_ERROR(file.string() + " was written by a newer engine");
     return std::nullopt;
   }
 
   GameManifest manifest;
-  manifest.name = json->value("name", std::string());
-  manifest.moduleName = json->value("moduleName", std::string());
-  manifest.module = json->value("module", std::string());
-  manifest.startScene = json->value("startScene", std::string());
-  manifest.windowWidth = json->value("windowWidth", manifest.windowWidth);
-  manifest.windowHeight = json->value("windowHeight", manifest.windowHeight);
-  manifest.backend = json->value("backend", std::string());
-
-  if (const auto vsync = json->find("vsync");
-      vsync != json->end() && vsync->is_boolean())
-    manifest.vsync = vsync->get<bool>();
-
-  if (const auto development = json->find("development");
-      development != json->end() && development->is_boolean())
-    manifest.development = development->get<bool>();
-
-  if (const auto rate = json->find("maxFrameRate");
-      rate != json->end() && rate->is_number() && rate->get<double>() > 0.0)
-    manifest.maxFrameRate = rate->get<double>();
+  manifest.name = jsonValueOr(*json, "name", std::string());
+  manifest.moduleName = jsonValueOr(*json, "moduleName", std::string());
+  manifest.module = jsonValueOr(*json, "module", std::string());
+  manifest.startScene = jsonValueOr(*json, "startScene", std::string());
+  manifest.windowWidth =
+      jsonValueOr(*json, "windowWidth", manifest.windowWidth);
+  manifest.windowHeight =
+      jsonValueOr(*json, "windowHeight", manifest.windowHeight);
+  manifest.backend = jsonValueOr(*json, "backend", std::string());
+  manifest.vsync = jsonValueOr(*json, "vsync", manifest.vsync);
+  manifest.development =
+      jsonValueOr(*json, "development", manifest.development);
+  manifest.maxFrameRate =
+      std::max(jsonValueOr(*json, "maxFrameRate", manifest.maxFrameRate), 0.0);
 
   if (manifest.startScene.empty())
   {
@@ -63,7 +82,7 @@ GameManifest::read(const std::filesystem::path& folder)
 bool GameManifest::write(const std::filesystem::path& folder) const
 {
   // Forward slashes, so a manifest reads the same on every platform.
-  nlohmann::json json = {{"formatVersion", kFormatVersion},
+  nlohmann::json json = {{"formatVersion", FORMAT_VERSION},
                          {"name", name},
                          {"moduleName", moduleName},
                          {"module", module.generic_string()},
@@ -81,7 +100,7 @@ bool GameManifest::write(const std::filesystem::path& folder) const
   if (development)
     json["development"] = true;
 
-  return SceneSerializer::writeJsonFile(json, folder / kFileName);
+  return SceneSerializer::writeJsonFile(json, folder / FILE_NAME);
 }
 
 } // namespace sfs

@@ -2,8 +2,8 @@
 
 #include "engine/core/ecs/entityDeclaration.h"
 #include "engine/core/ecs/entityView.h"
+#include "engine/core/ecs/registry.h"
 #include "engine/core/ecs/relationRange.h"
-#include "registry.h"
 
 #include <source_location>
 

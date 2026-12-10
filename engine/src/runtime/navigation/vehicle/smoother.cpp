@@ -7,15 +7,14 @@
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
 #include "engine/runtime/navigation/vehicle/vehicleSearch.h"
 
+#include <cmath>
 #include <cstddef>
-#include <cstdlib>
+#include <span>
 #include <vector>
 
 namespace sfs::nav::vehicle
 {
 
-// Shortcuts: from each pose, the farthest pose further on that a single
-// continuous-curvature word reaches clear and no slower than the way there.
 std::vector<Segment> smooth(const Motions& rig, const Way& c, const Goal* goal)
 {
   std::vector<Segment> out;
@@ -27,12 +26,14 @@ std::vector<Segment> smooth(const Motions& rig, const Way& c, const Goal* goal)
   std::size_t cur = 0;
   Motions::Walk state;
   state.hitch = c.hitch[0];
-  state.escape = rig.standsClear(c.poses[0], c.hitch[0]) ? 0.0f : kEscapeReach;
+  state.escape = rig.standsClear(c.poses[0], c.hitch[0]) ? 0.0f : ESCAPE_REACH;
+  std::vector<std::size_t> tries;
+  Motions::WordList words;
 
   while (cur + 1 < n)
   {
     bool took = false;
-    std::vector<std::size_t> tries;
+    tries.clear();
 
     for (std::size_t span = n - 1 - cur; span >= 2; span /= 2)
       tries.push_back(cur + span);
@@ -41,9 +42,12 @@ std::vector<Segment> smooth(const Motions& rig, const Way& c, const Goal* goal)
     {
       const float chain = c.g[j] - c.g[cur];
       int tried = 0;
+      rig.wordsInto(c.poses[cur], c.poses[j], true, 10, words);
 
-      for (const auto& word : rig.words(c.poses[cur], c.poses[j], true))
+      for (std::size_t wi = 0; wi < words.size(); ++wi)
       {
+        const std::span<const Segment> word = words.at(wi);
+
         if (rig.estimate(word) > chain + 1e-3f || tried++ >= 3)
           break;
 
@@ -54,13 +58,14 @@ std::vector<Segment> smooth(const Motions& rig, const Way& c, const Goal* goal)
             w.cost > chain + 1e-3f || !arrives(w.end, c.poses[j]))
           continue;
 
-        // (Towing: the trailer must come to pose j as the search had it,
-        // or the way on from there isn't the way the search checked.)
+        // Towing, the trailer must come to pose j as the search had it, or
+        // the way on from there isn't the way the search checked.
         if (rig.q.vehicle.trailer && j < n - 1 &&
             std::abs(wrapAngle(w.hitch - c.hitch[j])) > 0.05f)
           continue;
 
-        // (The goal come to in the gear it asks: the last word's last.)
+        // The goal must be come to in the gear it asks for, which is the
+        // last word's last gear.
         if (j == n - 1 && goal && !arrivesAsAsked(*goal, word, rig.length))
           continue;
 
@@ -82,14 +87,15 @@ std::vector<Segment> smooth(const Motions& rig, const Way& c, const Goal* goal)
     if (took)
       continue;
 
-    // (No shortcut: the way as searched, one link on.)
+    // With no shortcut, the way goes on as searched, one link on.
     const std::vector<Segment>& link = c.links[cur];
     Motions::Walk w = state;
 
     if (!rig.walk(c.poses[cur], link, rig.q.tunables.checkStep, true, w))
     {
-      // (Never: the search's own way from its own state. Should it be, the
-      // way as searched, unsmoothed.)
+      // The search's own link from its own state is clear, unless a shortcut
+      // taken before left less reach to get out of a touch than the search
+      // had there. Then the way is taken as searched, unsmoothed.
       out.clear();
 
       for (const auto& l : c.links)

@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -116,6 +117,9 @@ public:
 
   MeshHandle createMesh(const MeshData& mesh) override;
   void destroyMesh(MeshHandle mesh) override;
+  // Its name shows in the lit pass's GPU timing rows, and picks it out for
+  // the switches that leave meshes out of passes (SFS_RAIN_MAP_EXCLUDE...).
+  void setMeshName(MeshHandle mesh, std::string_view name) override;
   // Skinned copies: their own vertex buffer, deformed by a compute pass
   // (skinning.wgsl) before the frame's first pass in frames they're drawn
   // in after a new pose; drawn as any mesh after that, in every pass.
@@ -374,6 +378,14 @@ private:
     uint32_t vertexCount = 0;
     uint32_t joints = 0;
     std::unique_ptr<GpuSkin> skin;
+    // Its name (setMeshName()), and its own GPU timing row's label in the
+    // lit pass, made the first time it's timed on its own.
+    std::string name;
+    const char* litLabel = nullptr;
+    // Left out of the rain map, and of the far sun cascades, by the
+    // measuring switches SFS_RAIN_MAP_EXCLUDE and SFS_FAR_CASCADES_EXCLUDE.
+    bool outOfRainMap = false;
+    bool outOfFarCascades = false;
   };
 
   // An uploaded texture, keyed by its TextureData's address. `source` tells a
@@ -653,8 +665,26 @@ private:
   uint32_t m_shadowResolution;
   RendererCapabilities m_capabilities;
   // Samples a pixel the lit pass draws with (multisampled anti-aliasing),
-  // resolved into the scene's textures after it.
+  // resolved into the scene's textures after it; and whether temporal
+  // anti-aliasing is on whatever the frame says (SFS_SCENE_SAMPLES=1).
   uint32_t m_sampleCount = 4;
+  bool m_taaForced = false;
+  // Whether the lit pass draws the light that blooms beside the scene (its
+  // second target); without it (SFS_BLOOM_FROM_SCENE) bloom takes the scene's
+  // light above the threshold.
+  bool m_glowTarget = true;
+  // The meshes SFS_RAIN_MAP_EXCLUDE and SFS_FAR_CASCADES_EXCLUDE leave out
+  // (globs of their names).
+  std::vector<std::string> m_rainMapExcluded;
+  std::vector<std::string> m_farCascadesExcluded;
+  // The lit pass's colour targets: the scene, and the glow while it has one.
+  uint32_t litTargets() const { return m_glowTarget ? 2u : 1u; }
+  // Whether the device can draw the lit pass's colour and depth formats with
+  // `samples` samples a pixel.
+  bool sampleCountWorks(uint32_t samples) const;
+  // A shader that reads the lit pass's depth, made to read it as it's drawn
+  // (its samples, or the one).
+  std::string withSceneDepth(std::string_view wgsl) const;
 
   // Skinning: its pipeline, its shared bind group (every copy's palette, one
   // after another, and each dispatch's uniforms at a dynamic offset) and
@@ -801,6 +831,9 @@ private:
   };
   std::unique_ptr<GpuTiming> m_timing;
   const char* m_passLabel = "other";
+  // Draw calls recorded in the frame's current step (the profiler's
+  // counters: each step's, a frame).
+  uint64_t m_drawsEncoded = 0;
   // A pass's timestamp writes (null when not timing), under m_passLabel; the
   // frame's read back (at its start), and copied out (at its end).
   const RenderTimestamps* timedRenderPass();

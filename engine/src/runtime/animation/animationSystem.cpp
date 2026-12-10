@@ -11,9 +11,11 @@
 #include "engine/core/ecs/registry.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/rendering/mesh.h"
-#include "engine/core/util/cpuTiming.h"
+#include "engine/core/util/hash.h"
+#include "engine/core/util/profiling.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/assetStore/modelData.h"
+#include "engine/runtime/facilities/time.h"
 #include "engine/runtime/rendering/meshLibrary.h"
 
 #include <glm/glm/ext/matrix_float4x4.hpp>
@@ -23,6 +25,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -61,10 +64,25 @@ JointPose restOf(const Entity& entity)
 
   return {rest->position, rest->rotation, rest->scale};
 }
+
+// The update of every UNSEEN_EVERY an off-screen animator is posed on. It's
+// drawn from its own and its ancestors' names, never its id: what's below an
+// animator (a joint a held tool or a game reads) is posed on those updates,
+// so the scene's play mustn't hang on the ids its entities get.
+uint64_t staggerOf(const Entity& animator)
+{
+  uint64_t hash = kFnv1a64Offset;
+
+  for (Entity node = animator; node.isValid(); node = hierarchy::parentOf(node))
+    if (const NameComponent* name = node.getComponent<const NameComponent>())
+      hash = fnv1a64(name->name, hash);
+
+  return mix64(hash) % UNSEEN_EVERY;
+}
 } // namespace
 
 AnimationSystem::AnimationSystem(MeshLibrary& meshes, AssetStore& assets)
-    : m_meshes(meshes), m_assets(assets)
+    : m_assets(assets), m_meshes(meshes)
 {
 }
 
@@ -81,33 +99,20 @@ void AnimationSystem::create()
 
 void AnimationSystem::update(double deltaTime)
 {
-  SFS_CPU_SCOPE("update/animation");
+  SFS_PROFILE_SCOPE("update/animation");
   ++m_frame;
-  m_stats = {};
-  const float seconds =
-      registry->paused() ? 0.0f : static_cast<float>(deltaTime) * m_timeScale;
+  const float seconds = time().paused() ? 0.0f : static_cast<float>(deltaTime);
 
   for (auto [entity, animator] : getEntities<AnimatorComponent>())
   {
-    // An animator's binding is its component (Binding is AnimatorComponent).
-    Binding& binding = animator;
-
-    // What's below it, found again when it's changed.
+    AnimatorBinding& binding = animator.binding;
     ++binding.framesSinceBind;
-    bool stale = binding.stale || animator.source != binding.sourceSeen;
 
-    for (std::size_t i = 0; !stale && i < binding.nodes.size(); ++i)
-      stale = !binding.nodes[i].isValid();
-
-    if (!stale && binding.framesSinceBind >= REBIND_FRAMES &&
-        (!m_live || !binding.complete))
-      stale = true;
-
-    if (stale)
+    if (stale(animator))
     {
-      bind(entity, binding, animator);
+      bind(entity, binding);
       bool waiting = false;
-      binding.clips = clipsFor(binding, animator, waiting);
+      binding.clips = clipsFor(animator, waiting);
       binding.sourceSeen = waiting ? std::string() : animator.source;
 
       if (waiting)
@@ -117,37 +122,33 @@ void AnimationSystem::update(double deltaTime)
     if (!binding.clips)
     {
       // Nothing to play (yet): its meshes as bound.
-      for (const SkinBinding& skin : binding.skins)
+      for (const AnimatorSkin& skin : binding.skins)
         m_meshes.keepSkin(skin.base, skin.mesh.getId());
 
       continue;
     }
 
-    ++m_stats.animators;
-
-    const bool running = m_live || binding.preview;
-    advance(binding, animator, seconds, running);
+    advance(animator, seconds, m_live || binding.preview);
 
     // Off screen: posed now and then (its time ran anyway).
     bool seen = binding.skins.empty() || !m_live;
 
-    for (const SkinBinding& skin : binding.skins)
+    for (const AnimatorSkin& skin : binding.skins)
     {
       const MeshLibrary::SkinPose* pose =
           m_meshes.skinPose(skin.base, skin.mesh.getId());
       seen = seen || !pose || pose->drawn;
     }
 
-    if (!seen && (m_frame + entity.getId()) % UNSEEN_EVERY != 0)
+    if (!seen && (m_frame + binding.stagger) % UNSEEN_EVERY != 0)
     {
-      for (const SkinBinding& skin : binding.skins)
+      for (const AnimatorSkin& skin : binding.skins)
         m_meshes.keepSkin(skin.base, skin.mesh.getId());
 
       continue;
     }
 
-    pose(binding, animator);
-    ++m_stats.posed;
+    pose(animator);
   }
 
   m_meshes.releaseUnusedSkins();
@@ -157,18 +158,24 @@ std::vector<std::string>
 AnimationSystem::clipNames(const Entity& animator) const
 {
   std::vector<std::string> names;
+  const AnimationSet* set = clips(animator);
 
-  if (const AnimationSet* set = clips(animator))
-    for (const AnimationClip& clip : set->clips)
-      names.push_back(clip.name);
+  if (!set)
+    return names;
+
+  names.reserve(set->clips.size());
+
+  for (const AnimationClip& clip : set->clips)
+    names.push_back(clip.name);
 
   return names;
 }
 
 const AnimationSet* AnimationSystem::clips(const Entity& animator) const
 {
-  const Binding* binding = bindingOf(animator);
-  return binding ? binding->clips.get() : nullptr;
+  const AnimatorComponent* component =
+      animator.getComponent<const AnimatorComponent>();
+  return component ? component->binding.clips.get() : nullptr;
 }
 
 float AnimationSystem::length(const Entity& animator,
@@ -190,7 +197,7 @@ void AnimationSystem::play(const Entity& entity,
                            std::string_view clip,
                            float fade)
 {
-  AnimatorComponent* animator = animatorOf(entity);
+  AnimatorComponent* animator = entity.getComponent<AnimatorComponent>();
 
   if (!animator)
     return;
@@ -201,47 +208,50 @@ void AnimationSystem::play(const Entity& entity,
     return;
 
   animator->clip = std::string(clip);
-  animator->fadeRequest = fade;
-  animator->restart = true;
+
+  // Before its first update it starts where its `time` says, as the scene
+  // does; with no clip, its update lets go of what played.
+  if (!animator->started || animator->clip.empty())
+    return;
+
+  animator->playback.play(animator->clip, m_live ? fade : 0.0f);
+  animator->binding.timeWritten = -1.0f;
 }
 
 bool AnimationSystem::previewing(const Entity& animator) const
 {
-  const Binding* binding = bindingOf(animator);
-  return binding && binding->preview;
-}
-
-void AnimationSystem::rebind(const Entity& animator)
-{
-  for (auto [entity, binding] : getEntities<AnimatorComponent>())
-    if (animator == Entity{} || entity == animator)
-      binding.stale = true;
+  const AnimatorComponent* component =
+      animator.getComponent<const AnimatorComponent>();
+  return component && component->binding.preview;
 }
 
 void AnimationSystem::restart(const Entity& entity)
 {
-  AnimatorComponent* animator = animatorOf(entity);
+  AnimatorComponent* animator = entity.getComponent<AnimatorComponent>();
 
   if (!animator)
     return;
 
   animator->playing = true;
   animator->time = 0.0f;
-  animator->restart = true;
-  animator->fadeRequest = 0.0f;
+  animator->binding.timeWritten = -1.0f;
+  animator->playback.clear();
+
+  if (!animator->clip.empty())
+    animator->playback.play(animator->clip);
 }
 
 void AnimationSystem::setPreview(const Entity& animator, bool preview)
 {
-  if (Binding* binding = bindingOf(animator))
-    binding->preview = preview;
+  if (AnimatorComponent* component = animator.getComponent<AnimatorComponent>())
+    component->binding.preview = preview;
 }
 
-void AnimationSystem::advance(Binding& binding,
-                              AnimatorComponent& animator,
+void AnimationSystem::advance(AnimatorComponent& animator,
                               float seconds,
                               bool running)
 {
+  AnimatorBinding& binding = animator.binding;
   const AnimationSet* set = binding.clips.get();
   const auto durationOf = [set](const std::string& name)
   {
@@ -249,34 +259,20 @@ void AnimationSystem::advance(Binding& binding,
     return clip ? clip->duration : 0.0f;
   };
   AnimationPlayback& playback = animator.playback;
-
-  // A clip changed (by play(), or in the Inspector), or played again.
   const AnimationPlayback::Layer* current = playback.current();
-  const bool changed = !current || current->clip != animator.clip;
 
+  // Its clip changed in its fields (the Inspector, a script), or the scene
+  // starts: from where its `time` says.
   if (animator.clip.empty())
     playback.clear();
-  else if (changed || animator.restart)
+  else if (!current || current->clip != animator.clip)
   {
-    const float duration = durationOf(animator.clip);
-    // From its start when played; as `time` says when it's set in the
-    // fields (or the scene starts).
-    const float start = animator.restart && animator.started
-                            ? 0.0f
-                            : std::clamp(animator.time, 0.0f, 1.0f) * duration;
-    const float fade = !m_live || !animator.started   ? 0.0f
-                       : animator.fadeRequest >= 0.0f ? animator.fadeRequest
-                                                      : animator.fade;
-
-    if (!changed)
-      playback.clear(); // the same clip from its start
-
+    const float start =
+        std::clamp(animator.time, 0.0f, 1.0f) * durationOf(animator.clip);
+    const float fade = m_live && animator.started ? animator.fade : 0.0f;
     playback.play(animator.clip, fade, start);
     binding.timeWritten = -1.0f;
   }
-
-  animator.restart = false;
-  animator.fadeRequest = -1.0f;
 
   // `time` set from outside (the Inspector, a script): seek to it.
   if (AnimationPlayback::Layer* layer = playback.current();
@@ -303,35 +299,39 @@ void AnimationSystem::advance(Binding& binding,
   animator.started = true;
 }
 
-AnimatorComponent* AnimationSystem::animatorOf(const Entity& animator)
-{
-  return bindingOf(animator);
-}
-
-void AnimationSystem::bind(const Entity& entity,
-                           Binding& binding,
-                           AnimatorComponent& animator)
+void AnimationSystem::bind(const Entity& entity, AnimatorBinding& binding)
 {
   binding.nodes.clear();
   binding.parents.clear();
   binding.byName.clear();
   binding.skins.clear();
-  binding.animated.clear();
   binding.targets.clear();
   binding.targetsOf = nullptr;
   binding.complete = true;
   binding.stale = false;
   binding.framesSinceBind = 0;
+  binding.stagger = staggerOf(entity);
+  bindNodes(entity, binding);
+  bindSkins(binding);
+  binding.animated.assign(binding.nodes.size(), 0);
+}
 
+void AnimationSystem::bindNodes(const Entity& entity, AnimatorBinding& binding)
+{
   // Everything below it, down to another animator (whose entities are its).
+  // A model's nodes recorded their rest pose as they loaded; one made in code
+  // rests as it's first found.
   const auto add = [&](const Entity& node, int parent)
   {
     const int index = static_cast<int>(binding.nodes.size());
     binding.nodes.push_back(node);
     binding.parents.push_back(parent);
 
-    if (NameComponent* name = node.getComponent<NameComponent>())
+    if (const NameComponent* name = node.getComponent<const NameComponent>())
       binding.byName.try_emplace(name->name, index);
+
+    if (m_live && !node.hasComponent<RestPoseComponent>())
+      hierarchy::recordRestPose(node);
   };
   add(entity, -1);
   const hierarchy::DescendantRange below = hierarchy::descendants(entity);
@@ -356,18 +356,14 @@ void AnimationSystem::bind(const Entity& entity,
 
     add(node, above);
   }
+}
 
+void AnimationSystem::bindSkins(AnimatorBinding& binding)
+{
   for (std::size_t i = 0; i < binding.nodes.size(); ++i)
   {
-    const Entity& node = binding.nodes[i];
-
-    // A model's nodes recorded their rest pose as they loaded; one made in
-    // code rests as it's first found.
-    if (m_live && !node.hasComponent<RestPoseComponent>())
-      hierarchy::recordRestPose(node);
-
     const MeshRendererComponent* meshRenderer =
-        node.getComponent<const MeshRendererComponent>();
+        binding.nodes[i].getComponent<const MeshRendererComponent>();
 
     if (!meshRenderer)
       continue;
@@ -382,10 +378,11 @@ void AnimationSystem::bind(const Entity& entity,
     if (!skin)
       continue;
 
-    SkinBinding bound;
-    bound.mesh = node;
+    AnimatorSkin bound;
+    bound.mesh = binding.nodes[i];
     bound.node = i;
     bound.base = mesh;
+    bound.joints.reserve(skin->joints.size());
 
     for (const std::string& joint : skin->joints)
     {
@@ -396,22 +393,13 @@ void AnimationSystem::bind(const Entity& entity,
 
     binding.skins.push_back(std::move(bound));
   }
-
-  binding.animated.assign(binding.nodes.size(), 0);
-  (void)animator;
-}
-
-AnimationSystem::Binding*
-AnimationSystem::bindingOf(const Entity& animator) const
-{
-  return animator.getComponent<AnimatorComponent>();
 }
 
 std::shared_ptr<const AnimationSet>
-AnimationSystem::clipsFor(const Binding& binding,
-                          const AnimatorComponent& animator,
+AnimationSystem::clipsFor(const AnimatorComponent& animator,
                           bool& waiting) const
 {
+  const AnimatorBinding& binding = animator.binding;
   waiting = false;
   std::optional<AssetId> model;
 
@@ -422,7 +410,7 @@ AnimationSystem::clipsFor(const Binding& binding,
       model = named->model;
   }
   else
-    for (const SkinBinding& skin : binding.skins)
+    for (const AnimatorSkin& skin : binding.skins)
       if (const std::optional<AssetMeshName> named =
               parseAssetMeshName(m_meshes.nameOf(skin.base)))
       {
@@ -442,8 +430,39 @@ AnimationSystem::clipsFor(const Binding& binding,
   return data ? data->animations : nullptr;
 }
 
-void AnimationSystem::pose(Binding& binding, AnimatorComponent& animator)
+void AnimationSystem::composeModels(const AnimatorBinding& binding)
 {
+  const std::size_t count = binding.nodes.size();
+  m_models.resize(count);
+
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    const int parent = binding.parents[i];
+    const glm::mat4 local = binding.nodes[i].hasComponent<TransformComponent>()
+                                ? m_pose[i].matrix()
+                                : glm::mat4(1.0f);
+    m_models[i] = parent < 0
+                      ? glm::mat4(1.0f)
+                      : m_models[static_cast<std::size_t>(parent)] * local;
+  }
+}
+
+void AnimationSystem::pose(AnimatorComponent& animator)
+{
+  const AnimatorBinding& binding = animator.binding;
+  sample(animator);
+  composeModels(binding);
+
+  // Playing: the joints are moved (what's attached to them follows).
+  if (m_live)
+    writeJoints(binding);
+
+  skin(binding);
+}
+
+void AnimationSystem::sample(AnimatorComponent& animator)
+{
+  AnimatorBinding& binding = animator.binding;
   const AnimationSet* set = binding.clips.get();
   const std::size_t count = binding.nodes.size();
   m_pose.resize(count);
@@ -458,81 +477,57 @@ void AnimationSystem::pose(Binding& binding, AnimatorComponent& animator)
     m_pose[i] = binding.animated[i] && m_live ? restOf(binding.nodes[i])
                                               : poseOf(binding.nodes[i]);
 
-  const auto& layers = animator.playback.layers();
+  const std::vector<AnimationPlayback::Layer>& layers =
+      animator.playback.layers();
 
-  if (set && !layers.empty())
+  if (!set || layers.empty())
+    return;
+
+  if (layers.size() == 1)
   {
-    if (layers.size() == 1)
-    {
-      if (const AnimationClip* clip = set->find(layers.front().clip))
-        applyClip(*clip,
-                  layers.front().time,
-                  targetsFor(binding, *set, *clip),
-                  m_pose);
-    }
-    else
-    {
-      // Each layer posed from rest, then mixed by weight: only the nodes
-      // they move.
-      std::vector<std::vector<JointPose>> posed;
-      std::vector<float> weights;
+    if (const AnimationClip* clip = set->find(layers.front().clip))
+      applyClip(
+          *clip, layers.front().time, targetsFor(binding, *set, *clip), m_pose);
 
-      for (const AnimationPlayback::Layer& layer : layers)
-      {
-        m_layerPose = m_pose;
-
-        if (const AnimationClip* clip = set->find(layer.clip))
-          applyClip(
-              *clip, layer.time, targetsFor(binding, *set, *clip), m_layerPose);
-
-        posed.push_back(m_layerPose);
-        weights.push_back(layer.weight);
-      }
-
-      std::vector<JointPose> mix(layers.size());
-
-      for (std::size_t i = 0; i < count; ++i)
-      {
-        if (!binding.animated[i])
-          continue;
-
-        for (std::size_t l = 0; l < posed.size(); ++l)
-          mix[l] = posed[l][i];
-
-        m_pose[i] = blendPoses(mix, weights);
-      }
-    }
+    return;
   }
 
-  // Each node relative to the animator, down the tree.
-  m_models.resize(count);
+  // Each layer posed from rest, then mixed by weight: only the nodes they
+  // move.
+  std::vector<std::vector<JointPose>> posed;
+  std::vector<float> weights;
+  posed.reserve(layers.size());
+  weights.reserve(layers.size());
+
+  for (const AnimationPlayback::Layer& layer : layers)
+  {
+    m_layerPose = m_pose;
+
+    if (const AnimationClip* clip = set->find(layer.clip))
+      applyClip(
+          *clip, layer.time, targetsFor(binding, *set, *clip), m_layerPose);
+
+    posed.push_back(m_layerPose);
+    weights.push_back(layer.weight);
+  }
+
+  std::vector<JointPose> mix(layers.size());
 
   for (std::size_t i = 0; i < count; ++i)
   {
-    const int parent = binding.parents[i];
-    m_models[i] = parent < 0
-                      ? glm::mat4(1.0f)
-                      : m_models[static_cast<std::size_t>(parent)] *
-                            (binding.nodes[i].hasComponent<TransformComponent>()
-                                 ? m_pose[i].matrix()
-                                 : glm::mat4(1.0f));
+    if (!binding.animated[i])
+      continue;
+
+    for (std::size_t l = 0; l < posed.size(); ++l)
+      mix[l] = posed[l][i];
+
+    m_pose[i] = blendPoses(mix, weights);
   }
+}
 
-  // Playing: the joints are moved (what's attached to them follows).
-  if (m_live)
-    for (std::size_t i = 1; i < count; ++i)
-      if (TransformComponent* transform =
-              binding.animated[i]
-                  ? binding.nodes[i].getComponent<TransformComponent>()
-                  : nullptr)
-      {
-        transform->position = m_pose[i].translation;
-        transform->rotation = m_pose[i].rotation;
-        transform->scale = m_pose[i].scale;
-      }
-
-  // Each skinned mesh's palette and bounds.
-  for (const SkinBinding& skin : binding.skins)
+void AnimationSystem::skin(const AnimatorBinding& binding)
+{
+  for (const AnimatorSkin& skin : binding.skins)
   {
     const MeshSkin* meshSkin = m_meshes.skin(skin.base);
 
@@ -552,11 +547,25 @@ void AnimationSystem::pose(Binding& binding, AnimatorComponent& animator)
                          skin.mesh.getId(),
                          m_palette,
                          skinnedBounds(*meshSkin, m_palette));
-    ++m_stats.skins;
   }
 }
 
-const std::vector<int>& AnimationSystem::targetsFor(Binding& binding,
+bool AnimationSystem::stale(const AnimatorComponent& animator) const
+{
+  const AnimatorBinding& binding = animator.binding;
+
+  if (binding.stale || animator.source != binding.sourceSeen)
+    return true;
+
+  for (const Entity& node : binding.nodes)
+    if (!node.isValid())
+      return true;
+
+  return binding.framesSinceBind >= REBIND_FRAMES &&
+         (!m_live || !binding.complete);
+}
+
+const std::vector<int>& AnimationSystem::targetsFor(AnimatorBinding& binding,
                                                     const AnimationSet& set,
                                                     const AnimationClip& clip)
 {
@@ -564,6 +573,9 @@ const std::vector<int>& AnimationSystem::targetsFor(Binding& binding,
   auto [it, made] = binding.targets.try_emplace(&clip);
 
   if (made)
+  {
+    it->second.reserve(clip.channels.size());
+
     for (const AnimationChannel& channel : clip.channels)
     {
       const auto found = binding.byName.find(channel.node);
@@ -572,23 +584,43 @@ const std::vector<int>& AnimationSystem::targetsFor(Binding& binding,
                                ? found->second
                                : -1);
     }
+  }
 
   return it->second;
 }
 
-void AnimationSystem::useSet(Binding& binding, const AnimationSet& set)
+void AnimationSystem::useSet(AnimatorBinding& binding, const AnimationSet& set)
 {
-  if (binding.targetsOf != &set)
-  {
-    // A new set: which nodes any of its clips move.
-    binding.targets.clear();
-    binding.targetsOf = &set;
-    std::fill(binding.animated.begin(), binding.animated.end(), 0);
+  if (binding.targetsOf == &set)
+    return;
 
-    for (const std::string& node : set.animatedNodes())
-      if (const auto found = binding.byName.find(node);
-          found != binding.byName.end() && found->second > 0)
-        binding.animated[static_cast<std::size_t>(found->second)] = 1;
+  // A new set: which nodes any of its clips move.
+  binding.targets.clear();
+  binding.targetsOf = &set;
+  std::fill(binding.animated.begin(), binding.animated.end(), 0);
+
+  for (const std::string& node : set.animatedNodes())
+    if (const auto found = binding.byName.find(node);
+        found != binding.byName.end() && found->second > 0)
+      binding.animated[static_cast<std::size_t>(found->second)] = 1;
+}
+
+void AnimationSystem::writeJoints(const AnimatorBinding& binding) const
+{
+  for (std::size_t i = 1; i < binding.nodes.size(); ++i)
+  {
+    if (!binding.animated[i])
+      continue;
+
+    TransformComponent* transform =
+        binding.nodes[i].getComponent<TransformComponent>();
+
+    if (!transform)
+      continue;
+
+    transform->position = m_pose[i].translation;
+    transform->rotation = m_pose[i].rotation;
+    transform->scale = m_pose[i].scale;
   }
 }
 

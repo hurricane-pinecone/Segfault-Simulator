@@ -54,13 +54,16 @@ Each accessor returns a small handle in `sfs::facility::`, declared in
 | --- | --- | --- | --- |
 | `physics()` | `PhysicsSystem3D` | `raycast(ray, max)`, `overlap(shape, position, rotation, out, filter)`, `overlaps(shape, position, rotation, filter)`, `snapshot(include)`, `revision()`, `hasBody(e)`, `velocity(e)`, `angularVelocity(e)`, `gravity()` | `addForce`, `addImpulse`, `setVelocity`, `setAngularVelocity`, `setGravity` |
 | `navigation()` | `NavigationSystem` | per agent: `isAgent`, `state`, `solid`, `handDriven`, `pose`, `speed`, `along`, `curvature`, `hitchAngle`, `path`, `spec`, `counters`, `footprint`, `schedule`, `ranksAbove(a, b)`, `ahead`; the world: `settings()`, `coarseGraph()`, `coarseEdges()`, `laneGraph(name)`, `scheduler()` | per agent: `requestGoal(s)`, `setPath`, `cancel`, `setControls`, `takeWheel`, `handBack`, `setPlanning`, `cooperate`, `refresh`, `planAhead`, `planNow`; the world: `setLaneGraph`, `setCoarseEdges`, `setCostLayer`, `setGround`, `setPriorityProvider`, `setRigProvider`, `setSpace` |
-| `graphics()` | `RenderSystem` | `module<T>()` (the engine's render modules: grass, deformation, puddles, particles, UI...; or a game's own), `stats()` | `addModule<T>(args...)` (a game's own module), `updateTexture(texture, from, to)` |
+| `graphics()` | `RenderSystem` | `module<T>()` (the engine's render modules: grass, puddles, particles, UI...; or a game's own), `stats()`, `visualStyle()`, `temporalAntiAliasing()`, `headless()` (nothing drawn is seen: a [headless run](../headless/index.md), or a scene that doesn't render) | `addModule<T>(args...)` (a game's own module), `updateTexture(texture, from, to)`, `setVisualStyle(name)`, `setTemporalAntiAliasing(on)` (over the scene's and its style's; empty: theirs) |
+| `deformation()` | `DeformationSystem` | `map(ground)` (made the first time it's asked for), `offsetAt(ground, point)`, `heightAt(ground, point)`, `save(ground)` | `stamp(ground, center, heading, size, depth, shape)`, `relax(ground, smooth, fade)`, `relax(ground, tiles, corners)`, `clearRegion(ground, polygon)` (or a rectangle), `load(ground, bytes)`, `setSoftness(ground, softness)`, `setContacts(ground, callback)` ([deformation](../rendering/meshes-and-lighting/index.md#deformation)) |
 | `meshes()` | the scene's `MeshLibrary` | `find(name)`, `nameOf(mesh)`, `bounds(mesh)`, `positions(mesh)`, `raycast(mesh, world, ray)`, `pickEntity(ray)`, `pickSurface(ray)` (what a ray meets, by the meshes as drawn) | `add(mesh, name)`, `remove(mesh)`, `resolve(name)`, `setMaterial(name, material)` |
 | `cameras()` | `CameraSystem` (`active()`), `RenderSystem` (the rest) | `active()` (the active camera entity), `rendered()` (the camera as last drawn), `screenRay(pixel)`, `worldToScreen(point)` (the pixel a point shows at) | |
 | `debugDraw()` | the frame's `DebugLines` | `enabled()` | `line`, `box`, `circle`, `sphere`, `capsule`, `forceColliders(on)`; `DebugDraw::pack(colour)` |
 | `prefabs()` | `PrefabSystem` | | `spawn(prefab, transform, parent)` (`prefab`: an `sfs::PrefabRef` or `"asset:<id>"`), `despawn(root)` |
 | `animation()` | `AnimationSystem` | `clips(animator)`, `clipNames(animator)`, `length(animator, clip)` | `play(animator, clip, fade)`, `restart(animator)` |
 | `assets()` | the scriptable object catalogue (process-wide); the scene's `AssetStore` | `all<T>()` (every asset of a [scriptable object](../../editor/scripting/index.md#every-asset-of-a-type) type, a cached view), `find<T>(name)` | `requestModel(id, &model)` (loaded, loading or failed) |
+| `jobs()` | the scene's `JobSystem` | | `submit(job)` (a [background job](../jobs/index.md) on a worker thread; its `AsyncResult` is polled with `ready()`, then `get()` or `take()`) |
+| `time()` | the scene's step clock | `gameTime()` (seconds of game time played, as the current step ends), `realTime()` (seconds of frames run, unscaled), `frame()` (frames begun), `timeScale()`, `paused()` (whether the game is paused: the engine's animations and particles stand still, each system decides what a pause stops for it), `pace()` (game seconds a real second, eased; exact under fixed frames), `realNow()` (the wall clock, or under fixed frames the start plus `realTime()`, so a deadline in real time holds the same in every run) | |
 
 What the engine keeps on a component is written there, not called:
 
@@ -72,6 +75,34 @@ What the engine keeps on a component is written there, not called:
   restart is `animation().play()` or `restart()`;
 - a camera feed's picture is `CameraFeedComponent::picture`, made each frame
   before the objects run.
+
+### Time
+
+`time()` reads the scene's clock: always there, with no engine part behind it to
+be missing (an object not yet in a scene reads a clock that hasn't started).
+Use it for anything measured in time, rather than the wall clock: a run on
+[fixed frames](../headless/index.md) then plays the same every time. To time
+how long something took, for a log line, use `sfs::Stopwatch`. sfs-lsp's
+[`wall-clock`](../../editor/sfs-lsp/index.md#facilities) lint flags a game's
+reads of the wall clock.
+
+```cpp
+void Spawner::update(double deltaTime)
+{
+  if (time().gameTime() < m_nextSpawn)
+    return;
+
+  m_nextSpawn = time().gameTime() + m_interval;
+  spawnOne();
+}
+```
+
+`pace()` turns game time into real time, for work done off the game's clock:
+a background job due before an agent reaches the end of its way is due in
+`secondsLeft / time().pace()` real seconds. A planning job needn't: its
+deadline takes the game seconds themselves,
+`nav::PlanScheduler::Deadline::in(secondsLeft)`, and the scheduler turns them
+into real time.
 
 ## Who may use them
 
@@ -184,7 +215,9 @@ it would draw.
 
 - `engine/runtime/facilities/`: `physics3D.h`, `navigation.h`, `graphics.h`,
   `meshes.h`, `cameras.h`, `debugDraw.h`, `prefabs.h`, `animation.h`,
-  `assets.h`.
+  `assets.h`, `time.h`.
+- [Headless and fixed-frame runs](../headless/index.md): what `time()` gives
+  when a game runs on fixed frames.
 - `engine/core/ecs/facilityAccess.h`: the accessors' declarations.
 - The lints: `system-lookup` and `keeps-facility`
   ([sfs-lsp](../../editor/sfs-lsp/index.md#facilities)).

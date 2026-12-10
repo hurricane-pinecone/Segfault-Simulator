@@ -103,7 +103,7 @@ void forgetKept(const sfs::Entity& entity,
   if (!kept)
     return;
 
-  if (item == kNoItem)
+  if (item == NO_ITEM)
     *kept = nullptr;
   else if (kept->is_array() && item < kept->size())
     (*kept)[item] = nullptr;
@@ -205,7 +205,7 @@ nlohmann::json comparable(const sfs::Entity& holder,
   };
 
   if (field.kind == FieldKind::Entity)
-    return one(field.in<sfs::Entity>(object), kNoItem);
+    return one(field.in<sfs::Entity>(object), NO_ITEM);
 
   nlohmann::json list = nlohmann::json::array();
   const auto& targets = field.in<std::vector<sfs::Entity>>(object);
@@ -348,7 +348,7 @@ std::vector<Inbound> inboundTo(sfs::Scene& scene, const sfs::Entity& root)
 
       for (const FieldInfo& field : type->fields)
         if (field.kind == FieldKind::Entity)
-          note(field, kNoItem, field.in<sfs::Entity>(object));
+          note(field, NO_ITEM, field.in<sfs::Entity>(object));
         else if (field.kind == FieldKind::EntityList)
         {
           const auto& targets = field.in<std::vector<sfs::Entity>>(object);
@@ -496,7 +496,7 @@ void restore(const std::vector<Inbound>& refs,
     if (!object)
       continue;
 
-    if (ref.item != kNoItem &&
+    if (ref.item != NO_ITEM &&
         ref.item >= ref.field->in<std::vector<sfs::Entity>>(object).size())
       continue;
 

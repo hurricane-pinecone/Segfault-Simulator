@@ -328,23 +328,30 @@ for components.
 
 ## Talking to the game
 
-A script reaches its scene with `scene()`, and the game with `scene().game()`:
+A script reaches its scene with `scene()`, and the game with
+`scene().tryGame()` (null only for a scene no game runs, such as a test's):
 
 ```cpp
 void Menu::onProcessInput(const sfs::Input& input)
 {
+  sfs::Game* game = scene().tryGame();
+
+  if (!game)
+    return;
+
   if (input.keyboard().keyPressed(sfs::Key::Escape))
-    scene().game().quit();
+    game->quit();
+
   if (input.keyboard().keyPressed(sfs::Key::Enter))
-    scene().game().loadScene("scenes/level1.scene");
+    game->loadScene("scenes/level1.scene");
 }
 ```
 
 | Call | Does |
 | --- | --- |
-| `game().quit()` | Ends the game once the frame is done. In the editor, it stops Play. |
-| `game().loadScene(path)` | Once the frame is done, replaces the scene with another scene file, relative to the project (and to the export folder in a shipped game), and starts its scripts. In the editor, Stop still returns to the scene you were editing. |
-| `game().setWindowTitle(text)`, `setFullscreen(on)`, `setWindowSize(w, h)` | Change the game's window. The editor's window isn't the game's, so it ignores these and logs that it did; they apply in the exported game. |
+| `game->quit()` | Ends the game once the frame is done. In the editor, it stops Play. |
+| `game->loadScene(path)` | Once the frame is done, replaces the scene with another scene file, relative to the project (and to the export folder in a shipped game), and starts its scripts. In the editor, Stop still returns to the scene you were editing. |
+| `game->setWindowTitle(text)`, `setFullscreen(on)`, `setWindowSize(w, h)` | Change the game's window. The editor's window isn't the game's, so it ignores these and logs that it did; they apply in the exported game. |
 | `scene().findEntity("House")` | The first entity with that name, parents before children; invalid if none |
 | `scene().findEntity("Town/House/Door")` | Follows names down from a root entity |
 | `scene().findEntities("Lantern")` | Every entity with that name |

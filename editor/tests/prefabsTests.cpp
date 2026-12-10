@@ -49,7 +49,7 @@ struct Editor
     document = std::make_unique<SceneDocument>(*scene);
     history = std::make_unique<EditorHistory>(context);
     context.scene = scene;
-    context.render = &scene->renderSystem();
+    context.render = scene->tryRenderSystem();
     context.document = document.get();
     context.history = history.get();
     document->restore(json{{"formatVersion", 3}, {"entities", json::array()}});
@@ -239,22 +239,25 @@ int main()
     prefabs::revertField(editor.context, rig, "NameComponent", "name");
     const Entity again = editor.find("Rig");
     CHECK(again.isValid() && again != rig);
-    CHECK(lamp.getComponent<PartsComponent>()->arm == childNamed(again, "Arm"));
-    CHECK(lamp.getComponent<PartsComponent>()->blades ==
+    CHECK(lamp.getComponent<const PartsComponent>()->arm ==
+          childNamed(again, "Arm"));
+    CHECK(lamp.getComponent<const PartsComponent>()->blades ==
           std::vector<Entity>({again}));
-    CHECK(again.getComponent<PartsComponent>()->arm == lamp);
+    CHECK(again.getComponent<const PartsComponent>()->arm == lamp);
 
     // A whole revert drops the instance's own reference, keeps the lamp's.
     prefabs::revert(editor.context, again);
     const Entity third = editor.find("Rig");
-    CHECK(lamp.getComponent<PartsComponent>()->arm == childNamed(third, "Arm"));
-    CHECK(third.getComponent<PartsComponent>()->arm ==
+    CHECK(lamp.getComponent<const PartsComponent>()->arm ==
+          childNamed(third, "Arm"));
+    CHECK(third.getComponent<const PartsComponent>()->arm ==
           childNamed(third, "Arm"));
 
     // Undone, the override is back.
     editor.history->undo();
     const Entity undone = editor.find("Rig");
-    CHECK(undone.getComponent<PartsComponent>()->arm == editor.find("Lamp"));
+    CHECK(undone.getComponent<const PartsComponent>()->arm ==
+          editor.find("Lamp"));
   }
 
   TEST("in a prefab's tab, reverting a nested instance should keep its id in "
@@ -267,15 +270,18 @@ int main()
     yard.removeComponent<sfs::PrefabInstanceComponent>();
     const Entity rig = childNamed(yard, "Rig");
     const Entity post = childNamed(yard, "Post");
-    CHECK(post.getComponent<PartsComponent>()->arm == childNamed(rig, "Arm"));
+    CHECK(post.getComponent<const PartsComponent>()->arm ==
+          childNamed(rig, "Arm"));
     const json before = editor.scene->serializer().savePrefab(yard, true);
 
     prefabs::revert(editor.context, rig);
     const Entity again = childNamed(yard, "Rig");
     CHECK(again.isValid() && again != rig);
-    const auto* againLink = again.getComponent<sfs::PrefabLinkComponent>();
+    const auto* againLink =
+        again.getComponent<const sfs::PrefabLinkComponent>();
     CHECK((againLink && againLink->id == 5u));
-    CHECK(post.getComponent<PartsComponent>()->arm == childNamed(again, "Arm"));
+    CHECK(post.getComponent<const PartsComponent>()->arm ==
+          childNamed(again, "Arm"));
     CHECK(editor.scene->serializer().savePrefab(yard, true) == before);
 
     // Undo and redo keep the prefab's ids too (its snapshots save them).
@@ -366,7 +372,7 @@ int main()
     const sfs::reflect::TypeInfo& type = partsType();
     const sfs::reflect::FieldInfo& blades = type.fields[1];
     const auto bladesOf = [&]
-    { return editor.find("Rig").getComponent<PartsComponent>()->blades; };
+    { return editor.find("Rig").getComponent<const PartsComponent>()->blades; };
     const std::vector<Entity> original = bladesOf();
     CHECK(original.size() == 2);
 
@@ -400,7 +406,7 @@ int main()
         editor.context, editor.find("Rig"), "PartsComponent", "blades");
     const Entity reverted = editor.find("Rig");
     const std::vector<Entity> back =
-        reverted.getComponent<PartsComponent>()->blades;
+        reverted.getComponent<const PartsComponent>()->blades;
     CHECK(back.size() == 2 && back[0] == childNamed(reverted, "Blade-1"));
     CHECK(!prefabs::overridesOf(editor.context, reverted)
                .contains("PartsComponent"));

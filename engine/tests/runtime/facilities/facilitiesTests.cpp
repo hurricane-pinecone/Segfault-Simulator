@@ -195,7 +195,7 @@ struct Warnings
   Logger::SinkId sink = Logger::addSink(
       [this](Logger::Level level, const std::string& message)
       {
-        if (level == Logger::Level::WARN &&
+        if (level == Logger::Level::Warn &&
             message.find("used where there's no") != std::string::npos)
           ++count;
       });

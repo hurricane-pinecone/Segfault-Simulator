@@ -125,7 +125,7 @@ void ParticleEngine::registerEffect(const std::string& name,
 
 void ParticleEngine::simulate(double deltaTime)
 {
-  ZoneScopedN("ParticleEngine::simulate");
+  SFS_PROFILE_FUNCTION();
 
   // Paused (a time scale of 0): everything stays where it is.
   const float dt = static_cast<float>(deltaTime) * m_timeScale;

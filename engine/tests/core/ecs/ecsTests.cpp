@@ -12,7 +12,6 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
-#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -320,7 +319,7 @@ struct ErrorLog
     sink = Logger::addSink(
         [this](Logger::Level level, const std::string& message)
         {
-          if (level == Logger::Level::ERROR)
+          if (level == Logger::Level::Error)
             errors.push_back(message);
         });
   }
@@ -342,38 +341,6 @@ struct ErrorLog
         errors[index < errors.size() ? index : errors.size() - 1];
     return error.find(part) != std::string::npos;
   }
-};
-
-// Sets an environment variable while it lives (none: unset), then puts back
-// what was there.
-class ScopedEnv
-{
-public:
-  ScopedEnv(const char* name, const char* value) : m_name(name)
-  {
-    if (const char* was = std::getenv(name))
-      m_was = was;
-
-    set(value);
-  }
-  ~ScopedEnv() { set(m_was ? m_was->c_str() : nullptr); }
-  ScopedEnv(const ScopedEnv&) = delete;
-  ScopedEnv& operator=(const ScopedEnv&) = delete;
-
-private:
-  void set(const char* value)
-  {
-#if defined(_WIN32)
-    _putenv_s(m_name, value ? value : "");
-#else
-    if (value)
-      setenv(m_name, value, 1);
-    else
-      unsetenv(m_name);
-#endif
-  }
-  const char* m_name;
-  std::optional<std::string> m_was;
 };
 
 // A component one call site looks up: each call is the same expect site.
@@ -433,6 +400,18 @@ protected:
     registerComponent<Position>();
     registerComponent<Any<Velocity, Health>>();
   }
+};
+
+// Only presents: counts its create()s.
+class PresentingSystem : public System
+{
+public:
+  bool presentation() const override { return true; }
+
+  int created = 0;
+
+protected:
+  void create() override { ++created; }
 };
 
 // The ids in `list`, in its order.
@@ -609,6 +588,27 @@ int main()
     reg.removeSystem<MovementSystem>();
     CHECK(!reg.hasSystem<MovementSystem>());
     CHECK(reg.tryGetSystem<MovementSystem>() == nullptr);
+  }
+
+  TEST("a registry that presents nothing should leave presentation systems "
+       "out")
+  {
+    Registry shown;
+    PresentingSystem& drawn = shown.addSystem<PresentingSystem>();
+    CHECK(drawn.created == 1);
+    CHECK(shown.tryGetSystem<PresentingSystem>() == &drawn);
+
+    Registry headless;
+    headless.setPresenting(false);
+    PresentingSystem& leftOut = headless.addSystem<PresentingSystem>();
+    MovementSystem& kept = headless.addSystem<MovementSystem>();
+    int run = 0;
+    headless.forEachSystem([&](System&) { ++run; });
+    CHECK(leftOut.created == 0);
+    CHECK(run == 1);
+    CHECK(headless.tryGetSystem<PresentingSystem>() == nullptr);
+    CHECK(headless.tryGetSystem<MovementSystem>() == &kept);
+    CHECK(kept.created == 1);
   }
 
   TEST("tryGetSystem should return null when the system is absent")
@@ -2511,7 +2511,7 @@ int main()
                    { shown.push_back(message); });
     ErrorLog log;
     {
-      const ScopedEnv dialogs("SFS_NO_ERROR_DIALOG", nullptr);
+      const testing::ScopedEnvironment dialogs("SFS_NO_ERROR_DIALOG", nullptr);
       detail::forgetExpectFailures();
       CHECK(!expectHealth(bare));
       CHECK(!expectHealth(bare));
@@ -2522,7 +2522,7 @@ int main()
              shown.front().find("carries on") != std::string::npos));
     }
     {
-      const ScopedEnv dialogs("SFS_NO_ERROR_DIALOG", "1");
+      const testing::ScopedEnvironment dialogs("SFS_NO_ERROR_DIALOG", "1");
       detail::forgetExpectFailures();
       Logger::flush(); // the same line again isn't folded into the last
       const std::size_t before = shown.size();
@@ -2543,8 +2543,8 @@ int main()
     debugFeatures::allow(false);
     std::size_t shown = 0;
     setErrorDialog([&shown](const std::string&) { ++shown; });
-    const ScopedEnv dialogs("SFS_NO_ERROR_DIALOG", nullptr);
-    const ScopedEnv abort("SFS_EXPECT_ABORT", "1");
+    const testing::ScopedEnvironment dialogs("SFS_NO_ERROR_DIALOG", nullptr);
+    const testing::ScopedEnvironment abort("SFS_EXPECT_ABORT", "1");
     detail::forgetExpectFailures();
     ErrorLog log;
     CHECK(!expectHealth(bare));

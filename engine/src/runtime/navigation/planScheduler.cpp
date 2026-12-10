@@ -1,7 +1,12 @@
 #include "engine/runtime/navigation/planScheduler.h"
 
+#include "engine/core/jobs/asyncResult.h"
+#include "engine/core/jobs/jobCapture.h"
+#include "engine/core/jobs/jobSystem.h"
+#include "engine/core/jobs/workerPool.h"
 #include "engine/core/logger/logger.h"
-#include "engine/core/util/threadPriority.h"
+#include "engine/core/util/profiling.h"
+#include "engine/core/util/stopwatch.h"
 
 #include <algorithm>
 #include <any>
@@ -14,84 +19,160 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
 namespace sfs::nav
 {
 
-namespace
-{
-double secondsBetween(PlanScheduler::Clock::time_point a,
-                      PlanScheduler::Clock::time_point b)
-{
-  return std::chrono::duration<double>(b - a).count();
-}
-
-PlanScheduler::Clock::duration toDuration(double seconds)
-{
-  return std::chrono::duration_cast<PlanScheduler::Clock::duration>(
-      std::chrono::duration<double>(seconds));
-}
-} // namespace
+// Ids of jobs submitted from lockstep tasks and jobs: apart from the ones
+// the game's thread is given in order, so each is known as it's submitted.
+// Each is the submitter's order or place, shifted, and how many it submitted
+// before: the same in every run.
+constexpr PlanScheduler::JobId HELD_IDS = PlanScheduler::JobId{1} << 63;
+// Of those, the ones a scheduler's own task submits (the others, a lockstep
+// job's).
+constexpr PlanScheduler::JobId TASK_IDS = PlanScheduler::JobId{1} << 62;
+constexpr int TASK_ID_SHIFT = 20;
 
 struct PlanScheduler::Job
 {
-  JobId id = 0;
-  Request request;
   Clock::time_point asked;
   std::atomic<bool> cancel{false};
-  State state = State::Queued;
-  std::vector<std::any> legs;
+  // Legs collected so far.
   std::size_t collected = 0;
-  unsigned forks = 0;     // forked tasks not finished
-  bool stepWaits = false; // its next step waits for the forks
-  bool doneWaits = false; // done once the forks are
-  double estimate = 0.05; // s per step, measured as it goes
+  Clock::time_point deadline;
+  // Done once its forks are.
+  bool doneWaits = false;
+  // Seconds a step takes, measured as it goes in a normal run.
+  double estimate = 0.05;
+  // Forked tasks not finished.
+  unsigned forks = 0;
+  JobId id = 0;
+  std::vector<std::any> legs;
+  Request request;
+  State state = State::Queued;
+  // Its next step waits for its forks.
+  bool stepWaits = false;
+};
+
+struct PlanScheduler::Outcome
+{
+  // What it threw; empty when it didn't.
+  std::string failed;
+  // Whether the job has more steps.
+  bool more = false;
+  // The seconds it took, in a normal run.
+  std::optional<double> seconds;
+};
+
+struct PlanScheduler::Flight
+{
+  // Its virtual end.
+  Clock::time_point end;
+  // Its run: its outcome, and what it held back.
+  std::shared_ptr<detail::JobResult<Outcome>> run;
+  std::shared_ptr<Task> task;
 };
 
 struct PlanScheduler::Task
 {
-  std::shared_ptr<Job> job;
-  std::function<void(const std::atomic<bool>&)> fork; // empty: the job's step
-  uint64_t order = 0;
-  bool escalated = false;
   bool deferred = false;
+  bool escalated = false;
+  // Empty: the job's step.
+  std::function<void(const std::atomic<bool>&)> fork;
+  // The soonest it may start: when it was queued.
+  Clock::time_point from;
+  std::shared_ptr<Job> job;
+  uint64_t order = 0;
+  // Jobs it has submitted while it ran, on its own thread.
+  uint32_t submits = 0;
 };
+
+struct PlanScheduler::Running
+{
+  Running(const PlanScheduler& owner, Task& running)
+      : before(current), scheduler(&owner), task(running)
+  {
+    current = this;
+  }
+
+  Running(const Running&) = delete;
+  ~Running() { current = before; }
+  Running& operator=(const Running&) = delete;
+
+  // The task the calling thread runs, if any.
+  static thread_local const Running* current;
+  const Running* before;
+  const PlanScheduler* scheduler;
+  Task& task;
+};
+
+thread_local const PlanScheduler::Running* PlanScheduler::Running::current =
+    nullptr;
 
 PlanScheduler::PlanScheduler() : PlanScheduler(Settings{}) {}
 
-PlanScheduler::PlanScheduler(Settings settings) : m_settings(settings)
+PlanScheduler::PlanScheduler(Settings settings)
+    : m_settings(std::move(settings))
 {
-  const unsigned n =
-      m_settings.threads > 0 ? m_settings.threads : defaultThreads();
+  m_threads = m_settings.threads > 0 ? m_settings.threads : defaultThreads();
 
-  for (unsigned i = 0; i < n; ++i)
-    m_threads.emplace_back([this] { run(); });
+  if (!m_settings.jobs)
+    m_ownJobs = std::make_unique<JobSystem>(m_threads);
+
+  m_jobSystem = m_settings.jobs ? m_settings.jobs : m_ownJobs.get();
+  m_pool = &m_jobSystem->workers();
+
+  if (m_settings.jobs)
+    m_settings.jobs->attach(*this);
 }
 
 PlanScheduler::~PlanScheduler()
 {
+  if (m_settings.jobs)
+    m_settings.jobs->detach(*this);
+
+  std::unique_lock lock(m_mutex);
+  m_stopping = true;
+
+  for (auto& [id, job] : m_jobs)
+    job->cancel = true;
+
+  m_queue.clear();
+  // What a lockstep task held back is never committed.
+  m_flights.clear();
+  m_idle.wait(lock, [this] { return m_realRunning == 0; });
+}
+
+void PlanScheduler::atFrameBoundary()
+{
+  if (lockstep())
   {
-    const std::lock_guard lock(m_mutex);
-    m_stopping = true;
-
-    for (auto& [id, job] : m_jobs)
-      job->cancel = true;
-
-    m_queue.clear();
+    advance(now());
+    return;
   }
-  m_wake.notify_all();
 
-  for (std::thread& t : m_threads)
-    t.join();
+  // Deferred work whose time came starts now, though no task ended.
+  const std::lock_guard lock(m_mutex);
+  dispatchLocked();
 }
 
 void PlanScheduler::cancel(JobId id)
 {
+  // A lockstep task's cancel happens at its virtual end, never while the
+  // tasks beside it run.
+  if (detail::JobCapture* capture = detail::JobCapture::current())
+  {
+    capture->hold([this, id] { cancel(id); });
+    return;
+  }
+
   const std::lock_guard lock(m_mutex);
   cancelLocked(id);
 }
@@ -107,18 +188,18 @@ PlanScheduler::Collected PlanScheduler::collect(JobId id)
 
   Job& job = *it->second;
   out.state = job.state;
+  out.legs.reserve(job.legs.size() - job.collected);
 
+  // Only collect() reads a leg, and each once.
   for (std::size_t i = job.collected; i < job.legs.size(); ++i)
-    out.legs.push_back(job.legs[i]); // (a copy: the published leg stays)
+    out.legs.push_back(std::move(job.legs[i]));
 
   job.collected = job.legs.size();
 
   if (job.state == State::Done || job.state == State::Failed)
   {
-    // (Its step and what it holds let go on a worker: release().)
-    m_releases.push_back(std::move(it->second));
+    letGo(std::move(it->second));
     m_jobs.erase(it);
-    m_wake.notify_one();
   }
 
   return out;
@@ -138,28 +219,26 @@ std::size_t PlanScheduler::pending() const
 
 void PlanScheduler::release(std::shared_ptr<const void> object)
 {
-  if (!object)
-    return;
-
-  {
-    const std::lock_guard lock(m_mutex);
-    m_releases.push_back(std::move(object));
-  }
-  m_wake.notify_one();
+  letGo(std::move(object));
 }
 
-void PlanScheduler::setDeadline(JobId id, Clock::time_point deadline)
+void PlanScheduler::setDeadline(JobId id, Deadline deadline)
 {
+  if (detail::JobCapture* capture = detail::JobCapture::current())
   {
-    const std::lock_guard lock(m_mutex);
-    const auto it = m_jobs.find(id);
-
-    if (it == m_jobs.end())
-      return;
-
-    it->second->request.deadline = deadline;
+    capture->hold([this, id, deadline] { setDeadline(id, deadline); });
+    return;
   }
-  m_wake.notify_all();
+
+  const Clock::time_point asked = now();
+  const std::lock_guard lock(m_mutex);
+  const auto it = m_jobs.find(id);
+
+  if (it == m_jobs.end())
+    return;
+
+  it->second->deadline = toTime(deadline, asked);
+  dispatchLocked();
 }
 
 PlanScheduler::State PlanScheduler::state(JobId id) const
@@ -177,96 +256,332 @@ PlanScheduler::Stats PlanScheduler::stats() const
 
 PlanScheduler::JobId PlanScheduler::submit(Request request)
 {
-  auto job = std::make_shared<Job>();
-  job->asked = now();
-  job->estimate = std::max(request.estimate, 0.0f);
-  job->request = std::move(request);
-
-  if (!job->request.step)
+  if (!request.step)
   {
-    LOG_ERROR("Planning: a job with nothing to do ('" + job->request.label +
+    LOG_ERROR("Planning: a job with nothing to do ('" + request.label +
               "'): dropped");
     return 0;
   }
 
+  auto job = std::make_shared<Job>();
+  job->estimate = std::max(request.estimate, 0.0f);
+  job->request = std::move(request);
+
+  // From a lockstep task or job: queued, and its time asked taken, as that
+  // one is delivered, so its place never depends on the threads.
+  if (detail::JobCapture* capture = detail::JobCapture::current())
   {
-    const std::lock_guard lock(m_mutex);
-    job->id = m_next++;
-    m_jobs.emplace(job->id, job);
-    auto task = std::make_shared<Task>();
-    task->job = job;
-    task->order = m_order++;
-    m_queue.push_back(std::move(task));
-    ++m_stats.jobs;
+    const JobId id = heldId(*capture);
+    capture->hold(
+        [this, job = std::move(job), id]() mutable
+        {
+          const std::lock_guard lock(m_mutex);
+
+          if (!m_stopping)
+            enrolLocked(std::move(job), id);
+        });
+    return id;
   }
-  m_wake.notify_one();
-  return job->id;
+
+  const std::lock_guard lock(m_mutex);
+  const JobId id = m_next++;
+  enrolLocked(std::move(job), id);
+  return id;
 }
 
 PlanScheduler::JobId
 PlanScheduler::submitOne(uint64_t owner,
                          std::string label,
-                         Clock::time_point deadline,
+                         Deadline deadline,
                          std::function<std::any(const std::atomic<bool>&)> work,
                          bool lookAhead)
 {
-  Request r;
-  r.owner = owner;
-  r.label = std::move(label);
-  r.deadline = deadline;
-  r.lookAhead = lookAhead;
-  r.step = [work = std::move(work)](Context& ctx)
+  Request request;
+  request.deadline = deadline;
+  request.label = std::move(label);
+  request.lookAhead = lookAhead;
+  request.owner = owner;
+  request.step = [work = std::move(work)](Context& context)
   {
-    std::any leg = work(ctx.cancelFlag());
+    std::any leg = work(context.cancelFlag());
 
-    if (!ctx.cancelled())
-      ctx.publish(std::move(leg));
+    if (!context.cancelled())
+      context.publish(std::move(leg));
 
     return Step::Done;
   };
-  return submit(std::move(r));
+  return submit(std::move(request));
+}
+
+unsigned PlanScheduler::threads() const
+{
+  return lockstep() ? m_jobSystem->lockstepTiming().workers : m_threads;
+}
+
+void PlanScheduler::advance(Clock::time_point until)
+{
+  {
+    // Tasks started for real before the run went lockstep end first.
+    std::unique_lock lock(m_mutex);
+    m_idle.wait(lock, [this] { return m_realRunning == 0; });
+    m_timing = m_jobSystem->lockstepTiming();
+    m_advancing = true;
+  }
+
+  Clock::time_point t = m_instant;
+
+  for (;;)
+  {
+    m_instant = t;
+    commitEnded(t);
+    startAt(t);
+
+    const std::optional<Clock::time_point> next = nextEvent(t);
+
+    if (!next || *next > until)
+      break;
+
+    t = *next;
+  }
+
+  const std::lock_guard lock(m_mutex);
+  m_instant = std::max(t, until);
+  m_advancing = false;
 }
 
 void PlanScheduler::cancelLocked(JobId id)
 {
-  m_queue.erase(std::remove_if(m_queue.begin(),
-                               m_queue.end(),
-                               [&](const std::shared_ptr<Task>& t)
-                               { return t->job->id == id; }),
-                m_queue.end());
+  dropTasksLocked(id);
   const auto it = m_jobs.find(id);
 
   if (it == m_jobs.end())
     return;
 
   it->second->cancel = true;
-  m_releases.push_back(std::move(it->second));
+  letGo(std::move(it->second));
   m_jobs.erase(it);
-  m_wake.notify_one();
 }
 
-void PlanScheduler::fail(Job& job, const std::string& what)
+void PlanScheduler::commitEnded(Clock::time_point t)
+{
+  for (;;)
+  {
+    // The earliest end, then the first in task order.
+    const auto first =
+        std::min_element(m_flights.begin(),
+                         m_flights.end(),
+                         [](const Flight& a, const Flight& b) {
+                           return std::tie(a.end, a.task->order) <
+                                  std::tie(b.end, b.task->order);
+                         });
+
+    if (first == m_flights.end() || first->end > t)
+      return;
+
+    Flight flight = std::move(*first);
+    m_flights.erase(first);
+
+    bool dropped = false;
+    {
+      const std::lock_guard lock(m_mutex);
+      dropped =
+          flight.task->job->cancel || flight.task->job->state == State::Failed;
+    }
+
+    // A task cancelled before its end is dropped whole: nothing it did is
+    // seen.
+    if (!dropped)
+      flight.run->capture().commit();
+
+    Outcome outcome = std::move(flight.run->value);
+
+    if (flight.run->failed())
+      outcome.failed = "it never ran: its job system stopped";
+
+    const std::lock_guard lock(m_mutex);
+    finishLocked(*flight.task, outcome, t);
+  }
+}
+
+double PlanScheduler::cost(const Task& task) const
+{
+  if (m_timing.latency == JobSystem::LockstepTiming::Latency::Zero)
+    return 0.0;
+
+  double seconds = task.job->request.estimate * m_timing.scale;
+
+  if (m_timing.jitter > 0.0)
+  {
+    const double jitter = std::min(m_timing.jitter, 1.0);
+    const double unit = randomUnit(m_timing.seed, task.order);
+    seconds *= 1.0 + jitter * (2.0 * unit - 1.0);
+  }
+
+  return std::max(seconds, 0.0);
+}
+
+void PlanScheduler::dispatchLocked()
+{
+  if (m_stopping || lockstep())
+    return;
+
+  const Clock::time_point at = now();
+
+  while (m_busy < m_threads)
+  {
+    Clock::time_point wake;
+    std::shared_ptr<Task> task = pick(at, wake);
+
+    if (!task)
+      return;
+
+    startLocked(*task);
+    ++m_realRunning;
+    m_pool->submit([this, task = std::move(task)] { runReal(task); });
+  }
+}
+
+void PlanScheduler::dropTasksLocked(JobId id)
+{
+  std::erase_if(m_queue,
+                [id](const std::shared_ptr<Task>& task)
+                { return task->job->id == id; });
+}
+
+void PlanScheduler::enqueueLocked(
+    const std::shared_ptr<Job>& job,
+    std::function<void(const std::atomic<bool>&)> fork,
+    Clock::time_point from)
+{
+  auto task = std::make_shared<Task>();
+  task->fork = std::move(fork);
+  task->from = from;
+  task->job = job;
+  task->order = m_order++;
+
+  if (task->fork)
+    ++job->forks;
+
+  m_queue.push_back(std::move(task));
+}
+
+void PlanScheduler::enrolLocked(std::shared_ptr<Job> job, JobId id)
+{
+  job->asked = now();
+  job->deadline = toTime(job->request.deadline, job->asked);
+  job->id = id;
+  m_jobs.emplace(id, job);
+  enqueueLocked(job, {}, job->asked);
+  ++m_stats.jobs;
+  dispatchLocked();
+}
+
+PlanScheduler::Outcome PlanScheduler::execute(Task& task)
+{
+  Outcome outcome;
+  Job& job = *task.job;
+  const Running running(*this, task);
+
+  if (job.cancel)
+    return outcome;
+
+  try
+  {
+    if (task.fork)
+    {
+      task.fork(job.cancel);
+      return outcome;
+    }
+
+    Context context;
+    context.m_job = &job;
+    context.m_scheduler = this;
+    outcome.more = job.request.step(context) == Step::More;
+  }
+  catch (const std::exception& error)
+  {
+    outcome.failed = error.what();
+  }
+  catch (...)
+  {
+    outcome.failed = "unknown error";
+  }
+
+  return outcome;
+}
+
+double PlanScheduler::expected(const Job& job) const
+{
+  if (!m_advancing)
+    return job.estimate;
+
+  return m_timing.latency == JobSystem::LockstepTiming::Latency::Zero
+             ? 0.0
+             : job.request.estimate * m_timing.scale;
+}
+
+void PlanScheduler::failLocked(Job& job, const std::string& what)
 {
   LOG_ERROR("Planning: '" + job.request.label + "' failed: " + what);
-  const std::lock_guard lock(m_mutex);
   job.state = State::Failed;
   job.cancel = true;
-  const JobId id = job.id;
-  m_queue.erase(std::remove_if(m_queue.begin(),
-                               m_queue.end(),
-                               [&](const std::shared_ptr<Task>& t)
-                               { return t->job->id == id; }),
-                m_queue.end());
+  dropTasksLocked(job.id);
   forgetUncollectedLocked(job);
 }
 
-void PlanScheduler::finishStep(const std::shared_ptr<Job>& job,
-                               bool more,
-                               double)
+void PlanScheduler::finishLocked(Task& task,
+                                 const Outcome& outcome,
+                                 Clock::time_point at)
 {
-  if (job->cancel || job->state == State::Failed)
+  --m_busy;
+  Job& job = *task.job;
+  const auto running = m_running.find(job.request.owner);
+
+  if (running != m_running.end() && --running->second == 0)
+    m_running.erase(running);
+
+  if (task.fork)
+    --job.forks;
+
+  if (job.cancel || job.state == State::Failed)
     return;
 
+  if (!outcome.failed.empty())
+  {
+    failLocked(job, outcome.failed);
+    return;
+  }
+
+  if (!task.fork)
+  {
+    if (outcome.seconds)
+      job.estimate = 0.5 * job.estimate + 0.5 * *outcome.seconds;
+
+    finishStepLocked(task.job, outcome.more, at);
+    return;
+  }
+
+  if (job.forks > 0)
+    return;
+
+  if (job.stepWaits)
+  {
+    job.stepWaits = false;
+    enqueueLocked(task.job, {}, at);
+    return;
+  }
+
+  if (job.doneWaits)
+  {
+    job.state = State::Done;
+    forgetUncollectedLocked(job);
+  }
+}
+
+void PlanScheduler::finishStepLocked(const std::shared_ptr<Job>& job,
+                                     bool more,
+                                     Clock::time_point at)
+{
   if (more)
   {
     if (job->forks > 0)
@@ -275,10 +590,7 @@ void PlanScheduler::finishStep(const std::shared_ptr<Job>& job,
       return;
     }
 
-    auto next = std::make_shared<Task>();
-    next->job = job;
-    next->order = m_order++;
-    m_queue.push_back(std::move(next));
+    enqueueLocked(job, {}, at);
     return;
   }
 
@@ -302,37 +614,87 @@ void PlanScheduler::forgetUncollectedLocked(const Job& job)
   if (it == m_jobs.end())
     return;
 
-  // Its step and what it holds are let go on a worker, as release() does.
-  m_releases.push_back(std::move(it->second));
+  letGo(std::move(it->second));
   m_jobs.erase(it);
 }
 
 void PlanScheduler::fork(Job& job,
                          std::function<void(const std::atomic<bool>&)> work)
 {
+  const Clock::time_point from = now();
+  const std::lock_guard lock(m_mutex);
+
+  if (job.cancel || !work)
+    return;
+
+  const auto it = m_jobs.find(job.id);
+
+  if (it == m_jobs.end())
+    return;
+
+  enqueueLocked(it->second, std::move(work), from);
+  dispatchLocked();
+}
+
+PlanScheduler::JobId PlanScheduler::heldId(detail::JobCapture& capture)
+{
+  const Running* running = Running::current;
+
+  if (running && running->scheduler == this)
+    return HELD_IDS | TASK_IDS | (running->task.order << TASK_ID_SHIFT) |
+           running->task.submits++;
+
+  return HELD_IDS | (capture.ordinal() << TASK_ID_SHIFT) | capture.nextNumber();
+}
+
+const profiling::Marker* PlanScheduler::jobMarker()
+{
+  static const profiling::Marker* const marker =
+      profiling::marker("job/", typeid(PlanScheduler));
+  return marker;
+}
+
+void PlanScheduler::letGo(std::shared_ptr<const void> object)
+{
+  if (!object)
+    return;
+
+  // Freed on a worker, off the thread that let it go.
+  m_pool->submit([held = std::move(object)]() mutable { held.reset(); });
+}
+
+bool PlanScheduler::lockstep() const { return m_jobSystem->lockstep(); }
+
+std::optional<PlanScheduler::Clock::time_point>
+PlanScheduler::nextEvent(Clock::time_point t) const
+{
+  std::optional<Clock::time_point> next;
+  const auto consider = [&next](Clock::time_point at)
   {
-    const std::lock_guard lock(m_mutex);
+    if (!next || at < *next)
+      next = at;
+  };
 
-    if (job.cancel || !work)
-      return;
+  for (const Flight& flight : m_flights)
+    consider(flight.end);
 
-    const auto it = m_jobs.find(job.id);
+  const std::lock_guard lock(m_mutex);
 
-    if (it == m_jobs.end())
-      return;
+  for (const std::shared_ptr<Task>& task : m_queue)
+    if (task->from > t)
+      consider(task->from);
 
-    auto task = std::make_shared<Task>();
-    task->job = it->second;
-    task->fork = std::move(work);
-    task->order = m_order++;
-    ++job.forks;
-    m_queue.push_back(std::move(task));
-  }
-  m_wake.notify_one();
+  if (m_wake > t && m_wake != Clock::time_point::max())
+    consider(m_wake);
+
+  return next;
 }
 
 PlanScheduler::Clock::time_point PlanScheduler::now() const
 {
+  if (m_advancing)
+    return m_instant;
+
   return m_settings.now ? m_settings.now() : Clock::now();
 }
 
@@ -350,63 +712,33 @@ PlanScheduler::pick(Clock::time_point now, Clock::time_point& wake)
   for (const JobId id : m_unwanted)
     cancelLocked(id);
 
-  if (m_queue.empty())
-    return nullptr;
-
-  const std::size_t free = m_threads.size() - m_busy; // (this one included)
+  const unsigned workers = m_advancing ? m_timing.workers : m_threads;
+  const std::size_t free = workers > m_busy ? workers - m_busy : 0;
   const bool loaded = free <= m_settings.reserve;
+  // One owner never holds every worker: another's short job always finds
+  // one, however long this one's steps are.
   const std::size_t perOwner =
-      std::max<std::size_t>(1,
-                            m_threads.size() > m_settings.reserve
-                                ? m_threads.size() - m_settings.reserve
-                                : 1);
-  std::size_t best = m_queue.size();
+      workers > m_settings.reserve ? workers - m_settings.reserve : 1;
   using Key = std::tuple<bool, unsigned, Clock::time_point, uint64_t>;
-  Key bestKey{true, ~0u, Clock::time_point::max(), ~uint64_t{0}};
+  std::optional<Key> bestKey;
+  std::size_t best = m_queue.size();
 
   for (std::size_t i = 0; i < m_queue.size(); ++i)
   {
-    Task& t = *m_queue[i];
-    const Job& job = *t.job;
-    const Clock::time_point deadline = job.request.deadline;
+    Task& task = *m_queue[i];
 
-    // Going to miss: its deadline's now, ahead of everything that isn't.
-    if (!t.escalated && now + toDuration(job.estimate) >= deadline)
-    {
-      t.escalated = true;
-      ++m_stats.escalated;
-    }
+    if (!pickable(task, now, loaded, wake))
+      continue;
 
-    // Look-ahead with plenty to spare, the pool loaded: deferred.
-    if (job.request.lookAhead && !t.escalated && loaded)
-    {
-      const Clock::time_point due =
-          deadline - toDuration(job.estimate + m_settings.shedSlack);
-
-      if (now < due)
-      {
-        if (!t.deferred)
-        {
-          t.deferred = true;
-          ++m_stats.deferred;
-        }
-
-        wake = std::min(wake, due);
-        continue;
-      }
-    }
-
-    const auto running = m_running.find(job.request.owner);
+    const auto running = m_running.find(task.job->request.owner);
     const unsigned busy = running == m_running.end() ? 0u : running->second;
 
-    // (One owner never holds every worker: another's short job always
-    // finds one, however long this one's steps are.)
     if (busy >= perOwner)
       continue;
 
-    const Key key{!t.escalated, busy, deadline, t.order};
+    const Key key{!task.escalated, busy, task.job->deadline, task.order};
 
-    if (best == m_queue.size() || key < bestKey)
+    if (!bestKey || key < *bestKey)
     {
       best = i;
       bestKey = key;
@@ -421,9 +753,47 @@ PlanScheduler::pick(Clock::time_point now, Clock::time_point& wake)
   return task;
 }
 
+bool PlanScheduler::pickable(Task& task,
+                             Clock::time_point now,
+                             bool loaded,
+                             Clock::time_point& wake)
+{
+  if (task.from > now)
+    return false;
+
+  const Job& job = *task.job;
+  const double expect = expected(job);
+
+  // Going to miss: ahead of everything that isn't.
+  if (!task.escalated && now + toDuration(expect) >= job.deadline)
+  {
+    task.escalated = true;
+    ++m_stats.escalated;
+  }
+
+  if (!job.request.lookAhead || task.escalated || !loaded)
+    return true;
+
+  // Look-ahead with plenty to spare, the workers loaded: deferred.
+  const Clock::time_point due =
+      job.deadline - toDuration(expect + m_settings.shedSlack);
+
+  if (now >= due)
+    return true;
+
+  if (!task.deferred)
+  {
+    task.deferred = true;
+    ++m_stats.deferred;
+  }
+
+  wake = std::min(wake, due);
+  return false;
+}
+
 void PlanScheduler::publish(Job& job, std::any leg)
 {
-  const Clock::time_point now = this->now();
+  const Clock::time_point at = now();
   double late = 0.0;
   std::size_t index = 0;
   {
@@ -434,7 +804,7 @@ void PlanScheduler::publish(Job& job, std::any leg)
 
     job.legs.push_back(std::move(leg));
     index = job.legs.size();
-    late = secondsBetween(job.request.deadline, now);
+    late = secondsOf(at - job.deadline);
 
     if (late > 0.0)
     {
@@ -443,138 +813,122 @@ void PlanScheduler::publish(Job& job, std::any leg)
     }
   }
 
-  if (late > m_settings.logLateAfter)
-  {
-    char text[160];
-    std::snprintf(text,
-                  sizeof(text),
-                  "' leg %zu came %.2f s after it was needed (%.2f s after "
-                  "it was asked)",
-                  index,
-                  late,
-                  secondsBetween(job.asked, now));
-    LOG_INFO("Planning: '" + job.request.label + text);
-  }
+  if (late <= m_settings.logLateAfter)
+    return;
+
+  char text[160];
+  std::snprintf(text,
+                sizeof(text),
+                "' leg %zu came %.2f s after it was needed (%.2f s after it "
+                "was asked)",
+                index,
+                late,
+                secondsOf(at - job.asked));
+  LOG_INFO("Planning: '" + job.request.label + text);
 }
 
-void PlanScheduler::run()
+double PlanScheduler::randomUnit(uint64_t seed, uint64_t key)
 {
-  // (Planning may take every core it's given, never the game's or the
-  // renderer's turn: a game frame waiting on a planner's time slice is the
-  // hitch this pool is there to avoid.)
-  lowerThisThreadPriority();
+  // SplitMix64: a well-mixed number from the seed and the key alone.
+  uint64_t z = seed + (key + 1) * 0x9E3779B97F4A7C15ull;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+  z ^= z >> 31;
+  return static_cast<double>(z >> 11) * 0x1.0p-53;
+}
 
-  for (;;)
+void PlanScheduler::runReal(const std::shared_ptr<Task>& task)
+{
+  const Stopwatch took;
+  Outcome outcome;
   {
-    std::shared_ptr<Task> task;
-    std::shared_ptr<const void> released;
-    {
-      std::unique_lock lock(m_mutex);
-
-      for (;;)
-      {
-        if (m_stopping)
-          return;
-
-        if (!m_releases.empty())
-        {
-          released = std::move(m_releases.back());
-          m_releases.pop_back();
-          break;
-        }
-
-        Clock::time_point wake;
-        task = pick(now(), wake);
-
-        if (task)
-          break;
-
-        if (wake == Clock::time_point::max())
-          m_wake.wait(lock);
-        else
-          m_wake.wait_until(lock, wake);
-      }
-
-      if (released)
-      {
-        lock.unlock();
-        released.reset(); // (freed here, off the thread that let it go)
-        continue;
-      }
-
-      ++m_busy;
-      ++m_running[task->job->request.owner];
-
-      if (task->job->state == State::Queued)
-        task->job->state = State::Running;
-
-      ++(task->fork ? m_stats.forks : m_stats.steps);
-    }
-    Job& job = *task->job;
-    const Clock::time_point t0 = now();
-    bool more = false;
-    std::string failed;
-    try
-    {
-      if (task->fork)
-        task->fork(job.cancel);
-      else if (!job.cancel)
-      {
-        Context ctx;
-        ctx.m_scheduler = this;
-        ctx.m_job = &job;
-        more = job.request.step(ctx) == Step::More;
-      }
-    }
-    catch (const std::exception& error)
-    {
-      failed = error.what();
-    }
-    catch (...)
-    {
-      failed = "unknown error";
-    }
-    const double seconds = secondsBetween(t0, now());
-
-    if (!failed.empty())
-      fail(job, failed);
-
-    {
-      const std::lock_guard lock(m_mutex);
-      --m_busy;
-
-      if (--m_running[job.request.owner] == 0)
-        m_running.erase(job.request.owner);
-
-      if (task->fork)
-      {
-        --job.forks;
-
-        if (job.forks == 0 && !job.cancel && job.state != State::Failed)
-        {
-          if (job.stepWaits)
-          {
-            job.stepWaits = false;
-            auto next = std::make_shared<Task>();
-            next->job = task->job;
-            next->order = m_order++;
-            m_queue.push_back(std::move(next));
-          }
-          else if (job.doneWaits)
-          {
-            job.state = State::Done;
-            forgetUncollectedLocked(job);
-          }
-        }
-      }
-      else
-      {
-        job.estimate = 0.5 * job.estimate + 0.5 * seconds;
-        finishStep(task->job, more, seconds);
-      }
-    }
-    m_wake.notify_all(); // (a freed worker: deferred work may go now)
+    const profiling::Scope timed(jobMarker());
+    outcome = execute(*task);
   }
+  outcome.seconds = took.seconds();
+  const Clock::time_point ended = now();
+  const std::lock_guard lock(m_mutex);
+  finishLocked(*task, outcome, ended);
+  --m_realRunning;
+  dispatchLocked();
+  // Under the lock: the destructor may end the scheduler once it's woken.
+  m_idle.notify_all();
+}
+
+double PlanScheduler::secondsOf(Clock::duration duration)
+{
+  return std::chrono::duration<double>(duration).count();
+}
+
+void PlanScheduler::startAt(Clock::time_point t)
+{
+  m_batch.clear();
+  {
+    const std::lock_guard lock(m_mutex);
+    m_wake = Clock::time_point::max();
+
+    while (!m_stopping && m_busy < m_timing.workers)
+    {
+      std::shared_ptr<Task> task = pick(t, m_wake);
+
+      if (!task)
+        break;
+
+      startLocked(*task);
+      m_batch.push_back(std::move(task));
+    }
+  }
+
+  if (m_batch.empty())
+    return;
+
+  m_batchRuns.clear();
+
+  for (const std::shared_ptr<Task>& task : m_batch)
+  {
+    auto run = detail::makeJob([this, task] { return execute(*task); });
+    run->setMarker(jobMarker());
+    // It runs while the game waits here: what it reads of the game is as it
+    // stands at this boundary.
+    run->capture().setReadsLive(true);
+    m_batchRuns.push_back(run);
+    m_flights.push_back({.end = t + toDuration(cost(*task)),
+                         .run = std::move(run),
+                         .task = task});
+  }
+
+  m_jobSystem->runNow(m_batchRuns);
+}
+
+void PlanScheduler::startLocked(Task& task)
+{
+  ++m_busy;
+  ++m_running[task.job->request.owner];
+
+  if (task.job->state == State::Queued)
+    task.job->state = State::Running;
+
+  ++(task.fork ? m_stats.forks : m_stats.steps);
+}
+
+PlanScheduler::Clock::duration PlanScheduler::toDuration(double seconds)
+{
+  return std::chrono::duration_cast<Clock::duration>(
+      std::chrono::duration<double>(seconds));
+}
+
+PlanScheduler::Clock::time_point
+PlanScheduler::toTime(const Deadline& deadline, Clock::time_point asked) const
+{
+  if (deadline.m_at)
+    return *deadline.m_at;
+
+  if (deadline.m_in <= 0.0)
+    return asked;
+
+  const double pace = m_settings.pace ? m_settings.pace() : 1.0;
+  return asked +
+         toDuration(deadline.m_in / std::max(pace, m_settings.slowestPace));
 }
 
 bool PlanScheduler::wanted(const Job& job)
@@ -598,12 +952,22 @@ bool PlanScheduler::wanted(const Job& job)
     LOG_ERROR("Planning: '" + job.request.label +
               "' is cancelled: its wanted check threw");
   }
+
   return false;
+}
+
+PlanScheduler::Deadline::Deadline(Clock::time_point at) : m_at(at) {}
+
+PlanScheduler::Deadline PlanScheduler::Deadline::in(double gameSeconds)
+{
+  Deadline deadline;
+  deadline.m_in = gameSeconds;
+  return deadline;
 }
 
 const std::atomic<bool>& PlanScheduler::Context::cancelFlag() const
 {
-  return static_cast<Job*>(m_job)->cancel;
+  return m_job->cancel;
 }
 
 bool PlanScheduler::Context::cancelled() const
@@ -614,18 +978,37 @@ bool PlanScheduler::Context::cancelled() const
 void PlanScheduler::Context::fork(
     std::function<void(const std::atomic<bool>&)> task)
 {
-  m_scheduler->fork(*static_cast<Job*>(m_job), std::move(task));
+  // A lockstep step's forks are queued at its virtual end.
+  if (detail::JobCapture* capture = detail::JobCapture::current())
+  {
+    capture->hold(
+        [scheduler = m_scheduler, job = m_job, task = std::move(task)]() mutable
+        { scheduler->fork(*job, std::move(task)); });
+    return;
+  }
+
+  m_scheduler->fork(*m_job, std::move(task));
 }
 
 void PlanScheduler::Context::publish(std::any leg)
 {
-  m_scheduler->publish(*static_cast<Job*>(m_job), std::move(leg));
+  // A lockstep step's legs are published at its virtual end.
+  if (detail::JobCapture* capture = detail::JobCapture::current())
+  {
+    ++m_held;
+    capture->hold(
+        [scheduler = m_scheduler, job = m_job, leg = std::move(leg)]() mutable
+        { scheduler->publish(*job, std::move(leg)); });
+    return;
+  }
+
+  m_scheduler->publish(*m_job, std::move(leg));
 }
 
 std::size_t PlanScheduler::Context::published() const
 {
   const std::lock_guard lock(m_scheduler->m_mutex);
-  return static_cast<Job*>(m_job)->legs.size();
+  return m_job->legs.size() + m_held;
 }
 
 } // namespace sfs::nav

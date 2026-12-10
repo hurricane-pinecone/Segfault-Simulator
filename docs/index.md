@@ -97,6 +97,18 @@ sfs_deploy_runtime(myGame)
 
 On Linux this is a no-op; the rpath CMake records already finds them.
 
+**Third-party notices.** The engine's build writes `THIRD_PARTY_NOTICES.txt`
+beside the editor and the player (`<build>/bin`), as Godot ships its
+`COPYRIGHT.txt`: every library the engine, editor and player use (those
+vendored in `engine/lib`, the fetched WebGPU ones, and every Conan package the
+build links), each with its version, its licence and the licence's text. The
+editor's export copies it into every exported game's folder, and an installed
+engine has it in `share/sfs-engine`; a game you ship some other way should
+carry it too, beside its own libraries' notices.
+Tracy is in it only for `relwithdebinfo` builds, the only ones that link it.
+The Conan packages' part is written by `conan install` (`conanfile.py`'s
+`generate()`), so rerun that once after updating the engine if it's missing.
+
 From here your game is a `Game` subclass that creates a `Scene`, which holds your
 entities, systems, and game objects, and a `RenderSystem` that draws them in the
 style you choose. Or make the game in the [editor](./editor/index.md).

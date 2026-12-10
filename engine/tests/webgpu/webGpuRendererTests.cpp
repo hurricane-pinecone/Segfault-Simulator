@@ -6,6 +6,7 @@
 #include "engine/core/rendering/sky.h"
 #include "engine/core/rendering/sunShadow.h"
 #include "engine/core/rendering/terrain.h"
+#include "engine/core/util/debugFeatures.h"
 #include "engine/webgpu/webGpuContext.h"
 #include "engine/webgpu/webGpuRenderer.h"
 #include "engine/webgpu/wgpuHandle.h"
@@ -225,6 +226,14 @@ drawPlane(Harness& harness,
   return pixels;
 }
 
+// Starts a harness's renderer with a debug switch set while it starts, as the
+// renderer reads its switches then.
+bool initializeWith(Harness& harness, const char* name, const char* value)
+{
+  const testing::ScopedEnvironment set(name, value);
+  return harness.initialize();
+}
+
 MeshMaterial graphMaterial(const graph::Graph& g, AlphaMode mode)
 {
   const graph::CompiledGraph compiled = graph::compile(g);
@@ -240,11 +249,14 @@ MeshMaterial graphMaterial(const graph::Graph& g, AlphaMode mode)
 
 int main()
 {
+  // The renderer's measuring switches are tested too, in any build that
+  // compiles debug features in.
+  debugFeatures::allow(true);
   std::vector<std::string> errors;
   Logger::addSink(
       [&errors](Logger::Level level, const std::string& message)
       {
-        if (level == Logger::Level::ERROR)
+        if (level == Logger::Level::Error)
           errors.push_back(message);
       });
   const auto reportErrors = [&errors]
@@ -294,6 +306,15 @@ int main()
     CHECK(false);
     return testing::report("webGpuRendererTests");
   }
+
+  // The OpenGL run (webGpuRendererTestsOnOpenGL) is only worth its name on
+  // the backend it asks for.
+  TEST("a context asked for OpenGL (SFS_WGPU_BACKEND=gl) should be on it")
+  {
+    const char* backend = std::getenv("SFS_WGPU_BACKEND");
+    CHECK(context.onOpenGL() || !backend || std::string(backend) != "gl");
+  }
+
   TEST("a shader that doesn't build should be caught by a validation scope, "
        "named by its label, and one that builds should not")
   {
@@ -757,6 +778,54 @@ int main()
     };
     CHECK(drawPlain(true) == drawPlain(false));
     harness.renderer.destroyMaterial(plain);
+    CHECK(reportErrors());
+  }
+
+  TEST("with SFS_BLOOM_FROM_SCENE, bloom should spread the scene's light "
+       "above full white, drawn without a glow target")
+  if (debugFeatures::compiled())
+  {
+    Harness fromScene(context);
+    const bool made = initializeWith(fromScene, "SFS_BLOOM_FROM_SCENE", "1");
+    CHECK(made);
+
+    if (made)
+    {
+      // As the bloom test's patch, glowing at 4 x white, but with the
+      // material's Bloom 0: the scene's light blooms whatever it says.
+      const MeshHandle plane =
+          fromScene.renderer.createMesh(meshes::plane({2.0f, 2.0f}));
+      graph::Graph g;
+      const graph::NodeId out = g.add(std::string(graph::kOutputType), {});
+      g.find(out)->inputs[graph::kBaseColor] = glm::vec4(0.0f);
+      g.find(out)->inputs[graph::kEmission] = glm::vec4(4.0f);
+      g.find(out)->inputs[graph::kBloom] = glm::vec4(0.0f);
+      const MaterialHandle glowing = fromScene.renderer.createMaterial(
+          graphMaterial(g, AlphaMode::Opaque));
+      MeshInstance patch;
+      patch.model = glm::scale(glm::mat4(1.0f), glm::vec3(0.15f));
+      const std::vector<uint8_t> pixels = drawPlane(
+          fromScene,
+          plane,
+          glowing,
+          0.0f,
+          [](FrameParams& frame) { frame.lighting.skyColor = glm::vec3(0.0f); },
+          patch);
+      CHECK(!pixels.empty());
+
+      if (!pixels.empty())
+      {
+        const int middle = SIZE.x / 2, outside = middle + SIZE.x * 15 / 100;
+        const auto red = [&](int x, int y)
+        { return int(pixels[(std::size_t(y) * SIZE.x + x) * 4]); };
+        CHECK(red(middle, middle) == 255);
+        CHECK(red(outside, middle) > 10);
+      }
+
+      fromScene.renderer.destroyMaterial(glowing);
+      fromScene.renderer.destroyMesh(plane);
+    }
+
     CHECK(reportErrors());
   }
 
@@ -1503,44 +1572,42 @@ int main()
       return pixels;
     };
     const std::vector<uint8_t> culled = picture(harness);
-    const auto setUnculled = [](bool on)
-    {
-#ifdef _WIN32
-      _putenv_s("SFS_GRASS_UNCULLED", on ? "1" : "");
-#else
-      if (on)
-        setenv("SFS_GRASS_UNCULLED", "1", 1);
-      else
-        unsetenv("SFS_GRASS_UNCULLED");
-#endif
-    };
-    setUnculled(true);
-    Harness all(context);
-    const bool made = all.initialize();
-    setUnculled(false);
-    CHECK(made);
-    const std::vector<uint8_t> grown = made ? picture(all) : culled;
-    CHECK(!culled.empty() && culled.size() == grown.size());
+    CHECK(!culled.empty());
 
-    if (!culled.empty() && culled.size() == grown.size())
+    // Grass in front of the wall (low in the view, green).
+    if (!culled.empty())
     {
-      // Grass in front of the wall (low in the view, green), and the same
-      // picture, but for the odd pixel where blades level with each other
-      // were drawn in another order.
       const uint8_t* front =
           &culled[(std::size_t(SIZE.y - 4) * SIZE.x + SIZE.x / 2) * 4];
       CHECK(front[1] > front[0] + 20);
-      std::size_t differ = 0;
+    }
 
-      for (std::size_t i = 0; i < culled.size(); i += 4)
-        for (std::size_t c = 0; c < 3; ++c)
-          if (std::abs(int(culled[i + c]) - int(grown[i + c])) > 8)
-          {
-            ++differ;
-            break;
-          }
+    // The same picture with hidden grass grown, but for the odd pixel where
+    // blades level with each other were drawn in another order. Growing it is
+    // a debug switch, so a build without debug features checks only the
+    // culled picture.
+    if (debugFeatures::compiled())
+    {
+      Harness all(context);
+      const bool made = initializeWith(all, "SFS_GRASS_UNCULLED", "1");
+      CHECK(made);
+      const std::vector<uint8_t> grown = made ? picture(all) : culled;
+      CHECK(culled.size() == grown.size());
 
-      CHECK(differ * 200 < culled.size() / 4);
+      if (!culled.empty() && culled.size() == grown.size())
+      {
+        std::size_t differ = 0;
+
+        for (std::size_t i = 0; i < culled.size(); i += 4)
+          for (std::size_t c = 0; c < 3; ++c)
+            if (std::abs(int(culled[i + c]) - int(grown[i + c])) > 8)
+            {
+              ++differ;
+              break;
+            }
+
+        CHECK(differ * 200 < culled.size() / 4);
+      }
     }
 
     CHECK(reportErrors());
@@ -2467,8 +2534,9 @@ int main()
     CHECK(reportErrors());
   }
 
-  TEST("rain should wet the open ground and not the ground under a roof, and "
-       "its overhead map, streaks, splashes and drips should build")
+  TEST("rain should wet the open ground and not the ground under a roof (but "
+       "for a roof SFS_RAIN_MAP_EXCLUDE names), and its overhead map, "
+       "streaks, splashes and drips should build")
   {
     // A roof over the plane's left half, above the camera (out of view): on
     // rain's overhead map, but not in the picture.
@@ -2484,31 +2552,40 @@ int main()
     roofBatch.materials = materials;
     roofBatch.instances = roofs;
     roofBatch.shadowInstances = roofs;
-    const MeshBatch batches[] = {roofBatch};
-    const auto draw = [&](float rain, float wetness)
+    // The plane under `roofs` (on `on`, with its own meshes and material).
+    const auto drawOn = [&](Harness& on,
+                            MeshHandle plane,
+                            MaterialHandle material,
+                            const MeshBatch& over,
+                            float rain,
+                            float wetness)
     {
-      return drawPlane(
-          harness,
-          skyPlane,
-          matteMaterial,
-          1.0f,
-          [&](FrameParams& frame)
-          {
-            frame.bloom.enabled = false;
-            frame.lighting.ambient = 1.0f;
-            // The sun straight down, its shadow map well below the roof.
-            frame.lighting.sun.direction = {0.0f, 0.0f, 1.0f};
-            frame.shadows.enabled = true;
-            frame.lightViewProjection =
-                glm::orthoRH_ZO(-5.0f, 5.0f, -5.0f, 5.0f, 0.1f, 4.0f) *
-                glm::lookAt(glm::vec3(0.0f, 0.0f, 2.0f),
-                            glm::vec3(0.0f),
-                            glm::vec3(0.0f, 1.0f, 0.0f));
-            frame.rainfall = rain;
-            frame.globals[kShaderGlobalWetness].x = wetness;
-          },
-          {},
-          batches);
+      return drawPlane(on,
+                       plane,
+                       material,
+                       1.0f,
+                       [&](FrameParams& frame)
+                       {
+                         frame.bloom.enabled = false;
+                         frame.lighting.ambient = 1.0f;
+                         // The sun straight down, its shadow map well below the
+                         // roof.
+                         frame.lighting.sun.direction = {0.0f, 0.0f, 1.0f};
+                         frame.shadows.enabled = true;
+                         frame.lightViewProjection =
+                             glm::orthoRH_ZO(
+                                 -5.0f, 5.0f, -5.0f, 5.0f, 0.1f, 4.0f) *
+                             glm::lookAt(glm::vec3(0.0f, 0.0f, 2.0f),
+                                         glm::vec3(0.0f),
+                                         glm::vec3(0.0f, 1.0f, 0.0f));
+                         frame.rainfall = rain;
+                         frame.globals[kShaderGlobalWetness].x = wetness;
+                       },
+                       {},
+                       {&over, 1});
+    };
+    const auto draw = [&](float rain, float wetness) {
+      return drawOn(harness, skyPlane, matteMaterial, roofBatch, rain, wetness);
     };
     // A column's median green (drips may fall across a few of its pixels).
     const auto column = [&](const std::vector<uint8_t>& pixels, int x)
@@ -2544,6 +2621,39 @@ int main()
     CHECK(!draw(1.0f, 1.0f).empty());
     harness.renderer.destroyMesh(roof);
     CHECK(reportErrors());
+
+    // A renderer leaving the roof out of the overhead map, by its mesh's
+    // name: the ground under it wets as the open ground does. Leaving it out
+    // is a debug switch, checked only where debug features are compiled in.
+    Harness leaving(context);
+    const bool made =
+        debugFeatures::compiled() &&
+        initializeWith(leaving, "SFS_RAIN_MAP_EXCLUDE", "other, test:roof*");
+    CHECK(made || !debugFeatures::compiled());
+
+    if (made)
+    {
+      const MeshHandle plane =
+          leaving.renderer.createMesh(meshes::plane({2.0f, 2.0f}));
+      const MeshHandle leftOut =
+          leaving.renderer.createMesh(meshes::box({1.2f, 3.0f, 0.2f}));
+      leaving.renderer.setMeshName(leftOut, "test:roof");
+      const MaterialHandle look = leaving.renderer.createMaterial(matte);
+      MeshBatch leftOutBatch = roofBatch;
+      leftOutBatch.mesh = leftOut;
+      leftOutBatch.materials = {&look, 1};
+      const std::vector<uint8_t> wetUnder =
+          drawOn(leaving, plane, look, leftOutBatch, 0.0f, 1.0f);
+      CHECK(!wetUnder.empty());
+
+      if (!wetUnder.empty())
+        CHECK(column(wetUnder, 16) < shelteredDry - 10);
+
+      leaving.renderer.destroyMaterial(look);
+      leaving.renderer.destroyMesh(leftOut);
+      leaving.renderer.destroyMesh(plane);
+      CHECK(reportErrors());
+    }
   }
 
   TEST("a terrain material should blend its layers by its splat map, and show "
@@ -2718,6 +2828,59 @@ int main()
     harness.renderer.destroyMaterial(ground);
     CHECK(reportErrors());
   }
+
+  TEST("with SFS_SCENE_SAMPLES=1 the lit pass should draw a sample a pixel, "
+       "temporal anti-aliasing on and depth of field reading its depth; with "
+       "2, two where the adapter's formats allow it")
+  if (debugFeatures::compiled() && !context.onOpenGL())
+    for (const char* samples : {"1", "2"})
+    {
+      // The context reads it as it starts (2 needs a device feature).
+      WebGpuContext asked;
+      bool started = false;
+      {
+        const testing::ScopedEnvironment set("SFS_SCENE_SAMPLES", samples);
+        started = asked.initHeadless();
+      }
+      CHECK(started);
+
+      if (!started)
+        continue;
+
+      const auto count = static_cast<uint32_t>(samples[0] - '0');
+      CHECK(asked.sceneSamples() == count ||
+            (count == 2 && asked.sceneSamples() == 0));
+      {
+        Harness fewer(asked);
+        const bool made = fewer.initialize();
+        CHECK(made);
+
+        if (made)
+        {
+          CHECK(fewer.renderer.capabilities().antiAliasing ==
+                (asked.sceneSamples() != 1));
+          const MeshHandle plane =
+              fewer.renderer.createMesh(meshes::plane({2.0f, 2.0f}));
+          const MaterialHandle look = fewer.renderer.createMaterial(matte);
+          const std::vector<uint8_t> pixels =
+              drawPlane(fewer,
+                        plane,
+                        look,
+                        0.0f,
+                        [](FrameParams& frame)
+                        {
+                          frame.depthOfField = {
+                              .enabled = true, .range = 0.5f, .blur = 3.0f};
+                          frame.focusDistance = 40.0f;
+                        });
+          CHECK(!pixels.empty());
+          fewer.renderer.destroyMaterial(look);
+          fewer.renderer.destroyMesh(plane);
+        }
+      }
+      asked.release();
+      CHECK(reportErrors());
+    }
 
   harness.renderer.destroyMesh(blocker);
   harness.renderer.destroyMaterial(matteMaterial);

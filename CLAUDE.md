@@ -85,8 +85,10 @@ it. The standard engine approach is the baseline; do better where the data allow
   `NavAgentComponent` does not reference a `VehicleSpec`. A system that needs several concerns views the entities
   that have all of those components. A component may reference an asset that IS its own concern (MeshRenderer ->
   mesh, VehicleComponent -> VehicleSpec).
-- One concern per component: a component holds one concern's data. Add a component for a new concern rather than
-  adding its fields to an existing one. Shared per-model data goes in a ScriptableObject asset, not a component.
+- One thing per component: a component holds one thing's data. What the thing always has is held inside it as nested
+  `[[sfs::reflect]]` structs, data only; what can exist apart from it, or that an entity gains or loses on its own, is
+  its own component. Nest only where the container always holds it. Shared per-model data goes in a ScriptableObject
+  asset, not a component.
 - Components are never extended by inheritance (ECS lookups are by exact type).
 - A link between two entities that code reads from either side, or that must end with its target, is a relationship
   (`[[sfs::relationship]]`, docs/core/relationships): the engine keeps both sides and cleans up when the target goes.

@@ -646,6 +646,18 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      "term...) should name a component, but this names a plain struct of "
      "the project's, which isn't registered. Mark the struct "
      "`[[sfs::component]]`, or `[[sfs::tag]]` when it has no data."},
+    {WallClock,
+     "wall-clock",
+     W,
+     L,
+     false,
+     false,
+     false,
+     "Game code should not read the wall clock: a run on a fixed frame time "
+     "would play differently each time. Time gameplay by the `time()` "
+     "facility's `gameTime()` or `frame()`; `realTime()` only for what "
+     "follows the player's own time, such as a display's refresh, and "
+     "diagnostics with `sfs::Stopwatch`."},
     {BadIgnore,
      "bad-ignore",
      W,

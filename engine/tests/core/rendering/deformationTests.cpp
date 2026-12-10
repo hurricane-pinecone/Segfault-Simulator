@@ -160,13 +160,13 @@ int main()
     CHECK(near(pressed, 2 * 0.05f * 0.01f, 1e-6f)); // two texels' volume
   }
 
-  TEST("pressing should go no deeper than kDeepest")
+  TEST("pressing should go no deeper than DEEPEST_DEFORMATION")
   {
     DeformationMap map;
     PressSettings flat;
     flat.ridge = 0.0f;
     map.press(footprintOf({0, 0}, {1, 1}, -5.0f), flat);
-    CHECK(near(map.at({0, 0}), -kDeepest));
+    CHECK(near(map.at({0, 0}), -DEEPEST_DEFORMATION));
   }
 
   TEST("pressed-out soil should rise in a ridge around the footprint")

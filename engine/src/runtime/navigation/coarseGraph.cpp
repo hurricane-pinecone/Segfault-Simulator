@@ -31,12 +31,13 @@ constexpr float FAR = 1.0e12f;
 
 // Squared distances along one row (Felzenszwalb and Huttenlocher, "Distance
 // Transforms of Sampled Functions", 2012): f in, d out, n long; FAR for
-// "nothing there".
+// "nothing there". With `site`, each one's nearest place along the row too.
 void edt1(const float* f,
           float* d,
           int n,
           std::vector<int>& v,
-          std::vector<double>& z)
+          std::vector<double>& z,
+          int* site = nullptr)
 {
   v.assign(static_cast<std::size_t>(n), 0);
   z.assign(static_cast<std::size_t>(n) + 1, 0.0);
@@ -85,6 +86,9 @@ void edt1(const float* f,
     const int p = v[static_cast<std::size_t>(k)];
     d[q] = static_cast<float>(
         std::min(double(FAR), double(q - p) * (q - p) + F(p)));
+
+    if (site)
+      site[q] = p;
   }
 }
 } // namespace
@@ -530,17 +534,28 @@ void CoarseGraph::paint(const Edge& e)
   m_least = std::min(m_least, e.factor);
 }
 
-std::vector<float>
-distanceField(const std::vector<uint8_t>& solid, int w, int h, float cell)
+std::vector<float> distanceField(const std::vector<uint8_t>& solid,
+                                 int w,
+                                 int h,
+                                 float cell,
+                                 std::vector<int32_t>* nearest)
 {
   const std::size_t n =
       static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+  const std::size_t most = static_cast<std::size_t>(std::max(w, h));
   // Squared distance (in cells) to the nearest solid cell: by columns, then
-  // by rows (an exact Euclidean distance transform).
-  std::vector<float> f(n), col(static_cast<std::size_t>(std::max(w, h))),
-      out(static_cast<std::size_t>(std::max(w, h)));
-  std::vector<int> v;
+  // by rows (an exact Euclidean distance transform). With `nearest`, the
+  // feature transform beside it: each cell's nearest solid row in its column,
+  // then its nearest column in its row.
+  std::vector<float> f(n), col(most), out(most);
+  std::vector<int> v, sites, rows;
   std::vector<double> z;
+
+  if (nearest)
+  {
+    sites.resize(most);
+    rows.resize(n);
+  }
 
   for (std::size_t i = 0; i < n; ++i)
     f[i] = solid[i] ? 0.0f : FAR;
@@ -550,17 +565,39 @@ distanceField(const std::vector<uint8_t>& solid, int w, int h, float cell)
     for (int y = 0; y < h; ++y)
       col[static_cast<std::size_t>(y)] = f[static_cast<std::size_t>(y) * w + x];
 
-    edt1(col.data(), out.data(), h, v, z);
+    edt1(col.data(), out.data(), h, v, z, nearest ? sites.data() : nullptr);
 
     for (int y = 0; y < h; ++y)
-      f[static_cast<std::size_t>(y) * w + x] = out[static_cast<std::size_t>(y)];
+    {
+      const std::size_t i = static_cast<std::size_t>(y) * w + x;
+      f[i] = out[static_cast<std::size_t>(y)];
+
+      if (nearest)
+        rows[i] = sites[static_cast<std::size_t>(y)];
+    }
   }
+
+  if (nearest)
+    nearest->assign(n, -1);
 
   for (int y = 0; y < h; ++y)
   {
     float* row = &f[static_cast<std::size_t>(y) * w];
     std::copy(row, row + w, col.begin());
-    edt1(col.data(), row, w, v, z);
+    edt1(col.data(), row, w, v, z, nearest ? sites.data() : nullptr);
+
+    if (!nearest)
+      continue;
+
+    for (int x = 0; x < w; ++x)
+    {
+      const std::size_t i = static_cast<std::size_t>(y) * w + x;
+      const int along = sites[static_cast<std::size_t>(x)];
+
+      if (row[x] < FAR)
+        (*nearest)[i] =
+            rows[static_cast<std::size_t>(y) * w + along] * w + along;
+    }
   }
 
   for (std::size_t i = 0; i < n; ++i)

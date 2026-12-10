@@ -63,7 +63,12 @@ world's own, a block a unit, its levels up +Z. Register it with the asset
 store, the world and the block registry:
 
 ```cpp
-auto& render = addSystem<sfs::RenderSystem>(renderer());
+sfs::IRenderer* renderer = tryRenderer(); // null in a headless host
+
+if (!renderer)
+  return;
+
+auto& render = addSystem<sfs::RenderSystem>(*renderer);
 render.setSpace2D(isometricSpace); // see Styles; leave it out for 3D
 render.withModule<sfs::VoxelModule>(assetStore(), world, myBlockRegistry);
 ```

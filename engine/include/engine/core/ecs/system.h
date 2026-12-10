@@ -1,6 +1,6 @@
 #pragma once
 
-#include "component.h"
+#include "engine/core/ecs/component.h"
 #include "engine/core/ecs/entityDeclaration.h"
 #include "engine/core/ecs/facilityAccess.h"
 #include "engine/core/ecs/moduleSettings.h"
@@ -48,13 +48,15 @@ int systemLookupId()
 class System : public EventVerbs
 {
 public:
-  // How the scene's game time (Registry::timeScale()) reaches update().
-  // Stepped, the default: game time, in steps no longer than the registry's
-  // longest step (several a frame when the game runs fast), so what steers,
-  // follows a path or meets other moving things does the same at any speed.
-  // Frame: a frame's game time in one step (what only adds time up, or costs
-  // too much to run more than once a frame). Real: real time, whatever the
-  // time scale (rendering, cameras).
+  /**
+   * How the scene's game time (time().timeScale()) reaches update().
+   * Stepped, the default: game time, in steps no longer than the registry's
+   * longest step (several a frame when the game runs fast), so what steers,
+   * follows a path or meets other moving things does the same at any speed.
+   * Frame: a frame's game time in one step (what only adds time up, or costs
+   * too much to run more than once a frame). Real: real time, whatever the
+   * time scale (rendering, cameras).
+   */
   enum class TimeStep
   {
     Stepped,
@@ -62,10 +64,12 @@ public:
     Real
   };
 
+  /** A system with no terms, its time step Stepped; create() sets it up. */
   System() = default;
+  /** Its own state goes; the registry has stopped following it. */
   virtual ~System() = default;
 
-  /** What an entity must match to be one of getEntities(). */
+  /** @return what an entity must match to be one of getEntities() */
   const QuerySignature& getComponentSignature() const;
 
   /**
@@ -85,13 +89,33 @@ public:
   template <typename... TTerms>
   QueryView<TTerms...> getEntities() const;
 
-  void setTimeStep(TimeStep step) { m_timeStep = step; }
+  /**
+   * Whether it only presents: what it does is only seen or heard (drawing,
+   * effects, sound, posing meshes for the eye), and nothing else reads what it
+   * writes. A registry that presents nothing (a headless run,
+   * Registry::setPresenting()) leaves presentation systems out: they're made
+   * but never created, attached or run, as Unity's server worlds leave out
+   * the presentation group and a dedicated server never ticks what only
+   * draws. Gameplay, the log and the state trace must never depend on one.
+   * @return true for a presentation system (false by default)
+   */
+  inline virtual bool presentation() const { return false; }
 
-  // UI-agnostic descriptors for a system's debug settings, surfaced by the
-  // debug panel the same way render modules expose theirs. Default: none.
+  /**
+   * Sets how the scene's time reaches update(), in create().
+   * @param step the time step (see TimeStep)
+   */
+  inline void setTimeStep(TimeStep step) { m_timeStep = step; }
+
+  /**
+   * UI-agnostic descriptors for a system's debug settings, surfaced by the
+   * debug panel the same way render modules expose theirs.
+   * @return its settings (none, by default)
+   */
   virtual std::vector<ModuleSetting> settings() { return {}; }
 
-  TimeStep timeStep() const { return m_timeStep; }
+  /** @return how the scene's time reaches update() */
+  inline TimeStep timeStep() const { return m_timeStep; }
 
 protected:
   /** A callback observe() calls with the entity joining or leaving. */
@@ -108,11 +132,15 @@ protected:
    * registry set: registers components and observers, sets its time step,
    * builds what it builds once. The constructor only initialises members.
    */
-  virtual void create(){};
+  virtual void create() {}
   /** Debug drawing, in development builds only (facility::DebugDraw). */
   inline facility::DebugDraw debugDraw() const;
+  /** Deformable ground (facility::Deformation). */
+  inline facility::Deformation deformation() const;
   /** The scene's rendering (facility::Graphics). */
   inline facility::Graphics graphics() const;
+  /** The scene's background jobs (facility::Jobs). */
+  inline facility::Jobs jobs() const;
   /**
    * Runs once a frame after every game object's onUpdate() (Unity's
    * LateUpdate): for what must follow what the objects did, such as a camera
@@ -122,7 +150,7 @@ protected:
    * ones the frame's game time, in one step.
    * @param deltaTime the frame's time, as above
    */
-  virtual void lateUpdate(double deltaTime){};
+  virtual void lateUpdate(double deltaTime) {}
   /** The scene's meshes (facility::Meshes). */
   inline facility::Meshes meshes() const;
   /** The scene's navigation (facility::Navigation). */
@@ -184,9 +212,22 @@ protected:
    */
   template <typename TTerm>
   void registerComponent();
-  virtual void render(){};
-  virtual void update(double deltatime){};
+  /**
+   * Draws, once a frame in the scene's render phase, in the order the systems
+   * were added (the transform pass first). Nothing it does should write a
+   * TransformComponent.
+   */
+  virtual void render() {}
+  /** The scene's clocks: game and real time, frames, pace (facility::Time). */
+  inline facility::Time time() const;
+  /**
+   * Updates its entities, once a step (Stepped) or a frame (Frame, Real),
+   * after its event handlers have run.
+   * @param deltaTime the step's or the frame's time (see TimeStep)
+   */
+  virtual void update(double deltaTime) {}
 
+  /** The registry it's in, set as it's added (before create()). */
   Registry* registry = nullptr;
 
 private:
@@ -229,11 +270,13 @@ private:
   // detail::componentTypeKey()): logged and ignored.
   void warnSecondAny(std::string_view groupKey) const;
 
-  QuerySignature m_signature;        // registerComponent()'s
-  std::vector<Observer> m_observers; // in declaration order
   // The registry's query list for m_signature, then for each observer, set
   // when the system is added to a registry.
   std::vector<const detail::QueryList*> m_lists;
+  // In declaration order.
+  std::vector<Observer> m_observers;
+  // What registerComponent() registered.
+  QuerySignature m_signature;
   TimeStep m_timeStep = TimeStep::Stepped;
 };
 

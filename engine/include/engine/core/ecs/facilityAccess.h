@@ -10,6 +10,7 @@ namespace sfs
 {
 
 class AssetStore;
+class JobSystem;
 class Registry;
 
 namespace facility
@@ -18,11 +19,14 @@ class Animation;
 class Assets;
 class Cameras;
 class DebugDraw;
+class Deformation;
 class Graphics;
+class Jobs;
 class Meshes;
 class Navigation;
 class Physics3D;
 class Prefabs;
+class Time;
 } // namespace facility
 
 namespace detail
@@ -42,6 +46,14 @@ struct HostAccess
    *         tool or test)
    */
   static AssetStore* assetStore(const Registry& registry);
+
+  /**
+   * The job system the registry's scene runs background jobs on.
+   * @param registry the registry
+   * @return its scene's job system; null for a registry with no scene (a
+   *         tool or test)
+   */
+  static JobSystem* jobs(const Registry& registry);
 };
 
 } // namespace detail

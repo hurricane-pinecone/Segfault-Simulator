@@ -108,6 +108,7 @@ ignored; everything else is a warning.
 | `keeps-facility` | sfs-lsp | warning | A facility is valid for the step that got it: get it where you use it, and hand workers its snapshots. |
 | `reverse-scan` | sfs-lsp | warning | This loop finds who points at an entity. Make the link a relationship (`[[sfs::relationship]]`) and walk `target.relations<R>()`. |
 | `unmarked-component-use` | sfs-lsp | warning | A component call (`addComponent<T>()`, `getComponent<T>()`, a query term...) should name a component, but this names a plain struct of the project's, which isn't registered. Mark the struct `[[sfs::component]]`, or `[[sfs::tag]]` when it has no data. |
+| `wall-clock` | sfs-lsp | warning | Game code should not read the wall clock: a run on a fixed frame time would play differently each time. Time gameplay by the `time()` facility's `gameTime()` or `frame()`; `realTime()` only for what follows the player's own time, such as a display's refresh, and diagnostics with `sfs::Stopwatch`. |
 | `bad-ignore` | sfs-codegen, sfs-lsp | warning | An `sfs-ignore` comment should name known warning rules in the right form. Fix the comment. |
 <!-- sfs-rules:end -->
 
@@ -385,6 +386,29 @@ The engine's features come from its
   workers what it gives out to share (a physics snapshot, the planning
   scheduler). A plain struct a util takes (a world of facilities for one
   check) isn't flagged.
+- `wall-clock`: a read of the wall clock anywhere in a project's code:
+  `now()` on a `std::chrono` clock (`steady_clock`, `system_clock`,
+  `high_resolution_clock`, any clock whose name ends in `_clock`, however
+  it's qualified), on the engine's name for the steady clock
+  (`PlanScheduler::Clock`, `StepClock::Clock`) or on the file's own alias of
+  either (`using Ticks = std::chrono::steady_clock;`, or a typedef); SDL's
+  `SDL_GetTicks()`, `SDL_GetTicksNS()` and `SDL_GetPerformanceCounter()`; and
+  the C library's `clock_gettime()`, `gettimeofday()`, `timespec_get()`,
+  `std::time()` and `std::clock()` (a bare `time()` only when it's given an
+  argument, and a bare `clock()` never, as a game may name its own so: the
+  facility's `time()` takes none). An alias in another file isn't seen.
+  Game code times itself by the
+  [`time()` facility](../../runtime/facilities/index.md#time):
+  game time for gameplay, real time (`realTime()`) only for what follows the
+  player's own time, such as a UI's blink or a display's refresh; a planning
+  job's deadline is in game seconds (`nav::PlanScheduler::Deadline::in()`). A
+  [fixed-frame run](../../runtime/headless/index.md) makes all of them the
+  same in every run; a wall-clock read isn't. How long something took, for a
+  log line or a profile, is `sfs::Stopwatch`'s (or `SFS_PROFILE_SCOPE`). A game's
+  own `Clock::now()` or `schedule.now()` isn't flagged. Where the wall clock
+  is really meant (a report's date), say so with
+  `// sfs-ignore(wall-clock): <why>` (or `sfs-ignore-next-line`). The SFS tree
+  isn't a project, so the engine's own clocks aren't checked.
 - `system-reads-system` is retired: `system-lookup` covers it. Its name stays
   reserved (names are never reused), so an `sfs-ignore` naming it is a
   `bad-ignore`.
@@ -649,7 +673,7 @@ The server attaches in an SFS project (the folder with `project.sfsproj`) or,
 failing that, the SFS source tree, whose root has a `.sfs-engine` marker file.
 The engine's samples have their own `project.sfsproj`, so they are projects of
 their own. Outside a project (the SFS source tree included) the lints that
-need a project (`system-lookup`, `engine-internal`) are off.
+need a project (`system-lookup`, `engine-internal`, `wall-clock`) are off.
 
 ## Neovim
 

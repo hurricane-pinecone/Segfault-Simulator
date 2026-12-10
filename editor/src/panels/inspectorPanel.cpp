@@ -2023,7 +2023,7 @@ void fieldWidget(const FieldInfo& field,
     if (draw.refs)
       entitySlot(*draw.refs,
                  field,
-                 references::kNoItem,
+                 references::NO_ITEM,
                  field.in<sfs::Entity>(object),
                  history,
                  true);
@@ -3556,7 +3556,7 @@ bool relationRow(const TypeInfo& type,
     openPicker.clear();
 
   const std::optional<SlotChoice> choice =
-      slotWidget(slot, nullptr, references::kNoItem, target, look);
+      slotWidget(slot, nullptr, references::NO_ITEM, target, look);
   ImGui::EndGroup();
 
   if (changed && !readOnly &&

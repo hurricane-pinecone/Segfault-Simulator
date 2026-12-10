@@ -139,7 +139,12 @@ std::optional<sfs::MeshData> prefabMesh(const sfs::AssetId& prefab,
                                         EditorScene& scene,
                                         sfs::AssetStore& store)
 {
-  sfs::MeshLibrary& meshes = scene.renderSystem().meshes();
+  sfs::RenderSystem* render = scene.tryRenderSystem();
+
+  if (!render)
+    return std::nullopt;
+
+  sfs::MeshLibrary& meshes = render->meshes();
   std::unordered_map<std::string, glm::mat4> world;
   sfs::MeshData combined;
 
