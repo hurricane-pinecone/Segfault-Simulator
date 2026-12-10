@@ -516,10 +516,17 @@ nlohmann::json Server::format(const Document& document,
   if (result.noClangFormat && !m_toldNoClangFormat)
   {
     m_toldNoClangFormat = true;
-    showMessage(2,
-                "sfs-lsp: clang-format wasn't found (set the clangFormat "
-                "init option or SFS_CLANG_FORMAT, or put it on PATH), so "
-                "formatting does only the house passes.");
+
+    if (result.pinnedClangFormat.empty())
+      showMessage(2,
+                  "sfs-lsp: clang-format wasn't found (set the clangFormat "
+                  "init option or SFS_CLANG_FORMAT, or put it on PATH), so "
+                  "formatting does only the house passes.");
+    else
+      showMessage(
+          2,
+          "sfs-lsp: " + missingPinnedClangFormat(result.pinnedClangFormat) +
+              " Files aren't formatted until it's there.");
   }
 
   if (result.refused || result.clangFormatFailed)

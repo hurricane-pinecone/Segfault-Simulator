@@ -441,18 +441,26 @@ int runFormat(const std::vector<std::string>& args)
   if (!readCommandRun(rest, false, run))
     return 2;
 
-  const std::string clangFormat = findClangFormat(configured);
+  // A named clang-format is used for every file; otherwise each file's tree
+  // decides (the version its .sfs-format pins, else any).
+  std::string clangFormat;
 
-  if (clangFormat.empty())
+  if (!configured.empty())
   {
-    std::cerr << "sfs-lsp: clang-format wasn't found: pass --clang-format "
-                 "PATH, set SFS_CLANG_FORMAT, or put it on PATH\n";
-    return 2;
+    clangFormat = findClangFormat(configured);
+
+    if (clangFormat.empty())
+    {
+      std::cerr << "sfs-lsp: clang-format wasn't found at " << configured
+                << '\n';
+      return 2;
+    }
   }
 
   const ParserPtr parser = makeCppParser();
   bool failed = false;
   bool changed = false;
+  bool missing = false;
 
   for (const std::filesystem::path& file : run.files)
   {
@@ -465,6 +473,20 @@ int runFormat(const std::vector<std::string>& args)
 
     if (result.excluded)
       continue;
+
+    if (result.noClangFormat)
+    {
+      if (!missing)
+        std::cerr << "sfs-lsp: "
+                  << (result.pinnedClangFormat.empty()
+                          ? "clang-format wasn't found: pass --clang-format "
+                            "PATH, set SFS_CLANG_FORMAT, or put it on PATH"
+                          : missingPinnedClangFormat(result.pinnedClangFormat))
+                  << '\n';
+
+      missing = true;
+      continue;
+    }
 
     for (const std::string& note : result.notes)
       std::cerr << file.string() << ": " << note << '\n';
@@ -486,6 +508,9 @@ int runFormat(const std::vector<std::string>& args)
       failed = true;
     }
   }
+
+  if (missing)
+    return 2;
 
   return failed || (check && changed) ? 1 : 0;
 }

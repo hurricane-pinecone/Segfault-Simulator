@@ -31,6 +31,11 @@ struct HouseStyle
    * (`break-ternaries: true`).
    */
   bool breakTernaries = false;
+  /**
+   * The clang-format version the tree pins (`clang-format: 17.0.6`): only
+   * that version formats it. Empty: any clang-format found.
+   */
+  std::string clangFormatVersion;
   /** Folders whose files aren't formatted at all, `/`-separated. */
   std::vector<std::string> exclude;
   /** What in the file couldn't be read: unknown keys or values. */
@@ -51,12 +56,41 @@ bool isExcluded(const HouseStyle& style, const std::filesystem::path& file);
 
 /**
  * The clang-format to run: `configured` when given, else the
- * SFS_CLANG_FORMAT environment variable, else `clang-format` or
+ * SFS_CLANG_FORMAT environment variable, used as named. Otherwise, with a
+ * pinned version, the first of these that reports exactly that version: the
+ * copy the pre-commit hook installs (`.git/clang-format-<version>` of the
+ * repo holding `root`), then `clang-format` and `clang-format-<major>` on
+ * PATH; another version is never used. Without a pin, `clang-format` or
  * `clang-format-17` on PATH. A bare name is looked up on PATH.
  *
+ * @param configured the clang-format named by an option; empty: find one
+ * @param pinnedVersion the version the tree pins (.sfs-format); empty: any
+ * @param root the tree's root, where the repo holding it is looked for
  * @return its path; empty when none is found
  */
-std::string findClangFormat(const std::string& configured);
+std::string findClangFormat(const std::string& configured,
+                            const std::string& pinnedVersion = {},
+                            const std::filesystem::path& root = {});
+
+/**
+ * Whether clang-format's `--version` output names exactly `version`: "17.0.6"
+ * matches "clang-format version 17.0.6 (...)", not "17.0.60" or "17.0.6.1".
+ *
+ * @param versionOutput what `clang-format --version` printed
+ * @param version the version wanted
+ * @return whether it's that version
+ */
+bool isClangFormatVersion(std::string_view versionOutput,
+                          std::string_view version);
+
+/**
+ * What to tell someone whose tree pins a clang-format that wasn't found, and
+ * how to get it.
+ *
+ * @param version the pinned version
+ * @return the message, one line
+ */
+std::string missingPinnedClangFormat(const std::string& version);
 
 /** What to format. */
 struct FormatRequest
@@ -88,6 +122,8 @@ struct FormatResult
   bool excluded = false;
   /** No clang-format was found: only the house passes ran. */
   bool noClangFormat = false;
+  /** The version the tree pins, when one is pinned (see noClangFormat). */
+  std::string pinnedClangFormat;
   /** clang-format failed: its part was left out (`notes` says why). */
   bool clangFormatFailed = false;
   /**

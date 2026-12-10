@@ -337,9 +337,10 @@ jobs:
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
           ctest --timeout 900 --preset conan-release --output-on-failure
 
-  # Enforce .clang-format on the engine sources. Pinned to the same
-  # clang-format version the pre-commit hook uses, so local formatting and CI
-  # never disagree (the vendored lib/ tree is excluded -- it has its own style).
+  # Enforce .clang-format on the engine sources, with the clang-format version
+  # .sfs-format pins (as sfs-lsp and the pre-commit hook use), so local
+  # formatting and CI never disagree (the vendored lib/ tree is excluded -- it
+  # has its own style).
   format:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -355,7 +356,10 @@ jobs:
           python-version: "3.x"
 
       - name: Install clang-format
-        run: pip install "clang-format==17.0.6"
+        run: |
+          version="$(sed -n 's/^clang-format:[[:space:]]*//p' .sfs-format)"
+          test -n "$version" || { echo ".sfs-format pins no clang-format version" >&2; exit 1; }
+          pip install "clang-format==$version"
 
       - name: Check formatting
         run: |

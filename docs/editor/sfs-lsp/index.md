@@ -963,17 +963,32 @@ house passes: SFS's own layout rules, which clang-format can't express.
 
 ### clang-format
 
-Formatting needs clang-format. sfs-lsp runs the one named by the
-`clangFormat` init option, else by the `SFS_CLANG_FORMAT` environment variable,
-else `clang-format` (or `clang-format-17`) on your `PATH`. Different
-clang-format versions lay code out a little differently, so use the version
-your project pins (SFS's CI pins 17.0.6):
+Formatting needs clang-format, and different versions lay code out a little
+differently, so a tree pins the one it's formatted with in its `.sfs-format`
+(`clang-format: 17.0.6`, as SFS's own does; its CI and pre-commit hook read
+the same line). sfs-lsp then runs only that version: the first of these that
+reports it, checked with `--version`:
+
+1. the copy the pre-commit hook installs, in the repo's
+   `.git/clang-format-<version>` (installed by the first commit that formats
+   C++);
+2. `clang-format`, then `clang-format-<major>` (`clang-format-17`), on your
+   `PATH`.
+
+A newer clang-format on your `PATH` (such as a distribution's) is passed over.
+When none reports the pinned version, nothing is formatted: the command line
+says so and fails, and your editor gets a warning once. Install it without
+committing with:
 
 ```bash
-python3 -m venv ~/.local/share/sfs-clang-format
-~/.local/share/sfs-clang-format/bin/pip install clang-format==17.0.6
-ln -sf ~/.local/share/sfs-clang-format/bin/clang-format ~/.local/bin/clang-format
+python3 -m venv .git/clang-format-17.0.6
+.git/clang-format-17.0.6/bin/pip install clang-format==17.0.6
 ```
+
+A clang-format named outright, by the `clangFormat` init option, the
+`SFS_CLANG_FORMAT` environment variable or `--clang-format`, is used whatever
+its version. A tree that pins none gets the first `clang-format` (or
+`clang-format-17`) on your `PATH`.
 
 Without a `.clang-format` above the file, clang-format leaves it as it is.
 
@@ -985,8 +1000,8 @@ and the OS, each group alphabetical, with a blank line between groups. A
 package's prelude leads its group (`Jolt/Jolt.h`, `windows.h`). Includes after
 an `#if` block are a run of their own, so keep platform `#if` blocks of
 includes last.
-Without clang-format at all, your editor gets a warning once and only the house
-passes run; the command line refuses.
+In a tree that pins no version, without clang-format at all your editor gets a
+warning once and only the house passes run; the command line refuses.
 
 ### The house passes
 
@@ -1003,6 +1018,7 @@ exclude: engine/lib, build
 | --- | --- |
 | `sort-fields` | `true` sorts member variables alphabetically too. Off by default: a struct's field order is its aggregate initialisation order (`Color{r, g, b, a}`), its memory layout, the order its members are made and destroyed in, and the order the inspector shows them. |
 | `break-ternaries` | `true` turns on the ternary pass below. Off by default (SFS's own code leaves long ternaries to clang-format). |
+| `clang-format` | The clang-format version that formats the tree, such as `17.0.6`: sfs-lsp runs only that version (see [clang-format](#clang-format)). Unset: any clang-format it finds. |
 | `exclude` | Folders, relative to the `.sfs-format`, whose files aren't formatted at all (vendored code). |
 
 The passes, after clang-format:

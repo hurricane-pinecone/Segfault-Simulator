@@ -11,12 +11,15 @@
 #include <tree_sitter/api.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <system_error>
 
@@ -30,6 +33,9 @@ namespace
 constexpr std::chrono::milliseconds CLANG_FORMAT_LIMIT{20000};
 
 using TreePtr = std::unique_ptr<TSTree, decltype(&ts_tree_delete)>;
+
+// How long `clang-format --version` may take.
+constexpr std::chrono::milliseconds VERSION_LIMIT{5000};
 
 TreePtr parse(TSParser* parser, std::string_view text)
 {
@@ -90,6 +96,122 @@ std::string resolve(const std::string& program)
   }
 
   return onPath(program);
+}
+
+// A file's text, trimmed; empty when it can't be read.
+std::string readTrimmed(const std::filesystem::path& file)
+{
+  std::ifstream in(file, std::ios::binary);
+  std::stringstream text;
+  text << in.rdbuf();
+  return std::string(lint::trimmed(text.str()));
+}
+
+// The git folder shared by a repo's worktrees (where the pre-commit hook puts
+// what it installs), for the repo holding `start`; empty outside a repo. In a
+// worktree, `.git` is a file naming the worktree's own folder, whose
+// `commondir` names the shared one.
+std::filesystem::path gitCommonDir(const std::filesystem::path& start)
+{
+  std::error_code error;
+
+  for (std::filesystem::path folder = start; !folder.empty();
+       folder = folder.parent_path())
+  {
+    const std::filesystem::path dotGit = folder / ".git";
+
+    if (std::filesystem::is_directory(dotGit, error))
+      return dotGit;
+
+    if (std::filesystem::is_regular_file(dotGit, error))
+    {
+      const std::string link = readTrimmed(dotGit);
+
+      if (!link.starts_with("gitdir:"))
+        return {};
+
+      std::filesystem::path own =
+          std::string(lint::trimmed(std::string_view(link).substr(7)));
+
+      if (own.is_relative())
+        own = folder / own;
+
+      const std::filesystem::path common = own / "commondir";
+
+      if (!std::filesystem::is_regular_file(common, error))
+        return own.lexically_normal();
+
+      std::filesystem::path shared = readTrimmed(common);
+      return (shared.is_relative() ? own / shared : shared).lexically_normal();
+    }
+
+    if (folder == folder.parent_path())
+      break;
+  }
+
+  return {};
+}
+
+// Whether `program` reports exactly `version`.
+bool reportsVersion(const std::string& program, const std::string& version)
+{
+  const ProcessResult run =
+      runProcess({program, "--version"}, "", VERSION_LIMIT);
+  return run.started && !run.timedOut && run.exitCode == 0 &&
+         isClangFormatVersion(run.output, version);
+}
+
+// The clang-format reporting exactly `version` for the tree at `root`, or
+// empty. A found one is remembered, so a server checks it once; a missing one
+// is looked for again next time, so installing it needs no restart.
+std::string pinnedClangFormat(const std::string& version,
+                              const std::filesystem::path& root)
+{
+  static std::mutex mutex;
+  static std::map<std::string, std::string> found;
+
+  std::vector<std::string> candidates;
+  std::string key = version;
+
+  if (const std::filesystem::path git = gitCommonDir(root); !git.empty())
+  {
+    const std::filesystem::path installed = git / ("clang-format-" + version);
+#if defined(_WIN32)
+    candidates.push_back((installed / "Scripts" / "clang-format.exe").string());
+#else
+    candidates.push_back((installed / "bin" / "clang-format").string());
+#endif
+    key += "|" + git.string();
+  }
+
+  {
+    const std::lock_guard lock(mutex);
+
+    if (const auto known = found.find(key); known != found.end())
+      return known->second;
+  }
+
+  const std::string major = version.substr(0, version.find('.'));
+
+  for (const std::string& name :
+       {std::string("clang-format"), "clang-format-" + major})
+    if (std::string onThePath = onPath(name); !onThePath.empty())
+      candidates.push_back(std::move(onThePath));
+
+  for (const std::string& candidate : candidates)
+  {
+    std::error_code error;
+
+    if (!std::filesystem::is_regular_file(candidate, error) ||
+        !reportsVersion(candidate, version))
+      continue;
+
+    const std::lock_guard lock(mutex);
+    found[key] = candidate;
+    return candidate;
+  }
+
+  return {};
 }
 
 // The first line of a program's error output, for a note.
@@ -327,6 +449,15 @@ HouseStyle parseHouseStyle(std::string_view text)
       readFlag(key, value, style.sortFields, style.problems);
     else if (key == "break-ternaries")
       readFlag(key, value, style.breakTernaries, style.problems);
+    else if (key == "clang-format")
+    {
+      if (!value.empty() &&
+          value.find_first_not_of("0123456789.") == std::string_view::npos)
+        style.clangFormatVersion = std::string(value);
+      else
+        style.problems.push_back("clang-format: '" + std::string(value) +
+                                 "' isn't a version (such as 17.0.6)");
+    }
     else if (key == "exclude")
     {
       for (const std::string_view item : lint::splitTerms(value))
@@ -394,7 +525,9 @@ bool isExcluded(const HouseStyle& style, const std::filesystem::path& file)
   return false;
 }
 
-std::string findClangFormat(const std::string& configured)
+std::string findClangFormat(const std::string& configured,
+                            const std::string& pinnedVersion,
+                            const std::filesystem::path& root)
 {
   if (!configured.empty())
     return resolve(configured);
@@ -403,11 +536,44 @@ std::string findClangFormat(const std::string& configured)
       variable && *variable)
     return resolve(variable);
 
+  if (!pinnedVersion.empty())
+    return pinnedClangFormat(pinnedVersion, root);
+
   for (const char* name : {"clang-format", "clang-format-17"})
     if (std::string found = onPath(name); !found.empty())
       return found;
 
   return {};
+}
+
+bool isClangFormatVersion(std::string_view versionOutput,
+                          std::string_view version)
+{
+  const std::string wanted = "version " + std::string(version);
+
+  for (std::size_t at = versionOutput.find(wanted);
+       at != std::string_view::npos;
+       at = versionOutput.find(wanted, at + 1))
+  {
+    const std::size_t end = at + wanted.size();
+
+    if (end == versionOutput.size() ||
+        (!std::isdigit(static_cast<unsigned char>(versionOutput[end])) &&
+         versionOutput[end] != '.'))
+      return true;
+  }
+
+  return false;
+}
+
+std::string missingPinnedClangFormat(const std::string& version)
+{
+  return "clang-format " + version +
+         ", which .sfs-format pins, wasn't found, and another version would "
+         "lay code out differently. A commit with the pre-commit hook installs "
+         "it into the repo's .git/clang-format-" +
+         version + "; or install it (pip install clang-format==" + version +
+         "), or name one with --clang-format or SFS_CLANG_FORMAT.";
 }
 
 FormatResult formatSource(const FormatRequest& request, TSParser* parser)
@@ -427,8 +593,19 @@ FormatResult formatSource(const FormatRequest& request, TSParser* parser)
 
   const bool ranged = request.firstLine > 0;
 
-  const std::string clangFormat = findClangFormat(request.clangFormat);
+  const std::string clangFormat = findClangFormat(
+      request.clangFormat, style.clangFormatVersion, style.root);
   result.noClangFormat = clangFormat.empty();
+
+  if (result.noClangFormat && !style.clangFormatVersion.empty())
+  {
+    // The house passes alone would lay the file out unlike the pinned
+    // clang-format, so it's left as it is.
+    result.pinnedClangFormat = style.clangFormatVersion;
+    result.notes.push_back(missingPinnedClangFormat(style.clangFormatVersion));
+    return result;
+  }
+
   const auto runClangFormat = [&](const std::string& input, std::string& output)
   {
     std::vector<std::string> args;

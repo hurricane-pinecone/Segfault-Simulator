@@ -293,12 +293,12 @@ and leaves alone; configure with `-DSFS_GIT_HOOKS=OFF` to leave hooks alone. To 
 git config core.hooksPath .githooks
 ```
 
-It needs sfs-lsp (on your `PATH`, named by `SFS_LSP`, or built in `build*/`), and installs clang-format 17.0.6 into
+It needs sfs-lsp (on your `PATH`, named by `SFS_LSP`, or built in `build*/`), and installs the pinned clang-format into
 `.git/` if that version isn't on your `PATH`. Skip it for one commit with `git commit --no-verify`.
 
-`sfs-lsp --format` run by hand uses the `clang-format` on your `PATH`, and a newer one (such as Arch's) lays some lines
-out differently from CI. Pass the hook's copy instead, once a commit has installed it:
-`sfs-lsp --format --clang-format .git/clang-format-17.0.6/bin/clang-format <files>`.
+The version is pinned in `.sfs-format` (`clang-format: 17.0.6`), which CI, the hook and sfs-lsp all read: `sfs-lsp
+--format` runs only that version, passing over a newer `clang-format` on your `PATH` (such as Arch's), and finds the
+hook's copy in `.git/` itself. To change the version, change that line.
 
 ## Licence
 

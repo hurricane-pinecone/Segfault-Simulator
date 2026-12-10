@@ -6,6 +6,7 @@
 #include "runProcess.h"
 #include "server.h"
 
+#include <cstdlib>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -939,6 +940,85 @@ int main()
     const HouseStyle odd = parseHouseStyle("break-ternaries: yes\n");
     CHECK(odd.problems.size() == 1u);
     CHECK(!odd.breakTernaries);
+  }
+
+  TEST(".sfs-format's clang-format pin should be read, and need a version")
+  {
+    CHECK(parseHouseStyle("sort-fields: false\n").clangFormatVersion.empty());
+    CHECK(parseHouseStyle("clang-format: 17.0.6\n").clangFormatVersion ==
+          "17.0.6");
+    const HouseStyle odd = parseHouseStyle("clang-format: latest\n");
+    CHECK(odd.problems.size() == 1u);
+    CHECK(odd.clangFormatVersion.empty());
+  }
+
+  TEST("a clang-format version should match only exactly")
+  {
+    const std::string pinned = "17.0.6";
+    CHECK(isClangFormatVersion(
+        "clang-format version 17.0.6 (https://x)\n", pinned));
+    CHECK(isClangFormatVersion("Ubuntu clang-format version 17.0.6", pinned));
+    CHECK(!isClangFormatVersion("clang-format version 17.0.60\n", pinned));
+    CHECK(!isClangFormatVersion("clang-format version 17.0.6.1\n", pinned));
+    CHECK(!isClangFormatVersion("clang-format version 23.1.5\n", pinned));
+    CHECK(!isClangFormatVersion("", pinned));
+  }
+
+  TEST("a pinned clang-format should be the hook's copy, and nothing else")
+  {
+#if defined(_WIN32)
+    break;
+#endif
+    if (std::getenv("SFS_CLANG_FORMAT"))
+      break;
+
+    // A stand-in installed where the pre-commit hook installs the pinned
+    // version, in a repo's .git; it reports its version and changes nothing.
+    const std::filesystem::path repo = scratch() / "pinned";
+    const std::filesystem::path installed =
+        repo / ".git" / "clang-format-9.9.9" / "bin" / "clang-format";
+    lspTest::writeFile(installed,
+                       "#!/bin/sh\n"
+                       "if [ \"$1\" = --version ]; then\n"
+                       "  echo 'clang-format version 9.9.9 (stand-in)'\n"
+                       "else\n"
+                       "  exec cat\n"
+                       "fi\n");
+    std::filesystem::permissions(installed,
+                                 std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::add);
+
+    CHECK(findClangFormat("", "9.9.9", repo / "engine") == installed.string());
+    // Another version is never used in its place.
+    CHECK(findClangFormat("", "9.9.8", repo / "engine").empty());
+    // A name given outright is used as it is.
+    CHECK(findClangFormat(installed.string(), "9.9.8", repo) ==
+          installed.string());
+
+    // A worktree's .git is a file; the copy is in the shared git folder.
+    const std::filesystem::path worktree = scratch() / "worktree";
+    const std::filesystem::path own = repo / ".git" / "worktrees" / "wt";
+    lspTest::writeFile(worktree / ".git", "gitdir: " + own.string() + "\n");
+    lspTest::writeFile(own / "commondir", "../..\n");
+    CHECK(findClangFormat("", "9.9.9", worktree) == installed.string());
+
+    // A tree pinning a version that isn't there is left as it is.
+    lspTest::writeFile(repo / ".sfs-format", "clang-format: 9.9.8\n");
+    const std::string text = "int  main( ) { return 0; }\n";
+    FormatRequest request;
+    request.text = text;
+    request.path = repo / "main.cpp";
+    const FormatResult missing = formatSource(request, lspTest::parser());
+    CHECK(missing.noClangFormat);
+    CHECK(missing.pinnedClangFormat == "9.9.8");
+    CHECK(missing.text == text);
+    CHECK(
+        mentions(missing.notes, "clang-format 9.9.8, which .sfs-format pins"));
+
+    lspTest::writeFile(repo / ".sfs-format", "clang-format: 9.9.9\n");
+    const FormatResult found = formatSource(request, lspTest::parser());
+    CHECK(!found.noClangFormat);
+    CHECK(found.pinnedClangFormat.empty());
   }
 
   // The ternary pass needs a real clang-format: it reads its settings and

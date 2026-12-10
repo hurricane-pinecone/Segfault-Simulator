@@ -17,9 +17,6 @@ set -euo pipefail
 
 # The rules whose fixes are applied, in this order.
 FIX_RULES="constexpr-name,else-after-return"
-# The clang-format SFS's CI pins (.github/workflows/deploy-web.yml): other
-# versions lay code out a little differently.
-CLANG_FORMAT_VERSION="17.0.6"
 CPP='\.(cpp|cc|cxx|h|hh|hpp|hxx|inl)$'
 HEADERS='\.(h|hh|hpp|hxx|inl)$'
 CONFIGS='(^|/)\.(clang-format|sfs-format|sfs-lint)$'
@@ -27,6 +24,12 @@ CONFIGS='(^|/)\.(clang-format|sfs-format|sfs-lint)$'
 top="$(git rev-parse --show-toplevel)"
 cd "$top"
 [ -f .sfs-format ] || exit 0
+
+# The clang-format the repo's .sfs-format pins (`clang-format: 17.0.6`), as
+# sfs-lsp and SFS's CI use: other versions lay code out a little differently.
+# 17.0.6 for a project whose .sfs-format pins none.
+CLANG_FORMAT_VERSION="$(sed -n 's/^clang-format:[[:space:]]*//p' .sfs-format | tr -d '[:space:]')"
+CLANG_FORMAT_VERSION="${CLANG_FORMAT_VERSION:-17.0.6}"
 
 # The .sfs-format's `exclude` folders, as one regex of path prefixes.
 exclude="$(sed -n 's/^exclude:[[:space:]]*//p' .sfs-format | tr ',' '\n' |
