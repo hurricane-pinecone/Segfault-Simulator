@@ -655,13 +655,13 @@ void WebGpuRenderer::endTimedSpan(WGPURenderPassEncoder pass)
 #endif
 }
 
-const RenderTimestamps* WebGpuRenderer::timedRenderPass()
+const WGPUPassTimestampWrites* WebGpuRenderer::timedRenderPass()
 {
   if (!nextTimedPass())
     return nullptr;
 
   const uint32_t pass = m_timing->used - 1;
-  // (By name: the web's type has a field before them.)
+  // (By name: the type has a field before them.)
   m_timing->renderWrites = {};
   m_timing->renderWrites.querySet = m_timing->queries.get();
   m_timing->renderWrites.beginningOfPassWriteIndex = 2 * pass;
@@ -669,13 +669,13 @@ const RenderTimestamps* WebGpuRenderer::timedRenderPass()
   return &m_timing->renderWrites;
 }
 
-const ComputeTimestamps* WebGpuRenderer::timedComputePass()
+const WGPUPassTimestampWrites* WebGpuRenderer::timedComputePass()
 {
   if (!nextTimedPass())
     return nullptr;
 
   const uint32_t pass = m_timing->used - 1;
-  // (By name: the web's type has a field before them.)
+  // (By name: the type has a field before them.)
   m_timing->computeWrites = {};
   m_timing->computeWrites.querySet = m_timing->queries.get();
   m_timing->computeWrites.beginningOfPassWriteIndex = 2 * pass;

@@ -23,16 +23,6 @@
 namespace sfs
 {
 
-// A pass's timestamp writes: wgpu-native has a type for each kind of pass,
-// the web's header one for both.
-#ifdef __EMSCRIPTEN__
-using RenderTimestamps = WGPUPassTimestampWrites;
-using ComputeTimestamps = WGPUPassTimestampWrites;
-#else
-using RenderTimestamps = WGPURenderPassTimestampWrites;
-using ComputeTimestamps = WGPUComputePassTimestampWrites;
-#endif
-
 class WebGpuContext;
 
 namespace materialGraph
@@ -826,8 +816,8 @@ private:
     std::vector<Row> rows; // in the order first seen
     double span = 0.0;     // first pass's start to last's end, summed
     uint32_t readbacks = 0;
-    RenderTimestamps renderWrites{};
-    ComputeTimestamps computeWrites{};
+    WGPUPassTimestampWrites renderWrites{};
+    WGPUPassTimestampWrites computeWrites{};
   };
   std::unique_ptr<GpuTiming> m_timing;
   const char* m_passLabel = "other";
@@ -836,8 +826,8 @@ private:
   uint64_t m_drawsEncoded = 0;
   // A pass's timestamp writes (null when not timing), under m_passLabel; the
   // frame's read back (at its start), and copied out (at its end).
-  const RenderTimestamps* timedRenderPass();
-  const ComputeTimestamps* timedComputePass();
+  const WGPUPassTimestampWrites* timedRenderPass();
+  const WGPUPassTimestampWrites* timedComputePass();
   bool nextTimedPass();
   // A span of draws inside a pass, timed under `label` (where the device can
   // time inside passes); ended by the next span, or endTimedSpan().

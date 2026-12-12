@@ -547,19 +547,15 @@ endif()
 if(NOT ENGINE_WEB_BUILD)
     include(FetchContent)
 
-    # WebGPU via wgpu-native (prebuilt binaries; pinned tag, not a branch tip).
-    FetchContent_Declare(webgpu
-        GIT_REPOSITORY https://github.com/eliemichel/WebGPU-distribution.git
-        GIT_TAG wgpu-v24.0.0.2
-    )
-    FetchContent_MakeAvailable(webgpu)
+    # WebGPU via wgpu-native: the `webgpu` target and target_copy_webgpu_binaries().
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/wgpuNative.cmake")
 
     # The SDL2 -> WGPUSurface helper: one source file, compiled into
     # engine-webgpu itself (its own library isn't built), so a static engine
     # has nothing extra to export.
     FetchContent_Declare(sdl2webgpu
         GIT_REPOSITORY https://github.com/eliemichel/sdl2webgpu.git
-        GIT_TAG eda8bedcb78a755f42c5efa00b732c62e89c23cb # main @ 2024, v24-compatible
+        GIT_TAG eda8bedcb78a755f42c5efa00b732c62e89c23cb # main @ 2024
         SOURCE_SUBDIR do-not-build
     )
     FetchContent_MakeAvailable(sdl2webgpu)
@@ -572,9 +568,8 @@ if(NOT ENGINE_WEB_BUILD)
     get_filename_component(conanGenerators "${CMAKE_TOOLCHAIN_FILE}" DIRECTORY)
     set(conanLicenses "${conanGenerators}/third-party-licenses.txt")
     set(fetchedLicenses
-        "WebGPU-distribution|wgpu-v24.0.0.2|MIT|${webgpu_SOURCE_DIR}/LICENSE.txt"
         "sdl2webgpu|eda8bed|MIT|${sdl2webgpu_SOURCE_DIR}/LICENSE.txt"
-        "wgpu-native|24.0.0.2|MIT OR Apache-2.0|-")
+        "wgpu-native|${SFS_WGPU_NATIVE_VERSION}|MIT OR Apache-2.0|-")
     list(JOIN fetchedLicenses "@@" fetchedLicenses)
     if(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
         set(noticesTracy ON)
@@ -731,19 +726,22 @@ if(NOT ENGINE_WEB_BUILD)
 
         if(WIN32)
             install(FILES "${wgpuRuntimeLib}" DESTINATION ${CMAKE_INSTALL_BINDIR})
+            # MSVC's import library is installed as wgpu_native.lib, the name a
+            # consumer's `wgpu_native` link resolves to; MinGW's
+            # libwgpu_native.dll.a is found under that name as it is.
             get_target_property(wgpuImportLib webgpu IMPORTED_IMPLIB)
-            get_filename_component(ENGINE_WGPU_IMPLIB_NAME "${wgpuImportLib}" NAME)
-            install(FILES "${wgpuImportLib}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
+            if(MSVC)
+                set(ENGINE_WGPU_IMPLIB_NAME "wgpu_native.lib")
+            else()
+                get_filename_component(ENGINE_WGPU_IMPLIB_NAME "${wgpuImportLib}" NAME)
+            endif()
+            install(FILES "${wgpuImportLib}" DESTINATION ${CMAKE_INSTALL_LIBDIR}
+                RENAME "${ENGINE_WGPU_IMPLIB_NAME}")
         else()
             install(FILES "${wgpuRuntimeLib}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
         endif()
 
         install(DIRECTORY "${wgpuRoot}/include/"
-            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/wgpu-native)
-        # WebGPU-distribution's webgpu.hpp wrapper and its include root.
-        get_target_property(wgpuIncludeDirs webgpu INTERFACE_INCLUDE_DIRECTORIES)
-        list(GET wgpuIncludeDirs 0 wgpuDistributionInclude)
-        install(DIRECTORY "${wgpuDistributionInclude}/"
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/wgpu-native)
     else()
         set(ENGINE_HAS_WEBGPU_LIB FALSE)

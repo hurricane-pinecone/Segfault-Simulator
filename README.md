@@ -217,11 +217,11 @@ On ARM64, the AVX2 requirement doesn't apply: it comes from Jolt's x86-64 packag
 editor has no bundled Neovim, ripgrep or clangd for Linux ARM64, so its Code panel uses `nvim`, `rg` and `clangd` from
 your `PATH` (a Release build says so when it configures).
 
-ARM64 builds, but CI doesn't test it. On Asahi Linux (Apple M-series Macs), 193 of the 196 tests pass:
+ARM64 builds, but CI doesn't test it. On Asahi Linux (Apple M-series Macs), the editor and `webGpuRendererTests` run
+on the Asahi Vulkan driver. Known failures there:
 
-- wgpu finds no Vulkan adapter on the Asahi driver (`SFS_WGPU_BACKEND=vulkan` skips the renderer tests for that
-  reason), and its OpenGL backend crashes while it starts, in wgpu's EGL set-up. So `webGpuRendererTests` and
-  `webGpuRendererTestsOnOpenGL` fail, and the editor and player, which use the same renderer, are likely to as well.
+- `webGpuRendererTestsOnOpenGL`: wgpu's OpenGL backend can't make the puddles' write-only `Rg32Float` storage
+  texture, so the bloom-from-scene check fails, and wgpu then panics inside its OpenGL backend during the grass test.
 - `collisionSpaceTests` is just outside one tolerance (a clearance off by 0.32 where the test allows 0.3).
 
 To edit the engine's own code with clangd and sfs-lsp outside the editor, link the build's compile database into the

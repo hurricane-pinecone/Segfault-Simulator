@@ -96,8 +96,10 @@ remakes it when the size changes; a size of 0 frees it.
 surface (`WebGpuContext`), and provides `WebGpuRenderer` as the scenes'
 renderer. It runs on:
 
-- **Desktop:** wgpu-native, which picks Vulkan, Direct3D 12 or Metal, and
-  OpenGL on machines without any of them. Set `SFS_WGPU_BACKEND` to `vulkan`,
+- **Desktop:** wgpu-native (the prebuilt release, pinned in
+  `engine/cmake/wgpuNative.cmake`), which picks Vulkan, Direct3D 12 or Metal,
+  and OpenGL on machines without any of them. Vulkan drivers that don't claim
+  conformance, such as Asahi Linux's, are used too. Set `SFS_WGPU_BACKEND` to `vulkan`,
   `dx12`, `metal` or `gl` to choose one, for example to try the OpenGL
   fallback. It works in every build, a release export's included, so a
   player whose driver fails on the default backend can fall back to another.

@@ -106,12 +106,15 @@ void forwardWgpuLog()
 // The instance, on the backends SFS_WGPU_BACKEND names (vulkan, gl, metal,
 // dx12; default: whichever wgpu picks), e.g. to try the GL fallback. It's a
 // runtime setting rather than a debug feature: a release export reads it too,
-// so a player whose driver fails can fall back to OpenGL.
+// so a player whose driver fails can fall back to OpenGL. Drivers that don't
+// claim Vulkan conformance (Asahi's on Apple silicon, development builds of
+// Mesa) are offered too: wgpu hides them otherwise, leaving no adapter.
 WGPUInstance createInstance()
 {
   WGPUInstanceExtras extras = {};
   extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
   extras.backends = WGPUInstanceBackend_All;
+  extras.flags = WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter;
 
   if (const char* name = std::getenv("SFS_WGPU_BACKEND"))
   {
@@ -303,13 +306,13 @@ WGPUDevice requestDeviceSync(WGPUAdapter adapter,
                                             void*)
   {
     auto* device = static_cast<WebGpuDeviceState*>(state);
+
     // Released on purpose (shutting down): not a loss.
     if (reason == WGPUDeviceLostReason_Destroyed ||
-#ifndef __EMSCRIPTEN__ // (the web's header has no such reason)
-        reason == WGPUDeviceLostReason_InstanceDropped ||
-#endif
+        reason == WGPUDeviceLostReason_CallbackCancelled ||
         (device && device->releasing.load()))
       return;
+
     logStr("The WebGPU device was lost", message);
 
     if (device)
