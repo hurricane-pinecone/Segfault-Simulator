@@ -166,8 +166,9 @@ it. The standard engine approach is the baseline; do better where the data allow
   follow-up fixes, special cases or extra steps of your own.
 - Every engine feature gets engine unit tests (`engine/tests/...`) and a docs page (`docs/`, `mkdocs.yml`). Run only
   the tests your change touches.
-- Builds happen in WSL. Windows is cross-built with MinGW into `build-win/`. Use `nice -n 15 cmake --build ... -j3`
-  (wider builds freeze WSL). Only one build at a time.
+- Builds happen in WSL. Windows is cross-built with MinGW into `build-win/`. Every build, configure and install goes
+  through `~/claude-scratch/build.sh` (one build at a time under its lock, low priority, at most `-j3`: wider builds
+  freeze WSL).
 - Format the C++ files you change with `sfs-lsp --format` (clang-format 17.0.6, then the house passes), and only
   those; never md, yml, wgsl or CMake. The pre-commit hook fixes and formats what's committed.
 - Member order: headers go public, then protected, then private; within each, methods (constructors, the destructor
