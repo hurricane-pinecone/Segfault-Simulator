@@ -83,6 +83,7 @@ add_runtime_test(scene2DTests rendering/scene2DTests.cpp)
 add_runtime_test(uiLayoutTests ui/uiLayoutTests.cpp)
 add_runtime_test(pickingTests rendering/pickingTests.cpp)
 add_runtime_test(debugLinesTests rendering/debugLinesTests.cpp)
+add_runtime_test(drawnTerrainTests rendering/drawnTerrainTests.cpp)
 
 # serialization/
 add_runtime_test(sceneSerializerTests serialization/sceneSerializerTests.cpp)

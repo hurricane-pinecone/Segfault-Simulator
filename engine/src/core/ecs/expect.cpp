@@ -109,13 +109,13 @@ void expectFailed(const std::source_location& where,
       slash != std::string_view::npos)
     file.remove_prefix(slash + 1);
 
-  const std::string who = entity.getId() == Entity::InvalidId
+  const std::string who = entity.getId() == Entity::INVALID_ID
                               ? std::string("an empty entity handle")
                               : "entity " + std::to_string(entity.getId());
   std::string message = std::string(file) + ":" + std::to_string(where.line()) +
                         ": " + who + " has no " + readableTypeName(type);
 
-  if (!entity.isValid() && entity.getId() != Entity::InvalidId)
+  if (!entity.isValid() && entity.getId() != Entity::INVALID_ID)
     message += " (the handle isn't a living entity)";
 
   LOG_ERROR(message);

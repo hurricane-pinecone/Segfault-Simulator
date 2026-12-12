@@ -404,7 +404,6 @@ private:
   void gatherBenders(float seconds);
   // All of the maps' images (MapImages), their band kept (keepBand()).
   static MapImages imagesOf(GrassMaps& maps, const std::vector<uint8_t>& cover);
-  static uint64_t keyOf(const Entity& entity);
   // How it's now, of a rectangle of its maps (GrassMaps::nowPixels()), as
   // much as the terrain under it lets grow.
   static void nowOf(const GrassMaps& maps,

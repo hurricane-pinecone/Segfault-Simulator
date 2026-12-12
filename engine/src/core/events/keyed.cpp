@@ -54,7 +54,7 @@ void KeyedChannel::entityRemoved(uint32_t id)
 
 bool KeyedChannel::refuseId(uint32_t id) const
 {
-  if (id == Entity::InvalidId)
+  if (id == Entity::INVALID_ID)
   {
     LOG_ERROR("Events: a keyed " + std::string(name) +
               " was dropped: it was sent about an invalid entity handle (a "

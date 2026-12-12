@@ -318,9 +318,12 @@ int main()
     map.set({1, 0}, -0.01f);
     map.set({100, 0}, -0.01f);
     CHECK(map.changed());
-    CHECK(map.takeChanged().size() == 2);
+    std::vector<glm::ivec2> changed{{7, 7}};
+    map.takeChanged(changed);
+    CHECK(changed.size() == 2);
     CHECK(!map.changed());
-    CHECK(map.takeChanged().empty());
+    map.takeChanged(changed);
+    CHECK(changed.empty());
   }
 
   TEST("a map saved and loaded should come back to the millimetre")

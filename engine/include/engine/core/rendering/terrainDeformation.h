@@ -23,7 +23,10 @@ namespace sfs
 struct TerrainDeformation
 {
   /** Whether it has no window (nothing to draw). */
-  bool empty() const { return size <= 0; }
+  inline bool empty() const { return size <= 0; }
+
+  /** Whether two are the same, field by field (the ground by pointer). */
+  bool operator==(const TerrainDeformation&) const = default;
 
   /** The map's lowest offset (DeformationMap::deepest()). */
   float deepest = 0.0f;

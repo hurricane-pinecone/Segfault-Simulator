@@ -166,6 +166,86 @@ int indexInTile(glm::ivec2 texel)
   return local.y * DeformationMap::TILE + local.x;
 }
 
+// How much of the soil pushed out rises at a texel `distance` from its
+// nearest pressed one (`from` the way to it), within `reach` texels: most
+// near the edge, and with the deformer moving (`moving` fast, its `heading`)
+// to the sides only, none ahead (it would only be pressed again next frame,
+// piling up in waves) or behind.
+float riseWeight(float distance,
+                 int reach,
+                 glm::ivec2 from,
+                 float moving,
+                 glm::vec2 heading)
+{
+  float weight = 1.0f - (distance - 1.0f) / static_cast<float>(reach);
+
+  if (moving > 1e-6f)
+  {
+    const glm::vec2 out = -glm::vec2(from) / std::max(distance, 1e-6f);
+    weight *=
+        std::clamp(1.0f - 1.25f * std::abs(glm::dot(out, heading)), 0.0f, 1.0f);
+  }
+
+  return weight;
+}
+
+// Two neighbouring texels of slump()'s heights (a, b) evened out where
+// they're steeper than `most` (a texel's rise), but not between two held
+// ones, nor where both are below `floor`: half the excess each way (all of
+// it into or out of the free one beside a held one), and a little less, so
+// it settles.
+void settle(std::vector<float>& height,
+            const std::vector<uint8_t>& held,
+            std::size_t a,
+            std::size_t b,
+            float most,
+            float floor)
+{
+  const float drop = height[a] - height[b];
+
+  if (std::abs(drop) <= most || (held[a] && held[b]) ||
+      std::max(height[a], height[b]) < floor)
+    return;
+
+  float move = (std::abs(drop) - most) * 0.4f * (drop > 0 ? 1.0f : -1.0f);
+
+  if (held[a] || held[b])
+    move *= 2.0f;
+
+  if (!held[a])
+    height[a] -= move;
+
+  if (!held[b])
+    height[b] += move;
+}
+
+// slump()'s heights (`size` texels) evened out a few times over: each texel
+// with the one after it along x, then along y (settle()).
+void settleAll(std::vector<float>& height,
+               const std::vector<uint8_t>& held,
+               glm::ivec2 size,
+               float most,
+               float floor)
+{
+  const std::size_t across = std::size_t(size.x);
+
+  for (int pass = 0; pass < 3; ++pass)
+    for (int y = 0; y < size.y; ++y)
+    {
+      const std::size_t row = std::size_t(y) * across;
+      const bool lastRow = y + 1 >= size.y;
+
+      for (std::size_t x = 0; x < across; ++x)
+      {
+        if (x + 1 < across)
+          settle(height, held, row + x, row + x + 1, most, floor);
+
+        if (!lastRow)
+          settle(height, held, row + x, row + x + across, most, floor);
+      }
+    }
+}
+
 } // namespace
 
 float redAt(const TextureData& image, glm::vec2 uv)
@@ -713,16 +793,7 @@ void DeformationMap::pushUp(const Footprint& footprint,
       if (now < -IN_RUT || now >= settings.ridgeMost)
         continue;
 
-      float weight = 1.0f - (distance - 1.0f) / static_cast<float>(reach);
-
-      if (moving > 1e-6f)
-      {
-        const glm::vec2 out = -glm::vec2(from) / std::max(distance, 1e-6f);
-        // None ahead (it would only be pressed again next frame, piling up
-        // in waves) or behind.
-        weight *= std::clamp(
-            1.0f - 1.25f * std::abs(glm::dot(out, heading)), 0.0f, 1.0f);
-      }
+      const float weight = riseWeight(distance, reach, from, moving, heading);
 
       if (weight <= 0.0f)
         continue;
@@ -1013,45 +1084,7 @@ void DeformationMap::slump(const Footprint& footprint,
   if (settings.tread > 0.0f)
     floor = *std::min_element(height.begin(), height.end()) + settings.tread;
 
-  // Each texel with the one after it along x, then along y.
-  const auto settle = [&](std::size_t a, std::size_t b)
-  {
-    const float drop = height[a] - height[b];
-
-    if (std::abs(drop) <= most || (held[a] && held[b]) ||
-        std::max(height[a], height[b]) < floor)
-      return;
-
-    // Half the excess each way (all of it into or out of the free one beside
-    // a held one), and a little less, so it settles.
-    float move = (std::abs(drop) - most) * 0.4f * (drop > 0 ? 1.0f : -1.0f);
-
-    if (held[a] || held[b])
-      move *= 2.0f;
-
-    if (!held[a])
-      height[a] -= move;
-
-    if (!held[b])
-      height[b] += move;
-  };
-  const std::size_t across = std::size_t(size.x);
-
-  for (int pass = 0; pass < 3; ++pass)
-    for (int y = 0; y < size.y; ++y)
-    {
-      const std::size_t row = std::size_t(y) * across;
-      const bool lastRow = y + 1 >= size.y;
-
-      for (std::size_t x = 0; x < across; ++x)
-      {
-        if (x + 1 < across)
-          settle(row + x, row + x + 1);
-
-        if (!lastRow)
-          settle(row + x, row + x + across);
-      }
-    }
+  settleAll(height, held, size, most, floor);
 
   for (int y = 0; y < size.y; ++y)
     for (int x = 0; x < size.x; ++x)
@@ -1119,16 +1152,15 @@ void DeformationMap::stamp(glm::vec2 center,
   press(footprint, settings);
 }
 
-std::vector<glm::ivec2> DeformationMap::takeChanged()
+void DeformationMap::takeChanged(std::vector<glm::ivec2>& out)
 {
-  std::vector<glm::ivec2> out;
+  out.clear();
   out.reserve(m_changed.size());
 
   for (const int64_t key : m_changed)
     out.push_back(tileOfKey(key));
 
   m_changed.clear();
-  return out;
 }
 
 std::vector<glm::ivec2> DeformationMap::takeRevised()

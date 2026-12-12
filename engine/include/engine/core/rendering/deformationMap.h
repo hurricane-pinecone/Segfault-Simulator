@@ -54,7 +54,7 @@ inline constexpr float DEEPEST_DEFORMATION = 0.5f;
 struct Footprint
 {
   /** Whether it covers no texels. */
-  bool empty() const { return size.x <= 0 || size.y <= 0; }
+  inline bool empty() const { return size.x <= 0 || size.y <= 0; }
 
   /** How much of each texel it covers, 0 to 1 (row-major; empty: all of each).
    */
@@ -112,7 +112,7 @@ public:
   /** A texel's centre (world XY). */
   glm::vec2 centerOf(glm::ivec2 texel) const;
   /** Whether anything's changed since takeChanged(). */
-  bool changed() const { return !m_changed.empty(); }
+  inline bool changed() const { return !m_changed.empty(); }
   /** Flatten a world XY rectangle (e.g. where the ground's been levelled). */
   void clear(glm::vec2 low, glm::vec2 high);
   /** Flatten inside a world XY polygon (its corners in order). */
@@ -121,9 +121,9 @@ public:
   void clearAll();
   /** The lowest offset in it (0 or below; kept as it's pressed, so after
    * relax() or clear() it may be lower than what's left). */
-  float deepest() const { return m_deepest; }
+  inline float deepest() const { return m_deepest; }
   /** Whether it has no tiles (flat everywhere). */
-  bool empty() const { return m_tiles.empty(); }
+  inline bool empty() const { return m_tiles.empty(); }
   /**
    * A tile's offsets as half floats (rows from its lowest y, TILE x TILE),
    * for the GPU; zeros for a tile it doesn't have.
@@ -197,9 +197,11 @@ public:
              float depth,
              const TextureData* shape = nullptr,
              const PressSettings& settings = {});
-  /** The tiles changed since the last call (tile indices), and forget them.
+  /**
+   * The tiles changed since the last call, and forget them.
+   * @param out set to the tiles (tile indices), its storage reused
    */
-  std::vector<glm::ivec2> takeChanged();
+  void takeChanged(std::vector<glm::ivec2>& out);
   /**
    * The tiles changed since the last call to this (as takeChanged(), but
    * kept apart from it: for a game to follow what changes, while its module
@@ -207,11 +209,11 @@ public:
    */
   std::vector<glm::ivec2> takeRevised();
   /** World units across a texel. */
-  float texel() const { return m_texel; }
+  inline float texel() const { return m_texel; }
   /** The texel a world XY point is in. */
   glm::ivec2 texelOf(glm::vec2 point) const;
   /** How many tiles it has. */
-  std::size_t tileCount() const { return m_tiles.size(); }
+  inline std::size_t tileCount() const { return m_tiles.size(); }
   /** The tile a texel is in. */
   static glm::ivec2 tileOf(glm::ivec2 texel);
   /** Every tile it has (tile indices). */

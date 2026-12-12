@@ -48,7 +48,7 @@ struct [[sfs::component]] WorldTransformComponent
    * The nearest ancestor with a TransformComponent when it was made (its
    * parent, unless that only groups); HierarchyLinks::kNone for none.
    */
-  Entity::EntityId parent = Entity::InvalidId;
+  Entity::EntityId parent = Entity::INVALID_ID;
 };
 
 /**

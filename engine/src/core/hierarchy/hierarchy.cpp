@@ -331,7 +331,7 @@ bool isAncestor(const Entity& ancestor, const Entity& entity)
 bool canParent(const Entity& child, const Entity& parent)
 {
   // No parent at all (a default-made handle): a root, always.
-  if (!registryOf(parent) || parent.getId() == Entity::InvalidId)
+  if (!registryOf(parent) || parent.getId() == Entity::INVALID_ID)
     return true;
 
   if (!child.isValid() || registryOf(parent) != registryOf(child))

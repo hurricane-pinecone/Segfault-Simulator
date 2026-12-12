@@ -3,6 +3,7 @@
 #include "engine/core/components/deformableSurfaceComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/system.h"
+#include "engine/core/rendering/aabb.h"
 #include "engine/core/rendering/deformation.h"
 #include "engine/core/rendering/mesh.h"
 
@@ -226,9 +227,35 @@ private:
     std::size_t vertices = 0;
   };
 
+  // A corner of groundUnder()'s blocks (x, y of `across` a row), looked up
+  // the first time it's asked for.
+  const Corner& cornerAt(const DeformableSurfaceComponent& surface,
+                         const Underside& bottom,
+                         int x,
+                         int y,
+                         int across);
   // Presses each deformer mesh that's gone its stride since it last pressed
   // into the surfaces it's over; `seconds` the step's game time.
   void deform(float seconds);
+  // m_footprint: `piece` (from `from`) pressed down to its sink below it,
+  // over the ground under `over` (groundUnder()), `forward` the deformer's
+  // heading, with its tread; its texels' softness added to `pressed`. Its
+  // deepest target.
+  float footprintOf(const DeformableSurfaceComponent& surface,
+                    const Underside& piece,
+                    glm::ivec2 from,
+                    const Underside& over,
+                    const DeformerComponent& deformer,
+                    glm::vec2 forward,
+                    const TextureData* tread,
+                    Pressed& pressed);
+  // groundUnder() for one block's texels (`first` to `last`), from its four
+  // corners.
+  void groundInBlock(const DeformableSurfaceComponent& surface,
+                     const Underside& bottom,
+                     glm::ivec2 first,
+                     glm::ivec2 last,
+                     const Corner* const (&corners)[4]);
   // The surface's height and softness under each texel of `bottom`
   // (m_groundHeight, NaN off it; m_groundSoftness).
   void groundUnder(const DeformableSurfaceComponent& surface,
@@ -238,6 +265,15 @@ private:
   void laySurface(const Entity& entity,
                   MeshHandle mesh,
                   DeformableSurfaceComponent& surface);
+  // The height a deformer mesh (its world bounds `world`) is looked at
+  // below over a surface: just above the ground under it, or above its
+  // lowest point where it's rolled down into it; none off the surface.
+  std::optional<float> lookedAtBelow(const GroundSurface& lay,
+                                     const Entity& mesh,
+                                     MeshHandle handle,
+                                     const glm::mat4& model,
+                                     const Aabb& world,
+                                     bool rolled);
   // Which entities are deformable surfaces now (drawn with a deformable
   // terrain material): those get their component, and are laid.
   void lookForSurfaces();
@@ -276,6 +312,10 @@ private:
                      glm::vec2 motion,
                      bool rolled,
                      const TextureData* tread);
+  // Presses a deformer's mesh into the surfaces it's over once it's gone its
+  // stride since it last pressed (each the first time); `farthest` the
+  // farthest it's pressed along.
+  void pressIfMoved(const Pressing& pressing, float farthest);
   // The meshes below `entity` pressed with `owner`'s deformer (those with no
   // deformer of their own, nor one between), onto m_pressing.
   void pressingBelow(const Entity& entity, const Entity& owner);

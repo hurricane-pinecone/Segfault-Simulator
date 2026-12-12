@@ -19,6 +19,7 @@
 #include "engine/core/util/profiling.h"
 #include "engine/runtime/facilities/jobs.h"
 #include "engine/runtime/rendering/commands.h"
+#include "engine/runtime/rendering/drawnTerrain.h"
 #include "engine/runtime/rendering/frame.h"
 #include "engine/runtime/rendering/iRenderer.h"
 #include "engine/runtime/rendering/meshLibrary.h"
@@ -310,7 +311,7 @@ void GrassModule::setVigour(const Entity& entity,
   // (Kept for when it's grown, if it isn't yet.)
   Patch* patch = nullptr;
 
-  if (const auto it = m_patches.find(keyOf(entity)); it != m_patches.end())
+  if (const auto it = m_patches.find(entity.getKey()); it != m_patches.end())
     patch = &it->second;
   else if (!(patch = refresh(entity)))
     return;
@@ -344,7 +345,7 @@ void GrassModule::stamp(const Entity& entity,
 
 void GrassModule::terrainPainted(const Entity& entity)
 {
-  const auto it = m_patches.find(keyOf(entity));
+  const auto it = m_patches.find(entity.getKey());
 
   if (it == m_patches.end() || !it->second.terrain)
     return;
@@ -518,7 +519,7 @@ void GrassModule::coverRepainted(Patch& patch)
 
 const GrassModule::Patch* GrassModule::find(const Entity& entity) const
 {
-  const auto it = m_patches.find(keyOf(entity));
+  const auto it = m_patches.find(entity.getKey());
   return it != m_patches.end() && it->second.gpu.valid() ? &it->second
                                                          : nullptr;
 }
@@ -536,7 +537,7 @@ void GrassModule::gatherBenders(float seconds)
   const auto add =
       [&](const Entity& entity, int part, glm::vec3 center, float radius)
   {
-    const uint64_t key = keyOf(entity) ^ (uint64_t(part) << 56);
+    const uint64_t key = entity.getKey() ^ (uint64_t(part) << 56);
     glm::vec3 velocity(0.0f);
 
     if (const auto last = m_lastPositions.find(key);
@@ -661,12 +662,6 @@ GrassModule::MapImages GrassModule::imagesOf(GrassMaps& maps,
   return images;
 }
 
-uint64_t GrassModule::keyOf(const Entity& entity)
-{
-  // Ids are reused once an entity's gone: the generation tells them apart.
-  return (uint64_t(entity.getGeneration()) << 32) | entity.getId();
-}
-
 void GrassModule::nowOf(const GrassMaps& maps,
                         const std::vector<uint8_t>& cover,
                         glm::ivec2 from,
@@ -713,7 +708,7 @@ GrassModule::Patch* GrassModule::paintable(const Entity& entity)
 {
   // As of the last frame, if it was drawn then (a game may stamp many times
   // a frame); else made now.
-  const auto it = m_patches.find(keyOf(entity));
+  const auto it = m_patches.find(entity.getKey());
   Patch* patch = it != m_patches.end() && it->second.gpu.valid() &&
                          entity.hasComponent<GrassComponent>()
                      ? &it->second
@@ -742,7 +737,7 @@ GrassModule::Patch* GrassModule::refresh(const Entity& entity)
   if (m_meshes->isMissing(mesh))
     return nullptr; // not loaded (yet): grass once it is
 
-  Patch& patch = m_patches[keyOf(entity)];
+  Patch& patch = m_patches[entity.getKey()];
   patch.seen = true;
   patch.recovery = grass->recovery;
   const glm::mat4 model = hierarchy::worldMatrix(entity);
@@ -928,14 +923,14 @@ GrassModule::terrainUnder(const Entity& entity)
 {
   const auto* meshRenderer = entity.getComponent<const MeshRendererComponent>();
 
-  if (!m_meshes || !meshRenderer || meshRenderer->materials.empty())
+  if (!m_meshes || !meshRenderer)
     return nullptr;
 
-  const MeshMaterial* drawn =
-      m_meshes->materialData(m_meshes->material(meshRenderer->materials[0]));
+  const std::optional<DrawnTerrain> drawn =
+      drawnTerrain(*m_meshes, *meshRenderer);
 
-  return drawn && drawn->terrain && terrainLimitsGrass(*drawn->terrain)
-             ? drawn->terrain
+  return drawn && terrainLimitsGrass(*drawn->look->terrain)
+             ? drawn->look->terrain
              : nullptr;
 }
 

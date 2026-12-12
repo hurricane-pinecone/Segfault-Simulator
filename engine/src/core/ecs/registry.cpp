@@ -719,7 +719,7 @@ void Registry::refuseAdd(const Entity& entity,
   const auto id = entity.getId();
   std::string why;
 
-  if (!registry || id == Entity::InvalidId)
+  if (!registry || id == Entity::INVALID_ID)
     why = "the handle isn't an entity (a default-made Entity)";
   else if (id >= registry->m_generations.size() || !registry->alive(id))
     why = "entity " + std::to_string(id) + " was destroyed";
@@ -738,11 +738,11 @@ void Registry::refuseRelation(const Entity& source,
   std::string why;
 
   if (!isValid(source))
-    why = source.getId() == Entity::InvalidId
+    why = source.getId() == Entity::INVALID_ID
               ? "the source isn't an entity (a default-made Entity)"
               : "the source, entity " + std::to_string(source.getId()) +
                     ", was destroyed";
-  else if (!targetRegistry || target.getId() == Entity::InvalidId)
+  else if (!targetRegistry || target.getId() == Entity::INVALID_ID)
     why = "the target isn't an entity (a default-made Entity)";
   else if (targetRegistry != this)
     why = "the target, entity " + std::to_string(target.getId()) +

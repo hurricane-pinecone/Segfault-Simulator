@@ -157,6 +157,13 @@ it. The standard engine approach is the baseline; do better where the data allow
 ## Workflow
 
 - The OWNER commits. Never commit, stash, reset, revert or push.
+- **Code first, test at the end.** Write all of a task's code, then review it against the design and these rules
+  until you expect it to pass. Only then build and test. No build-test-fix loop while coding: compile once the code is
+  complete, to catch errors. Run the full checks once, fix what they find, and rerun at most once.
+- **Measure performance work.** When the work is about speed or memory, benchmark before changing anything and again
+  after, with the same build type, inputs and machine, and report both numbers.
+- **Stay in scope.** Build what the brief or design says. If it can't meet its bar, stop and report why; don't add
+  follow-up fixes, special cases or extra steps of your own.
 - Every engine feature gets engine unit tests (`engine/tests/...`) and a docs page (`docs/`, `mkdocs.yml`). Run only
   the tests your change touches.
 - Builds happen in WSL. Windows is cross-built with MinGW into `build-win/`. Use `nice -n 15 cmake --build ... -j3`

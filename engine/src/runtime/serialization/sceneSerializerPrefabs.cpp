@@ -250,7 +250,12 @@ public:
       if (m_unreadable)
         m_unreadable->push_back(label);
 
-      Node placeholder{key, parent, json::object(), link, name, entry};
+      Node placeholder{.key = key,
+                       .parent = parent,
+                       .components = json::object(),
+                       .link = link,
+                       .prefab = name,
+                       .missing = entry};
       placeholder.sceneId = entityRefs::sceneIdOf(entry);
       add(std::move(placeholder));
       return;

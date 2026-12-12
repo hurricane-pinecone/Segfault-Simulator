@@ -61,34 +61,36 @@ public:
 
   void computeCommands(const RenderContext& context) override;
   void init(const ModuleInit& m) override;
-  void setHost(RenderModuleHost<RenderContext>& host) override
-  {
-    m_host = &host;
-  }
+  void setHost(RenderModuleHost<RenderContext>& host) override;
   void update(double deltaTime) override;
 
-  // The patch: half its size; its finest spacing (doubling with each of
-  // PATCH_RINGS rings); the band inside its edge where it hands over to
-  // parallax; and how far from the camera its centre goes, at most.
-  static constexpr int PATCH_CELLS = 64; // a ring's cells from its middle
+  /** A ring of the patch's cells from its middle to its edge. */
+  static constexpr int PATCH_CELLS = 64;
+  /** The patch's rings, each twice the last's spacing and size. */
   static constexpr int PATCH_RINGS = 4;
+  /** The patch's finest spacing (its first ring's), world units. */
   static constexpr float PATCH_SPACING = 0.04f;
+  /** Half the patch's size, world units. */
   static constexpr float PATCH_HALF =
       PATCH_SPACING * PATCH_CELLS * (1 << (PATCH_RINGS - 1));
+  /** The band inside its edge where it hands over to parallax, world units. */
   static constexpr float PATCH_BAND = 4.0f;
+  /** The farthest its centre goes from the camera, world units. */
   static constexpr float REACH = 24.0f;
-  // The window of the map on the GPU, texels square (2048 at 3 cm: 61 m).
+  /** The window of the map on the GPU, texels square (2048 at 3 cm: 61 m). */
   static constexpr int WINDOW_TEXELS = 2048;
-  // The ground under the patch, as the GPU reads it: texels square, and
-  // their size.
+  /** The ground under the patch as the GPU reads it, texels square. */
   static constexpr int GROUND_TEXELS = 256;
+  /** World units across a texel of the ground under the patch. */
   static constexpr float GROUND_TEXEL = 0.5f;
-  // Seconds between telling the puddles the ground's changed (they're found
-  // again on the GPU).
+  /**
+   * Seconds between telling the puddles the ground's changed (they're found
+   * again on the GPU).
+   */
   static constexpr double PUDDLE_INTERVAL = 0.5;
 
 protected:
-  bool rebuildsEveryFrame() const override { return true; }
+  inline bool rebuildsEveryFrame() const override { return true; }
 
 private:
   // What's drawn of a deformable surface, and what the GPU has of it.
@@ -114,6 +116,12 @@ private:
     bool seen = false; // this frame
   };
 
+  // One of the patch's rings (`ring` from its middle, 0 a full square) added
+  // to `mesh`; its first vertex.
+  static uint32_t addPatchRing(MeshData& mesh, int ring);
+  // The skirt hung under the patch's last ring (its first vertex `first`,
+  // `spacing` apart).
+  static void addPatchSkirt(MeshData& mesh, uint32_t first, float spacing);
   // The patch's rings, made once.
   void buildPatchMesh();
   // Draws a surface drawn with `material` (`look` its data): its window of
@@ -123,18 +131,58 @@ private:
             const MeshMaterial& look,
             DeformableSurfaceComponent& surface,
             Drawn& drawn);
-  // An entity's key in m_drawn: ids are reused once an entity's gone, so the
-  // generation tells them apart.
-  static uint64_t keyOf(const Entity& entity);
-  // Where the patch goes this frame (world XY), from the camera.
-  static glm::vec2 patchCenterFor(const Camera& camera, float ground);
-  // Whether two deformations sent to the GPU are the same.
-  static bool sameDeformation(const TerrainDeformation& a,
-                              const TerrainDeformation& b);
+  // The patch's draw command, at `patchCenter`.
+  void drawPatch(const RenderContext& context,
+                 const DeformableSurfaceComponent& surface,
+                 glm::vec2 patchCenter,
+                 const Drawn& drawn);
+  // Drawn with another material now (a style's variant): its deformation
+  // goes over to it, sent afresh.
+  void handOver(MaterialHandle material, Drawn& drawn);
+  // The ground under the patch (drawn.ground), laid again once the patch has
+  // moved a good way.
+  static void layGroundUnder(const GroundSurface& ground,
+                             glm::vec2 patchCenter,
+                             Drawn& drawn);
+  // Where the patch goes this frame (world XY), from the camera over `ground`.
+  static glm::vec2 patchCenterFor(const Camera& camera,
+                                  const GroundSurface& ground);
+  // Adds a vertex of the patch to `mesh`: at `at`, its stitch (uv), and the
+  // spacing it's smoothed over (its normal's length; down for the skirt).
+  static uint32_t patchVertex(MeshData& mesh,
+                              glm::vec2 at,
+                              glm::vec2 stitch,
+                              bool skirt,
+                              float smoothing);
+  // The patch's material, a copy of the terrain's as drawn (`look`), made
+  // again when that changes; false if there's none.
+  bool readyPatchMaterial(const MeshMaterial& look, Drawn& drawn);
+  // The index of a ring's vertex (i, j from its middle; `first` its first).
+  static uint32_t ringVertex(uint32_t first, int i, int j);
+  // The surface's deformation, its window from `from`, sent to the GPU when
+  // it's changed.
+  void sendDeformation(MaterialHandle material,
+                       const DeformationMap& map,
+                       glm::ivec2 from,
+                       glm::vec2 patchCenter,
+                       Drawn& drawn);
   // Sends one of a map's tiles to its window on the GPU.
   void upload(const DeformationMap& map, const Drawn& drawn, glm::ivec2 tile);
+  // Sends the window's tiles from `from`: those come into it (all of them,
+  // the first time), and those changed in it (m_changed).
+  void
+  uploadWindow(const DeformationMap& map, glm::ivec2 from, const Drawn& drawn);
+  // Where the view meets the ground at height `ground` (world XY), at most
+  // REACH from the camera.
+  static glm::vec2 viewOnGround(const Camera& camera, float ground);
+  // The first texel of the window round the patch (whole tiles).
+  static glm::ivec2 windowFrom(const DeformationMap& map,
+                               glm::vec2 patchCenter);
 
-  // What's drawn of each deformable surface, by keyOf() its entity.
+  // Scratch: a surface's tiles changed since it was last drawn.
+  std::vector<glm::ivec2> m_changed;
+  // What's drawn of each deformable surface, by its entity's key
+  // (Entity::getKey()).
   std::unordered_map<uint64_t, Drawn> m_drawn;
   std::vector<uint16_t> m_halves; // scratch: a tile's
   RenderModuleHost<RenderContext>* m_host = nullptr;

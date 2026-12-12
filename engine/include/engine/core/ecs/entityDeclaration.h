@@ -78,7 +78,7 @@ public:
   using EntityId = uint32_t;
   using DebugId = uint64_t;
 
-  Entity() : id(InvalidId), generation(0), debugId(InvalidDebugId){};
+  Entity() : id(INVALID_ID), generation(0), debugId(INVALID_DEBUG_ID){};
   Entity(EntityId id, uint32_t generation, DebugId debugId)
       : id(id), generation(generation), debugId(debugId)
   {
@@ -126,6 +126,13 @@ public:
   uint32_t getGeneration() const { return generation; }
 
   EntityId getId() const { return id; };
+
+  /**
+   * One number for the entity, never shared with another that had its id:
+   * its generation and id packed together, for maps and hashes by entity.
+   * @return the generation in the high 32 bits, the id in the low
+   */
+  inline uint64_t getKey() const { return (uint64_t(generation) << 32) | id; }
 
   /**
    * Whether it's a living entity with a TComponent. A relationship type
@@ -260,8 +267,9 @@ public:
   template <typename R>
   EntityView target() const;
 
-  static constexpr EntityId InvalidId = std::numeric_limits<EntityId>::max();
-  static constexpr DebugId InvalidDebugId = std::numeric_limits<DebugId>::max();
+  static constexpr EntityId INVALID_ID = std::numeric_limits<EntityId>::max();
+  static constexpr DebugId INVALID_DEBUG_ID =
+      std::numeric_limits<DebugId>::max();
 
 private:
   friend class Registry;

@@ -435,7 +435,7 @@ int main()
     Entity none;
     CHECK(!none.isValid());
     CHECK(!static_cast<bool>(none));
-    CHECK(none.getId() == Entity::InvalidId);
+    CHECK(none.getId() == Entity::INVALID_ID);
   }
 
   TEST("createEntity should return unique, live entities")
@@ -558,6 +558,23 @@ int main()
     CHECK(!reg.isValid(a));              // stale handle stays dead
     CHECK(!a.isValid());
     CHECK(reg.isValid(b));
+  }
+
+  TEST("an entity's key should pack its generation and id, and differ once "
+       "its id is reused")
+  {
+    Registry reg;
+    Entity a = reg.createEntity();
+    CHECK(a.getKey() ==
+          ((uint64_t(a.getGeneration()) << 32) | uint64_t(a.getId())));
+    CHECK(EntityView(a).getKey() == a.getKey());
+    const uint64_t key = a.getKey();
+
+    reg.destroyEntity(a);
+    reg.flushEntities();
+    Entity b = reg.createEntity();
+    CHECK(b.getId() == a.getId());
+    CHECK(b.getKey() != key);
   }
 
   TEST("query should drop a destroyed entity at the flush")

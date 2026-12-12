@@ -27,7 +27,7 @@ class Registry;
 
 /** No entity: an unlinked node's target, a target's empty list, a list's end.
  */
-inline constexpr Entity::EntityId NO_LINK = Entity::InvalidId;
+inline constexpr Entity::EntityId NO_LINK = Entity::INVALID_ID;
 
 /**
  * One entity's links, by its id: 16 bytes, so a walk is one cache access per

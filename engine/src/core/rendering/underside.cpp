@@ -59,6 +59,24 @@ struct SampleGrid
   float half = 0.0f;
 };
 
+// A triangle's edges as layTriangle() weighs samples by them (barycentric):
+// an edge's weight at a sample is (across.x * (sample.y - corner.y) -
+// across.y * (sample.x - corner.x)) / area.
+struct Edges
+{
+  glm::vec2 across[3];
+  glm::vec2 corner[3];
+  // 1 / the triangle's area.
+  float inverse = 0.0f;
+  // Where along a row each edge's weight is the slack (-1e-4), to look only
+  // between: w(x) = (r - across.y * (cx - corner.x)) / area, cx = (x + 0.5) *
+  // half, is it at x = (r + 1e-4 * area) / (across.y * half) + corner.x /
+  // half - 0.5, more before it if across.y / area > 0 (else after).
+  float perRow[3];
+  float offset[3];
+  bool before[3];
+};
+
 UndersideScratch& undersideScratch()
 {
   thread_local UndersideScratch scratch;
@@ -80,13 +98,35 @@ int ceilToInt(float value)
   return static_cast<float>(i) < value ? i + 1 : i;
 }
 
-// One triangle (placed, its corners `p`) laid on the grid: each sample it's
-// over lowered to its height there, and each corner below `below` lowered to
-// its own (so thin parts, a blade's edge seen from below, still show).
-void layTriangle(const glm::vec3* p,
-                 float below,
-                 const SampleGrid& grid,
-                 std::vector<float>& columns)
+// The edges of a triangle (placed, its corners `p`, its signed area `area`)
+// over a grid of samples `half` apart.
+Edges edgesOf(const glm::vec3* p, float area, float half)
+{
+  Edges edges;
+  edges.inverse = 1.0f / area;
+  edges.across[0] = glm::vec2(p[2]) - glm::vec2(p[1]);
+  edges.across[1] = glm::vec2(p[0]) - glm::vec2(p[2]);
+  edges.across[2] = glm::vec2(p[1]) - glm::vec2(p[0]);
+  edges.corner[0] = glm::vec2(p[1]);
+  edges.corner[1] = glm::vec2(p[2]);
+  edges.corner[2] = glm::vec2(p[0]);
+
+  for (int e = 0; e < 3; ++e)
+  {
+    const glm::vec2 across = edges.across[e];
+    edges.perRow[e] =
+        std::abs(across.y) > 1e-12f ? 1.0f / (across.y * half) : 0.0f;
+    edges.offset[e] = edges.corner[e].x / half - 0.5f;
+    edges.before[e] = across.y * edges.inverse > 0.0f;
+  }
+
+  return edges;
+}
+
+// Each corner of a triangle (placed, `p`) below `below` laid on the grid: its
+// sample lowered to its height (so thin parts, a blade's edge seen from
+// below, still show).
+void layCorners(const glm::vec3* p, float below, const SampleGrid& grid)
 {
   const float half = grid.half;
 
@@ -105,7 +145,66 @@ void layTriangle(const glm::vec3* p,
     float& bottom = grid.samples[std::size_t(at.y) * grid.size.x + at.x];
     bottom = std::min(bottom, p[k].z);
   }
+}
 
+// The samples of a row inside a triangle, a run (each edge's weight only
+// shrinks or only grows along a row): from `from` to `to` at most, each
+// edge's part of its weight in the row `rows` and in each column `column`,
+// `slack` 1e-4 of its area. Its first and last (none when x > y).
+glm::ivec2 rowRun(const Edges& edges,
+                  const float (&rows)[3],
+                  const float* const (&column)[3],
+                  int from,
+                  int to,
+                  float slack)
+{
+  // A sample further either way than where its weight is the slack, for
+  // rounding.
+  for (int e = 0; e < 3 && from <= to; ++e)
+  {
+    if (edges.perRow[e] == 0.0f)
+    {
+      if (rows[e] * edges.inverse < -1e-4f)
+        to = from - 1;
+
+      continue;
+    }
+
+    const int at =
+        floorToInt((rows[e] + slack) * edges.perRow[e] + edges.offset[e]);
+
+    if (edges.before[e])
+      to = std::min(to, at + 1);
+    else
+      from = std::max(from, at - 1);
+  }
+
+  // Its ends found edge by edge, so only those between are looked at.
+  for (int e = 0; e < 3 && from <= to; ++e)
+  {
+    const float* c = column[e];
+
+    if (edges.before[e])
+      while (to >= from && (rows[e] - c[to]) * edges.inverse < -1e-4f)
+        --to;
+    else
+      while (from <= to && (rows[e] - c[from]) * edges.inverse < -1e-4f)
+        ++from;
+  }
+
+  return {from, to};
+}
+
+// One triangle (placed, its corners `p`) laid on the grid: each sample it's
+// over lowered to its height there, and each corner below `below` lowered to
+// its own.
+void layTriangle(const glm::vec3* p,
+                 float below,
+                 const SampleGrid& grid,
+                 std::vector<float>& columns)
+{
+  layCorners(p, below, grid);
+  const float half = grid.half;
   const float area = (p[1].x - p[0].x) * (p[2].y - p[0].y) -
                      (p[1].y - p[0].y) * (p[2].x - p[0].x);
 
@@ -126,38 +225,15 @@ void layTriangle(const glm::vec3* p,
   if (last.x < first.x || last.y < first.y)
     return;
 
-  // Each edge's weight (barycentric) at a sample: (across.x * (sample.y -
-  // corner.y) - across.y * (sample.x - corner.x)) / area.
-  const float inverse = 1.0f / area;
-  const glm::vec2 across[3] = {glm::vec2(p[2]) - glm::vec2(p[1]),
-                               glm::vec2(p[0]) - glm::vec2(p[2]),
-                               glm::vec2(p[1]) - glm::vec2(p[0])};
-  const glm::vec2 corner[3] = {
-      glm::vec2(p[1]), glm::vec2(p[2]), glm::vec2(p[0])};
-  // Where along a row each edge's weight is the slack (-1e-4), to look only
-  // between: w(x) = (r - across.y * (cx - corner.x)) / area, cx = (x + 0.5) *
-  // half, is it at x = (r + 1e-4 * area) / (across.y * half) + corner.x /
-  // half - 0.5, more before it if across.y / area > 0 (else after). A sample
-  // further either way, for rounding.
-  float perRow[3];
-  float offset[3];
-  bool before[3];
-
-  for (int e = 0; e < 3; ++e)
-  {
-    perRow[e] =
-        std::abs(across[e].y) > 1e-12f ? 1.0f / (across[e].y * half) : 0.0f;
-    offset[e] = corner[e].x / half - 0.5f;
-    before[e] = across[e].y * inverse > 0.0f;
-  }
+  const Edges edges = edgesOf(p, area, half);
 
   // Each column's part of each edge's weight, (across.y * (cx - corner.x)),
   // the same in every row.
   const int width = last.x - first.x + 1;
   columns.resize(std::size_t(width) * 3);
-  const float* column[3] = {columns.data() - first.x,
-                            columns.data() + width - first.x,
-                            columns.data() + 2 * width - first.x};
+  const float* const column[3] = {columns.data() - first.x,
+                                  columns.data() + width - first.x,
+                                  columns.data() + 2 * width - first.x};
 
   for (int x = first.x; x <= last.x; ++x)
   {
@@ -165,7 +241,7 @@ void layTriangle(const glm::vec3* p,
 
     for (int e = 0; e < 3; ++e)
       columns[std::size_t(e) * width + x - first.x] =
-          across[e].y * (cx - corner[e].x);
+          edges.across[e].y * (cx - edges.corner[e].x);
   }
 
   const float slack = 1e-4f * area;
@@ -173,52 +249,18 @@ void layTriangle(const glm::vec3* p,
   for (int y = first.y; y <= last.y; ++y)
   {
     const float cy = (static_cast<float>(y) + 0.5f) * half;
-    const float rows[3] = {across[0].x * (cy - corner[0].y),
-                           across[1].x * (cy - corner[1].y),
-                           across[2].x * (cy - corner[2].y)};
+    const float rows[3] = {edges.across[0].x * (cy - edges.corner[0].y),
+                           edges.across[1].x * (cy - edges.corner[1].y),
+                           edges.across[2].x * (cy - edges.corner[2].y)};
     float* row = grid.samples + std::size_t(y - grid.origin.y) * grid.size.x -
                  grid.origin.x;
-    int from = first.x;
-    int to = last.x;
+    const glm::ivec2 run = rowRun(edges, rows, column, first.x, last.x, slack);
 
-    for (int e = 0; e < 3 && from <= to; ++e)
+    for (int x = run.x; x <= run.y; ++x)
     {
-      if (perRow[e] == 0.0f)
-      {
-        if (rows[e] * inverse < -1e-4f)
-          to = from - 1;
-
-        continue;
-      }
-
-      const int at = floorToInt((rows[e] + slack) * perRow[e] + offset[e]);
-
-      if (before[e])
-        to = std::min(to, at + 1);
-      else
-        from = std::max(from, at - 1);
-    }
-
-    // Each edge's weight only shrinks or only grows along a row, so the
-    // samples inside are a run: its ends found edge by edge, and only those
-    // between looked at.
-    for (int e = 0; e < 3 && from <= to; ++e)
-    {
-      const float* c = column[e];
-
-      if (before[e])
-        while (to >= from && (rows[e] - c[to]) * inverse < -1e-4f)
-          --to;
-      else
-        while (from <= to && (rows[e] - c[from]) * inverse < -1e-4f)
-          ++from;
-    }
-
-    for (int x = from; x <= to; ++x)
-    {
-      const float w0 = (rows[0] - column[0][x]) * inverse;
-      const float w1 = (rows[1] - column[1][x]) * inverse;
-      const float w2 = (rows[2] - column[2][x]) * inverse;
+      const float w0 = (rows[0] - column[0][x]) * edges.inverse;
+      const float w1 = (rows[1] - column[1][x]) * edges.inverse;
+      const float w2 = (rows[2] - column[2][x]) * edges.inverse;
       row[x] = std::min(row[x], w0 * p[0].z + w1 * p[1].z + w2 * p[2].z);
     }
   }

@@ -50,21 +50,28 @@ class PuddleModule : public IRenderModule<RenderContext>
 {
 public:
   explicit PuddleModule(IRenderer& renderer);
-  ~PuddleModule() override;
-
   PuddleModule(const PuddleModule&) = delete;
+  ~PuddleModule() override;
   PuddleModule& operator=(const PuddleModule&) = delete;
 
-  void init(const ModuleInit& m) override { m_registry = m.registry; }
-
-  /** Places the windows and hands the renderer their puddles; emits no
-   * commands. */
+  /**
+   * Places the windows and hands the renderer their puddles; emits no
+   * commands.
+   */
   void emit(const RenderContext& context,
             std::vector<AnyRenderCommand>& out) override;
-
+  /** Waits for any ground being laid in the background, and uses it (for
+   * tests and tools). */
+  void finishBakes();
+  void init(const ModuleInit& m) override;
+  /**
+   * `ground`'s puddles as last handed to the renderer (for tests and tools).
+   * @param ground the terrain's entity
+   * @return them; null if none yet
+   */
+  const TerrainPuddles* puddles(const Entity& ground) const;
   /** `ground` was pressed in (DeformationModule): find its puddles again. */
   void reshaped(const Entity& ground);
-
   /**
    * How fast water rises in `ground`'s puddles, over its mesh's UVs (see
    * TerrainPuddles::fillRate: red 0 none stands .. 1 as fast as the
@@ -75,17 +82,18 @@ public:
   void setFillRate(const Entity& ground,
                    std::shared_ptr<const TextureData> fillRate);
 
-  // --- for tests and tools
-  // ----------------------------------------------------
-
-  /** `ground`'s puddles as last handed to the renderer; null if none yet. */
-  const TerrainPuddles* puddles(const Entity& ground) const;
-
-  /** Wait for any ground being laid in the background, and use it. */
-  void finishBakes();
-
 private:
-  struct Field
+  // setFillRate()'s, by entity (kept for terrains not drawn yet; dropped
+  // once the entity's gone).
+  struct FillRate
+  {
+    Entity ground;
+    std::shared_ptr<const TextureData> rate;
+  };
+
+  // A puddled terrain's state: what its ground was laid from, and what the
+  // renderer has of its puddles.
+  struct Puddled
   {
     uint32_t mesh = 0;
     glm::mat4 model{1.0f};
@@ -99,29 +107,23 @@ private:
     bool seen = false; // this frame
   };
 
-  static uint64_t keyOf(const Entity& entity);
-  // A terrain's puddle settings, and what its layers' are drawn from.
-  static bool samePuddles(const TerrainMaterial& a, const TerrainMaterial& b);
   // A puddled terrain this frame (`mesh` its renderer's): its ground laid,
   // its puddles found.
-  void refresh(const Entity& entity, MeshHandle mesh, Field& field);
-  void use(Field& field, std::shared_ptr<const std::vector<glm::vec4>> ground);
-  void send(Field& field);
+  void refresh(const Entity& entity, MeshHandle mesh, Puddled& puddled);
+  // A terrain's puddle settings, and what its layers' are drawn from.
+  static bool samePuddles(const TerrainMaterial& a, const TerrainMaterial& b);
+  void send(Puddled& puddled);
+  void use(Puddled& puddled,
+           std::shared_ptr<const std::vector<glm::vec4>> ground);
 
-  IRenderer& m_renderer;
-  Registry* m_registry = nullptr;
-  MeshLibrary* m_meshes = nullptr; // the last frame's
-  std::optional<glm::vec3> m_eye;  // the last frame's camera
-  glm::vec3 m_view{1.0f, 0.0f, 0.0f};
-  std::unordered_map<uint64_t, Field> m_fields;
-  // setFillRate()'s, by entity (kept for terrains not drawn yet; dropped
-  // once the entity's gone).
-  struct FillRate
-  {
-    Entity ground;
-    std::shared_ptr<const TextureData> rate;
-  };
+  std::optional<glm::vec3> m_eye; // the last frame's camera
   std::unordered_map<uint64_t, FillRate> m_fillRates;
+  MeshLibrary* m_meshes = nullptr; // the last frame's
+  // Each puddled terrain's, by its entity's key (Entity::getKey()).
+  std::unordered_map<uint64_t, Puddled> m_puddled;
+  Registry* m_registry = nullptr;
+  IRenderer& m_renderer;
+  glm::vec3 m_view{1.0f, 0.0f, 0.0f};
   std::unique_ptr<WorkerPool> m_worker;
 };
 

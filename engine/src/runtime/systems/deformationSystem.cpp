@@ -15,6 +15,7 @@
 #include "engine/core/util/profiling.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/facilities/time.h"
+#include "engine/runtime/rendering/drawnTerrain.h"
 #include "engine/runtime/rendering/meshLibrary.h"
 
 #include <glm/glm/common.hpp>
@@ -72,6 +73,9 @@ constexpr float ROLL_ERROR = 0.001f;
 constexpr float ROLL_STRIDE_MOST = 0.12f;
 constexpr float SLIDE_STRIDE = 0.06f;
 constexpr float RISE_STRIDE = 0.003f;
+// The ground under a deformer is looked up at the corners of blocks of this
+// many texels square (DeformationSystem::groundUnder()).
+constexpr int GROUND_BLOCK = 4;
 
 } // namespace
 
@@ -243,6 +247,28 @@ void DeformationSystem::stamp(const Entity& ground,
   into->stamp(center, heading, size, depth, image.get(), settings);
 }
 
+const DeformationSystem::Corner&
+DeformationSystem::cornerAt(const DeformableSurfaceComponent& surface,
+                            const Underside& bottom,
+                            int x,
+                            int y,
+                            int across)
+{
+  Corner& corner = m_corners[std::size_t(y) * across + x];
+
+  if (corner.asked)
+    return corner;
+
+  corner.asked = true;
+  const glm::vec2 point =
+      surface.map.centerOf(bottom.from + glm::ivec2(x, y) * GROUND_BLOCK);
+  corner.on = surface.surface->at(point, corner.triangle).has_value();
+  const float softness =
+      surface.softnessAt ? surface.softnessAt(point) : surface.softness;
+  corner.softness = std::clamp(softness, 0.0f, 1.0f);
+  return corner;
+}
+
 void DeformationSystem::deform(float seconds)
 {
   // Nothing to press: where each mesh last pressed is forgotten.
@@ -268,130 +294,130 @@ void DeformationSystem::deform(float seconds)
   meshesToPress();
 
   for (const Pressing& pressing : m_pressing)
-  {
-    const Entity& mesh = pressing.mesh;
-    DeformerComponent* deformer =
-        pressing.owner.getComponent<DeformerComponent>();
-    const MeshHandle handle =
-        mesh.getComponent<const MeshRendererComponent>()->mesh;
-    SFS_PROFILE_COUNT("deformation/meshes looked at", 1);
-
-    // Only once it's gone far enough since it last pressed (pressing again
-    // where it stands changes nothing).
-    const glm::mat4 model = hierarchy::worldMatrix(mesh);
-    auto last = std::find_if(deformer->presses.begin(),
-                             deformer->presses.end(),
-                             [&](const DeformerPress& press)
-                             { return press.mesh == mesh; });
-
-    if (last == deformer->presses.end())
-    {
-      deformer->presses.push_back(
-          DeformerPress{.mesh = mesh, .model = model, .seen = true});
-      pressMesh(mesh,
-                handle,
-                model,
-                pressing.owner,
-                *deformer,
-                glm::vec2(0.0f),
-                false,
-                SLIDE_STRIDE,
-                farthest);
-      continue;
-    }
-
-    last->seen = true;
-    const Aabb* bounds = m_meshes.posedBounds(handle, mesh.getId());
-    const float radius =
-        bounds && !bounds->empty()
-            ? std::max(glm::length(bounds->min), glm::length(bounds->max))
-            : 0.0f;
-    const Moved moved = movedFrom(last->model, model, radius);
-    const float texel = DEFORMATION_TEXEL;
-    // Gone further than its turning can tell (a wheel turns round in under
-    // 6.3 radii): as it went last time.
-    const bool rolled =
-        moved.along > radius ? last->rolled : rolling(moved, texel);
-    // Rolling: its radius is how far it reaches below its middle (its axle).
-    const float stride =
-        rolled ? std::clamp(
-                     std::sqrt(
-                         8.0f * ROLL_ERROR *
-                         std::max(model[3].z - bounds->transformed(model).min.z,
-                                  0.0f)),
-                     texel,
-                     ROLL_STRIDE_MOST)
-               : SLIDE_STRIDE;
-
-    if (moved.along < stride &&
-        (rolled || (moved.rise < RISE_STRIDE && moved.turned < texel)))
-      continue;
-
-    SFS_PROFILE_COUNT("deformation/meshes pressed", 1);
-    const glm::vec2 motion(model[3] - last->model[3]);
-    last->model = model;
-    last->rolled = rolled;
-    pressMesh(mesh,
-              handle,
-              model,
-              pressing.owner,
-              *deformer,
-              motion,
-              rolled,
-              stride,
-              farthest);
-  }
+    pressIfMoved(pressing, farthest);
 
   for (DeformerComponent& deformer : registry->query<DeformerComponent>())
     std::erase_if(deformer.presses,
                   [](const DeformerPress& press) { return !press.seen; });
 }
 
+float DeformationSystem::footprintOf(const DeformableSurfaceComponent& surface,
+                                     const Underside& piece,
+                                     glm::ivec2 from,
+                                     const Underside& over,
+                                     const DeformerComponent& deformer,
+                                     glm::vec2 forward,
+                                     const TextureData* tread,
+                                     Pressed& pressed)
+{
+  // Each texel pressed down to its sink below the underside, deeper on soft
+  // soil and where the tread presses.
+  const glm::vec2 side(-forward.y, forward.x);
+  m_footprint.from = from;
+  m_footprint.size = piece.size;
+  m_footprint.target.assign(
+      piece.bottom.size(), std::numeric_limits<float>::quiet_NaN());
+  m_footprint.coverage.assign(piece.coverage.begin(), piece.coverage.end());
+  float deepest = 0.0f;
+
+  for (int y = 0; y < piece.size.y; ++y)
+    for (int x = 0; x < piece.size.x; ++x)
+    {
+      const std::size_t i = std::size_t(y) * piece.size.x + x;
+      const glm::ivec2 at = from + glm::ivec2(x, y) - over.from;
+      const std::size_t under = std::size_t(at.y) * over.size.x + at.x;
+
+      if (std::isnan(piece.bottom[i]) || std::isnan(m_groundHeight[under]))
+        continue;
+
+      const float soft = m_groundSoftness[under];
+      const float sink =
+          deformer.sinkDepth *
+          glm::mix(
+              1.0f, soft, std::clamp(deformer.softnessResponse, 0.0f, 1.0f));
+      float pattern = 0.0f;
+
+      if (tread)
+      {
+        const glm::vec2 c = surface.map.centerOf(from + glm::ivec2(x, y));
+        const float size = std::max(deformer.treadSize, 0.01f);
+        const glm::vec2 uv =
+            glm::vec2(glm::dot(c, forward), glm::dot(c, side)) / size;
+        pattern = redAt(*tread, glm::fract(uv)) * deformer.treadDepth * soft;
+      }
+
+      m_footprint.target[i] =
+          piece.bottom[i] - m_groundHeight[under] - sink - pattern;
+      deepest = std::min(deepest, m_footprint.target[i]);
+      pressed.softness += soft;
+      ++pressed.texels;
+    }
+
+  return deepest;
+}
+
+void DeformationSystem::groundInBlock(const DeformableSurfaceComponent& surface,
+                                      const Underside& bottom,
+                                      glm::ivec2 first,
+                                      glm::ivec2 last,
+                                      const Corner* const (&corners)[4])
+{
+  const GroundSurface& ground = *surface.surface;
+  const glm::ivec2 size = bottom.size;
+  bool oneTriangle = true;
+
+  for (const Corner* corner : corners)
+    oneTriangle =
+        oneTriangle && corner->on && corner->triangle == corners[0]->triangle;
+
+  for (int y = first.y; y < last.y; ++y)
+    for (int x = first.x; x < last.x; ++x)
+    {
+      const std::size_t i = std::size_t(y) * size.x + x;
+
+      if (std::isnan(bottom.bottom[i]))
+        continue;
+
+      const glm::vec2 point =
+          surface.map.centerOf(bottom.from + glm::ivec2(x, y));
+
+      if (oneTriangle)
+        m_groundHeight[i] = ground.heightOn(corners[0]->triangle, point);
+      else if (const std::optional<GroundSurface::Point> here =
+                   ground.at(point))
+        m_groundHeight[i] = here->height;
+
+      const glm::vec2 f = glm::vec2(glm::ivec2(x, y) - first) /
+                          static_cast<float>(GROUND_BLOCK);
+      m_groundSoftness[i] =
+          glm::mix(glm::mix(corners[0]->softness, corners[1]->softness, f.x),
+                   glm::mix(corners[2]->softness, corners[3]->softness, f.x),
+                   f.y);
+    }
+}
+
 void DeformationSystem::groundUnder(const DeformableSurfaceComponent& surface,
                                     const Underside& bottom)
 {
-  // Looked up at the corners of blocks of BLOCK x BLOCK texels (each
-  // once, and only around texels under the deformer). Where a block's
+  // Looked up at the corners of blocks of GROUND_BLOCK x GROUND_BLOCK texels
+  // (each once, and only around texels under the deformer). Where a block's
   // corners are all on one of the surface's triangles, the texels between
   // are on its plane (else each is looked up); the softness is the corners'
   // between them (the same, where it's the same at all four: a game's
   // softness is asked for once a block, not for each texel).
-  constexpr int BLOCK = 4;
   const glm::ivec2 size = bottom.size;
-  const glm::ivec2 blocks = (size + BLOCK - 1) / BLOCK;
+  const glm::ivec2 blocks = (size + GROUND_BLOCK - 1) / GROUND_BLOCK;
   const int across = blocks.x + 1;
   m_corners.assign(std::size_t(across) * (blocks.y + 1), Corner{});
   const std::size_t count = std::size_t(size.x) * size.y;
   m_groundHeight.assign(count, std::numeric_limits<float>::quiet_NaN());
   m_groundSoftness.assign(count, 0.0f);
-  const GroundSurface& ground = *surface.surface;
-  const auto softnessAt = [&](glm::vec2 point)
-  {
-    const float softness =
-        surface.softnessAt ? surface.softnessAt(point) : surface.softness;
-    return std::clamp(softness, 0.0f, 1.0f);
-  };
-  const auto cornerAt = [&](int x, int y) -> const Corner&
-  {
-    Corner& corner = m_corners[std::size_t(y) * across + x];
-
-    if (!corner.asked)
-    {
-      corner.asked = true;
-      const glm::vec2 point =
-          surface.map.centerOf(bottom.from + glm::ivec2(x, y) * BLOCK);
-      corner.on = ground.at(point, corner.triangle).has_value();
-      corner.softness = softnessAt(point);
-    }
-
-    return corner;
-  };
 
   for (int by = 0; by < blocks.y; ++by)
     for (int bx = 0; bx < blocks.x; ++bx)
     {
-      const glm::ivec2 first = glm::ivec2(bx, by) * BLOCK;
-      const glm::ivec2 last = glm::min(first + BLOCK, size);
+      const glm::ivec2 first = glm::ivec2(bx, by) * GROUND_BLOCK;
+      const glm::ivec2 last = glm::min(first + GROUND_BLOCK, size);
       bool any = false;
 
       for (int y = first.y; y < last.y && !any; ++y)
@@ -401,40 +427,12 @@ void DeformationSystem::groundUnder(const DeformableSurfaceComponent& surface,
       if (!any)
         continue;
 
-      const Corner* corners[4] = {&cornerAt(bx, by),
-                                  &cornerAt(bx + 1, by),
-                                  &cornerAt(bx, by + 1),
-                                  &cornerAt(bx + 1, by + 1)};
-      bool oneTriangle = true;
-
-      for (const Corner* corner : corners)
-        oneTriangle = oneTriangle && corner->on &&
-                      corner->triangle == corners[0]->triangle;
-
-      for (int y = first.y; y < last.y; ++y)
-        for (int x = first.x; x < last.x; ++x)
-        {
-          const std::size_t i = std::size_t(y) * size.x + x;
-
-          if (std::isnan(bottom.bottom[i]))
-            continue;
-
-          const glm::vec2 point =
-              surface.map.centerOf(bottom.from + glm::ivec2(x, y));
-
-          if (oneTriangle)
-            m_groundHeight[i] = ground.heightOn(corners[0]->triangle, point);
-          else if (const std::optional<GroundSurface::Point> here =
-                       ground.at(point))
-            m_groundHeight[i] = here->height;
-
-          const glm::vec2 f =
-              glm::vec2(glm::ivec2(x, y) - first) / static_cast<float>(BLOCK);
-          m_groundSoftness[i] = glm::mix(
-              glm::mix(corners[0]->softness, corners[1]->softness, f.x),
-              glm::mix(corners[2]->softness, corners[3]->softness, f.x),
-              f.y);
-        }
+      const Corner* const corners[4] = {
+          &cornerAt(surface, bottom, bx, by, across),
+          &cornerAt(surface, bottom, bx + 1, by, across),
+          &cornerAt(surface, bottom, bx, by + 1, across),
+          &cornerAt(surface, bottom, bx + 1, by + 1, across)};
+      groundInBlock(surface, bottom, first, last, corners);
     }
 }
 
@@ -461,6 +459,32 @@ void DeformationSystem::laySurface(const Entity& entity,
   surface.model = model;
 }
 
+std::optional<float> DeformationSystem::lookedAtBelow(const GroundSurface& lay,
+                                                      const Entity& mesh,
+                                                      MeshHandle handle,
+                                                      const glm::mat4& model,
+                                                      const Aabb& world,
+                                                      bool rolled)
+{
+  // Near the ground under it at all?
+  const glm::vec2 middle = (glm::vec2(world.min) + glm::vec2(world.max)) * 0.5f;
+  const std::optional<GroundSurface::Point> under = lay.at(middle);
+
+  if (!under)
+    return std::nullopt;
+
+  // A wheel sat down into the ground, in mud, is looked at from its lowest,
+  // so it costs no more than on firm ground. Its lowest point, not its
+  // bounds': turned, their corners reach as much as 1.4 x its radius below
+  // its axle, and from there nothing of it would be under `below`: it'd
+  // press only at each quarter turn, a rut of separate scoops.
+  const float floor =
+      rolled ? std::min(under->height,
+                        lowestPointOf(mesh, handle, model, world.min.z))
+             : under->height;
+  return floor + ABOVE_GROUND;
+}
+
 void DeformationSystem::lookForSurfaces()
 {
   for (DeformableSurfaceComponent& surface :
@@ -472,13 +496,9 @@ void DeformationSystem::lookForSurfaces()
   for (auto [entity, renderer] :
        registry->query<With<TransformComponent>, MeshRendererComponent>())
   {
-    if (renderer.materials.empty())
-      continue;
+    const std::optional<DrawnTerrain> drawn = drawnTerrain(m_meshes, renderer);
 
-    const MeshMaterial* drawn =
-        m_meshes.materialData(m_meshes.material(renderer.materials[0]));
-
-    if (!drawn || !drawn->terrain || !drawn->terrain->deformable)
+    if (!drawn || !drawn->look->terrain->deformable)
       continue;
 
     DeformableSurfaceComponent* surface =
@@ -667,7 +687,6 @@ DeformationSystem::pressAlong(DeformableSurfaceComponent& surface,
   const int count = static_cast<int>(m_shifts.size());
   const int presses = std::min(count, rolled ? MOST_ROLLS : MOST_SWEEPS);
   const glm::vec2 forward = glm::normalize(glm::vec2(model[0]) + 1e-9f);
-  const glm::vec2 side(-forward.y, forward.x);
   PressSettings settings;
   settings.ridge = deformer.ridge;
   settings.ridgeWidth = std::max(0.15f, deformer.sinkDepth * 2.5f);
@@ -694,48 +713,8 @@ DeformationSystem::pressAlong(DeformableSurfaceComponent& surface,
       from = m_piece.from;
     }
 
-    // Each texel pressed down to its sink below the underside, deeper on
-    // soft soil and where the tread presses.
-    m_footprint.from = from;
-    m_footprint.size = piece->size;
-    m_footprint.target.assign(
-        piece->bottom.size(), std::numeric_limits<float>::quiet_NaN());
-    m_footprint.coverage.assign(piece->coverage.begin(), piece->coverage.end());
-    float deepest = 0.0f;
-
-    for (int y = 0; y < piece->size.y; ++y)
-      for (int x = 0; x < piece->size.x; ++x)
-      {
-        const std::size_t i = std::size_t(y) * piece->size.x + x;
-        const glm::ivec2 at = from + glm::ivec2(x, y) - over.from;
-        const std::size_t under = std::size_t(at.y) * over.size.x + at.x;
-
-        if (std::isnan(piece->bottom[i]) || std::isnan(m_groundHeight[under]))
-          continue;
-
-        const float soft = m_groundSoftness[under];
-        const float sink =
-            deformer.sinkDepth *
-            glm::mix(
-                1.0f, soft, std::clamp(deformer.softnessResponse, 0.0f, 1.0f));
-        float pattern = 0.0f;
-
-        if (tread)
-        {
-          const glm::vec2 c = surface.map.centerOf(from + glm::ivec2(x, y));
-          const float size = std::max(deformer.treadSize, 0.01f);
-          const glm::vec2 uv =
-              glm::vec2(glm::dot(c, forward), glm::dot(c, side)) / size;
-          pattern = redAt(*tread, glm::fract(uv)) * deformer.treadDepth * soft;
-        }
-
-        m_footprint.target[i] =
-            piece->bottom[i] - m_groundHeight[under] - sink - pattern;
-        deepest = std::min(deepest, m_footprint.target[i]);
-        pressed.softness += soft;
-        ++pressed.texels;
-      }
-
+    const float deepest = footprintOf(
+        surface, *piece, from, over, deformer, forward, tread, pressed);
     pressed.lowest = std::min(pressed.lowest, deepest);
     // A wheel sunk deep (in mud) pushes its ridge up higher.
     settings.ridgeMost =
@@ -745,6 +724,81 @@ DeformationSystem::pressAlong(DeformableSurfaceComponent& surface,
   }
 
   return pressed;
+}
+
+void DeformationSystem::pressIfMoved(const Pressing& pressing, float farthest)
+{
+  const Entity& mesh = pressing.mesh;
+  DeformerComponent* deformer =
+      pressing.owner.getComponent<DeformerComponent>();
+  const MeshHandle handle =
+      mesh.getComponent<const MeshRendererComponent>()->mesh;
+  SFS_PROFILE_COUNT("deformation/meshes looked at", 1);
+
+  // Only once it's gone far enough since it last pressed (pressing again
+  // where it stands changes nothing).
+  const glm::mat4 model = hierarchy::worldMatrix(mesh);
+  auto last = std::find_if(deformer->presses.begin(),
+                           deformer->presses.end(),
+                           [&](const DeformerPress& press)
+                           { return press.mesh == mesh; });
+
+  if (last == deformer->presses.end())
+  {
+    deformer->presses.push_back(
+        DeformerPress{.mesh = mesh, .model = model, .seen = true});
+    pressMesh(mesh,
+              handle,
+              model,
+              pressing.owner,
+              *deformer,
+              glm::vec2(0.0f),
+              false,
+              SLIDE_STRIDE,
+              farthest);
+    return;
+  }
+
+  last->seen = true;
+  const Aabb* bounds = m_meshes.posedBounds(handle, mesh.getId());
+  const float radius =
+      bounds && !bounds->empty()
+          ? std::max(glm::length(bounds->min), glm::length(bounds->max))
+          : 0.0f;
+  const Moved moved = movedFrom(last->model, model, radius);
+  const float texel = DEFORMATION_TEXEL;
+  // Gone further than its turning can tell (a wheel turns round in under
+  // 6.3 radii): as it went last time.
+  const bool rolled =
+      moved.along > radius ? last->rolled : rolling(moved, texel);
+  // Rolling: its radius is how far it reaches below its middle (its axle).
+  const float stride =
+      rolled
+          ? std::clamp(std::sqrt(8.0f * ROLL_ERROR *
+                                 std::max(model[3].z -
+                                              bounds->transformed(model).min.z,
+                                          0.0f)),
+                       texel,
+                       ROLL_STRIDE_MOST)
+          : SLIDE_STRIDE;
+
+  if (moved.along < stride &&
+      (rolled || (moved.rise < RISE_STRIDE && moved.turned < texel)))
+    return;
+
+  SFS_PROFILE_COUNT("deformation/meshes pressed", 1);
+  const glm::vec2 motion(model[3] - last->model[3]);
+  last->model = model;
+  last->rolled = rolled;
+  pressMesh(mesh,
+            handle,
+            model,
+            pressing.owner,
+            *deformer,
+            motion,
+            rolled,
+            stride,
+            farthest);
 }
 
 void DeformationSystem::pressingBelow(const Entity& entity, const Entity& owner)
@@ -791,31 +845,15 @@ void DeformationSystem::pressMesh(const Entity& mesh,
         world.min.x > lay.high().x || world.min.y > lay.high().y)
       continue;
 
-    // Near the ground under it at all?
-    const glm::vec2 middle =
-        (glm::vec2(world.min) + glm::vec2(world.max)) * 0.5f;
-    const std::optional<GroundSurface::Point> under = lay.at(middle);
+    const std::optional<float> below =
+        lookedAtBelow(lay, mesh, handle, model, world, rolled);
 
-    if (!under)
-      continue;
-
-    // A wheel sat down into the ground, in mud, is looked at from its lowest,
-    // so it costs no more than on firm ground. Its lowest point, not its
-    // bounds': turned, their corners reach as much as 1.4 x its radius below
-    // its axle, and from there nothing of it would be under `below`: it'd
-    // press only at each quarter turn, a rut of separate scoops.
-    const float floor =
-        rolled ? std::min(under->height,
-                          lowestPointOf(mesh, handle, model, world.min.z))
-               : under->height;
-    const float below = floor + ABOVE_GROUND;
-
-    if (world.min.z > below)
+    if (!below || world.min.z > *below)
       continue;
 
     {
       SFS_PROFILE_SCOPE("deformation/underside");
-      undersideOf(mesh, handle, model, below, surface.map.texel());
+      undersideOf(mesh, handle, model, *below, surface.map.texel());
     }
 
     if (m_bottom.empty())
@@ -840,20 +878,18 @@ void DeformationSystem::pressMesh(const Entity& mesh,
     const Pressed pressed = pressAlong(
         surface, *over, deformer, model, motion, rolled, tread.get());
 
-    if (!surface.contacts)
-      continue;
-
-    surface.contacts(DeformerContact{
-        .deformer = owner,
-        .mesh = mesh,
-        .low = surface.map.centerOf(over->from),
-        .high = surface.map.centerOf(over->from + over->size - 1),
-        .motion = motion,
-        .sinkDepth = deformer.sinkDepth,
-        .pressed = pressed.pressed,
-        .depth = -pressed.lowest,
-        .softness =
-            pressed.texels > 0 ? pressed.softness / pressed.texels : 0.0f});
+    if (surface.contacts)
+      surface.contacts(DeformerContact{
+          .deformer = owner,
+          .mesh = mesh,
+          .low = surface.map.centerOf(over->from),
+          .high = surface.map.centerOf(over->from + over->size - 1),
+          .motion = motion,
+          .sinkDepth = deformer.sinkDepth,
+          .pressed = pressed.pressed,
+          .depth = -pressed.lowest,
+          .softness =
+              pressed.texels > 0 ? pressed.softness / pressed.texels : 0.0f});
   }
 }
 

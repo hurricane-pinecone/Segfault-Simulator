@@ -45,9 +45,15 @@ namespace sfs
 
 namespace
 {
-constexpr double HELP_DELAY =
-    0.5; // seconds over something before its help shows
-constexpr float WHEEL_STEP = 60.0f; // points a scroll view goes a notch
+// Seconds over something before its help shows.
+constexpr double HELP_DELAY = 0.5;
+// The screen height the UI is laid out for at a scale of 1, in pixels, and
+// the smallest and largest scale the screen's height sets.
+constexpr float REFERENCE_HEIGHT = 1080.0f;
+constexpr float SMALLEST_SCALE = 0.5f;
+constexpr float LARGEST_SCALE = 4.0f;
+// Points a scroll view goes a notch.
+constexpr float WHEEL_STEP = 60.0f;
 } // namespace
 
 UiModule::UiModule(Scene& scene)
@@ -79,9 +85,11 @@ void UiModule::computeCommands(const RenderContext& context)
   m_fonts.beginFrame(); // last frame's text is drawn by now
   m_meshes = context.meshes;
   m_screen = glm::vec2(context.viewportSize);
-  m_scale = m_fixedScale > 0.0f
-                ? m_fixedScale
-                : std::clamp(m_screen.y / 1080.0f, 0.5f, 4.0f) * m_userScale;
+  m_scale = m_fixedScale > 0.0f ? m_fixedScale
+                                : std::clamp(m_screen.y / REFERENCE_HEIGHT,
+                                             SMALLEST_SCALE,
+                                             LARGEST_SCALE) *
+                                      m_userScale;
 
   // How long since the last layout, for easing (real time: it eases while
   // the game's paused too).

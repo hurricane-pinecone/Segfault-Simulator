@@ -49,7 +49,7 @@ private:
   struct Above
   {
     WorldTransformComponent* cache = nullptr;
-    Entity::EntityId id = Entity::InvalidId;
+    Entity::EntityId id = Entity::INVALID_ID;
   };
 
   // The SFS_CHECK_TRANSFORMS check after the pass: every made cache against

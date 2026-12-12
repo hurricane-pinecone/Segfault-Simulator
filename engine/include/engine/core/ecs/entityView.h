@@ -63,6 +63,8 @@ public:
   uint32_t getGeneration() const { return m_entity.getGeneration(); }
   /** Its id. */
   Entity::EntityId getId() const { return m_entity.getId(); }
+  /** Its key (Entity::getKey()): its generation and id in one number. */
+  inline uint64_t getKey() const { return m_entity.getKey(); }
 
   /** Whether it's a living entity with a TComponent. */
   template <typename TComponent>
