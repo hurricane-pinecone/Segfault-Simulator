@@ -3,6 +3,9 @@
 #include "core/util/typeIds.h"
 
 #include <cstdlib>
+#include <string>
+#include <string_view>
+#include <utility>
 #if defined(__GNUC__) || defined(__clang__)
   #include <cxxabi.h>
 #endif
@@ -63,6 +66,33 @@ std::string readableTypeName(const std::type_info& type)
   if (status == 0 && demangled)
     name = demangled;
   std::free(demangled);
+#elif defined(_MSC_VER)
+  // MSVC's names keep the keyword each type was declared with ("class
+  // game::Door", "struct sfs::Foo<class game::Bar>"): dropped, wherever they
+  // start a word, so it reads as the other compilers' do.
+  std::string plain;
+  plain.reserve(name.size());
+
+  for (std::size_t i = 0; i < name.size();)
+  {
+    const bool wordStart = i == 0 || name[i - 1] == '<' || name[i - 1] == ',' ||
+                           name[i - 1] == ' ';
+    bool dropped = false;
+
+    for (const std::string_view keyword :
+         {"class ", "struct ", "enum ", "union "})
+      if (wordStart && std::string_view(name).substr(i).starts_with(keyword))
+      {
+        i += keyword.size();
+        dropped = true;
+        break;
+      }
+
+    if (!dropped)
+      plain += name[i++];
+  }
+
+  name = std::move(plain);
 #endif
   return name;
 }

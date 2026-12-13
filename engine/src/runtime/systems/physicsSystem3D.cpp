@@ -1194,7 +1194,12 @@ struct PhysicsSystem3D::Impl
   {
     for (const Entity& entity : registry.query<RagdollComponent>())
     {
-      RagdollComponent& ragdoll = *entity.getComponent<RagdollComponent>();
+      RagdollComponent* found = entity.getComponent<RagdollComponent>();
+
+      if (!found)
+        continue;
+
+      RagdollComponent& ragdoll = *found;
 
       if (ragdoll.simulating == ragdoll.built)
         continue;
@@ -1259,8 +1264,19 @@ struct PhysicsSystem3D::Impl
         continue;
 
       Record& record = records[slot];
-      const CharacterJoint3DComponent& joint =
-          *entity.getComponent<CharacterJoint3DComponent>();
+      const CharacterJoint3DComponent* held =
+          entity.getComponent<CharacterJoint3DComponent>();
+
+      // (Listed, but its joint just went with its target: none now.)
+      if (!held)
+      {
+        if (record.joint)
+          dropJoint(record);
+
+        continue;
+      }
+
+      const CharacterJoint3DComponent& joint = *held;
       const EntityView target = entity.target<CharacterJoint3DComponent>();
       const Record* to =
           target.isValid() ? find(registry.getEntity(target)) : nullptr;

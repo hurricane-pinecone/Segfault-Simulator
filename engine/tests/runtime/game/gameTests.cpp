@@ -208,6 +208,10 @@ public:
     if (time().frame() < m_lastFrame)
       return;
 
+    // (Fixed frames run as fast as they can: the job's worker, below normal
+    // priority, may not have had its turn yet. It's waited for, as a test
+    // may.)
+    m_job.wait();
     m_seen.jobRan = m_job.ready() && m_job.get() == 7;
 
     const facility::Meshes meshes = scene().meshes();

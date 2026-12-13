@@ -19,6 +19,13 @@ namespace sfs
 
 struct JobSystem::Lifetime
 {
+  // From now on, jobs that come up are dropped, not started.
+  void beginStop()
+  {
+    const std::lock_guard lock(mutex);
+    stopping = true;
+  }
+
   // Waits for the running jobs, and drops those that start later.
   void stop()
   {
@@ -183,6 +190,9 @@ void JobSystem::stop()
     const std::lock_guard lock(m_mutex);
     m_stopping = true;
     pending.swap(m_pending);
+    // In the same step: once a submit is refused, no job queued before it
+    // starts either.
+    m_lifetime->beginStop();
   }
 
   // Outside the lock: a running job that submits takes it, and is waited for

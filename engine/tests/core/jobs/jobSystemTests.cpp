@@ -243,7 +243,9 @@ int main()
     AsyncResult<int> queued = jobs.submit([] { return 2; });
     waitFor([&] { return started.load(); });
     std::thread stopper([&] { jobs.stop(); });
-    sleepMs(10);
+    // Once a submit is refused, stop() has begun: the queued job won't
+    // start, whenever the running one ends.
+    waitFor([&] { return jobs.submit([] { return 0; }).failed(); });
     release = true;
     stopper.join();
     CHECK(running.ready() && running.get() == 1);
