@@ -315,6 +315,19 @@ struct [[sfs::event_news]] TileClearedEvent
   glm::vec2 hi{0.0f};
 };
 
+/**
+ * Whether a point lies on a cleared tile (its low edges in, its high ones
+ * out, so a point on a shared edge is on one tile only).
+ * @param cleared the cleared tile
+ * @param at the point; its height doesn't count
+ * @return true if it's on the tile
+ */
+inline bool covers(const TileClearedEvent& cleared, const glm::vec3& at)
+{
+  return at.x >= cleared.lo.x && at.x < cleared.hi.x && at.y >= cleared.lo.y &&
+         at.y < cleared.hi.y;
+}
+
 /** Something that blows up was put back on a tile the player came back to,
  *  already spent there (TownSystem): it's as it was left. */
 struct [[sfs::event_news]] SpentExplosiveRestoredEvent

@@ -4,6 +4,7 @@
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
+#include <engine/core/math/angles.h>
 #include "components/Mover.h"
 
 #include <glm/glm/ext/quaternion_float.hpp>
@@ -14,9 +15,6 @@
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/gtc/constants.hpp>
 
-#include <algorithm>
-#include <cmath>
-
 namespace rotgut
 {
 
@@ -25,24 +23,6 @@ namespace
 // Slower than this, m/s, it's standing still.
 constexpr float STILL = 0.15f;
 
-float yawOf(const glm::quat& rotation)
-{
-  const glm::vec3 ahead = rotation * glm::vec3(1.0f, 0.0f, 0.0f);
-  return std::atan2(ahead.y, ahead.x);
-}
-
-// The shortest turn from one heading to another, in (-pi, pi].
-float turnBetween(float from, float to)
-{
-  float turn = std::fmod(to - from, glm::two_pi<float>());
-
-  if (turn > glm::pi<float>())
-    turn -= glm::two_pi<float>();
-  else if (turn <= -glm::pi<float>())
-    turn += glm::two_pi<float>();
-
-  return turn;
-}
 } // namespace
 
 void MovementSystem::create()
@@ -67,11 +47,11 @@ void MovementSystem::update(double deltaTime)
     if (!facing || glm::length(way) <= 1e-3f)
       continue;
 
-    const float yaw = yawOf(facing->rotation);
-    const float step = std::clamp(turnBetween(yaw, std::atan2(way.y, way.x)),
-                                  -mover.turnRate * dt,
-                                  mover.turnRate * dt);
-    facing->rotation = glm::angleAxis(yaw + step, glm::vec3(0.0f, 0.0f, 1.0f));
+    const float heading =
+        sfs::math::moveTowardsAngle(sfs::math::yawOf(facing->rotation),
+                                    sfs::math::headingOf(way),
+                                    mover.turnRate * dt);
+    facing->rotation = sfs::math::yawRotation(heading);
   }
 }
 

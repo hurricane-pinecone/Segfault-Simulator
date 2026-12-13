@@ -40,7 +40,7 @@ constexpr float INF = std::numeric_limits<float>::infinity();
 inline bool arrives(Pose2 end, Pose2 target)
 {
   return glm::length(end.position - target.position) < 0.01f &&
-         std::abs(wrapAngle(end.heading - target.heading)) < 0.005f;
+         std::abs(math::wrapAngle(end.heading - target.heading)) < 0.005f;
 }
 
 /**

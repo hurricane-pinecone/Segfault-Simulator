@@ -4,15 +4,17 @@
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/query.h>
 #include <engine/core/ecs/queryView.h>
+#include <engine/core/math/angles.h>
+#include <engine/core/math/randomDraws.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/physics3D.h>
 #include <engine/runtime/facilities/prefabs.h>
 #include <engine/runtime/systems/collisionWorld3D.h>
-#include "components/Companion.h"
 #include "components/Explosive.h"
-#include "components/Survivor.h"
+#include "components/Leader.h"
 #include "data/ArenaSpec.h"
 #include "data/Events.h"
+#include "data/Placement.h"
 #include "data/Random.h"
 
 #include <glm/glm/ext/quaternion_float.hpp>
@@ -23,7 +25,7 @@
 #include <glm/glm/gtc/constants.hpp>
 
 #include <algorithm>
-#include <cmath>
+#include <optional>
 #include <random>
 
 namespace rotgut
@@ -36,12 +38,6 @@ constexpr int TRIES = 8;
 // How much room one needs, metres.
 constexpr float ROOM = 0.7f;
 
-// Whether `at` lies on the cleared tile.
-bool inside(const glm::vec3& at, const TileClearedEvent& cleared)
-{
-  return at.x >= cleared.lo.x && at.x < cleared.hi.x && at.y >= cleared.lo.y &&
-         at.y < cleared.hi.y;
-}
 } // namespace
 
 void PropSystem::create()
@@ -68,36 +64,29 @@ void PropSystem::update(double deltaTime)
   m_nextIn = arena->propEvery;
   glm::vec2 player{0.0f};
 
-  for (auto [entity, transform] :
-       registry->query<sfs::With<Survivor>, const sfs::TransformComponent>())
-    if (!entity.hasComponent<Companion>())
-      player = glm::vec2(transform.position);
+  for (const sfs::TransformComponent& transform :
+       registry->query<sfs::With<Leader>, const sfs::TransformComponent>())
+    player = glm::vec2(transform.position);
 
-  std::uniform_real_distribution<float> away(
-      arena->propClearance, std::max(arena->propReach, arena->propClearance));
-  std::uniform_real_distribution<float> turn(0.0f, glm::two_pi<float>());
-  const sfs::CollisionShape3D room{
-      sfs::CollisionShape3D::Kind::Sphere, glm::vec3(ROOM), glm::vec3(0.0f)};
-
-  for (int attempt = 0; attempt < TRIES; ++attempt)
+  const auto draw = [&]
   {
-    const float heading = turn(m_random);
-    const glm::vec2 at =
-        player +
-        glm::vec2(std::cos(heading), std::sin(heading)) * away(m_random);
+    return player + sfs::math::randomInRing(
+                        m_random,
+                        arena->propClearance,
+                        std::max(arena->propReach, arena->propClearance));
+  };
+  const std::optional<glm::vec2> at =
+      findClearSpot(physics(), draw, TRIES, ROOM, ROOM + 0.05f);
 
-    if (physics().overlaps(room,
-                           glm::vec3(at, ROOM + 0.05f),
-                           glm::quat(1.0f, 0.0f, 0.0f, 0.0f)))
-      continue;
-
-    sfs::TransformComponent placed;
-    placed.position = glm::vec3(at, 0.0f);
-    placed.rotation =
-        glm::angleAxis(turn(m_random), glm::vec3(0.0f, 0.0f, 1.0f));
-    prefabs().spawn(arena->props[m_random() % arena->props.size()], placed);
+  if (!at)
     return;
-  }
+
+  sfs::TransformComponent placed;
+  placed.position = glm::vec3(*at, 0.0f);
+  placed.rotation = sfs::math::yawRotation(sfs::math::randomAngle(m_random));
+  prefabs().spawn(
+      arena->props[sfs::math::randomIndex(m_random, arena->props.size())],
+      placed);
 }
 
 void PropSystem::onTileCleared(const TileClearedEvent& cleared)
@@ -106,7 +95,7 @@ void PropSystem::onTileCleared(const TileClearedEvent& cleared)
 
   for (auto [entity, transform] :
        getEntities<sfs::With<Scattered>, const sfs::TransformComponent>())
-    if (inside(transform.position, cleared))
+    if (covers(cleared, transform.position))
       m_cleared.push_back(entity);
 
   for (const sfs::Entity& prop : m_cleared)

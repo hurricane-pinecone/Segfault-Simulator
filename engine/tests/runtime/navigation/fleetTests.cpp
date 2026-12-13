@@ -102,15 +102,15 @@ float gapOf(const std::vector<Footprint>& feet, const BoxSpace& solids)
     float gap = std::numeric_limits<float>::infinity();
 
     for (const SolidOutline& s : solids.solids())
-      gap = std::min(gap, distanceTo(s, unit(s.yaw), at));
+      gap = std::min(gap, distanceTo(s, sfs::math::directionOf(s.yaw), at));
 
     return gap;
   };
 
   for (const Footprint& p : feet)
   {
-    const glm::vec2 f = unit(p.heading);
-    const glm::vec2 l = leftOf(f);
+    const glm::vec2 f = sfs::math::directionOf(p.heading);
+    const glm::vec2 l = sfs::math::leftOf(f);
     const glm::vec2 corners[] = {
         -p.half, {p.half.x, -p.half.y}, p.half, {-p.half.x, p.half.y}};
 
@@ -228,7 +228,7 @@ std::shared_ptr<const AgentPath>
 linePath(glm::vec2 from, float heading, float length)
 {
   vehicle::VehiclePath p;
-  const glm::vec2 dir = unit(heading);
+  const glm::vec2 dir = sfs::math::directionOf(heading);
 
   for (float s = 0.0f; s <= length + 1.0e-4f; s += 0.1f)
   {
@@ -329,7 +329,7 @@ std::shared_ptr<const AgentPath> turnPath(const AgentSpec& spec,
     if (turning)
       h += k * step;
 
-    at += float(gear) * step * unit(h);
+    at += float(gear) * step * sfs::math::directionOf(h);
     s += step;
     put(turning ? k : 0.0f);
   }
@@ -958,7 +958,8 @@ int main()
     f.setPath(2, linePath(from, heading, 26.0f));
     const std::map<Fleet::AgentId, AgentGoal> goals{
         {1, {.pose = {{40.0f, 28.3f}, 0.0f}}},
-        {2, {.pose = {from + 26.0f * unit(heading), heading}}}};
+        {2,
+         {.pose = {from + 26.0f * sfs::math::directionOf(heading), heading}}}};
     bool set = false;
     bool arrived1 = false;
     bool arrived2 = false;

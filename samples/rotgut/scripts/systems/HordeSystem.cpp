@@ -5,15 +5,17 @@
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/query.h>
 #include <engine/core/ecs/queryView.h>
+#include <engine/core/math/angles.h>
+#include <engine/core/math/randomDraws.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/physics3D.h>
 #include <engine/runtime/facilities/prefabs.h>
 #include <engine/runtime/systems/collisionWorld3D.h>
-#include "components/Companion.h"
-#include "components/Survivor.h"
+#include "components/Leader.h"
 #include "components/Zombie.h"
 #include "data/ArenaSpec.h"
 #include "data/Events.h"
+#include "data/Placement.h"
 #include "data/Random.h"
 #include "data/RunState.h"
 
@@ -24,7 +26,7 @@
 #include <glm/glm/gtc/constants.hpp>
 
 #include <algorithm>
-#include <cmath>
+#include <optional>
 #include <random>
 #include <tuple>
 #include <vector>
@@ -43,12 +45,6 @@ constexpr float SURGE_SPREAD = 0.5f;
 // How much room a zombie needs where it comes in, metres.
 constexpr float ROOM = 0.5f;
 
-// Whether `at` lies on the cleared tile.
-bool inside(const glm::vec3& at, const TileClearedEvent& cleared)
-{
-  return at.x >= cleared.lo.x && at.x < cleared.hi.x && at.y >= cleared.lo.y &&
-         at.y < cleared.hi.y;
-}
 } // namespace
 
 void HordeSystem::create()
@@ -88,21 +84,16 @@ void HordeSystem::update(double deltaTime)
   if (horde->surgeIn <= 0.0f)
   {
     horde->surging += arena->surgeSize + arena->surgeGrowth * horde->surges;
-    horde->surgeFrom = std::uniform_real_distribution<float>(
-        0.0f, glm::two_pi<float>())(m_random);
+    horde->surgeFrom = sfs::math::randomAngle(m_random);
     horde->surgeIn += arena->surgeEvery;
     ++horde->surges;
   }
 
   glm::vec2 player{0.0f};
 
-  for (auto [entity, transform] :
-       registry->query<sfs::With<Survivor>, const sfs::TransformComponent>())
-    if (!entity.hasComponent<Companion>())
-    {
-      player = glm::vec2(transform.position);
-      break;
-    }
+  for (const sfs::TransformComponent& transform :
+       registry->query<sfs::With<Leader>, const sfs::TransformComponent>())
+    player = glm::vec2(transform.position);
 
   // A surge comes on top of the most alive at once, up to the cap.
   const int most = std::min(
@@ -144,7 +135,7 @@ void HordeSystem::onTileCleared(const TileClearedEvent& cleared)
   for (auto [entity, zombie, transform] :
        registry->query<const Zombie, const sfs::TransformComponent>())
     if (zombie.state != ZombieState::Dead &&
-        inside(transform.position, cleared))
+        covers(cleared, transform.position))
       m_cleared.push_back(entity);
 
   Horde* horde = registry->sceneData<Horde>();
@@ -166,10 +157,9 @@ void HordeSystem::onZombieKilled(const ZombieKilledEvent&)
 
 const sfs::PrefabRef* HordeSystem::pick(const ArenaSpec& arena, float minutes)
 {
-  const float roll =
-      std::uniform_real_distribution<float>(0.0f, 1.0f)(m_random);
+  const float roll = sfs::math::random01(m_random);
   const auto from = [&](const std::vector<sfs::PrefabRef>& kind)
-  { return &kind[m_random() % kind.size()]; };
+  { return &kind[sfs::math::randomIndex(m_random, kind.size())]; };
   float share = 0.0f;
 
   // The rarer kinds first, each its share once its time has come.
@@ -201,40 +191,37 @@ bool HordeSystem::spawn(const ArenaSpec& arena,
   if (!prefab)
     return false;
 
-  std::uniform_real_distribution<float> turn(0.0f, glm::two_pi<float>());
-  std::uniform_real_distribution<float> spread(-SURGE_SPREAD, SURGE_SPREAD);
-  std::uniform_real_distribution<float> away(arena.spawnNear, arena.spawnFar);
-  const sfs::CollisionShape3D room{
-      sfs::CollisionShape3D::Kind::Sphere, glm::vec3(ROOM), glm::vec3(0.0f)};
-
-  for (int attempt = 0; attempt < TRIES; ++attempt)
+  // Within the surge's spread of its heading, or anywhere round; standing
+  // room among what doesn't move.
+  const auto draw = [&]
   {
-    const float heading = angle ? *angle + spread(m_random) : turn(m_random);
-    const glm::vec2 out(std::cos(heading), std::sin(heading));
-    const glm::vec2 at = player + out * away(m_random);
+    const float heading =
+        angle ? *angle + sfs::math::randomRange(
+                             m_random, -SURGE_SPREAD, SURGE_SPREAD)
+              : sfs::math::randomAngle(m_random);
+    const float away =
+        sfs::math::randomRange(m_random, arena.spawnNear, arena.spawnFar);
+    return player + sfs::math::directionOf(heading) * away;
+  };
+  const std::optional<glm::vec2> at = findClearSpot(
+      physics(), draw, TRIES, ROOM, 0.9f, {.dynamicBodies = false});
 
-    if (physics().overlaps(room,
-                           glm::vec3(at, 0.9f),
-                           glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-                           {.dynamicBodies = false}))
-      continue;
+  if (!at)
+    return false;
 
-    sfs::TransformComponent placed;
-    placed.position = glm::vec3(at, 0.0f);
-    const sfs::Entity zombie = prefabs().spawn(*prefab, placed);
+  sfs::TransformComponent placed;
+  placed.position = glm::vec3(*at, 0.0f);
+  const sfs::Entity zombie = prefabs().spawn(*prefab, placed);
 
-    if (!zombie.isValid())
-      return false;
+  if (!zombie.isValid())
+    return false;
 
-    if (Zombie* made = zombie.getComponent<Zombie>())
-      made->pace = (1.0f + arena.speedGrowth * minutes) *
-                   std::uniform_real_distribution<float>(0.85f, 1.2f)(m_random);
+  if (Zombie* made = zombie.getComponent<Zombie>())
+    made->pace = (1.0f + arena.speedGrowth * minutes) *
+                 sfs::math::randomRange(m_random, 0.85f, 1.2f);
 
-    ++horde.alive;
-    return true;
-  }
-
-  return false;
+  ++horde.alive;
+  return true;
 }
 
 } // namespace rotgut

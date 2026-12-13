@@ -1,6 +1,7 @@
 #pragma once
 // sfs-ignore-file(no-script-type): helpers, nothing to register
 
+#include <engine/core/math/randomDraws.h>
 #include <engine/core/particles/decal.h>
 #include <engine/core/rendering/stains.h>
 #include <engine/runtime/rendering/modules/decalModule.h>
@@ -51,19 +52,18 @@ inline void layStain(sfs::DecalModule& decals,
   layer.maxTiles = sfs::STAIN_MOST_TILES;
   decals.setStainLayer(layer);
 
-  const float v = gore.stainVariance;
-  std::uniform_real_distribution<float> vary(-v, v);
-  const BloodStain& look = looks[random() % looks.size()];
+  // A draw of the stain's variance either way.
+  const auto vary = [&random, v = gore.stainVariance]
+  { return sfs::math::randomRange(random, -v, v); };
+  const BloodStain& look = looks[sfs::math::randomIndex(random, looks.size())];
   sfs::DecalSpawn spawn;
   spawn.worldPos = at;
-  spawn.size = size * (1.0f + vary(random)) *
-               glm::vec2(1.0f + vary(random) * 0.7f, 1.0f);
+  spawn.size = size * (1.0f + vary()) * glm::vec2(1.0f + vary() * 0.7f, 1.0f);
   spawn.rotation = rotation;
-  spawn.color =
-      glm::vec4(gore.stainColor * (1.0f + vary(random) * 0.6f), opacity);
+  spawn.color = glm::vec4(gore.stainColor * (1.0f + vary() * 0.6f), opacity);
   spawn.textureId = &look.texture;
   spawn.merge = true;
-  spawn.spreadTime = spreadTime * (1.0f + vary(random));
+  spawn.spreadTime = spreadTime * (1.0f + vary());
   spawn.clipping = sfs::Clipping::None;
   decals.addDecal(spawn);
 }

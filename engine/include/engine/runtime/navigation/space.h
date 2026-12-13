@@ -375,8 +375,8 @@ HeightBand bandOf(std::span<const Box3> boxes);
  * How far a point is from a solid's outline at any height: THE one distance
  * to a footprint.
  * @param solid the footprint
- * @param axis its yaw's direction, unit(solid.yaw), worked out once by the
- *   caller for many points
+ * @param axis its yaw's direction, math::directionOf(solid.yaw), worked out
+ * once by the caller for many points
  * @param point where from
  * @return metres; 0 or less on or in it
  */
@@ -412,7 +412,7 @@ inline float reachOf(const SolidOutline& solid)
  * Each cell of a raster whose middle a footprint comes within `inflate` of,
  * handed to `f` by its row-major index. THE one way a footprint is rastered.
  * @param solid the footprint
- * @param axis its yaw's direction, unit(solid.yaw)
+ * @param axis its yaw's direction, math::directionOf(solid.yaw)
  * @param origin the raster's lowest corner
  * @param cell a cell's size in metres
  * @param width cells across
@@ -536,7 +536,7 @@ public:
   static constexpr uint32_t OWN_PART = 1u << 31;
 
 private:
-  /** Each of its solids' unit(yaw), in their order. */
+  /** Each of its solids' math::directionOf(yaw), in their order. */
   std::vector<glm::vec2> m_axes;
   std::shared_ptr<const Space> m_base;
   bool m_none = true;

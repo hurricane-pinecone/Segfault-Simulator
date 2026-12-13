@@ -58,7 +58,7 @@ Traffic::Claim along(float x0,
 Traffic::Claim withStretch(Traffic::Claim c, float length)
 {
   const Footprint here = c.body.front();
-  const glm::vec2 on = unit(here.heading);
+  const glm::vec2 on = sfs::math::directionOf(here.heading);
   c.here = c.body.size();
 
   for (float s = 1.0f; s <= length; s += 1.0f)

@@ -61,7 +61,7 @@ std::vector<Segment> smooth(const Motions& rig, const Way& c, const Goal* goal)
         // Towing, the trailer must come to pose j as the search had it, or
         // the way on from there isn't the way the search checked.
         if (rig.q.vehicle.trailer && j < n - 1 &&
-            std::abs(wrapAngle(w.hitch - c.hitch[j])) > 0.05f)
+            std::abs(math::wrapAngle(w.hitch - c.hitch[j])) > 0.05f)
           continue;
 
         // The goal must be come to in the gear it asks for, which is the
@@ -70,7 +70,8 @@ std::vector<Segment> smooth(const Motions& rig, const Way& c, const Goal* goal)
           continue;
 
         if (j == n - 1 && goal && goal->hitch &&
-            std::abs(wrapAngle(w.hitch - *goal->hitch)) > goal->hitchTolerance)
+            std::abs(math::wrapAngle(w.hitch - *goal->hitch)) >
+                goal->hitchTolerance)
           continue;
 
         out.insert(out.end(), word.begin(), word.end());

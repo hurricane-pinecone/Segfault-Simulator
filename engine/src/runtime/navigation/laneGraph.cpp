@@ -255,7 +255,8 @@ LaneGraph::route(glm::vec2 from, glm::vec2 to, const Options& o) const
         const float travelled =
             std::max(glm::distance(kept[a], kept[b]), 1.0e-3f);
         s.curvature.push_back(
-            wrapAngle(s.poses[b].heading - s.poses[a].heading) / travelled);
+            math::wrapAngle(s.poses[b].heading - s.poses[a].heading) /
+            travelled);
       }
 
       out.push_back(std::move(s));
@@ -289,8 +290,8 @@ LaneGraph::route(glm::vec2 from, glm::vec2 to, const Options& o) const
     else
     {
       const float turn =
-          std::abs(wrapAngle(headingOf(lines[i + 1].points, false) -
-                             headingOf(line.points, true)));
+          std::abs(math::wrapAngle(headingOf(lines[i + 1].points, false) -
+                                   headingOf(line.points, true)));
 
       if (turn > o.corner)
       {

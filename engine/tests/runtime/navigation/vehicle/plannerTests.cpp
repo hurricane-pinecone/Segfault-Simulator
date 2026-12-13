@@ -179,7 +179,7 @@ float leastGap(const VehicleModel& v,
 
     for (const SolidOutline& s : solids.solids())
       if (band.meets(s))
-        gap = std::min(gap, distanceTo(s, unit(s.yaw), at));
+        gap = std::min(gap, distanceTo(s, sfs::math::directionOf(s.yaw), at));
 
     return gap;
   };
@@ -187,7 +187,7 @@ float leastGap(const VehicleModel& v,
   for (std::size_t i = 0; i < p.points.size(); i += 4)
   {
     const Pose2 at = p.points[i].pose;
-    const glm::vec2 f = unit(at.heading);
+    const glm::vec2 f = sfs::math::directionOf(at.heading);
     const glm::vec2 l{-f.y, f.x};
 
     for (const Box3& b : v.boxes)
@@ -470,7 +470,7 @@ std::vector<SolidOutline> pocketPosts(const PlanRequest& q,
   const float post = 0.08f;
   const auto gapTo = [&](glm::vec2 p, Pose2 at)
   {
-    const glm::vec2 f = unit(at.heading);
+    const glm::vec2 f = sfs::math::directionOf(at.heading);
     const glm::vec2 d = p - at.position;
     const float x = glm::dot(d, f);
     const float y = glm::dot(d, glm::vec2(-f.y, f.x));
@@ -502,7 +502,7 @@ std::vector<SolidOutline> pocketPosts(const PlanRequest& q,
 
   for (const Pose2& at : along)
   {
-    const glm::vec2 f = unit(at.heading);
+    const glm::vec2 f = sfs::math::directionOf(at.heading);
     const glm::vec2 l{-f.y, f.x};
 
     for (float x = body.back; x <= body.front + 1e-3f; x += 0.1f)
@@ -514,7 +514,7 @@ std::vector<SolidOutline> pocketPosts(const PlanRequest& q,
   }
 
   const Pose2 end = along.back();
-  const glm::vec2 ahead = unit(end.heading);
+  const glm::vec2 ahead = sfs::math::directionOf(end.heading);
 
   for (float y = -body.half - clear - post; y <= body.half + clear + post;
        y += 0.1f)
@@ -854,7 +854,8 @@ int main()
     CHECK(!touches(c, stand, std::nullopt).has_value());
     // The search from the start sets off one of its 1.5 m straights short of
     // the mouth, so the first pose it grows forward is the mouth.
-    c.from = {mouth.position - 1.5f * unit(mouth.heading), mouth.heading};
+    c.from = {mouth.position - 1.5f * sfs::math::directionOf(mouth.heading),
+              mouth.heading};
     c.nodeBudget = 300;
     c.budgetCap = 1200;
     CHECK(!touches(c, c.from, std::nullopt).has_value());
@@ -1250,8 +1251,8 @@ int main()
         if (p.points[k].gear != p.points[k - 1].gear)
           left = right = 0.0f;
 
-        const float d =
-            wrapAngle(p.points[k].pose.heading - p.points[k - 1].pose.heading);
+        const float d = sfs::math::wrapAngle(p.points[k].pose.heading -
+                                             p.points[k - 1].pose.heading);
         left = std::max(left + d, 0.0f);
         right = std::max(right - d, 0.0f);
         most = std::max(most, std::max(left, right));
@@ -1440,7 +1441,8 @@ int main()
     CHECK(!steps.empty());
     const Pose2 end = endOf(r.path.start, steps);
     CHECK(glm::length(end.position - r.path.end().position) < 0.01f);
-    CHECK(std::abs(wrapAngle(end.heading - r.path.end().heading)) < 1.0e-3f);
+    CHECK(std::abs(sfs::math::wrapAngle(end.heading - r.path.end().heading)) <
+          1.0e-3f);
     CHECK(std::abs(lengthOf(steps) - r.path.length()) < 0.01f);
     // A cusp, the same point twice, is no step; each step's gear is the
     // later point's.
@@ -1526,7 +1528,7 @@ int main()
     // trailer's tail, not driven in and shuffled back at the end.
     CHECK(lastRun(r.path.segments) >= 11.3f);
     CHECK(glm::length(r.path.end().position - glm::vec2(2, 0)) < 0.03f);
-    CHECK(std::abs(wrapAngle(r.path.end().heading)) < 0.01f);
+    CHECK(std::abs(sfs::math::wrapAngle(r.path.end().heading)) < 0.01f);
     CHECK(std::abs(r.path.points.back().hitch) <= 0.12f + 0.02f);
     CHECK(!r.stats.exactMiss);
     CHECK(r.stats.nodes < 20000);

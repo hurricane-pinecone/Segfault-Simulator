@@ -4,6 +4,7 @@
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
+#include <engine/core/math/randomDraws.h>
 #include <engine/core/particles/particleCurves.h>
 #include <engine/core/particles/particleEffect.h>
 #include <engine/core/particles/particleEngine.h>
@@ -140,8 +141,7 @@ void BurningSystem::update(double deltaTime)
       const float apart = glm::distance(
           glm::vec2(where.position), glm::vec2(transform.position));
 
-      if (apart < CATCH_REACH && std::uniform_real_distribution<float>(
-                                     0.0f, 1.0f)(m_random) < CATCH_CHANCE)
+      if (apart < CATCH_REACH && sfs::math::random01(m_random) < CATCH_CHANCE)
         m_caught.push_back(
             {other, burning.left * CAUGHT_SHARE, burning.damage});
     }

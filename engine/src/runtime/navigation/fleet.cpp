@@ -1231,7 +1231,7 @@ void Fleet::drive(AgentId id, Agent& a, float dt)
       if (p && a.solidBy == sched.by &&
           glm::distance(end.position, a.solidEnd.position) <
               m_settings.sameEndDistance &&
-          std::abs(wrapAngle(end.heading - a.solidEnd.heading)) <
+          std::abs(math::wrapAngle(end.heading - a.solidEnd.heading)) <
               m_settings.sameEndHeading &&
           std::abs(length - a.solidLength) < m_settings.sameLength)
       {

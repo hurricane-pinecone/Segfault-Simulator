@@ -181,6 +181,7 @@
     "crawlStride": 1.0
    },
    "Prey": {},
+   "Leader": {},
    "ScriptComponent": {
     "script": "Player",
     "fields": {}

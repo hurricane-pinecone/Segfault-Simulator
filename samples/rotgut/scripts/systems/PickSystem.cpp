@@ -5,6 +5,7 @@
 #include <engine/core/ecs/query.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/logger/logger.h>
+#include <engine/core/math/randomDraws.h>
 #include <engine/runtime/facilities/assets.h>
 #include "components/Companion.h"
 #include "components/Gunner.h"
@@ -135,7 +136,7 @@ void PickSystem::offer(Picks& picks)
       continue;
     }
 
-    float roll = std::uniform_real_distribution<float>(0.0f, total)(m_random);
+    float roll = sfs::math::randomRange(m_random, 0.0f, total);
     std::size_t drawn = 0;
 
     while (drawn + 1 < m_candidates.size() && roll > m_candidates[drawn].weight)
@@ -147,17 +148,16 @@ void PickSystem::offer(Picks& picks)
   }
 
   // Now and then, in places of their own, someone to join and a new gun.
-  std::uniform_real_distribution<float> chance(0.0f, 1.0f);
   std::array<std::size_t, 3> slots{0, 1, 2};
   std::shuffle(slots.begin(), slots.end(), m_random);
   std::size_t used = 0;
   Offer special;
 
-  if ((picks.made == 0 || chance(m_random) < RECRUIT_CHANCE) &&
+  if ((picks.made == 0 || sfs::math::random01(m_random) < RECRUIT_CHANCE) &&
       offerRecruit(special))
     picks.choices[slots[used++]] = special;
 
-  if (chance(m_random) < WEAPON_CHANCE && offerWeapon(special))
+  if (sfs::math::random01(m_random) < WEAPON_CHANCE && offerWeapon(special))
     picks.choices[slots[used++]] = special;
 }
 
@@ -197,11 +197,13 @@ bool PickSystem::offerRecruit(Offer& offer)
   if (count == 0)
     return false;
 
-  offer = Offer{Upgrade::Recruit,
-                {},
-                {},
-                sfs::AssetRef<RecruitSpec>(
-                    roster->recruits.assets[left[m_random() % count]].asset())};
+  offer = Offer{
+      Upgrade::Recruit,
+      {},
+      {},
+      sfs::AssetRef<RecruitSpec>(
+          roster->recruits.assets[left[sfs::math::randomIndex(m_random, count)]]
+              .asset())};
   return true;
 }
 
@@ -213,7 +215,8 @@ bool PickSystem::offerWeapon(Offer& offer)
     return false;
 
   // Someone, and a gun they haven't got.
-  const sfs::Entity who = m_gunners[m_random() % m_gunners.size()];
+  const sfs::Entity who =
+      m_gunners[sfs::math::randomIndex(m_random, m_gunners.size())];
   const WeaponSpec* held = who.getComponent<const Gunner>()->weapon.get();
   std::array<std::size_t, 16> others{};
   std::size_t count = 0;
@@ -226,12 +229,13 @@ bool PickSystem::offerWeapon(Offer& offer)
   if (count == 0)
     return false;
 
-  offer =
-      Offer{Upgrade::Weapon,
-            who,
-            sfs::AssetRef<WeaponSpec>(
-                arsenal->weapons.assets[others[m_random() % count]].asset()),
-            {}};
+  offer = Offer{Upgrade::Weapon,
+                who,
+                sfs::AssetRef<WeaponSpec>(
+                    arsenal->weapons
+                        .assets[others[sfs::math::randomIndex(m_random, count)]]
+                        .asset()),
+                {}};
   return true;
 }
 

@@ -17,6 +17,7 @@
 #include "components/Explosive.h"
 #include "components/Gunner.h"
 #include "components/Knockback.h"
+#include "components/Leader.h"
 #include "components/Mover.h"
 #include "components/Muzzle.h"
 #include "components/Ragdolled.h"
@@ -743,6 +744,10 @@ void sfsRegisterModule(sfs::reflect::TypeRegistry& registry)
   }
   { // rotgut::KnockedDown (Knockback.h)
     TypeInfo type = componentType<rotgut::KnockedDown>("KnockedDown", "Knocked Down", "Rotgut");
+    registry.add(std::move(type));
+  }
+  { // rotgut::Leader (Leader.h)
+    TypeInfo type = componentType<rotgut::Leader>("Leader", "Leader", "Rotgut");
     registry.add(std::move(type));
   }
   { // rotgut::Mover (Mover.h)

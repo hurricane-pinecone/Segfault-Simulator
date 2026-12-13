@@ -7,6 +7,8 @@
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
+#include <engine/core/math/angles.h>
+#include <engine/core/math/approach.h>
 #include <engine/runtime/facilities/physics3D.h>
 #include "components/Knockback.h"
 #include "components/Mover.h"
@@ -22,7 +24,6 @@
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 
 namespace rotgut
@@ -128,8 +129,9 @@ void KnockdownSystem::update(double deltaTime)
        registry->query<Staggered, sfs::RigidBody3DComponent>())
   {
     staggered.left -= dt;
-    const float keep = std::exp(-STAGGER_DRAG * dt);
-    body.velocity = glm::vec3(glm::vec2(body.velocity) * keep, body.velocity.z);
+    const glm::vec2 sliding = sfs::math::damp(
+        glm::vec2(body.velocity), glm::vec2(0.0f), STAGGER_DRAG, dt);
+    body.velocity = glm::vec3(sliding, body.velocity.z);
 
     if (staggered.left <= 0.0f)
     {
@@ -244,8 +246,7 @@ bool KnockdownSystem::standUp(const sfs::Entity& entity,
 
   if (glm::length(ahead) > 1e-3f && mover && mover->facing.isValid())
     if (auto* facing = mover->facing.getComponent<sfs::TransformComponent>())
-      facing->rotation = glm::angleAxis(
-          std::atan2(ahead.y, ahead.x), glm::vec3(0.0f, 0.0f, 1.0f));
+      facing->rotation = sfs::math::yawRotation(sfs::math::headingOf(ahead));
 
   // Legless, it drags itself on from where it lies.
   if (!has(zombie, Part::LegL) || !has(zombie, Part::LegR))

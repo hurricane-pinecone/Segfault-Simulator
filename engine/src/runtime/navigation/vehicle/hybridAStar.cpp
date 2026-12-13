@@ -245,9 +245,9 @@ uint64_t keyOf(const Node& n, const Tunables& t, bool towing, bool open)
       static_cast<int64_t>(std::floor(n.pose.position.x / cell)) + (1 << 19);
   const int64_t iy =
       static_cast<int64_t>(std::floor(n.pose.position.y / cell)) + (1 << 19);
-  const int64_t ih =
-      static_cast<int64_t>(std::floor(wrapPositive(n.pose.heading) / bin)) +
-      (open ? 64 : 0);
+  const int64_t ih = static_cast<int64_t>(std::floor(
+                         math::wrapAnglePositive(n.pose.heading) / bin)) +
+                     (open ? 64 : 0);
   const int64_t hb =
       towing ? static_cast<int64_t>(std::lround(n.hitch / t.hitchBin)) + 15 : 0;
   return (static_cast<uint64_t>(ix & 0xFFFFF) << 44) |
@@ -533,7 +533,7 @@ public:
       if (!m_vias.empty() && m_grown % 3 == 0)
         tryVias(i);
 
-      const glm::vec2 fw = unit(n.pose.heading);
+      const glm::vec2 fw = math::directionOf(n.pose.heading);
       const glm::vec2 lw{-fw.y, fw.x};
 
       for (std::size_t p = 0; p < m_prims.size(); ++p)
@@ -772,7 +772,7 @@ private:
 
     m_rig.settleRoom(m_poses.back(), m_hitches.back(), w);
     w.end = m_poses.back();
-    w.end.heading = wrapAngle(w.end.heading);
+    w.end.heading = math::wrapAngle(w.end.heading);
     return true;
   }
 
@@ -804,7 +804,8 @@ private:
           (static_cast<uint64_t>(
                static_cast<int64_t>(std::floor(p.position.y / 0.1f)) & 0xFFFFF)
            << 12) ^
-          static_cast<uint64_t>(std::floor(wrapPositive(p.heading) / 0.01f));
+          static_cast<uint64_t>(
+              std::floor(math::wrapAnglePositive(p.heading) / 0.01f));
       float least = INF;
 
       if (const auto it = m_near.find(key); it != m_near.end())
@@ -1205,7 +1206,7 @@ private:
           continue;
 
         if (g.hitch &&
-            std::abs(wrapAngle(w.hitch - *g.hitch)) > g.hitchTolerance)
+            std::abs(math::wrapAngle(w.hitch - *g.hitch)) > g.hitchTolerance)
           continue;
 
         offered = offer(from,
@@ -1291,7 +1292,7 @@ private:
             continue;
 
           if (g.hitch &&
-              std::abs(wrapAngle(w.hitch - *g.hitch)) > g.hitchTolerance)
+              std::abs(math::wrapAngle(w.hitch - *g.hitch)) > g.hitchTolerance)
             continue;
 
           offered =

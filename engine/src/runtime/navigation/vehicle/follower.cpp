@@ -160,9 +160,9 @@ PathPoint Follower::at(float s) const
   out.s = s;
   out.pose.position = a.pose.position + t * (b.pose.position - a.pose.position);
   out.pose.heading =
-      a.pose.heading + t * wrapAngle(b.pose.heading - a.pose.heading);
+      a.pose.heading + t * math::wrapAngle(b.pose.heading - a.pose.heading);
   out.curvature = a.curvature + t * (b.curvature - a.curvature);
-  out.hitch = a.hitch + t * wrapAngle(b.hitch - a.hitch);
+  out.hitch = a.hitch + t * math::wrapAngle(b.hitch - a.hitch);
   out.speed = a.speed + t * (b.speed - a.speed);
   return out;
 }
@@ -184,7 +184,8 @@ Pose2 Bicycle::step(Pose2 rear, float distance, float steer, float wheelbase)
   const float k = std::tan(steer) / wheelbase;
 
   if (std::abs(k) < 1.0e-7f)
-    return {rear.position + distance * unit(rear.heading), rear.heading};
+    return {rear.position + distance * math::directionOf(rear.heading),
+            rear.heading};
 
   const float h = rear.heading + k * distance;
   return {rear.position + glm::vec2(std::sin(h) - std::sin(rear.heading),

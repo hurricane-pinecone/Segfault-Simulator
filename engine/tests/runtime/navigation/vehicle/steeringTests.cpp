@@ -54,7 +54,7 @@ int main()
     const glm::vec2 c{steer.ccRadius() * std::sin(steer.ccAngle()),
                       steer.ccRadius() * std::cos(steer.ccAngle())};
     CHECK(std::abs(glm::length(e.position - c) - steer.ccRadius()) < 1e-3f);
-    CHECK(std::abs(wrapAngle(e.heading - 1.2f)) < 1e-4f);
+    CHECK(std::abs(sfs::math::wrapAngle(e.heading - 1.2f)) < 1e-4f);
     CHECK(steer.ccRadius() > 4.6f);
   }
 
@@ -72,7 +72,7 @@ int main()
       CHECK(steer.turn(d, 1, 1, true, true, w));
       const Pose2 e = endOf({}, w);
       CHECK(std::abs(glm::length(e.position - c) - steer.ccRadius()) < 2e-3f);
-      CHECK(std::abs(wrapAngle(e.heading - d)) < 1e-4f);
+      CHECK(std::abs(sfs::math::wrapAngle(e.heading - d)) < 1e-4f);
       CHECK(sharpEnough(w, steer.sigma()));
     }
   }

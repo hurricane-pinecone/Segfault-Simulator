@@ -2,6 +2,7 @@
 
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/queryView.h>
+#include <engine/core/math/randomDraws.h>
 #include <engine/runtime/facilities/audio.h>
 #include "components/Voice.h"
 #include "data/Random.h"
@@ -32,19 +33,20 @@ void VoiceSystem::update(double deltaTime)
     if (voice.nextIn > 0.0f || voice.sounds.empty())
       continue;
 
-    voice.nextIn = std::uniform_real_distribution<float>(
-        voice.minGap, std::max(voice.minGap, voice.maxGap))(m_random);
+    voice.nextIn = sfs::math::randomRange(
+        m_random, voice.minGap, std::max(voice.minGap, voice.maxGap));
 
     // Over the budget it keeps quiet this time.
     if (m_budget < 1.0f)
       continue;
 
     m_budget -= 1.0f;
-    audio().playAt(voice.sounds[m_random() % voice.sounds.size()],
-                   transform.position,
-                   voice.volume,
-                   voice.nearDistance,
-                   voice.farDistance);
+    audio().playAt(
+        voice.sounds[sfs::math::randomIndex(m_random, voice.sounds.size())],
+        transform.position,
+        voice.volume,
+        voice.nearDistance,
+        voice.farDistance);
   }
 }
 

@@ -2,6 +2,7 @@
 
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
+#include <engine/core/math/vectors.h>
 #include "components/Knockback.h"
 #include "components/Survivor.h"
 #include "components/Zombie.h"
@@ -45,8 +46,7 @@ void KnockbackService::onSurvivorBlasted(const SurvivorBlastedEvent& blasted)
     return;
 
   glm::vec2 away = glm::vec2(transform->position) - glm::vec2(blasted.from);
-  away =
-      glm::length(away) > 1e-3f ? glm::normalize(away) : glm::vec2(1.0f, 0.0f);
+  away = sfs::math::normalizeOr(away, glm::vec2(1.0f, 0.0f));
   shove(blasted.target,
         transform->position,
         glm::vec3(away, 0.0f) * (blasted.knock / SURVIVOR_HEFT));
@@ -81,8 +81,7 @@ void KnockbackService::onZombieStrike(const ZombieStrikeEvent& strike)
     return;
 
   glm::vec2 away = glm::vec2(transform->position) - glm::vec2(strike.from);
-  away =
-      glm::length(away) > 1e-3f ? glm::normalize(away) : glm::vec2(1.0f, 0.0f);
+  away = sfs::math::normalizeOr(away, glm::vec2(1.0f, 0.0f));
   shove(strike.target,
         transform->position,
         glm::vec3(away, 0.0f) * (strike.knock / SURVIVOR_HEFT));

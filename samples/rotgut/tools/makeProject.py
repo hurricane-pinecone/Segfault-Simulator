@@ -677,6 +677,7 @@ def scene():
                            'attackClip': '', 'dieClip': 'die', 'walkStride': 5.5,
                            'crawlStride': 1.0}},
         {'Prey': {}},
+        {'Leader': {}},
         {'ScriptComponent': {'script': 'Player', 'fields': {}}},
         {'Ragdolled': {'ragdoll': '/2'}},
         children=[entity('Facing', transform(), **{'$sceneId': 3}, children=[

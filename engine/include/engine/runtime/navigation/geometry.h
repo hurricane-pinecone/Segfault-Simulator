@@ -1,5 +1,8 @@
 #pragma once
 
+#include "engine/core/math/angles.h"
+#include "engine/core/math/vectors.h"
+
 #include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
@@ -20,10 +23,8 @@
 namespace sfs::nav
 {
 
-/** Pi, for angles in radians. */
-constexpr float PI = 3.14159265358979f;
-/** A whole turn in radians. */
-constexpr float TWO_PI = 2.0f * PI;
+using math::PI;
+using math::TWO_PI;
 
 /**
  * One of an agent's boxes, in its reference point's frame: from `back` to
@@ -88,13 +89,6 @@ struct Rect
 };
 
 /**
- * A direction turned a quarter turn to the left.
- * @param f the direction
- * @return the same length, pointing to its left
- */
-inline glm::vec2 leftOf(glm::vec2 f) { return {-f.y, f.x}; }
-
-/**
  * THE measure of a mounted part's box as planned, one function for an
  * agent's boxes, Traffic's and a game's own planners alike: the box lo..hi of
  * a collider whose frame is `inAgent` in the agent's own frame, bounded there
@@ -110,57 +104,5 @@ inline glm::vec2 leftOf(glm::vec2 f) { return {-f.y, f.x}; }
 Box3 mountedBox(const glm::mat4& inAgent,
                 const glm::vec3& lo,
                 const glm::vec3& hi);
-
-/**
- * The unit direction of a heading.
- * @param angle radians about +Z, 0 facing +X
- * @return the unit vector it faces
- */
-inline glm::vec2 unit(float angle)
-{
-  return {std::cos(angle), std::sin(angle)};
-}
-
-/**
- * An angle brought into (-pi, pi].
- * @param a radians, any size
- * @return the same direction in (-pi, pi]
- */
-inline float wrapAngle(float a)
-{
-  // An angle is usually a turn or less off already, so no division is needed.
-  if (a > -PI && a <= PI)
-    return a;
-
-  if (a > PI && a <= 3.0f * PI)
-    return a - TWO_PI;
-
-  if (a <= -PI && a > -3.0f * PI)
-    return a + TWO_PI;
-
-  a = std::fmod(a + PI, TWO_PI);
-
-  if (a <= 0.0f)
-    a += TWO_PI;
-
-  return a - PI;
-}
-
-/**
- * An angle brought into [0, 2 pi).
- * @param a radians, any size
- * @return the same direction in [0, 2 pi)
- */
-inline float wrapPositive(float a)
-{
-  if (a >= 0.0f && a < TWO_PI)
-    return a;
-
-  if (a < 0.0f && a >= -TWO_PI)
-    return a + TWO_PI < TWO_PI ? a + TWO_PI : 0.0f;
-
-  a = std::fmod(a, TWO_PI);
-  return a < 0.0f ? a + TWO_PI : a;
-}
 
 } // namespace sfs::nav

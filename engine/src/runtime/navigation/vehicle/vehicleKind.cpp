@@ -162,7 +162,7 @@ private:
  */
 Footprint footprintOf(const Box3& b, Pose2 q)
 {
-  const glm::vec2 f = unit(q.heading);
+  const glm::vec2 f = math::directionOf(q.heading);
   const glm::vec2 l{-f.y, f.x};
   return {.centre = q.position + f * (0.5f * (b.back + b.front)) + l * b.shift,
           .half = {0.5f * (b.front - b.back), b.half},

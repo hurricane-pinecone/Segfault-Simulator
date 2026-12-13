@@ -528,8 +528,8 @@ footprints(const CollisionWorld3D& world,
         f.yaw = std::atan2(flat.y, flat.x);
         // Its corners' reach along its yaw and across it, exact standing
         // upright and the upright box round it when tipped.
-        const glm::vec2 u = unit(f.yaw);
-        const glm::vec2 v = leftOf(u);
+        const glm::vec2 u = math::directionOf(f.yaw);
+        const glm::vec2 v = math::leftOf(u);
         const auto reach = [&](glm::vec2 d)
         {
           return std::abs(glm::dot(glm::vec2(ax), d)) * h.x +
@@ -594,8 +594,8 @@ Stance stanceOf(Pose2 pose,
   if (!ground)
     return {.position = {pose.position, 0.0f}, .rotation = yaw};
 
-  const glm::vec2 f = unit(pose.heading);
-  const glm::vec2 l = leftOf(f);
+  const glm::vec2 f = math::directionOf(pose.heading);
+  const glm::vec2 l = math::leftOf(f);
   const float z = ground(pose.position);
   const float length = span.front - span.back;
   const float width = 2.0f * span.half;

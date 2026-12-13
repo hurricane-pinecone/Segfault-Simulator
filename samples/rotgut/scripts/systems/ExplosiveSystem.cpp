@@ -10,6 +10,8 @@
 #include <engine/core/ecs/query.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
+#include <engine/core/math/randomDraws.h>
+#include <engine/core/math/vectors.h>
 #include <engine/runtime/facilities/physics3D.h>
 #include <engine/runtime/facilities/prefabs.h>
 #include <engine/runtime/systems/collisionWorld3D.h>
@@ -131,8 +133,6 @@ void ExplosiveSystem::detonate(const sfs::Entity& entity,
 
   // Its parts torn off and flung out from its middle, spinning; what's left
   // burnt black, still burning.
-  std::uniform_real_distribution<float> speed(PART_SLOWEST, PART_FASTEST);
-  std::uniform_real_distribution<float> spin(-PART_SPIN, PART_SPIN);
   burnOut(entity);
 
   for (const sfs::Entity& part : m_parts)
@@ -144,14 +144,13 @@ void ExplosiveSystem::detonate(const sfs::Entity& entity,
 
     const glm::vec3 from = sfs::hierarchy::worldPosition(part);
     glm::vec2 out = glm::vec2(from) - glm::vec2(at);
-    out =
-        glm::length(out) > 1e-3f ? glm::normalize(out) : glm::vec2(1.0f, 0.0f);
+    out = sfs::math::normalizeOr(out, glm::vec2(1.0f, 0.0f));
     sfs::hierarchy::setParentKeepWorld(part, sfs::Entity());
     body->kinematic = false;
     body->velocity =
-        glm::normalize(glm::vec3(out, PART_LIFT)) * speed(m_random);
-    body->angularVelocity =
-        glm::vec3(spin(m_random), spin(m_random), spin(m_random));
+        glm::normalize(glm::vec3(out, PART_LIFT)) *
+        sfs::math::randomRange(m_random, PART_SLOWEST, PART_FASTEST);
+    body->angularVelocity = sfs::math::randomInSphere(m_random, PART_SPIN);
     part.getComponent<Debris>()->flying = true;
     part.addComponent<sfs::ContactReportComponent>();
     part.addComponent<Remains>(Remains{RemainsKind::Wreck, PART_LIFE, 0.0f});
@@ -194,8 +193,7 @@ void ExplosiveSystem::onExplosion(const ExplosionEvent& explosion)
   const auto awayFrom = [&](const glm::vec3& point)
   {
     const glm::vec2 out = glm::vec2(point) - glm::vec2(explosion.position);
-    return glm::length(out) > 1e-3f ? glm::normalize(out)
-                                    : glm::vec2(1.0f, 0.0f);
+    return sfs::math::normalizeOr(out, glm::vec2(1.0f, 0.0f));
   };
 
   for (auto [entity, zombie, transform] :
@@ -247,7 +245,6 @@ void ExplosiveSystem::onExplosion(const ExplosionEvent& explosion)
   }
 
   // Others near by go off in turn, a moment apart.
-  std::uniform_real_distribution<float> fuse(CHAIN_SHORTEST, CHAIN_LONGEST);
 
   for (auto [entity, explosive] : getEntities<Explosive>())
   {
@@ -262,7 +259,9 @@ void ExplosiveSystem::onExplosion(const ExplosionEvent& explosion)
     explosive.health -= explosion.damage * share;
 
     if (explosive.health <= 0.0f)
-      light(entity, explosive, fuse(m_random));
+      light(entity,
+            explosive,
+            sfs::math::randomRange(m_random, CHAIN_SHORTEST, CHAIN_LONGEST));
   }
 
   // The dead frozen where they lay are thrown again (their bodies may lie a

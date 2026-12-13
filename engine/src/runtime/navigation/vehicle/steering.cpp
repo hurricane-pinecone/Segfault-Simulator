@@ -85,7 +85,8 @@ float angleOf(glm::vec2 v) { return std::atan2(v.y, v.x); }
  */
 float turned(float from, float to, int sense)
 {
-  const float d = wrapPositive(static_cast<float>(sense) * (to - from));
+  const float d =
+      math::wrapAnglePositive(static_cast<float>(sense) * (to - from));
   return d > TWO_PI - 1.0e-4f ? 0.0f : d;
 }
 
@@ -178,7 +179,7 @@ void Steering::paths(Pose2 from,
     const Pose2 e = endOf(from, w);
 
     if (glm::length(e.position - to.position) > 0.02f ||
-        std::abs(wrapAngle(e.heading - to.heading)) > 0.01f)
+        std::abs(math::wrapAngle(e.heading - to.heading)) > 0.01f)
       return;
 
     each(w);
@@ -278,7 +279,8 @@ glm::vec2 Steering::centre(Motion m, int sense, End end) const
   const float rho = end == End::Lock ? m_R : m_r;
   const float startNu = end == End::Start ? m_mu : 0.0f;
   const float nu = end == End::End ? -m_mu : startNu;
-  return m.p - rho * unit(m.d - static_cast<float>(sense) * (HALF_PI + nu));
+  return m.p - rho * math::directionOf(m.d - static_cast<float>(sense) *
+                                                 (HALF_PI + nu));
 }
 
 void Steering::csc(Motion a,
@@ -355,7 +357,7 @@ void Steering::cuspFirst(Motion a,
           m_thetaC + (TWO_PI - m_thetaC) * static_cast<float>(i) /
                          static_cast<float>(std::max(samples, 1));
       const float d1 = a.d + sf * deflection;
-      const glm::vec2 p = o1 + m_R * unit(d1 - sf * HALF_PI);
+      const glm::vec2 p = o1 + m_R * math::directionOf(d1 - sf * HALF_PI);
       Word first;
 
       if (!turnInto(deflection, s, gear, true, false, first))
@@ -488,7 +490,8 @@ Pose2 advance(Pose2 from, const Segment& seg, float s)
     const float k = seg.k0;
 
     if (std::abs(k) < 1.0e-7f)
-      return {from.position + g * s * unit(from.heading), from.heading};
+      return {from.position + g * s * math::directionOf(from.heading),
+              from.heading};
 
     const float h = from.heading + g * k * s;
     const glm::vec2 d{std::sin(h) - std::sin(from.heading),
@@ -512,9 +515,9 @@ Pose2 advance(Pose2 from, const Segment& seg, float s)
   {
     const float m = (static_cast<float>(i) + 0.5f) * h;
     p += g * h *
-         ((5.0f / 18.0f) * unit(headingAt(m - NODE * h)) +
-          (8.0f / 18.0f) * unit(headingAt(m)) +
-          (5.0f / 18.0f) * unit(headingAt(m + NODE * h)));
+         ((5.0f / 18.0f) * math::directionOf(headingAt(m - NODE * h)) +
+          (8.0f / 18.0f) * math::directionOf(headingAt(m)) +
+          (5.0f / 18.0f) * math::directionOf(headingAt(m + NODE * h)));
   }
 
   return {p, headingAt(s)};
@@ -577,14 +580,15 @@ float hitchStep(const Trailer& trailer, float hitch, float ds, float k)
     hitch += (k1 + 2.0f * k2 + 2.0f * k3 + k4) / 6.0f;
   }
 
-  return wrapAngle(hitch);
+  return math::wrapAngle(hitch);
 }
 
 Pose2 trailerPose(const Trailer& trailer, Pose2 pose, float hitch)
 {
-  const float heading = wrapAngle(pose.heading - hitch);
-  const glm::vec2 at = pose.position - unit(pose.heading) * trailer.hitchBehind;
-  return {at - unit(heading) * trailer.drawbar, heading};
+  const float heading = math::wrapAngle(pose.heading - hitch);
+  const glm::vec2 at =
+      pose.position - math::directionOf(pose.heading) * trailer.hitchBehind;
+  return {at - math::directionOf(heading) * trailer.drawbar, heading};
 }
 
 void sample(VehiclePath& path, float step, const Trailer* trailer, int leg)
@@ -671,7 +675,7 @@ std::vector<Segment> drivenSteps(std::span<const Pose2> poses,
       continue;
 
     const int gear = gears[k] < 0 ? -1 : 1;
-    const float k0 = wrapAngle(poses[k].heading - poses[k - 1].heading) /
+    const float k0 = math::wrapAngle(poses[k].heading - poses[k - 1].heading) /
                      (static_cast<float>(gear) * ds);
     out.push_back({gear, ds, k0, k0});
   }

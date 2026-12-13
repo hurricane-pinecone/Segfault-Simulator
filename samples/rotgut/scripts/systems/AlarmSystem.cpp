@@ -4,6 +4,7 @@
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
+#include <engine/core/math/randomDraws.h>
 #include <engine/runtime/facilities/audio.h>
 #include "components/Explosive.h"
 #include "components/Tracker.h"
@@ -33,7 +34,7 @@ constexpr float LATEST = 110.0f;
 void AlarmSystem::create()
 {
   m_random = runRandom();
-  m_nextIn = std::uniform_real_distribution<float>(SOONEST, LATEST)(m_random);
+  m_nextIn = sfs::math::randomRange(m_random, SOONEST, LATEST);
   registerComponent<CarAlarm>();
   registerComponent<sfs::TransformComponent>();
   events().on<ExplosiveHitEvent>(this, &AlarmSystem::onExplosiveHit);
@@ -50,8 +51,9 @@ void AlarmSystem::update(double deltaTime)
 
   if (m_nextIn <= 0.0f && !cars.empty())
   {
-    m_nextIn = std::uniform_real_distribution<float>(SOONEST, LATEST)(m_random);
-    const auto pick = static_cast<uint32_t>(m_random() % cars.size());
+    m_nextIn = sfs::math::randomRange(m_random, SOONEST, LATEST);
+    const auto pick =
+        static_cast<uint32_t>(sfs::math::randomIndex(m_random, cars.size()));
     uint32_t i = 0;
 
     for (auto [car, alarm, transform] : cars)

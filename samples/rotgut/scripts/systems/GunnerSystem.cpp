@@ -7,6 +7,8 @@
 #include <engine/core/ecs/registry.h>
 #include <engine/core/hierarchy/hierarchy.h>
 #include <engine/core/logger/logger.h>
+#include <engine/core/math/angles.h>
+#include <engine/core/math/randomDraws.h>
 #include <engine/core/rendering/camera.h>
 #include <engine/runtime/facilities/physics3D.h>
 #include <engine/runtime/systems/raycastHit3D.h>
@@ -58,8 +60,7 @@ constexpr std::size_t TARGETS_CHECKED = 4;
 
 glm::vec2 rotated(const glm::vec2& v, float radians)
 {
-  const float c = std::cos(radians), s = std::sin(radians);
-  return {v.x * c - v.y * s, v.x * s + v.y * c};
+  return glm::vec2(sfs::math::yawRotation(radians) * glm::vec3(v, 0.0f));
 }
 
 Boosts boostsOf(sfs::Registry& registry)
@@ -187,8 +188,6 @@ void GunnerSystem::fire(const sfs::Entity& holder,
   const glm::vec2 aim(gunner.aim);
   const glm::vec3 muzzle = from + glm::vec3(aim * MUZZLE_REACH, 0.0f);
   const float spread = glm::radians(shotSpread(gunner, weapon));
-  std::uniform_real_distribution<float> stray(-spread, spread);
-  std::uniform_real_distribution<float> chance(0.0f, 1.0f);
   const int pellets = shotPellets(gunner, weapon);
   const int pierce = shotPierce(gunner, weapon);
   const float range = shotRange(gunner, weapon);
@@ -204,20 +203,19 @@ void GunnerSystem::fire(const sfs::Entity& holder,
   for (int pellet = 0; pellet < pellets; ++pellet)
   {
     // Anywhere from its shins to the top of its head.
-    const float height =
-        std::uniform_real_distribution<float>(0.35f, 1.8f)(m_random);
+    const float height = sfs::math::randomRange(m_random, 0.35f, 1.8f);
     const float across =
         std::max(glm::distance(glm::vec2(target), glm::vec2(muzzle)), 0.5f);
-    const glm::vec3 direction =
-        glm::normalize(glm::vec3(rotated(aim, stray(m_random)),
-                                 (target.z + height - muzzle.z) / across));
+    const glm::vec3 direction = glm::normalize(glm::vec3(
+        rotated(aim, sfs::math::randomRange(m_random, -spread, spread)),
+        (target.z + height - muzzle.z) / across));
     const std::size_t count = physics().raycastAll(
         sfs::Ray{muzzle, direction}, std::span(m_hits.data(), most), range);
 
     // Through as many zombies as it pierces, weaker after each; anything
     // else stops it. A critical hit does more, through everything it goes
     // through.
-    const bool crit = chance(m_random) < crits;
+    const bool crit = sfs::math::random01(m_random) < crits;
     const float full =
         shotDamage(gunner, weapon, boosts) * (crit ? weapon.critDamage : 1.0f);
     float damage = full;

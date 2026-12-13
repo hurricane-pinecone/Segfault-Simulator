@@ -389,7 +389,8 @@ int main()
       float truth = std::numeric_limits<float>::infinity();
 
       for (const SolidOutline& f : foot)
-        truth = std::min(truth, distanceTo(f, unit(f.yaw), p));
+        truth =
+            std::min(truth, distanceTo(f, sfs::math::directionOf(f.yaw), p));
 
       if (truth <= 0.0f || truth > 10.0f)
         continue;

@@ -12,6 +12,7 @@
 #include <engine/runtime/ui/ui.h>
 #include "components/Companion.h"
 #include "components/Gunner.h"
+#include "components/Leader.h"
 #include "components/Survivor.h"
 #include "data/ArenaSpec.h"
 #include "data/Events.h"
@@ -293,14 +294,15 @@ View Hud::fighting(const RunState& run)
   const Survivor* player = nullptr;
   const Gunner* held = nullptr;
 
-  for (auto [entity, survivor, gunner] :
-       scene().query<const Survivor, const Gunner>())
-    if (!entity.hasComponent<Companion>())
-    {
-      player = &survivor;
-      held = &gunner;
-      break;
-    }
+  for (auto [survivor, gunner] :
+       scene()
+           .query<sfs::With<Leader>, const Survivor, const Gunner>()
+           .components())
+  {
+    player = &survivor;
+    held = &gunner;
+    break;
+  }
 
   if (!player)
     return Empty();

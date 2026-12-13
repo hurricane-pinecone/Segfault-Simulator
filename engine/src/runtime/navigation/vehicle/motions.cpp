@@ -175,8 +175,8 @@ bool Motions::clearRange(const std::vector<Pose2>& p,
   const std::size_t m = (i0 + i1) / 2;
   const float half = static_cast<float>(std::max(m - i0, i1 - m)) * ds;
   const float turn =
-      std::max(std::abs(wrapAngle(p[m].heading - p[i0].heading)),
-               std::abs(wrapAngle(p[i1].heading - p[m].heading)));
+      std::max(std::abs(math::wrapAngle(p[m].heading - p[i0].heading)),
+               std::abs(math::wrapAngle(p[i1].heading - p[m].heading)));
   const void* pb = probe(
       false, half + turn * reachY, turn * reachX + 0.5f * kmax * half * half);
   bool ok = pb && fitsAt(pb, p[m], ignore);
@@ -189,8 +189,9 @@ bool Motions::clearRange(const std::vector<Pose2>& p,
     const Pose2 tb = trailerPose(t, p[i1], h[i1]);
     const float th = std::max(glm::length(tm.position - ta.position),
                               glm::length(tb.position - tm.position));
-    const float tt = std::max(std::abs(wrapAngle(tm.heading - ta.heading)),
-                              std::abs(wrapAngle(tb.heading - tm.heading)));
+    const float tt =
+        std::max(std::abs(math::wrapAngle(tm.heading - ta.heading)),
+                 std::abs(math::wrapAngle(tb.heading - tm.heading)));
     const void* pt = probe(true, th + tt * towY, tt * towX + 0.5f * th * tt);
     ok = pt && fitsAt(pt, tm, ignore);
   }
@@ -775,7 +776,7 @@ void Motions::readyRoom() const
 
 float Motions::roomOf(const RoomShape& shape, const void* band, Pose2 at) const
 {
-  const glm::vec2 f = unit(at.heading);
+  const glm::vec2 f = math::directionOf(at.heading);
   const glm::vec2 l{-f.y, f.x};
   const auto place = [&](glm::vec2 p)
   { return at.position + f * p.x + l * p.y; };
@@ -870,14 +871,14 @@ void Motions::roomShapeOf(std::span<const Box3> boxes,
   };
   const auto local = [](Pose2 place, glm::vec2 p)
   {
-    const glm::vec2 f = unit(place.heading);
+    const glm::vec2 f = math::directionOf(place.heading);
     const glm::vec2 l{-f.y, f.x};
     const glm::vec2 d = p - place.position;
     return glm::vec2(glm::dot(d, f), glm::dot(d, l));
   };
   const auto global = [](Pose2 place, glm::vec2 p)
   {
-    const glm::vec2 f = unit(place.heading);
+    const glm::vec2 f = math::directionOf(place.heading);
     const glm::vec2 l{-f.y, f.x};
     return place.position + f * p.x + l * p.y;
   };
@@ -1055,10 +1056,10 @@ std::tuple<Motions::Look, Motions::Look, float>
 Motions::sweepOf(Pose2 a, Pose2 b, float ha, float hb, float k) const
 {
   const float ds = glm::length(b.position - a.position);
-  const float turn = std::abs(wrapAngle(b.heading - a.heading));
+  const float turn = std::abs(math::wrapAngle(b.heading - a.heading));
   const Pose2 m{0.5f * (a.position + b.position),
-                a.heading + 0.5f * wrapAngle(b.heading - a.heading)};
-  const float hm = ha + 0.5f * wrapAngle(hb - ha);
+                a.heading + 0.5f * math::wrapAngle(b.heading - a.heading)};
+  const float hm = ha + 0.5f * math::wrapAngle(hb - ha);
   const float bow = 0.125f * ds * ds * std::abs(k);
   const Look body{
       .at = m,
@@ -1072,7 +1073,7 @@ Motions::sweepOf(Pose2 a, Pose2 b, float ha, float hb, float k) const
   const Pose2 ta = trailerPose(t, a, ha);
   const Pose2 tb = trailerPose(t, b, hb);
   const float tds = glm::length(tb.position - ta.position);
-  const float tturn = std::abs(wrapAngle(tb.heading - ta.heading));
+  const float tturn = std::abs(math::wrapAngle(tb.heading - ta.heading));
   const Look tow{.at = trailerPose(t, m, hm),
                  .probe = probe(true,
                                 0.5f * tds + 0.5f * tturn * towY,
@@ -1158,7 +1159,7 @@ Motions::sweptRoom(bool trailer, Pose2 from, Pose2 to, int gear) const
   const float cell = std::max(q.tunables.cell, 0.05f);
   const float bin = 1.0f / (std::max(minRadius, 0.01f) * BEND_BINS);
   const float chord = glm::length(from.position - to.position);
-  const float turn = wrapAngle(from.heading - to.heading);
+  const float turn = math::wrapAngle(from.heading - to.heading);
   const float half = 0.5f * std::abs(turn);
   const float run = half > 1e-4f ? chord * half / std::sin(half) : chord;
   // Back from its end along the arc, in the other gear, its heading turns by

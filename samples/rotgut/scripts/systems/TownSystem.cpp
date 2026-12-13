@@ -9,9 +9,8 @@
 #include <engine/core/logger/logger.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/prefabs.h>
-#include "components/Companion.h"
 #include "components/Explosive.h"
-#include "components/Survivor.h"
+#include "components/Leader.h"
 #include "components/Tile.h"
 #include "data/BlockSpec.h"
 #include "data/Events.h"
@@ -101,13 +100,12 @@ void TownSystem::update(double)
   bool found = false;
   glm::vec2 player{0.0f};
 
-  for (auto [entity, transform] :
-       registry->query<sfs::With<Survivor>, const sfs::TransformComponent>())
-    if (!entity.hasComponent<Companion>())
-    {
-      player = glm::vec2(transform.position);
-      found = true;
-    }
+  for (const sfs::TransformComponent& transform :
+       registry->query<sfs::With<Leader>, const sfs::TransformComponent>())
+  {
+    player = glm::vec2(transform.position);
+    found = true;
+  }
 
   if (!found)
     return;

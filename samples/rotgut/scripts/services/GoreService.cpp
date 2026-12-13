@@ -6,6 +6,8 @@
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/registry.h>
+#include <engine/core/math/angles.h>
+#include <engine/core/math/randomDraws.h>
 #include <engine/core/particles/particleCurves.h>
 #include <engine/core/particles/particleEffect.h>
 #include <engine/core/particles/particleEngine.h>
@@ -31,7 +33,6 @@
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <random>
@@ -188,7 +189,6 @@ void GoreService::onLimbSevered(const LimbSeveredEvent& severed)
 void GoreService::onZombieKilled(const ZombieKilledEvent& killed)
 {
   const GoreSpec& gore = goreSpec(assets());
-  std::uniform_real_distribution<float> turn(0.0f, 6.2831853f);
   // It falls along the shot: its middle lies a little way on from its feet.
   const glm::vec2 under =
       glm::vec2(killed.position) + glm::vec2(killed.direction) * 0.7f;
@@ -205,29 +205,31 @@ void GoreService::onZombieKilled(const ZombieKilledEvent& killed)
   }
 
   // Blown apart: a wide pool at once, and splashes all round.
-  stain(gore.pools, under, turn(m_random), gore.poolSize * 1.4f, 0.6f);
+  stain(gore.pools,
+        under,
+        sfs::math::randomAngle(m_random),
+        gore.poolSize * 1.4f,
+        0.6f);
 
   for (int i = 0; i < 6; ++i)
   {
-    const float angle = turn(m_random);
-    splash(gore, under, glm::vec2(std::cos(angle), std::sin(angle)), 1.3f);
+    splash(gore, under, sfs::math::randomOnCircle(m_random), 1.3f);
   }
 
   sfs::ParticleModule* module = particles();
   const glm::vec3 middle = killed.position + glm::vec3(0.0f, 0.0f, 1.1f);
   audio().playAt(gore.splatBig, middle, 1.0f);
-  std::uniform_real_distribution<float> scatter(-1.0f, 1.0f);
 
   for (int i = 0; i < gore.chunks; ++i)
   {
-    const glm::vec3 out = glm::normalize(
-        killed.direction * 1.2f + glm::vec3(scatter(m_random),
-                                            scatter(m_random),
-                                            0.6f + scatter(m_random) * 0.4f));
+    const glm::vec3 out =
+        glm::normalize(killed.direction * 1.2f +
+                       glm::vec3(sfs::math::randomInCircle(m_random),
+                                 sfs::math::randomRange(m_random, 0.2f, 1.0f)));
     throwGib(gore.chunkGib,
              middle + out * 0.25f,
              out,
-             1.2f + 0.8f * scatter(m_random));
+             1.2f + 0.8f * sfs::math::randomRange(m_random, -1.0f, 1.0f));
   }
 
   if (module)
@@ -349,14 +351,12 @@ void GoreService::splash(const GoreSpec& gore,
 
   // The splatter's core is near its left end, where the blood came from.
   const glm::vec2 way = direction / length;
-  const float size =
-      gore.splatterSize * scale *
-      std::uniform_real_distribution<float>(0.75f, 1.15f)(m_random);
-  const float spin =
-      std::uniform_real_distribution<float>(-0.2f, 0.2f)(m_random);
+  const float size = gore.splatterSize * scale *
+                     sfs::math::randomRange(m_random, 0.75f, 1.15f);
+  const float spin = sfs::math::randomRange(m_random, -0.2f, 0.2f);
   stain(gore.splatters,
         from + way * size * 0.26f,
-        std::atan2(way.y, way.x) + spin,
+        sfs::math::headingOf(way) + spin,
         size,
         0.0f);
 }
@@ -394,14 +394,11 @@ void GoreService::throwGib(const sfs::PrefabRef& prefab,
     return;
 
   // Flung out along the shot, tumbling.
-  std::uniform_real_distribution<float> scatter(-1.0f, 1.0f);
   const glm::vec3 out = glm::normalize(
       glm::vec3(glm::vec2(direction), 0.0f) +
-      glm::vec3(scatter(m_random), scatter(m_random), 0.0f) * 0.6f);
+      glm::vec3(sfs::math::randomInCircle(m_random, 0.6f), 0.0f));
   body->velocity = (out * 4.0f + glm::vec3(0.0f, 0.0f, 3.5f)) * force;
-  body->angularVelocity =
-      glm::vec3(scatter(m_random), scatter(m_random), scatter(m_random)) *
-      14.0f;
+  body->angularVelocity = sfs::math::randomInSphere(m_random, 14.0f);
 }
 
 } // namespace rotgut

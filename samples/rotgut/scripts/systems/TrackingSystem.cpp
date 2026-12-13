@@ -5,6 +5,7 @@
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/query.h>
 #include <engine/core/ecs/queryView.h>
+#include <engine/core/math/vectors.h>
 #include <engine/core/rendering/camera.h>
 #include <engine/runtime/facilities/physics3D.h>
 #include <engine/runtime/systems/raycastHit3D.h>
@@ -185,10 +186,9 @@ void TrackingSystem::steerAround(const sfs::Entity& entity,
     if (hit && !registry->getEntity(hit->entity)
                     .hasComponent<sfs::RigidBody3DComponent>())
     {
-      const glm::vec2 normal = glm::length(glm::vec2(hit->normal)) > 1e-3f
-                                   ? glm::normalize(glm::vec2(hit->normal))
-                                   : -glm::vec2(ahead);
-      glm::vec2 along(-normal.y, normal.x);
+      const glm::vec2 normal =
+          sfs::math::normalizeOr(glm::vec2(hit->normal), -glm::vec2(ahead));
+      glm::vec2 along = sfs::math::leftOf(normal);
 
       // Round the side nearer the way it wants to go.
       if (glm::dot(along, heading) < 0.0f)

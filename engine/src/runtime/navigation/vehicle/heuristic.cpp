@@ -221,7 +221,7 @@ float FlatHeuristic::turningAt(Pose2 p) const
   // Between two direction bins it takes the lesser, so it stays optimistic.
   const std::size_t base =
       (static_cast<std::size_t>(c.y) * tw + c.x) * TURN_DIRS;
-  const float u = wrapPositive(p.heading) / (TWO_PI / TURN_DIRS);
+  const float u = math::wrapAnglePositive(p.heading) / (TWO_PI / TURN_DIRS);
   const int d0 = static_cast<int>(std::floor(u)) % TURN_DIRS;
   const int d1 = (d0 + 1) % TURN_DIRS;
   const float v = std::min(tsecs[base + d0], tsecs[base + d1]);
@@ -282,7 +282,8 @@ void FlatHeuristic::buildTurning(const Motions& rig,
     if (c.x < 0 || c.y < 0 || c.x >= tw || c.y >= th)
       continue;
 
-    const float u = wrapPositive(goal.heading) / (TWO_PI / TURN_DIRS);
+    const float u =
+        math::wrapAnglePositive(goal.heading) / (TWO_PI / TURN_DIRS);
     const int d0 = static_cast<int>(std::floor(u)) % TURN_DIRS;
 
     for (int d : {d0, (d0 + 1) % TURN_DIRS})
@@ -514,8 +515,9 @@ void Heuristic::buildHeading(const Motions& rig,
     if (c < 0)
       return -1;
 
-    const int d =
-        static_cast<int>(std::floor(wrapPositive(p.heading) / dirWidth)) % DIRS;
+    const int d = static_cast<int>(std::floor(
+                      math::wrapAnglePositive(p.heading) / dirWidth)) %
+                  DIRS;
     return c * DIRS + d;
   };
 
@@ -743,7 +745,7 @@ void Heuristic::buildHeading(const Motions& rig,
                     back,
                     step * static_cast<float>(s) / static_cast<float>(samples));
         m.at.push_back(a.position);
-        m.dir.push_back(unit(a.heading));
+        m.dir.push_back(math::directionOf(a.heading));
       }
 
       m.turn = advance({}, back, step).heading;
@@ -799,7 +801,7 @@ void Heuristic::buildHeading(const Motions& rig,
   // is at least that far. When the start is never reached, everything the area
   // holds was, and a bin not reached has no way in it.
   const int64_t startCell = cellOf(start.position, dirCell, dw, dh);
-  const float su = wrapPositive(start.heading) / dirWidth - 0.5f;
+  const float su = math::wrapAnglePositive(start.heading) / dirWidth - 0.5f;
   const int sd0 = (static_cast<int>(std::floor(su)) + DIRS) % DIRS;
   const int sd1 = (sd0 + 1) % DIRS;
   float reach = INF, furthest = 0.0f;
@@ -839,7 +841,7 @@ void Heuristic::buildHeading(const Motions& rig,
 
     const Pose2 p = at[i];
     nearStart = nearStart || glm::length(p.position - start.position) <= near;
-    const glm::vec2 f = unit(p.heading), l{-f.y, f.x};
+    const glm::vec2 f = math::directionOf(p.heading), l{-f.y, f.x};
     const float fp = least[i / 2 / DIRS];
     // The gear it drives on from p in.
     const int gear = i % 2 ? -1 : 1;
@@ -985,7 +987,7 @@ float Heuristic::headingAt(Pose2 p, int gear) const
 
   // Between two direction bins it takes the lesser, so it stays optimistic.
   const std::size_t base = (static_cast<std::size_t>(c.y) * dw + c.x) * DIRS;
-  const float u = wrapPositive(p.heading) / (TWO_PI / DIRS) - 0.5f;
+  const float u = math::wrapAnglePositive(p.heading) / (TWO_PI / DIRS) - 0.5f;
   const int d0 = (static_cast<int>(std::floor(u)) + DIRS) % DIRS;
   const int d1 = (d0 + 1) % DIRS;
   float v = UNKNOWN;

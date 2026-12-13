@@ -2,8 +2,10 @@
 
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/query.h>
 #include <engine/core/ecs/queryView.h>
 #include "components/Companion.h"
+#include "components/Leader.h"
 #include "components/Survivor.h"
 #include "components/Tracker.h"
 #include "data/Events.h"
@@ -54,9 +56,12 @@ void SurvivorSystem::update(double deltaTime)
   glm::vec2 helper{0.0f};
   bool helping = false;
 
-  for (auto [entity, survivor, transform] :
-       getEntities<const Survivor, const sfs::TransformComponent>())
-    if (survivor.alive && !entity.hasComponent<Companion>())
+  for (auto [survivor, transform] : registry
+                                        ->query<sfs::With<Leader>,
+                                                const Survivor,
+                                                const sfs::TransformComponent>()
+                                        .components())
+    if (survivor.alive)
     {
       helper = glm::vec2(transform.position);
       helping = true;

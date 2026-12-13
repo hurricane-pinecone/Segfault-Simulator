@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/core/math/angles.h"
+
 #include <glm/glm/ext/matrix_float3x3.hpp>
 #include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/quaternion_float.hpp>
@@ -92,20 +94,13 @@ struct [[sfs::component]] TransformComponent
   }
 
   /** Turn to face `yaw` radians around +Z (the common case on the ground). */
-  void setYaw(float yaw)
-  {
-    rotation = glm::angleAxis(yaw, glm::vec3(0.0f, 0.0f, 1.0f));
-  }
+  void setYaw(float yaw) { rotation = math::yawRotation(yaw); }
 
   /**
    * How far it's turned around +Z, in radians: a flat or isometric sprite's
    * rotation, or a 3D object's heading.
    */
-  float yaw() const
-  {
-    const glm::vec3 forward = rotation * glm::vec3(1.0f, 0.0f, 0.0f);
-    return glm::atan(forward.y, forward.x);
-  }
+  float yaw() const { return math::yawOf(rotation); }
 
   glm::vec3 position{0.0f};
   glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};

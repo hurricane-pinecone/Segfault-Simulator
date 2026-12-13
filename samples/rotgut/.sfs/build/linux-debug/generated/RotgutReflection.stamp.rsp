@@ -97,6 +97,7 @@ engine/runtime/scripting/gameModule.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Explosive.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Gunner.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Knockback.h
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Leader.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Mover.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Muzzle.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Ragdolled.h
@@ -116,6 +117,7 @@ engine/runtime/scripting/gameModule.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/GoreSpec.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Party.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Picks.h
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Placement.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Progress.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Random.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/RecruitSpec.h

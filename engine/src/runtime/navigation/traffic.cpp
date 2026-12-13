@@ -1016,8 +1016,8 @@ bool inNoWait(std::span<const Footprint> boxes,
 
   for (const Footprint& f : boxes)
   {
-    const glm::vec2 x = f.half.x * unit(f.heading);
-    const glm::vec2 y = f.half.y * leftOf(unit(f.heading));
+    const glm::vec2 x = f.half.x * math::directionOf(f.heading);
+    const glm::vec2 y = f.half.y * math::leftOf(math::directionOf(f.heading));
 
     if (noWait(f.centre) || noWait(f.centre + x + y) ||
         noWait(f.centre + x - y) || noWait(f.centre - x + y) ||
@@ -1030,9 +1030,10 @@ bool inNoWait(std::span<const Footprint> boxes,
 
 bool overlaps(const Footprint& a, const Footprint& b, float margin)
 {
-  const glm::vec2 fa = unit(a.heading);
-  const glm::vec2 fb = unit(b.heading);
-  const std::array<glm::vec2, 4> axes{fa, leftOf(fa), fb, leftOf(fb)};
+  const glm::vec2 fa = math::directionOf(a.heading);
+  const glm::vec2 fb = math::directionOf(b.heading);
+  const std::array<glm::vec2, 4> axes{
+      fa, math::leftOf(fa), fb, math::leftOf(fb)};
   const glm::vec2 d = b.centre - a.centre;
   // Both grown by half the margin: the same answer either way round.
   const glm::vec2 ha = a.half + 0.5f * margin;
@@ -1041,9 +1042,9 @@ bool overlaps(const Footprint& a, const Footprint& b, float margin)
   for (const glm::vec2& ax : axes)
   {
     const float ra = ha.x * std::abs(glm::dot(fa, ax)) +
-                     ha.y * std::abs(glm::dot(leftOf(fa), ax));
+                     ha.y * std::abs(glm::dot(math::leftOf(fa), ax));
     const float rb = hb.x * std::abs(glm::dot(fb, ax)) +
-                     hb.y * std::abs(glm::dot(leftOf(fb), ax));
+                     hb.y * std::abs(glm::dot(math::leftOf(fb), ax));
 
     if (std::abs(glm::dot(d, ax)) > ra + rb)
       return false;

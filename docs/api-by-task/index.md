@@ -80,6 +80,10 @@ All through the engine's facilities, called directly
 | On-screen UI | `sfs::ui` views from a layer's `body`. [Game UI](../runtime/ui/index.md) | `<engine/runtime/ui/ui.h>` |
 | Saving | `saves().save(name, data)`, `load(name, data)`. [Saves](../runtime/saves/index.md) | `<engine/runtime/facilities/saves.h>` |
 | Debug lines and shapes | `debugDraw().line(...)`, `box`, `sphere`: shown in the editor and dev builds only. [Debug drawing](../runtime/rendering/debug-drawing/index.md) | `<engine/runtime/facilities/debugDraw.h>` |
+| Angles and headings | `sfs::math::deltaAngle`, `moveTowardsAngle`, `headingOf(dir)`, `directionOf(heading)`, `yawRotation`, `yawOf`, `wrapAngle`. Never `atan2`/`cos`/`sin` by hand. [Game math](../core/math/index.md) | `<engine/core/math/angles.h>` |
+| Easing a value over time | `sfs::math::moveTowards` (steady rate), `damp(current, target, rate, dt)` (smooth, frame-rate independent: drag, cameras), `inverseLerp`, `remap`. | `<engine/core/math/approach.h>` |
+| A direction that may be zero | `sfs::math::normalizeOr(v, fallback)`; `leftOf(v)`. | `<engine/core/math/vectors.h>` |
+| Random numbers and points | A generator the system keeps, seeded from `sfs::random::next()`, and `sfs::math::randomRange`, `randomChance`, `randomIndex`, `randomAngle`, `randomInCircle`, `randomInRing`, `randomOnSphere`. Never `std::uniform_real_distribution` or `g() % n`. | `<engine/core/math/randomDraws.h>` |
 | To report bad data | `LOG_ERROR` / `LOG_WARN`, then carry on with a safe fallback. Never throw or abort. | `<engine/core/logger/logger.h>` |
 
 ## Before you finish

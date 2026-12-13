@@ -44,7 +44,8 @@ ClearanceField::ClearanceField(std::vector<SolidOutline> foot, Kind kind)
     m_few.reserve(foot.size());
 
     for (const SolidOutline& f : foot)
-      m_few.push_back({.axis = unit(f.yaw), .reach = reachOf(f), .solid = f});
+      m_few.push_back(
+          {.axis = math::directionOf(f.yaw), .reach = reachOf(f), .solid = f});
 
     return;
   }
@@ -53,7 +54,7 @@ ClearanceField::ClearanceField(std::vector<SolidOutline> foot, Kind kind)
   m_axes.reserve(m_foot.size());
 
   for (const SolidOutline& f : m_foot)
-    m_axes.push_back(unit(f.yaw));
+    m_axes.push_back(math::directionOf(f.yaw));
 
   m_origin = m_all.lo - REACH;
   const float side = CELL * static_cast<float>(TILE);

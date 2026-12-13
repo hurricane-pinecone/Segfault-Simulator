@@ -3,6 +3,7 @@
 #include <engine/core/components/rigidBody3DComponent.h>
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/query.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/ecs/registry.h>
 #include <engine/core/logger/logger.h>
@@ -11,6 +12,7 @@
 #include "components/Companion.h"
 #include "components/Gunner.h"
 #include "components/Knockback.h"
+#include "components/Leader.h"
 #include "components/Survivor.h"
 #include "components/Zombie.h"
 #include "data/Events.h"
@@ -52,9 +54,12 @@ constexpr float PERSONAL_SPACE = 1.6f;
 // The player: where they stand, if they're alive.
 std::optional<glm::vec2> leaderOf(sfs::Registry& registry)
 {
-  for (auto [entity, survivor, transform] :
-       registry.query<const Survivor, const sfs::TransformComponent>())
-    if (survivor.alive && !entity.hasComponent<Companion>())
+  for (auto [survivor, transform] : registry
+                                        .query<sfs::With<Leader>,
+                                               const Survivor,
+                                               const sfs::TransformComponent>()
+                                        .components())
+    if (survivor.alive)
       return glm::vec2(transform.position);
 
   return std::nullopt;

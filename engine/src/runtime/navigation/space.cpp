@@ -80,7 +80,7 @@ void rasterOf(std::span<const SolidOutline> solids,
       continue;
 
     forCellsNear(s,
-                 unit(s.yaw),
+                 math::directionOf(s.yaw),
                  origin,
                  cell,
                  width,
@@ -128,18 +128,19 @@ std::optional<float> depthOf(const Obb& a, const Obb& b)
   if (a.top <= b.bottom || b.top <= a.bottom)
     return std::nullopt;
 
-  const glm::vec2 fa = unit(a.yaw);
-  const glm::vec2 fb = unit(b.yaw);
-  const std::array<glm::vec2, 4> axes{fa, leftOf(fa), fb, leftOf(fb)};
+  const glm::vec2 fa = math::directionOf(a.yaw);
+  const glm::vec2 fb = math::directionOf(b.yaw);
+  const std::array<glm::vec2, 4> axes{
+      fa, math::leftOf(fa), fb, math::leftOf(fb)};
   const glm::vec2 d = b.c - a.c;
   float least = std::numeric_limits<float>::infinity();
 
   for (const glm::vec2& ax : axes)
   {
     const float ra = a.half.x * std::abs(glm::dot(fa, ax)) +
-                     a.half.y * std::abs(glm::dot(leftOf(fa), ax));
+                     a.half.y * std::abs(glm::dot(math::leftOf(fa), ax));
     const float rb = b.half.x * std::abs(glm::dot(fb, ax)) +
-                     b.half.y * std::abs(glm::dot(leftOf(fb), ax));
+                     b.half.y * std::abs(glm::dot(math::leftOf(fb), ax));
     const float over = ra + rb - std::abs(glm::dot(d, ax));
 
     if (over < 0.0f)
@@ -160,8 +161,8 @@ depthOfCircle(const Obb& a, glm::vec2 c, float r, float bottom, float top)
   if (a.top <= bottom || top <= a.bottom)
     return std::nullopt;
 
-  const glm::vec2 f = unit(a.yaw);
-  const glm::vec2 l = leftOf(f);
+  const glm::vec2 f = math::directionOf(a.yaw);
+  const glm::vec2 l = math::leftOf(f);
   const glm::vec2 d = c - a.c;
   const glm::vec2 local{glm::dot(d, f), glm::dot(d, l)};
   const float out = glm::length(local - glm::clamp(local, -a.half, a.half));
@@ -193,9 +194,9 @@ std::optional<float> depthOf(const Obb& a, const SolidOutline& s)
 
 Obb place(const Box3& b, Pose2 pose)
 {
-  const glm::vec2 f = unit(pose.heading);
-  const glm::vec2 mid =
-      pose.position + f * (0.5f * (b.back + b.front)) + leftOf(f) * b.shift;
+  const glm::vec2 f = math::directionOf(pose.heading);
+  const glm::vec2 mid = pose.position + f * (0.5f * (b.back + b.front)) +
+                        math::leftOf(f) * b.shift;
   return {.bottom = b.bottom,
           .c = mid,
           .half = {0.5f * (b.front - b.back), b.half},
@@ -393,7 +394,7 @@ SpaceWithSolids::SpaceWithSolids(std::shared_ptr<const Space> base,
   m_axes.reserve(m_solids.solids().size());
 
   for (const SolidOutline& s : m_solids.solids())
-    m_axes.push_back(unit(s.yaw));
+    m_axes.push_back(math::directionOf(s.yaw));
 }
 
 Rect SpaceWithSolids::bounds() const

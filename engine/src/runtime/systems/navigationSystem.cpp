@@ -193,8 +193,8 @@ void drawFootprint(facility::DebugDraw lines,
                    float z,
                    uint32_t c)
 {
-  const glm::vec2 fw = nav::unit(f.heading);
-  const glm::vec2 l = nav::leftOf(fw);
+  const glm::vec2 fw = math::directionOf(f.heading);
+  const glm::vec2 l = math::leftOf(fw);
   std::array<glm::vec2, 4> p{f.centre + fw * f.half.x + l * f.half.y,
                              f.centre - fw * f.half.x + l * f.half.y,
                              f.centre - fw * f.half.x - l * f.half.y,
@@ -619,7 +619,7 @@ void NavigationSystem::draw()
 
           for (const nav::AgentGoal& g : m_fleet->goals(id))
           {
-            const glm::vec2 f = nav::unit(g.pose.heading);
+            const glm::vec2 f = math::directionOf(g.pose.heading);
             lines.line(glm::vec3(g.pose.position, z),
                        glm::vec3(g.pose.position + 2.0f * f, z),
                        color(0.3f, 0.6f, 1.0f));
@@ -996,13 +996,13 @@ void NavigationSystem::syncAgents()
 
           if (hitch && !hitch->rigid && registry->isValid(hitch->towed) &&
               registry->hasComponent<TransformComponent>(hitch->towed))
-            swung = nav::wrapAngle(
+            swung = math::wrapAngle(
                 yaw - hierarchy::worldTransform(hitch->towed).yaw());
 
           const nav::Pose2 p = m_fleet->pose(id);
 
           if (glm::length(p.position - at) > 0.01f ||
-              std::abs(nav::wrapAngle(p.heading - yaw)) > 0.002f)
+              std::abs(math::wrapAngle(p.heading - yaw)) > 0.002f)
             m_fleet->place(id, {at, yaw}, swung);
           else
             m_fleet->setHitch(id, swung);
@@ -1176,7 +1176,7 @@ void NavigationSystem::writeBack()
         tw.setYaw(tp->heading);
         // Its pose is its axle's; its origin is NavHitch::axle behind that.
         const glm::vec2 origin =
-            tp->position - nav::unit(tp->heading) * t->hitch->axle;
+            tp->position - math::directionOf(tp->heading) * t->hitch->axle;
         tw.position.x = origin.x;
         tw.position.y = origin.y;
         hierarchy::setWorldTransform(towed, tw);

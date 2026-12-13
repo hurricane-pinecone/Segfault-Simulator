@@ -2,6 +2,7 @@
 
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/queryView.h>
+#include <engine/core/math/angles.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/graphics.h>
 #include <engine/runtime/rendering/modules/decalModule.h>
@@ -14,7 +15,6 @@
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
-#include <cmath>
 
 namespace rotgut
 {
@@ -62,7 +62,7 @@ void BloodTrailSystem::update(double deltaTime)
                gore,
                gore.smears,
                (here + trail.lastMark) * 0.5f,
-               std::atan2(way.y, way.x),
+               sfs::math::headingOf(way),
                glm::vec2(length * 1.6f, gore.trailWidth),
                0.0f,
                m_random,

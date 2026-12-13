@@ -197,11 +197,12 @@ std::vector<Pose2> ringAround(Pose2 goal, float minRadius)
     for (int b = 0; b < 12; ++b)
     {
       const float bearing = static_cast<float>(b) * PI / 6.0f;
-      const glm::vec2 at = goal.position + radii * minRadius * unit(bearing);
+      const glm::vec2 at =
+          goal.position + radii * minRadius * math::directionOf(bearing);
 
       for (const float facing : {0.0f, PI})
         for (const float off : {0.0f, 0.25f * PI, -0.25f * PI})
-          ring.push_back({at, wrapAngle(bearing + facing + off)});
+          ring.push_back({at, math::wrapAngle(bearing + facing + off)});
     }
 
   return ring;

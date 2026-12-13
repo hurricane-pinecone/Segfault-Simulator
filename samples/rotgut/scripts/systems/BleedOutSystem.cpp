@@ -3,6 +3,7 @@
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
+#include <engine/core/math/randomDraws.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/graphics.h>
 #include <engine/runtime/facilities/physics3D.h>
@@ -42,7 +43,6 @@ void BleedOutSystem::update(double deltaTime)
   const GoreSpec* found = assets().find<GoreSpec>("gore");
   const GoreSpec& gore = found ? *found : fallback;
   auto* decals = graphics().module<sfs::DecalModule>();
-  std::uniform_real_distribution<float> turn(0.0f, 6.2831853f);
 
   for (auto [entity, bleed] : getEntities<BleedOut>())
   {
@@ -59,7 +59,7 @@ void BleedOutSystem::update(double deltaTime)
                gore,
                gore.pools,
                glm::vec2(sfs::hierarchy::worldPosition(middle)),
-               turn(m_random),
+               sfs::math::randomAngle(m_random),
                glm::vec2(gore.poolSize),
                gore.poolSpread,
                m_random);

@@ -79,10 +79,7 @@ void RemainsSystem::onTileCleared(const TileClearedEvent& cleared)
 
   for (const sfs::Entity& entity : getEntities<sfs::With<Remains>>())
   {
-    const glm::vec3 at = sfs::hierarchy::worldPosition(entity);
-
-    if (at.x >= cleared.lo.x && at.x < cleared.hi.x && at.y >= cleared.lo.y &&
-        at.y < cleared.hi.y)
+    if (covers(cleared, sfs::hierarchy::worldPosition(entity)))
       m_cleared.push_back(entity);
   }
 
