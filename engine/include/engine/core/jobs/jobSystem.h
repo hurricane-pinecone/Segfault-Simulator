@@ -171,10 +171,10 @@ public:
   void setLockstepTiming(const LockstepTiming& timing);
 
   /**
-   * Drops the jobs not started yet (their results never become ready) and
-   * waits for the running ones; later submits are dropped too. Its scene
-   * does this before what jobs may read goes. Its workers stay till it goes,
-   * for the schedulers still running tasks on them.
+   * Drops the jobs not started yet (their results ready and failed when it
+   * returns) and waits for the running ones; later submits are dropped too. Its
+   * scene does this before what jobs may read goes. Its workers stay till it
+   * goes, for the schedulers still running tasks on them.
    */
   void stop();
 

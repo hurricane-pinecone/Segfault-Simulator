@@ -19,11 +19,20 @@ namespace sfs
 
 struct JobSystem::Lifetime
 {
-  // From now on, jobs that come up are dropped, not started.
-  void beginStop()
+  // From now on, jobs that come up are dropped, not started; returns those
+  // handed to the workers that haven't started, for the caller to drop.
+  std::vector<std::shared_ptr<detail::JobState>> beginStop()
   {
     const std::lock_guard lock(mutex);
     stopping = true;
+    return std::exchange(waiting, {});
+  }
+
+  // A job handed to the workers, not started yet.
+  void queue(const std::shared_ptr<detail::JobState>& job)
+  {
+    const std::lock_guard lock(mutex);
+    waiting.push_back(job);
   }
 
   // Waits for the running jobs, and drops those that start later.
@@ -38,6 +47,9 @@ struct JobSystem::Lifetime
   std::mutex mutex;
   std::size_t running = 0;
   bool stopping = false;
+  // The jobs handed to the workers that haven't started (stop() drops them
+  // at once, rather than as the workers come to them).
+  std::vector<std::shared_ptr<detail::JobState>> waiting;
 };
 
 struct JobSystem::Run
@@ -68,6 +80,17 @@ struct JobSystem::Run
 
       if (lifetime->stopping)
         return;
+
+      // Started: no longer one stop() drops.
+      std::vector<std::shared_ptr<detail::JobState>>& waiting =
+          lifetime->waiting;
+      const auto at = std::find(waiting.begin(), waiting.end(), job);
+
+      if (at != waiting.end())
+      {
+        *at = std::move(waiting.back());
+        waiting.pop_back();
+      }
 
       ++lifetime->running;
     }
@@ -186,14 +209,18 @@ void JobSystem::setLockstepTiming(const LockstepTiming& timing)
 void JobSystem::stop()
 {
   std::vector<std::shared_ptr<detail::JobState>> pending;
+  std::vector<std::shared_ptr<detail::JobState>> dropped;
   {
     const std::lock_guard lock(m_mutex);
     m_stopping = true;
     pending.swap(m_pending);
     // In the same step: once a submit is refused, no job queued before it
-    // starts either.
-    m_lifetime->beginStop();
+    // starts either, and those not started are dropped now.
+    dropped = m_lifetime->beginStop();
   }
+
+  for (const std::shared_ptr<detail::JobState>& job : dropped)
+    job->drop();
 
   // Outside the lock: a running job that submits takes it, and is waited for
   // here. Its jobs still queued are dropped as they come up. What the
@@ -256,6 +283,7 @@ void JobSystem::start(std::shared_ptr<detail::JobState> job)
     m_pending.push_back(job);
   }
 
+  m_lifetime->queue(job);
   poolLocked().submit(Run(std::move(job), m_lifetime));
 }
 
