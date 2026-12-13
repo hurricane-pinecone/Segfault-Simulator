@@ -812,11 +812,7 @@ SceneSerializer::expandPrefab(std::string_view prefab) const
 
 Entity SceneSerializer::instanceRootOf(const Entity& entity)
 {
-  for (Entity at = entity; at.isValid(); at = hierarchy::parentOf(at))
-    if (at.hasComponent<PrefabInstanceComponent>())
-      return at;
-
-  return {};
+  return hierarchy::findAncestor<PrefabInstanceComponent>(entity);
 }
 
 Entity SceneSerializer::instantiate(std::string_view prefab,
@@ -882,6 +878,7 @@ std::optional<std::string> SceneSerializer::pathInInstance(const Entity& entity,
   // `root` itself, whatever it is.
   Entity owner = hierarchy::parentOf(entity);
 
+  // sfs-ignore-next-line(ancestor-search): it stops at root too
   while (owner.isValid() && owner != root &&
          !owner.hasComponent<PrefabInstanceComponent>())
     owner = hierarchy::parentOf(owner);

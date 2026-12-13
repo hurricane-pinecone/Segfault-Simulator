@@ -1,12 +1,13 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "components/Mover.h"
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/system.h>
 #include "components/Tracker.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 
+#include <cstdint>
 #include <vector>
 
 namespace rotgut

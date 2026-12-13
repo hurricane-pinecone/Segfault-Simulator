@@ -1,8 +1,14 @@
 #include "systems/ZombieSystem.h"
 
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
 #include "components/Knockback.h"
 #include "components/Tracker.h"
+#include "components/Zombie.h"
+#include "data/Body.h"
 #include "data/Events.h"
+#include "data/ZombieSpec.h"
 
 #include <algorithm>
 
@@ -62,12 +68,6 @@ void ZombieSystem::update(double deltaTime)
 
 bool ZombieSystem::prepare(const sfs::Entity& entity, Zombie& zombie)
 {
-  for (const sfs::Entity node : sfs::hierarchy::descendants(entity))
-    if (const auto* name = node.getComponent<const sfs::NameComponent>())
-      for (int part = 0; part < PART_COUNT; ++part)
-        if (name->name == PART_NODES[part])
-          zombie.parts[part] = node;
-
   if (!has(zombie, Part::Torso))
     return false;
 
@@ -76,9 +76,9 @@ bool ZombieSystem::prepare(const sfs::Entity& entity, Zombie& zombie)
   for (int part = 0; part < PART_COUNT; ++part)
   {
     const Part which = static_cast<Part>(part);
-    zombie.health[part] = which == Part::Head    ? spec.headHealth
-                          : which == Part::Torso ? spec.torsoHealth
-                                                 : spec.limbHealth;
+    const float body =
+        which == Part::Torso ? spec.torsoHealth : spec.limbHealth;
+    zombie.health[part] = which == Part::Head ? spec.headHealth : body;
   }
 
   zombie.ready = true;

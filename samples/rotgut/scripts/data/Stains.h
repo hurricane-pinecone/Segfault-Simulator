@@ -1,11 +1,16 @@
 #pragma once
+// sfs-ignore-file(no-script-type): helpers, nothing to register
 
-#include <sfs/sfs.h>
+#include <engine/core/particles/decal.h>
+#include <engine/core/rendering/stains.h>
+#include <engine/runtime/rendering/modules/decalModule.h>
 #include "data/GoreSpec.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float4.hpp>
 
 #include <random>
+#include <vector>
 
 namespace rotgut
 {

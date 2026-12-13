@@ -1,6 +1,7 @@
 #pragma once
+// sfs-ignore-file(no-script-type): helpers, nothing to register
 
-#include "engine/core/util/random.h"
+#include <engine/core/util/random.h>
 
 #include <cstdint>
 #include <random>

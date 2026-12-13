@@ -1,6 +1,9 @@
 #include "services/MusicService.h"
 
+#include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/audio.h>
 #include "data/ArenaSpec.h"
+#include "data/Events.h"
 
 namespace rotgut
 {

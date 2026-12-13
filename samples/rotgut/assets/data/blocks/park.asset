@@ -1,0 +1,492 @@
+{
+ "formatVersion": 1,
+ "type": "BlockSpec",
+ "fields": {
+  "title": "park",
+  "ground": "asset:842f2265acb55af080e506bd1ebfd5e1",
+  "weight": 2.0,
+  "slots": [
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     -6,
+     -6,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     -6,
+     6,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     6,
+     -6,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     6,
+     6,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     -13,
+     -5,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     -13,
+     5,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     13,
+     -5,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     13,
+     5,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     -5,
+     -13,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     -5,
+     13,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     5,
+     -13,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     5,
+     13,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     -14,
+     -14,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     -14,
+     14,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     14,
+     -14,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     14,
+     14,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     -10,
+     -10,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     -10,
+     10,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     10,
+     -10,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:03773949517650eab6f17091aa169823"
+    ],
+    "at": [
+     10,
+     10,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.8
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     -3,
+     -9,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     -3,
+     9,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     3,
+     -9,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     3,
+     9,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     -9,
+     -3,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     -9,
+     3,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     9,
+     -3,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     9,
+     3,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     -16,
+     -9,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     -16,
+     9,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     16,
+     -9,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:53c2959fbb975a14927956b62547f222"
+    ],
+    "at": [
+     16,
+     9,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 180,
+    "chance": 0.6
+   },
+   {
+    "choices": [
+     "asset:1c46cbc9efc55189aa98b9916f8a27bd"
+    ],
+    "at": [
+     -8,
+     -2.3,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 0.0,
+    "chance": 0.7
+   },
+   {
+    "choices": [
+     "asset:1c46cbc9efc55189aa98b9916f8a27bd"
+    ],
+    "at": [
+     8,
+     -2.3,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 0.0,
+    "chance": 0.7
+   },
+   {
+    "choices": [
+     "asset:1c46cbc9efc55189aa98b9916f8a27bd"
+    ],
+    "at": [
+     -4,
+     2.3,
+     0.0
+    ],
+    "yaw": 180,
+    "yawJitter": 0.0,
+    "chance": 0.7
+   },
+   {
+    "choices": [
+     "asset:1c46cbc9efc55189aa98b9916f8a27bd"
+    ],
+    "at": [
+     12,
+     2.3,
+     0.0
+    ],
+    "yaw": 180,
+    "yawJitter": 0.0,
+    "chance": 0.7
+   },
+   {
+    "choices": [
+     "asset:4ac038da78a95c33bbc4c26ba8fb091f"
+    ],
+    "at": [
+     2.0,
+     2.0,
+     0.0
+    ],
+    "yaw": 45,
+    "yawJitter": 0.0,
+    "chance": 0.8
+   }
+  ]
+ }
+}

@@ -58,6 +58,7 @@ plugins:
 
 nav:
   - Home: index.md
+  - Which API for which job: api-by-task/index.md
   - Engine core:
       - core/index.md
       - Entities, components & systems: core/ecs/index.md

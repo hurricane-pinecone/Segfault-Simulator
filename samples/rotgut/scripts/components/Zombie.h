@@ -1,11 +1,14 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/assets/scriptableObject.h>
+#include <engine/core/ecs/entity.h>
 #include "data/Body.h"
 #include "data/ZombieSpec.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace rotgut
 {
@@ -33,8 +36,9 @@ struct [[sfs::component]] Zombie
 
   /** What it's doing. */
   [[sfs::hide]] ZombieState state = ZombieState::Walking;
-  /** Each part's node, by Part; invalid once shot off. */
-  [[sfs::hide]] std::array<sfs::Entity, PART_COUNT> parts{};
+  /** Each part's node in its model, in Part order (set in its prefab);
+   *  invalid once shot off. */
+  std::vector<sfs::Entity> parts;
   /** What each part can still take, by Part. */
   [[sfs::hide]] std::array<float, PART_COUNT> health{};
   /** Whether its parts have been found and its health set. */
@@ -48,37 +52,8 @@ struct [[sfs::component]] Zombie
 /** Whether a zombie has a part still. */
 inline bool has(const Zombie& zombie, Part part)
 {
-  return zombie.parts[static_cast<std::size_t>(part)].isValid();
-}
-
-/**
- * The zombie an entity is, or is a part of (a fallen one's limb).
- * @param entity what was struck
- * @param part set to the part it is (its hips count as its torso), or -1 for
- *        the zombie itself
- * @return the zombie, or an invalid entity if it's none
- */
-inline sfs::Entity zombieOf(const sfs::Entity& entity, int& part)
-{
-  part = -1;
-
-  if (entity.hasComponent<Zombie>())
-    return entity;
-
-  for (sfs::Entity at = sfs::hierarchy::parentOf(entity); at.isValid();
-       at = sfs::hierarchy::parentOf(at))
-    if (const Zombie* zombie = at.getComponent<const Zombie>())
-    {
-      part = static_cast<int>(Part::Torso);
-
-      for (int i = 0; i < PART_COUNT; ++i)
-        if (zombie->parts[i] == entity)
-          part = i;
-
-      return at;
-    }
-
-  return {};
+  const auto index = static_cast<std::size_t>(part);
+  return index < zombie.parts.size() && zombie.parts[index].isValid();
 }
 
 } // namespace rotgut

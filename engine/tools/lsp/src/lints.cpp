@@ -367,6 +367,10 @@ struct Linter::Walk : lint::LintFile
       redeclared(declaredName(field(node, "declarator")));
       readBinding(node);
       return 0;
+    case Kind::ForStatement:
+    case Kind::WhileStatement:
+      walks.push_back(node);
+      return 0;
     case Kind::ForRangeLoop:
       loops.push_back(node);
       redeclared(declaredName(field(node, "declarator")));

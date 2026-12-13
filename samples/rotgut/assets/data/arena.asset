@@ -54,7 +54,7 @@
   "surgeRate": 14.0,
   "spawnNear": 17.0,
   "spawnFar": 21.0,
-  "arenaHalf": 21.0,
+  "propReach": 20.0,
   "props": [
    "asset:7d2cc732b5715afb96b20e6f2f93ad4e",
    "asset:7d2cc732b5715afb96b20e6f2f93ad4e",

@@ -1,6 +1,15 @@
 #include "systems/MuzzleSystem.h"
 
+#include <engine/core/components/pointLightComponent.h>
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include <engine/runtime/facilities/audio.h>
 #include "components/Companion.h"
+#include "components/Muzzle.h"
+#include "data/Events.h"
+#include "data/WeaponSpec.h"
 
 #include <algorithm>
 
@@ -18,8 +27,8 @@ void MuzzleSystem::update(double deltaTime)
 {
   const float dt = static_cast<float>(deltaTime);
 
-  for (auto [entity, muzzle, light] :
-       getEntities<Muzzle, sfs::PointLightComponent>())
+  for (auto [muzzle, light] :
+       getEntities<Muzzle, sfs::PointLightComponent>().components())
   {
     muzzle.flash = std::max(muzzle.flash - dt * muzzle.fade, 0.0f);
     light.intensity = muzzle.flash * muzzle.glow;
@@ -43,15 +52,8 @@ void MuzzleSystem::onGunFired(const GunFiredEvent& fired)
       audio().play(weapon.sound, weapon.volume);
   }
 
-  for (const sfs::Entity node : sfs::hierarchy::descendants(fired.shooter))
-  {
-    Muzzle* muzzle = node.getComponent<Muzzle>();
-
-    if (!muzzle)
-      continue;
-
-    muzzle->flash = 1.0f;
-  }
+  for (Muzzle& muzzle : sfs::hierarchy::descendants<Muzzle>(fired.shooter))
+    muzzle.flash = 1.0f;
 }
 
 } // namespace rotgut

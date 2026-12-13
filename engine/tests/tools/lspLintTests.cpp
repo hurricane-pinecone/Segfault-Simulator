@@ -245,6 +245,15 @@ std::vector<std::pair<std::string, std::string>> everyRuleFixtures()
        "  for (auto [rider, ride] : registry->query<const Ride>())\n"
        "    if (ride.mount == mount)\n      return rider;\n\n"
        "  return {};\n}\n"},
+      {"t/walks.cpp",
+       "sfs::Entity enemyOf(sfs::Entity hit)\n{\n"
+       "  for (sfs::Entity at = hit; at.isValid(); "
+       "at = sfs::hierarchy::parentOf(at))\n"
+       "    if (at.hasComponent<Enemy>())\n      return at;\n\n"
+       "  return {};\n}\n"
+       "void light(sfs::Entity robot)\n{\n"
+       "  for (const sfs::Entity node : sfs::hierarchy::descendants(robot))\n"
+       "    if (node.hasComponent<Lamp>())\n      count(node);\n}\n"},
       {"t/events.cpp",
        "class Spinner : public sfs::GameObject\n{\n"
        "  void onCreate(sfs::Scene& scene) override { auto once = "
@@ -4056,6 +4065,132 @@ int main()
         "    if (ride.mount == mount)\n      return key;\n"
         "  return {};\n}\n");
     CHECK(lspTest::count(*doc, RuleId::ReverseScan) == 0u);
+  }
+
+  TEST("ancestor-search should flag loops that walk up the parents for a "
+       "component")
+  {
+    const auto doc = lspTest::analysed(
+        "sfs::Entity a(sfs::Entity e)\n{\n"
+        "  for (sfs::Entity at = e; at.isValid(); "
+        "at = sfs::hierarchy::parentOf(at))\n"
+        "    if (at.hasComponent<Enemy>())\n      return at;\n"
+        "  return {};\n}\n"
+        "bool b(sfs::Entity e)\n{\n"
+        "  sfs::Entity at = e;\n"
+        "  while (at.isValid())\n  {\n"
+        "    if (at.getComponent<const Health>())\n      return true;\n"
+        "    at = sfs::hierarchy::parentOf(at);\n  }\n"
+        "  return false;\n}\n"
+        "sfs::Entity c(sfs::Entity e)\n{\n"
+        "  sfs::Entity at = e;\n"
+        "  while (at.isValid() && !at.matches<Enemy>())\n"
+        "    at = sfs::hierarchy::parentOf(at);\n"
+        "  return at;\n}\n");
+    CHECK(lspTest::count(*doc, RuleId::AncestorSearch) == 3u);
+    const auto* found = lspTest::first(*doc, RuleId::AncestorSearch);
+    CHECK(found && found->message ==
+                       "This loop walks up the parents looking for a "
+                       "component. Call sfs::hierarchy::findAncestor<T>("
+                       "entity) instead: it gives the entity itself or its "
+                       "nearest ancestor with T.");
+    // Reported on the loop.
+    CHECK(found && found->range.startRow == 2 && found->range.startColumn == 2);
+  }
+
+  TEST("ancestor-search should leave walks that test nothing or aren't SFS's")
+  {
+    const auto doc = lspTest::analysed(
+        "int depth(sfs::Entity e)\n{\n"
+        "  int n = 0;\n"
+        "  for (sfs::Entity at = e; at.isValid(); "
+        "at = sfs::hierarchy::parentOf(at))\n    ++n;\n"
+        "  return n;\n}\n"
+        "bool b(sfs::Entity e, sfs::Entity other)\n{\n"
+        "  for (sfs::Entity at = e; at.isValid(); "
+        "at = sfs::hierarchy::parentOf(at))\n"
+        "    if (other.hasComponent<Enemy>())\n      return true;\n"
+        "  return false;\n}\n"
+        "bool c(Node* n)\n{\n"
+        "  for (Node* at = n; at; at = parentOf(at))\n"
+        "    if (at.hasComponent<Enemy>())\n      return true;\n"
+        "  return false;\n}\n"
+        // Every ancestor's name, not the first with one.
+        "uint64_t d(sfs::Entity e)\n{\n"
+        "  uint64_t hash = 0;\n"
+        "  for (sfs::Entity at = e; at.isValid(); "
+        "at = sfs::hierarchy::parentOf(at))\n"
+        "    if (const auto* name = at.getComponent<const Name>())\n"
+        "      hash = mix(hash, name->name);\n"
+        "  return hash;\n}\n");
+    CHECK(lspTest::count(*doc, RuleId::AncestorSearch) == 0u);
+  }
+
+  TEST("descendant-search should flag walks that test each entity for a "
+       "component or a name")
+  {
+    const auto doc = lspTest::analysed(
+        "void a(sfs::Entity robot)\n{\n"
+        "  for (const sfs::Entity node : sfs::hierarchy::descendants(robot))\n"
+        "    if (node.hasComponent<Lamp>())\n      count(node);\n"
+        "  for (const sfs::Entity node : sfs::hierarchy::descendants(robot))\n"
+        "  {\n"
+        "    Rotor* rotor = node.getComponent<Rotor>();\n\n"
+        "    if (!rotor)\n      continue;\n\n"
+        "    rotor->angle = 0.0f;\n  }\n"
+        "  for (const sfs::Entity child : sfs::hierarchy::childrenOf(robot))\n"
+        "    if (const auto* name = child.getComponent<const "
+        "sfs::NameComponent>();\n"
+        "        name && name->name == \"Head\")\n      keep(child);\n"
+        "  for (const sfs::Entity node : sfs::hierarchy::descendants(robot))\n"
+        "  {\n"
+        "    const auto* name = node.getComponent<const "
+        "sfs::NameComponent>();\n\n"
+        "    if (name && name->name == \"Facing\")\n      return keep(node);\n"
+        "  }\n"
+        "  for (const sfs::Entity child : sfs::hierarchy::childrenOf(robot))\n"
+        "  {\n    if (!child.hasComponent<Lamp>())\n      continue;\n\n"
+        "    keep(child);\n  }\n}\n");
+    CHECK(lspTest::count(*doc, RuleId::DescendantSearch) == 5u);
+    const auto* found = lspTest::first(*doc, RuleId::DescendantSearch);
+    CHECK(found && found->message ==
+                       "This loop tests everything below an entity for a "
+                       "component. Pass it to the walk: "
+                       "sfs::hierarchy::descendants<T>(root) for each match, "
+                       "findDescendant<T>(root) for the first.");
+    // Reported on the test.
+    CHECK(found && found->range.startRow == 3 && found->range.startColumn == 8);
+
+    bool named = false;
+
+    for (const auto& d : doc->diagnostics)
+      if (d.rule == RuleId::DescendantSearch &&
+          d.message.starts_with("This loop finds a part by its name."))
+        named = true;
+
+    CHECK(named);
+  }
+
+  TEST("descendant-search should leave typed walks and loops that do more")
+  {
+    const auto doc = lspTest::analysed(
+        "void a(sfs::Entity robot, sfs::Entity other)\n{\n"
+        "  for (Lamp& lamp : sfs::hierarchy::descendants<Lamp>(robot))\n"
+        "    lamp.on = true;\n"
+        "  for (const sfs::Entity node : sfs::hierarchy::descendants(robot))\n"
+        "    if (node.hasComponent<Debris>())\n      keep(node);\n"
+        "    else\n      tint(node);\n"
+        "  for (const sfs::Entity child : sfs::hierarchy::childrenOf(robot))\n"
+        "    held.push_back(child);\n"
+        // Skips a kind of child, then works on the rest.
+        "  for (const sfs::Entity child : sfs::hierarchy::childrenOf(robot))\n"
+        "  {\n    if (child.hasComponent<Lamp>())\n      continue;\n\n"
+        "    keep(child);\n  }\n"
+        "  for (const sfs::Entity node : sfs::hierarchy::descendants(robot))\n"
+        "    if (other.hasComponent<Lamp>())\n      count(node);\n"
+        "  for (const Node* node : descendants(tree))\n"
+        "    if (node.hasComponent<Lamp>())\n      count(node);\n}\n");
+    CHECK(lspTest::count(*doc, RuleId::DescendantSearch) == 0u);
   }
 
   TEST("the entity rules should survive bodiless helpers and code being typed")

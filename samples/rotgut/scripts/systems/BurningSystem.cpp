@@ -1,13 +1,31 @@
 #include "systems/BurningSystem.h"
 
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include <engine/core/particles/particleCurves.h>
+#include <engine/core/particles/particleEffect.h>
+#include <engine/core/particles/particleEngine.h>
+#include <engine/core/types/blendMode.h>
+#include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/graphics.h>
+#include <engine/runtime/rendering/modules/particleModule.h>
+#include "components/Burning.h"
 #include "components/Knockback.h"
 #include "components/Zombie.h"
+#include "data/Body.h"
 #include "data/EffectsSpec.h"
+#include "data/Events.h"
 #include "data/Random.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <random>
 
 namespace rotgut
 {
@@ -26,6 +44,8 @@ constexpr float CATCH_REACH = 0.9f;
 constexpr float CATCH_CHANCE = 0.06f;
 // What a fire caught from another is: shorter, as hot.
 constexpr float CAUGHT_SHARE = 0.7f;
+// The most fires one zombie burns with at once.
+constexpr int MOST_STACKS = 5;
 // How high on a zombie the fire bites (its middle), metres.
 constexpr float MIDDLE = 1.0f;
 } // namespace
@@ -83,7 +103,7 @@ void BurningSystem::update(double deltaTime)
       send(ZombieShotEvent{entity,
                            middle,
                            glm::vec3(0.0f, 0.0f, 1.0f),
-                           burning.damage * TICK,
+                           burning.damage * burning.stacks * TICK,
                            false,
                            false,
                            0.0f,
@@ -142,12 +162,15 @@ void BurningSystem::ignite(const sfs::Entity& zombie,
 
   if (Burning* burning = zombie.getComponent<Burning>())
   {
+    // Burnt out, it starts again from one fire.
+    burning->stacks =
+        burning->left > 0.0f ? std::min(burning->stacks + 1, MOST_STACKS) : 1;
     burning->left = std::max(burning->left, seconds);
     burning->damage = std::max(burning->damage, damage);
     return;
   }
 
-  zombie.addComponent<Burning>(Burning{seconds, damage, TICK, 0.0f});
+  zombie.addComponent<Burning>(Burning{seconds, damage, 1, TICK, 0.0f});
 }
 
 void BurningSystem::onZombieShot(const ZombieShotEvent& shot)

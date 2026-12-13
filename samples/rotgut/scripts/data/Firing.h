@@ -1,4 +1,5 @@
 #pragma once
+// sfs-ignore-file(no-script-type): helpers, nothing to register
 
 #include "components/Gunner.h"
 #include "data/ArenaSpec.h"
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace rotgut
 {
@@ -19,8 +21,10 @@ namespace rotgut
 /** What a burning round sets alight: seconds, and damage a second. */
 inline constexpr float BURN_SECONDS = 3.0f;
 inline constexpr float BURN_DAMAGE = 14.0f;
-/** How far a FRAG-12 slug's blast reaches, metres. */
+/** How far a FRAG-12 pellet's blast reaches, metres. */
 inline constexpr float BLAST_RADIUS = 2.6f;
+/** An explosive pellet's blast, against the pellet's own damage. */
+inline constexpr float BLAST_SHARE = 0.5f;
 
 /** What helps every gun in the party: lasting upgrades and party ones (x). */
 struct Boosts
@@ -55,18 +59,10 @@ inline Boosts partyBoosts(const Party* party, const Progress* progress)
   return boosts;
 }
 
-/** Whether the gun fires one heavy round rather than its shot. */
-inline bool firesSlug(const Gunner& gunner)
-{
-  return countOf(gunner.upgrades, Upgrade::Slugs) > 0 ||
-         countOf(gunner.upgrades, Upgrade::Frag12) > 0;
-}
-
 /** Whether its rounds set what they hit alight. */
 inline bool firesFire(const Gunner& gunner)
 {
-  return countOf(gunner.upgrades, Upgrade::Incendiary) > 0 ||
-         countOf(gunner.upgrades, Upgrade::DragonsBreath) > 0;
+  return countOf(gunner.upgrades, Upgrade::Incendiary) > 0;
 }
 
 /** Whether its rounds blow up where they stop. */
@@ -87,13 +83,7 @@ inline float shotPush(const Gunner& gunner)
 inline float
 shotDamage(const Gunner& gunner, const WeaponSpec& weapon, const Boosts& boosts)
 {
-  // A slug carries most of what the whole shot would, in one.
-  const float slug = countOf(gunner.upgrades, Upgrade::Frag12) > 0 ? 0.5f
-                     : firesSlug(gunner)                           ? 0.7f
-                                                                   : 0.0f;
-  const float base =
-      slug > 0.0f ? weapon.damage * weapon.pellets * slug : weapon.damage;
-  return base *
+  return weapon.damage *
          std::pow(1.25f, countOf(gunner.upgrades, Upgrade::HollowPoints)) *
          boosts.damage;
 }
@@ -113,9 +103,7 @@ inline float shotInterval(const Gunner& gunner,
 /** Pellets a shot. */
 inline int shotPellets(const Gunner& gunner, const WeaponSpec& weapon)
 {
-  return firesSlug(gunner)
-             ? 1
-             : weapon.pellets + countOf(gunner.upgrades, Upgrade::Buckshot);
+  return weapon.pellets + countOf(gunner.upgrades, Upgrade::Buckshot);
 }
 
 /** How far a pellet strays, degrees either side: extra pellets fan out. */
@@ -128,7 +116,7 @@ inline float shotSpread(const Gunner& gunner, const WeaponSpec& weapon)
   spread *= std::pow(0.7f, countOf(taken, Upgrade::Choke));
   spread *= countOf(taken, Upgrade::LaserSight) > 0 ? 0.6f : 1.0f;
   spread *= countOf(taken, Upgrade::MatchBarrel) > 0 ? 0.75f : 1.0f;
-  return spread * (firesSlug(gunner) ? 0.3f : 1.0f);
+  return spread;
 }
 
 /** How far a shot reaches, metres. */
@@ -141,8 +129,7 @@ inline float shotRange(const Gunner& gunner, const WeaponSpec& weapon)
 /** Zombies a pellet goes through after the first. */
 inline int shotPierce(const Gunner& gunner, const WeaponSpec& weapon)
 {
-  return weapon.pierce + countOf(gunner.upgrades, Upgrade::ArmourPiercing) +
-         (countOf(gunner.upgrades, Upgrade::Slugs) > 0 ? 2 : 0);
+  return weapon.pierce + countOf(gunner.upgrades, Upgrade::ArmourPiercing);
 }
 
 /** The chance a pellet's a critical hit, 0 to 1. */

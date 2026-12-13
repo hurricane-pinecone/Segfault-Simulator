@@ -1,8 +1,5 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "data/Upgrades.h"
-
 #include <cstdint>
 
 namespace rotgut
@@ -20,7 +17,7 @@ struct [[sfs::scene_data]] Party
   /** Experience toward the next level. */
   int xp = 0;
   /** The body and party upgrades taken, counted (countOf()). */
-  uint64_t upgrades = 0;
+  [[sfs::hide]] uint64_t upgrades = 0;
 };
 
 } // namespace rotgut

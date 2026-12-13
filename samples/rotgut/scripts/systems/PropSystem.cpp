@@ -1,13 +1,30 @@
 #include "systems/PropSystem.h"
 
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/query.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/physics3D.h>
+#include <engine/runtime/facilities/prefabs.h>
+#include <engine/runtime/systems/collisionWorld3D.h>
 #include "components/Companion.h"
+#include "components/Explosive.h"
 #include "components/Survivor.h"
 #include "data/ArenaSpec.h"
+#include "data/Events.h"
 #include "data/Random.h"
 
+#include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/quaternion_trigonometric.hpp>
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/gtc/constants.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <random>
 
 namespace rotgut
 {
@@ -18,12 +35,21 @@ namespace
 constexpr int TRIES = 8;
 // How much room one needs, metres.
 constexpr float ROOM = 0.7f;
+
+// Whether `at` lies on the cleared tile.
+bool inside(const glm::vec3& at, const TileClearedEvent& cleared)
+{
+  return at.x >= cleared.lo.x && at.x < cleared.hi.x && at.y >= cleared.lo.y &&
+         at.y < cleared.hi.y;
+}
 } // namespace
 
 void PropSystem::create()
 {
   m_random = runRandom();
   registerComponent<Scattered>();
+  registerComponent<sfs::TransformComponent>();
+  events().on<TileClearedEvent>(this, &PropSystem::onTileCleared);
 }
 
 void PropSystem::update(double deltaTime)
@@ -42,23 +68,25 @@ void PropSystem::update(double deltaTime)
   m_nextIn = arena->propEvery;
   glm::vec2 player{0.0f};
 
-  for (auto [entity, survivor, transform] :
-       registry->query<const Survivor, const sfs::TransformComponent>())
+  for (auto [entity, transform] :
+       registry->query<sfs::With<Survivor>, const sfs::TransformComponent>())
     if (!entity.hasComponent<Companion>())
       player = glm::vec2(transform.position);
 
-  std::uniform_real_distribution<float> across(
-      -arena->arenaHalf + 1.0f, arena->arenaHalf - 1.0f);
+  std::uniform_real_distribution<float> away(
+      arena->propClearance, std::max(arena->propReach, arena->propClearance));
   std::uniform_real_distribution<float> turn(0.0f, glm::two_pi<float>());
   const sfs::CollisionShape3D room{
       sfs::CollisionShape3D::Kind::Sphere, glm::vec3(ROOM), glm::vec3(0.0f)};
 
   for (int attempt = 0; attempt < TRIES; ++attempt)
   {
-    const glm::vec2 at(across(m_random), across(m_random));
+    const float heading = turn(m_random);
+    const glm::vec2 at =
+        player +
+        glm::vec2(std::cos(heading), std::sin(heading)) * away(m_random);
 
-    if (glm::distance(at, player) < arena->propClearance ||
-        physics().overlaps(room,
+    if (physics().overlaps(room,
                            glm::vec3(at, ROOM + 0.05f),
                            glm::quat(1.0f, 0.0f, 0.0f, 0.0f)))
       continue;
@@ -70,6 +98,19 @@ void PropSystem::update(double deltaTime)
     prefabs().spawn(arena->props[m_random() % arena->props.size()], placed);
     return;
   }
+}
+
+void PropSystem::onTileCleared(const TileClearedEvent& cleared)
+{
+  m_cleared.clear();
+
+  for (auto [entity, transform] :
+       getEntities<sfs::With<Scattered>, const sfs::TransformComponent>())
+    if (inside(transform.position, cleared))
+      m_cleared.push_back(entity);
+
+  for (const sfs::Entity& prop : m_cleared)
+    prefabs().despawn(prop);
 }
 
 } // namespace rotgut

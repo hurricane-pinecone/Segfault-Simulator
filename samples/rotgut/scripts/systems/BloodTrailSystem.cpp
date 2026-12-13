@@ -1,8 +1,16 @@
 #include "systems/BloodTrailSystem.h"
 
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/graphics.h>
+#include <engine/runtime/rendering/modules/decalModule.h>
+#include "components/BloodTrail.h"
+#include "data/GoreSpec.h"
 #include "data/Random.h"
 #include "data/Stains.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
@@ -26,8 +34,8 @@ void BloodTrailSystem::update(double deltaTime)
   const GoreSpec& gore = found ? *found : fallback;
   auto* decals = graphics().module<sfs::DecalModule>();
 
-  for (auto [entity, trail, transform] :
-       getEntities<BloodTrail, const sfs::TransformComponent>())
+  for (auto [trail, transform] :
+       getEntities<BloodTrail, const sfs::TransformComponent>().components())
   {
     if (trail.left <= 0.0f)
       continue;

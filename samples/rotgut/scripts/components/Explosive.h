@@ -1,8 +1,8 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/ecs/entity.h>
 
-#include <array>
+#include <vector>
 
 namespace rotgut
 {
@@ -60,8 +60,9 @@ struct [[sfs::component]] CarAlarm
   [[sfs::hide]] float left = 0.0f;
   /** Seconds until its wail sounds again. */
   [[sfs::hide]] float wail = 0.0f;
-  /** Its lights (found once), to flash. */
-  [[sfs::hide]] std::array<sfs::Entity, 2> lights{};
+  /** Its lights, to flash (set in its prefab). */
+  [[sfs::part("Light*", sfs::PointLightComponent)]] std::vector<sfs::Entity>
+      lights;
 };
 
 /** A prop scattered about the arena and kept topped up (PropSystem). */

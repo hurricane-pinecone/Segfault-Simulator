@@ -43,7 +43,11 @@
    "leavesWreck": true
   },
   "CarAlarm": {
-   "duration": 12.0
+   "duration": 12.0,
+   "lights": [
+    "2",
+    "3"
+   ]
   },
   "ParticleEmitterComponent": {
    "effect": "rotgut.fire",
@@ -75,14 +79,14 @@
      "3370226704": {
       "BoxCollider3DComponent": {
        "size": [
-        1.2,
-        1.55,
-        0.07
+        1.15,
+        1.6,
+        0.06
        ],
        "offset": [
         0.0,
         0.0,
-        0.0
+        0.03
        ],
        "trigger": false
       },
@@ -105,14 +109,14 @@
      "4270995916": {
       "BoxCollider3DComponent": {
        "size": [
-        0.8,
-        1.55,
-        0.07
+        0.66,
+        1.6,
+        0.06
        ],
        "offset": [
         0.0,
         0.0,
-        0.0
+        0.03
        ],
        "trigger": false
       },
@@ -135,14 +139,14 @@
      "2395804784": {
       "BoxCollider3DComponent": {
        "size": [
-        1.3,
-        0.07,
-        0.98
+        1.156,
+        0.255,
+        0.91
        ],
        "offset": [
-        0.0,
-        0.0,
-        0.19
+        -0.053,
+        0.033,
+        0.245
        ],
        "trigger": false
       },
@@ -165,14 +169,14 @@
      "3013800627": {
       "BoxCollider3DComponent": {
        "size": [
-        1.3,
-        0.07,
-        0.98
+        1.156,
+        0.255,
+        0.91
        ],
        "offset": [
-        0.0,
-        0.0,
-        0.19
+        -0.053,
+        -0.033,
+        0.245
        ],
        "trigger": false
       },
@@ -195,14 +199,14 @@
      "3237757191": {
       "BoxCollider3DComponent": {
        "size": [
-        0.12,
-        1.75,
-        0.22
+        0.175,
+        1.72,
+        0.23
        ],
        "offset": [
+        0.007,
         0.0,
-        0.0,
-        0.0
+        -0.025
        ],
        "trigger": false
       },
@@ -225,14 +229,14 @@
      "2508341285": {
       "BoxCollider3DComponent": {
        "size": [
-        0.12,
-        1.75,
-        0.22
+        0.175,
+        1.72,
+        0.23
        ],
        "offset": [
+        -0.007,
         0.0,
-        0.0,
-        0.0
+        -0.025
        ],
        "trigger": false
       },
@@ -255,9 +259,9 @@
      "4253402321": {
       "BoxCollider3DComponent": {
        "size": [
-        0.7,
-        0.32,
-        0.7
+        0.68,
+        0.28,
+        0.68
        ],
        "offset": [
         0.0,
@@ -285,9 +289,9 @@
      "3093519577": {
       "BoxCollider3DComponent": {
        "size": [
-        0.7,
-        0.32,
-        0.7
+        0.68,
+        0.28,
+        0.68
        ],
        "offset": [
         0.0,
@@ -315,9 +319,9 @@
      "4036074769": {
       "BoxCollider3DComponent": {
        "size": [
-        0.7,
-        0.32,
-        0.7
+        0.68,
+        0.28,
+        0.68
        ],
        "offset": [
         0.0,
@@ -345,9 +349,9 @@
      "3446650989": {
       "BoxCollider3DComponent": {
        "size": [
-        0.7,
-        0.32,
-        0.7
+        0.68,
+        0.28,
+        0.68
        ],
        "offset": [
         0.0,
@@ -373,7 +377,7 @@
       }
      }
     },
-    "$id": "model"
+    "$id": 1
    },
    {
     "NameComponent": {
@@ -416,7 +420,7 @@
      "innerAngle": 20.0,
      "outerAngle": 60.0
     },
-    "$id": "lightl"
+    "$id": 2
    },
    {
     "NameComponent": {
@@ -459,7 +463,7 @@
      "innerAngle": 20.0,
      "outerAngle": 60.0
     },
-    "$id": "lightr"
+    "$id": 3
    }
   ]
  }

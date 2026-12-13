@@ -3,6 +3,7 @@
 #include "data/Upgrades.h"
 
 #include <array>
+#include <cstddef>
 
 namespace rotgut
 {

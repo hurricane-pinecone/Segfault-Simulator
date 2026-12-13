@@ -635,6 +635,26 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      false,
      "This loop finds who points at an entity. Make the link a relationship "
      "(`[[sfs::relationship]]`) and walk `target.relations<R>()`."},
+    {AncestorSearch,
+     "ancestor-search",
+     W,
+     L,
+     false,
+     false,
+     false,
+     "This loop walks up the parents looking for a component. Call "
+     "`sfs::hierarchy::findAncestor<T>(entity)` instead."},
+    {DescendantSearch,
+     "descendant-search",
+     W,
+     L,
+     false,
+     false,
+     false,
+     "This loop tests what's below an entity for a component or a name. Pass "
+     "the component to the walk (`descendants<T>()`, `findDescendant<T>()`, "
+     "`childrenOf<T>()`, `findChild<T>()`), or hold a part found by name in "
+     "an `[[sfs::part]]` field."},
     {UnmarkedComponentUse,
      "unmarked-component-use",
      W,

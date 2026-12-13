@@ -1,8 +1,6 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "components/Companion.h"
-#include "components/Survivor.h"
+#include <engine/core/ecs/system.h>
 #include "data/Events.h"
 
 namespace rotgut

@@ -1,7 +1,7 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "components/BleedOut.h"
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/system.h>
 
 #include <random>
 #include <vector>

@@ -1,6 +1,7 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/assets/scriptableObject.h>
+#include <engine/core/ecs/entity.h>
 #include "data/WeaponSpec.h"
 
 #include <glm/glm/ext/vector_float3.hpp>
@@ -19,6 +20,8 @@ struct [[sfs::component]] Gunner
 {
   /** The gun in their hand; empty: their SurvivorSpec's. */
   sfs::AssetRef<WeaponSpec> weapon;
+  /** The node of their model a gun is held by (set in its prefab). */
+  [[sfs::part("Hand")]] sfs::Entity hand;
   /** The gun upgrades on it, counted (countOf()). */
   [[sfs::hide]] uint64_t upgrades = 0;
   /** Whether the gun's in hand and loaded. */

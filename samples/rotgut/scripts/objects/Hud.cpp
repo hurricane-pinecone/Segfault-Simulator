@@ -1,11 +1,34 @@
 #include "objects/Hud.h"
 
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/query.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/audio.h>
+#include <engine/runtime/game/game.h>
+#include <engine/runtime/input/gamepadInput.h>
+#include <engine/runtime/input/input.h>
+#include <engine/runtime/input/keyboardInput.h>
+#include <engine/runtime/ui/ui.h>
 #include "components/Companion.h"
+#include "components/Gunner.h"
+#include "components/Survivor.h"
+#include "data/ArenaSpec.h"
 #include "data/Events.h"
 #include "data/Firing.h"
+#include "data/Party.h"
+#include "data/Picks.h"
+#include "data/Progress.h"
+#include "data/RecruitSpec.h"
+#include "data/RunState.h"
+#include "data/Upgrades.h"
+#include "data/WeaponSpec.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace rotgut
@@ -207,8 +230,10 @@ View Hud::companions()
       scene().sceneData<const Party>(), scene().sceneData<const Progress>());
   std::vector<View> rows;
 
-  for (auto [entity, companion, survivor, gunner] :
-       scene().query<const Companion, const Survivor, const Gunner>())
+  for (auto [survivor, gunner] :
+       scene()
+           .query<sfs::With<Companion>, const Survivor, const Gunner>()
+           .components())
   {
     const WeaponSpec& gun = gunner.weapon.getOrDefault();
     View state = Empty();

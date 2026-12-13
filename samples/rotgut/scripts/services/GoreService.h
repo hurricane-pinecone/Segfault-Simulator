@@ -1,8 +1,13 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/assets/prefabRef.h>
+#include <engine/core/ecs/service.h>
+#include <engine/runtime/rendering/modules/particleModule.h>
 #include "data/Events.h"
 #include "data/GoreSpec.h"
+
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 
 #include <random>
 #include <vector>

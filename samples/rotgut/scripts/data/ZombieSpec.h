@@ -1,6 +1,6 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/assets/scriptableObject.h>
 
 namespace rotgut
 {
@@ -35,6 +35,9 @@ struct ZombieSpec : sfs::ScriptableObject
   [[sfs::range(0, 10)]] float burstRadius = 0.0f;
   /** Its burst's damage at its middle. */
   [[sfs::range(0, 500)]] float burstDamage = 0.0f;
+  /** Whether it's a special zombie, one guns that pick them out shoot first
+   *  (Targeting::Specials). */
+  bool special = false;
   /** The coins it's worth. */
   [[sfs::range(0, 100)]] int coins = 1;
   /** The experience the player gains for killing it. */

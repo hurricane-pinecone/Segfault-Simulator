@@ -536,6 +536,7 @@ void LintFile::resetFile()
   lookups.clear();
   sceneDataCalls.clear();
   loops.clear();
+  walks.clear();
   constructors.clear();
 }
 

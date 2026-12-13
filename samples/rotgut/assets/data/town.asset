@@ -1,0 +1,76 @@
+{
+ "formatVersion": 1,
+ "type": "TownSpec",
+ "fields": {
+  "tileSize": 48.0,
+  "loadDistance": 40.0,
+  "unloadDistance": 70.0,
+  "blocks": [
+   "asset:39a7c9c8d1445c4c82c8e79a886c51fc",
+   "asset:4e74418f9da05e028ae7a1ae1a41dfd7",
+   "asset:86440bce78225f438876504af2b9b2c8",
+   "asset:74e16a8e35d85b3fbb62c90f4bb6f3aa",
+   "asset:63b638eda2b8596789167cc272657f7f"
+  ],
+  "roadside": [
+   {
+    "choices": [
+     "asset:4ac038da78a95c33bbc4c26ba8fb091f"
+    ],
+    "at": [
+     19.2,
+     -6.0,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 0.0,
+    "chance": 0.35
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     20.95,
+     -13.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.3
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     20.95,
+     3.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.3
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     20.95,
+     12.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.3
+   }
+  ]
+ }
+}

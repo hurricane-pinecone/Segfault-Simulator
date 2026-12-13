@@ -22,6 +22,7 @@
   "AlarmSystem",
   "PropSystem",
   "PickSystem",
+  "TownSystem",
   "RemainsSystem",
   "CorpseSystem",
   "BleedingSystem",
@@ -118,839 +119,6 @@
  "entities": [
   {
    "NameComponent": {
-    "name": "Ground"
-   },
-   "TransformComponent": {
-    "position": [
-     0,
-     0,
-     -0.2
-    ],
-    "rotation": [
-     1.0,
-     0.0,
-     0.0,
-     0.0
-    ],
-    "scale": [
-     48.0,
-     48.0,
-     0.2
-    ]
-   },
-   "MeshRendererComponent": {
-    "mesh": "builtin:cube",
-    "materials": [
-     "asset:e510be3b6e805d3e9ea31e3c4674159f"
-    ],
-    "tint": [
-     1,
-     1,
-     1,
-     1
-    ],
-    "castsShadow": true
-   },
-   "BoxCollider3DComponent": {
-    "size": [
-     1,
-     1,
-     1
-    ],
-    "offset": [
-     0,
-     0,
-     0.5
-    ],
-    "trigger": false
-   }
-  },
-  {
-   "NameComponent": {
-    "name": "Wall North"
-   },
-   "TransformComponent": {
-    "position": [
-     22.5,
-     0,
-     0
-    ],
-    "rotation": [
-     1.0,
-     0.0,
-     0.0,
-     0.0
-    ],
-    "scale": [
-     1,
-     46.0,
-     2.4
-    ]
-   },
-   "MeshRendererComponent": {
-    "mesh": "builtin:cube",
-    "tint": [
-     0.22,
-     0.21,
-     0.2,
-     1.0
-    ],
-    "castsShadow": true
-   },
-   "BoxCollider3DComponent": {
-    "size": [
-     1,
-     1,
-     1
-    ],
-    "offset": [
-     0,
-     0,
-     0.5
-    ],
-    "trigger": false
-   }
-  },
-  {
-   "NameComponent": {
-    "name": "Wall South"
-   },
-   "TransformComponent": {
-    "position": [
-     -22.5,
-     0,
-     0
-    ],
-    "rotation": [
-     1.0,
-     0.0,
-     0.0,
-     0.0
-    ],
-    "scale": [
-     1,
-     46.0,
-     2.4
-    ]
-   },
-   "MeshRendererComponent": {
-    "mesh": "builtin:cube",
-    "tint": [
-     0.22,
-     0.21,
-     0.2,
-     1.0
-    ],
-    "castsShadow": true
-   },
-   "BoxCollider3DComponent": {
-    "size": [
-     1,
-     1,
-     1
-    ],
-    "offset": [
-     0,
-     0,
-     0.5
-    ],
-    "trigger": false
-   }
-  },
-  {
-   "NameComponent": {
-    "name": "Wall West"
-   },
-   "TransformComponent": {
-    "position": [
-     0,
-     22.5,
-     0
-    ],
-    "rotation": [
-     1.0,
-     0.0,
-     0.0,
-     0.0
-    ],
-    "scale": [
-     46.0,
-     1,
-     2.4
-    ]
-   },
-   "MeshRendererComponent": {
-    "mesh": "builtin:cube",
-    "tint": [
-     0.22,
-     0.21,
-     0.2,
-     1.0
-    ],
-    "castsShadow": true
-   },
-   "BoxCollider3DComponent": {
-    "size": [
-     1,
-     1,
-     1
-    ],
-    "offset": [
-     0,
-     0,
-     0.5
-    ],
-    "trigger": false
-   }
-  },
-  {
-   "NameComponent": {
-    "name": "Wall East"
-   },
-   "TransformComponent": {
-    "position": [
-     0,
-     -22.5,
-     0
-    ],
-    "rotation": [
-     1.0,
-     0.0,
-     0.0,
-     0.0
-    ],
-    "scale": [
-     46.0,
-     1,
-     2.4
-    ]
-   },
-   "MeshRendererComponent": {
-    "mesh": "builtin:cube",
-    "tint": [
-     0.22,
-     0.21,
-     0.2,
-     1.0
-    ],
-    "castsShadow": true
-   },
-   "BoxCollider3DComponent": {
-    "size": [
-     1,
-     1,
-     1
-    ],
-    "offset": [
-     0,
-     0,
-     0.5
-    ],
-    "trigger": false
-   }
-  },
-  {
-   "$prefab": "asset:a041df18f7db5f3092bbf86caaf6b799",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       9,
-       7,
-       0
-      ],
-      "rotation": [
-       0.9659258262890683,
-       0.0,
-       0.0,
-       0.25881904510252074
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:36dd0662ca455ab989400fb2e2b2aea1",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       -8,
-       -10,
-       0
-      ],
-      "rotation": [
-       0.8433914458128857,
-       0.0,
-       0.0,
-       -0.5372996083468239
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:cbebd956bf6052d4aad93d3dbe995478",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       -12,
-       9,
-       0
-      ],
-      "rotation": [
-       0.766044443118978,
-       0.0,
-       0.0,
-       0.6427876096865393
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:a041df18f7db5f3092bbf86caaf6b799",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       13,
-       -11,
-       0
-      ],
-      "rotation": [
-       0.9990482215818578,
-       0.0,
-       0.0,
-       0.043619387365336
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:36dd0662ca455ab989400fb2e2b2aea1",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       -3,
-       12,
-       0
-      ],
-      "rotation": [
-       0.6755902076156602,
-       0.0,
-       0.0,
-       0.7372773368101241
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:cbebd956bf6052d4aad93d3dbe995478",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       16,
-       14,
-       0
-      ],
-      "rotation": [
-       0.984807753012208,
-       0.0,
-       0.0,
-       -0.17364817766693033
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:03b3897c68c65fb28f5d401fa6c7a65f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       5,
-       -6,
-       0
-      ],
-      "rotation": [
-       0.9990482215818578,
-       0.0,
-       0.0,
-       0.043619387365336
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:03b3897c68c65fb28f5d401fa6c7a65f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       6,
-       -6,
-       0
-      ],
-      "rotation": [
-       0.9335804264972017,
-       0.0,
-       0.0,
-       0.35836794954530027
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:03b3897c68c65fb28f5d401fa6c7a65f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       5.5,
-       -6,
-       1
-      ],
-      "rotation": [
-       0.9790454724845838,
-       0.0,
-       0.0,
-       0.2036417511401775
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:03b3897c68c65fb28f5d401fa6c7a65f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       -5,
-       5,
-       0
-      ],
-      "rotation": [
-       0.737277336810124,
-       0.0,
-       0.0,
-       0.6755902076156602
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:03b3897c68c65fb28f5d401fa6c7a65f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       -6,
-       4.4,
-       0
-      ],
-      "rotation": [
-       0.9135454576426009,
-       0.0,
-       0.0,
-       0.4067366430758002
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:03b3897c68c65fb28f5d401fa6c7a65f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       15,
-       3,
-       0
-      ],
-      "rotation": [
-       0.9914448613738104,
-       0.0,
-       0.0,
-       0.13052619222005157
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:03b3897c68c65fb28f5d401fa6c7a65f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       -15,
-       -3,
-       0
-      ],
-      "rotation": [
-       0.7933533402912352,
-       0.0,
-       0.0,
-       0.6087614290087207
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:03b3897c68c65fb28f5d401fa6c7a65f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       -15,
-       -2,
-       0
-      ],
-      "rotation": [
-       0.7933533402912352,
-       0.0,
-       0.0,
-       0.6087614290087207
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:03b3897c68c65fb28f5d401fa6c7a65f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       2,
-       14,
-       0
-      ],
-      "rotation": [
-       0.7986355100472928,
-       0.0,
-       0.0,
-       0.6018150231520483
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:03b3897c68c65fb28f5d401fa6c7a65f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       3,
-       14,
-       0
-      ],
-      "rotation": [
-       0.9832549075639546,
-       0.0,
-       0.0,
-       0.18223552549214747
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:03b3897c68c65fb28f5d401fa6c7a65f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       -3,
-       -15,
-       0
-      ],
-      "rotation": [
-       0.8241261886220157,
-       0.0,
-       0.0,
-       0.5664062369248328
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:4ac038da78a95c33bbc4c26ba8fb091f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       -17,
-       4.8,
-       0
-      ],
-      "rotation": [
-       0.7071067811865476,
-       0.0,
-       0.0,
-       -0.7071067811865475
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:4ac038da78a95c33bbc4c26ba8fb091f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       -3,
-       4.8,
-       0
-      ],
-      "rotation": [
-       0.7071067811865476,
-       0.0,
-       0.0,
-       -0.7071067811865475
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:4ac038da78a95c33bbc4c26ba8fb091f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       17,
-       4.8,
-       0
-      ],
-      "rotation": [
-       0.7071067811865476,
-       0.0,
-       0.0,
-       -0.7071067811865475
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:4ac038da78a95c33bbc4c26ba8fb091f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       -10,
-       -4.8,
-       0
-      ],
-      "rotation": [
-       0.7071067811865476,
-       0.0,
-       0.0,
-       0.7071067811865475
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:4ac038da78a95c33bbc4c26ba8fb091f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       4,
-       -4.8,
-       0
-      ],
-      "rotation": [
-       0.7071067811865476,
-       0.0,
-       0.0,
-       0.7071067811865475
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:4ac038da78a95c33bbc4c26ba8fb091f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       19,
-       -4.8,
-       0
-      ],
-      "rotation": [
-       0.7071067811865476,
-       0.0,
-       0.0,
-       0.7071067811865475
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "$prefab": "asset:4ac038da78a95c33bbc4c26ba8fb091f",
-   "$overrides": {
-    "": {
-     "TransformComponent": {
-      "position": [
-       14.8,
-       15,
-       0
-      ],
-      "rotation": [
-       6.123233995736766e-17,
-       0.0,
-       0.0,
-       1.0
-      ],
-      "scale": [
-       1,
-       1,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "NameComponent": {
     "name": "Player"
    },
    "TransformComponent": {
@@ -996,9 +164,12 @@
    "Survivor": {
     "spec": "asset:ceb412df25d658eaa61027d6fb18fe40"
    },
-   "Gunner": {},
+   "Gunner": {
+    "hand": "/2/3586167732"
+   },
    "Mover": {
-    "turnRate": 14.0
+    "turnRate": 14.0,
+    "facing": "/3"
    },
    "BodyAnimation": {
     "walkClip": "run",
@@ -1013,6 +184,9 @@
    "ScriptComponent": {
     "script": "Player",
     "fields": {}
+   },
+   "Ragdolled": {
+    "ragdoll": "/2"
    },
    "$sceneId": 1,
    "children": [
@@ -1038,6 +212,7 @@
        1
       ]
      },
+     "$sceneId": 3,
      "children": [
       {
        "$prefab": "asset:013f6ab32766593d8523f7a4f7f31655",
@@ -1080,6 +255,9 @@
           "gravityScale": 1.0,
           "lockRotation": false,
           "touchStatic": false
+         },
+         "BodyPart": {
+          "part": "Torso"
          }
         },
         "3666194959": {
@@ -1130,6 +308,9 @@
           "bendLimit": 35,
           "sideLimit": 20,
           "friction": 1.0
+         },
+         "BodyPart": {
+          "part": "Torso"
          }
         },
         "3282466349": {
@@ -1180,6 +361,9 @@
           "bendLimit": 40,
           "sideLimit": 30,
           "friction": 1.0
+         },
+         "BodyPart": {
+          "part": "Head"
          }
         },
         "3182271374": {
@@ -1230,6 +414,9 @@
           "bendLimit": 85,
           "sideLimit": 50,
           "friction": 1.0
+         },
+         "BodyPart": {
+          "part": "ArmL"
          }
         },
         "3264680308": {
@@ -1280,6 +467,9 @@
           "bendLimit": 85,
           "sideLimit": 50,
           "friction": 1.0
+         },
+         "BodyPart": {
+          "part": "ArmR"
          }
         },
         "3306474660": {
@@ -1330,6 +520,9 @@
           "bendLimit": 60,
           "sideLimit": 20,
           "friction": 1.0
+         },
+         "BodyPart": {
+          "part": "LegL"
          }
         },
         "2904897031": {
@@ -1380,9 +573,13 @@
           "bendLimit": 60,
           "sideLimit": 20,
           "friction": 1.0
+         },
+         "BodyPart": {
+          "part": "LegR"
          }
         }
-       }
+       },
+       "$sceneId": 2
       }
      ]
     }

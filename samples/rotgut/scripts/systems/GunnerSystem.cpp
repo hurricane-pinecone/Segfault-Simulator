@@ -1,19 +1,45 @@
 #include "systems/GunnerSystem.h"
 
+#include <engine/core/assets/scriptableObject.h>
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/ecs/registry.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include <engine/core/logger/logger.h>
+#include <engine/core/rendering/camera.h>
+#include <engine/runtime/facilities/physics3D.h>
+#include <engine/runtime/systems/raycastHit3D.h>
+#include "components/BodyPart.h"
 #include "components/Dead.h"
 #include "components/Explosive.h"
+#include "components/Gunner.h"
 #include "components/Knockback.h"
 #include "components/Mover.h"
 #include "components/Remains.h"
+#include "components/Survivor.h"
 #include "components/Zombie.h"
+#include "data/Events.h"
+#include "data/Firing.h"
+#include "data/Party.h"
+#include "data/Progress.h"
 #include "data/Random.h"
 #include "data/RunState.h"
+#include "data/Upgrades.h"
+#include "data/WeaponSpec.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/trigonometric.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <random>
 #include <span>
 
 namespace rotgut
@@ -42,27 +68,6 @@ Boosts boostsOf(sfs::Registry& registry)
       registry.sceneData<const Party>(), registry.sceneData<const Progress>());
 }
 
-// What blows up that an entity is, or is a part of (a car's door); invalid if
-// none.
-sfs::Entity explosiveOf(const sfs::Entity& entity)
-{
-  for (sfs::Entity at = entity; at.isValid(); at = sfs::hierarchy::parentOf(at))
-    if (at.hasComponent<Explosive>())
-      return at;
-
-  return {};
-}
-
-// Whether an entity is a part of a body lying dead.
-bool inCorpse(const sfs::Entity& entity)
-{
-  for (sfs::Entity at = sfs::hierarchy::parentOf(entity); at.isValid();
-       at = sfs::hierarchy::parentOf(at))
-    if (at.hasComponent<Dead>())
-      return true;
-
-  return false;
-}
 } // namespace
 
 void GunnerSystem::create()
@@ -111,12 +116,14 @@ void GunnerSystem::update(double deltaTime)
       }
     }
 
-    // The gun finds its own target, the nearest zombie in range it can see,
-    // and they turn to face it; with none, they face where they go.
+    // The gun finds its own target, the zombie in range it can see that it
+    // picks, and they turn to face it; with none, they face where they go.
     const glm::vec3 gun =
         transform.position + glm::vec3(0.0f, 0.0f, GUN_HEIGHT);
     const std::optional<glm::vec3> target =
-        nearestZombie(gun, shotRange(gunner, weapon));
+        pickTarget(gun,
+                   shotRange(gunner, weapon),
+                   weapon.targeting == Targeting::Specials);
 
     if (target)
       gunner.aim =
@@ -223,7 +230,7 @@ void GunnerSystem::fire(const sfs::Entity& holder,
       const sfs::Entity struck = registry->getEntity(m_hits[i].entity);
 
       // Lying about, it's kicked; a body lying dead lets the shot on.
-      const bool corpse = inCorpse(struck);
+      const bool corpse = sfs::hierarchy::findAncestor<Dead>(struck).isValid();
 
       if (corpse || struck.hasComponent<Remains>())
         physics().addImpulse(
@@ -234,12 +241,13 @@ void GunnerSystem::fire(const sfs::Entity& holder,
 
       // A zombie, or one of a fallen one's limbs; anything else stops it,
       // and if it blows up it's told.
-      int part = -1;
-      const sfs::Entity zombie = zombieOf(struck, part);
+      const sfs::Entity zombie = sfs::hierarchy::findAncestor<Zombie>(struck);
 
       if (!zombie.isValid())
       {
-        if (const sfs::Entity bomb = explosiveOf(struck); bomb.isValid())
+        if (const sfs::Entity bomb =
+                sfs::hierarchy::findAncestor<Explosive>(struck);
+            bomb.isValid())
           send(ExplosiveHitEvent{bomb, damage, m_hits[i].point});
 
         end = m_hits[i].point;
@@ -261,7 +269,7 @@ void GunnerSystem::fire(const sfs::Entity& holder,
                            BURN_DAMAGE,
                            false,
                            push,
-                           part,
+                           partOf(struck),
                            overkill});
 
       if (pierced++ >= pierce)
@@ -276,66 +284,10 @@ void GunnerSystem::fire(const sfs::Entity& holder,
     send(PelletFiredEvent{holder, muzzle, end});
 
     if (firesBlast(gunner) && end != muzzle + direction * range)
-      send(ExplosionEvent{end, BLAST_RADIUS, full, true});
+      send(ExplosionEvent{end, BLAST_RADIUS, full * BLAST_SHARE, true, false});
   }
 
   send(GunFiredEvent{holder, gunner.weapon, pellets});
-}
-
-std::optional<glm::vec3> GunnerSystem::nearestZombie(const glm::vec3& from,
-                                                     float range) const
-{
-  // The few nearest, then the nearest of them the gun can see.
-  struct Candidate
-  {
-    float distance;
-    sfs::Entity zombie;
-    glm::vec3 at;
-  };
-  std::array<Candidate, TARGETS_CHECKED> nearest{};
-  std::size_t count = 0;
-
-  for (auto [entity, zombie, transform] :
-       registry->query<const Zombie, const sfs::TransformComponent>())
-  {
-    // (One knocked flat is no threat for now.)
-    if (zombie.state == ZombieState::Dead || !zombie.ready ||
-        entity.hasComponent<KnockedDown>())
-      continue;
-
-    const float distance =
-        glm::distance(glm::vec2(transform.position), glm::vec2(from));
-
-    if (distance > range || distance < 1e-2f)
-      continue;
-
-    if (count == nearest.size() && distance >= nearest.back().distance)
-      continue;
-
-    if (count < nearest.size())
-      ++count;
-
-    std::size_t i = count - 1;
-
-    for (; i > 0 && nearest[i - 1].distance > distance; --i)
-      nearest[i] = nearest[i - 1];
-
-    nearest[i] = {distance, entity, transform.position};
-  }
-
-  for (std::size_t i = 0; i < count; ++i)
-  {
-    const glm::vec3 to(glm::vec2(nearest[i].at) - glm::vec2(from), 0.0f);
-    const glm::vec3 direction = to / nearest[i].distance;
-    const std::optional<sfs::RaycastHit3D> hit =
-        physics().raycast(sfs::Ray{from + direction * MUZZLE_REACH, direction},
-                          nearest[i].distance + 1.0f);
-
-    if (hit && registry->getEntity(hit->entity) == nearest[i].zombie)
-      return nearest[i].at;
-  }
-
-  return std::nullopt;
 }
 
 void GunnerSystem::onUpgradeChosen(const UpgradeChosenEvent& chosen)
@@ -365,6 +317,88 @@ void GunnerSystem::onUpgradeChosen(const UpgradeChosenEvent& chosen)
        offer.upgrade == Upgrade::DrumMag) &&
       gunner->reloading <= 0.0f)
     gunner->ammo = magazineSize(*gunner, gunner->weapon.getOrDefault(), boosts);
+}
+
+std::optional<glm::vec3> GunnerSystem::pickTarget(const glm::vec3& from,
+                                                  float range,
+                                                  bool specialsFirst) const
+{
+  // The few nearest (the specials apart, when they come first), then the
+  // nearest of them the gun can see.
+  struct Candidate
+  {
+    float distance;
+    sfs::Entity zombie;
+    glm::vec3 at;
+  };
+  struct Nearest
+  {
+    std::array<Candidate, TARGETS_CHECKED> list{};
+    std::size_t count = 0;
+
+    void keep(const Candidate& candidate)
+    {
+      if (count == list.size() && candidate.distance >= list.back().distance)
+        return;
+
+      if (count < list.size())
+        ++count;
+
+      std::size_t i = count - 1;
+
+      for (; i > 0 && list[i - 1].distance > candidate.distance; --i)
+        list[i] = list[i - 1];
+
+      list[i] = candidate;
+    }
+  };
+  Nearest nearest;
+  Nearest specials;
+
+  for (auto [entity, zombie, transform] :
+       registry->query<const Zombie, const sfs::TransformComponent>())
+  {
+    // (One knocked flat is no threat for now.)
+    if (zombie.state == ZombieState::Dead || !zombie.ready ||
+        entity.hasComponent<KnockedDown>())
+      continue;
+
+    const float distance =
+        glm::distance(glm::vec2(transform.position), glm::vec2(from));
+
+    if (distance > range || distance < 1e-2f)
+      continue;
+
+    const Candidate candidate{distance, entity, transform.position};
+
+    if (specialsFirst && zombie.spec.getOrDefault().special)
+      specials.keep(candidate);
+    else
+      nearest.keep(candidate);
+  }
+
+  const auto firstSeen = [&](const Nearest& among) -> std::optional<glm::vec3>
+  {
+    for (std::size_t i = 0; i < among.count; ++i)
+    {
+      const Candidate& candidate = among.list[i];
+      const glm::vec3 to(glm::vec2(candidate.at) - glm::vec2(from), 0.0f);
+      const glm::vec3 direction = to / candidate.distance;
+      const std::optional<sfs::RaycastHit3D> hit = physics().raycast(
+          sfs::Ray{from + direction * MUZZLE_REACH, direction},
+          candidate.distance + 1.0f);
+
+      if (hit && registry->getEntity(hit->entity) == candidate.zombie)
+        return candidate.at;
+    }
+
+    return std::nullopt;
+  };
+
+  if (const std::optional<glm::vec3> special = firstSeen(specials))
+    return special;
+
+  return firstSeen(nearest);
 }
 
 void GunnerSystem::reload(const sfs::Entity& holder,

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 
 namespace rotgut
@@ -35,7 +34,7 @@ struct [[sfs::scene_data]] RunState
   RunPhase resume = RunPhase::Playing;
   /** When a heavy hit's catch ends, in real seconds since play began (the
    *  game stands still until then). */
-  double caughtUntil = 0.0;
+  [[sfs::hide]] double caughtUntil = 0.0;
 };
 
 /**

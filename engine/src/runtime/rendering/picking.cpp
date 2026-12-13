@@ -49,16 +49,6 @@ float volume(const Aabb& box)
   const glm::vec3 size = box.max - box.min;
   return size.x * size.y * size.z;
 }
-
-// The nearest pickable entity at or above `entity`, or an invalid entity.
-Entity pickableOf(Entity entity)
-{
-  for (; entity.isValid(); entity = hierarchy::parentOf(entity))
-    if (entity.hasComponent<PickableComponent>())
-      return entity;
-
-  return {};
-}
 } // namespace
 
 std::optional<Aabb> entityBounds(const Entity& entity,
@@ -134,7 +124,7 @@ pickPickable(Scene& scene, const MeshLibrary& meshes, const Ray& ray)
   for (auto [part, meshRenderer] :
        scene.query<const MeshRendererComponent, With<TransformComponent>>())
   {
-    const Entity pickable = pickableOf(part);
+    const Entity pickable = hierarchy::findAncestor<PickableComponent>(part);
     const auto* pick = pickable.getComponent<const PickableComponent>();
 
     if (!pick || !pick->enabled)

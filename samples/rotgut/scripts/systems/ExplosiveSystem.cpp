@@ -1,19 +1,40 @@
 #include "systems/ExplosiveSystem.h"
 
+#include <engine/core/components/contactReportComponent.h>
+#include <engine/core/components/meshRendererComponent.h>
+#include <engine/core/components/particleEmitterComponent.h>
+#include <engine/core/components/ragdollComponent.h>
+#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/query.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include <engine/runtime/facilities/physics3D.h>
+#include <engine/runtime/facilities/prefabs.h>
+#include <engine/runtime/systems/collisionWorld3D.h>
 #include "components/Dead.h"
+#include "components/Explosive.h"
 #include "components/Knockback.h"
 #include "components/Remains.h"
 #include "components/Survivor.h"
 #include "components/Zombie.h"
+#include "data/Body.h"
+#include "data/Events.h"
 #include "data/Firing.h"
 #include "data/Random.h"
 #include "data/Throw.h"
 
+#include <glm/glm/ext/quaternion_float.hpp>
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
+#include <glm/glm/ext/vector_float4.hpp>
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/gtc/constants.hpp>
 
 #include <algorithm>
-#include <cmath>
+#include <cstddef>
+#include <random>
 
 namespace rotgut
 {
@@ -56,6 +77,8 @@ void ExplosiveSystem::create()
   registerComponent<Explosive>();
   events().on<ExplosionEvent>(this, &ExplosiveSystem::onExplosion);
   events().on<ExplosiveHitEvent>(this, &ExplosiveSystem::onExplosiveHit);
+  events().on<SpentExplosiveRestoredEvent>(
+      this, &ExplosiveSystem::onSpentExplosiveRestored);
   events().on<ZombieKilledEvent>(this, &ExplosiveSystem::onZombieKilled);
 }
 
@@ -80,6 +103,19 @@ void ExplosiveSystem::update(double deltaTime)
       detonate(entity, *explosive);
 }
 
+void ExplosiveSystem::burnOut(const sfs::Entity& entity)
+{
+  m_parts.clear();
+
+  for (const sfs::Entity node : sfs::hierarchy::descendants(entity))
+  {
+    if (node.hasComponent<Debris>())
+      m_parts.push_back(node);
+    else if (auto* shown = node.getComponent<sfs::MeshRendererComponent>())
+      shown->tint = BURNT;
+  }
+}
+
 void ExplosiveSystem::detonate(const sfs::Entity& entity,
                                const Explosive& explosive)
 {
@@ -97,15 +133,7 @@ void ExplosiveSystem::detonate(const sfs::Entity& entity,
   // burnt black, still burning.
   std::uniform_real_distribution<float> speed(PART_SLOWEST, PART_FASTEST);
   std::uniform_real_distribution<float> spin(-PART_SPIN, PART_SPIN);
-  m_parts.clear();
-
-  for (const sfs::Entity node : sfs::hierarchy::descendants(entity))
-  {
-    if (node.hasComponent<Debris>())
-      m_parts.push_back(node);
-    else if (auto* shown = node.getComponent<sfs::MeshRendererComponent>())
-      shown->tint = BURNT;
-  }
+  burnOut(entity);
 
   for (const sfs::Entity& part : m_parts)
   {
@@ -195,7 +223,9 @@ void ExplosiveSystem::onExplosion(const ExplosionEvent& explosion)
                          explosion.damage * share,
                          near,
                          true,
-                         explosion.fiery && share > 0.5f ? BURN_SECONDS : 0.0f,
+                         explosion.fiery && explosion.ignites && share > 0.5f
+                             ? BURN_SECONDS
+                             : 0.0f,
                          BURN_DAMAGE,
                          false,
                          BLAST_PUSH});
@@ -237,8 +267,8 @@ void ExplosiveSystem::onExplosion(const ExplosionEvent& explosion)
 
   // The dead frozen where they lay are thrown again (their bodies may lie a
   // little way from where they fell).
-  for (auto [entity, dead, transform] :
-       registry->query<const Dead, const sfs::TransformComponent>())
+  for (auto [entity, transform] :
+       registry->query<sfs::With<Dead>, const sfs::TransformComponent>())
   {
     const float away = glm::distance(transform.position, explosion.position);
 
@@ -282,8 +312,7 @@ void ExplosiveSystem::onExplosion(const ExplosionEvent& explosion)
   for (std::size_t i = 0; i < count; ++i)
   {
     const sfs::Entity loose = registry->getEntity(m_reached[i]);
-    int part = -1;
-    const sfs::Entity owner = zombieOf(loose, part);
+    const sfs::Entity owner = sfs::hierarchy::findAncestor<Zombie>(loose);
     const auto* body = loose.getComponent<const sfs::RigidBody3DComponent>();
 
     // The living are shoved through their shots and blasts, not here.
@@ -314,6 +343,31 @@ void ExplosiveSystem::onExplosiveHit(const ExplosiveHitEvent& hit)
 
   if (explosive->health <= 0.0f)
     light(hit.target, *explosive, explosive->fuse);
+}
+
+void ExplosiveSystem::onSpentExplosiveRestored(
+    const SpentExplosiveRestoredEvent& restored)
+{
+  const sfs::Entity& entity = restored.entity;
+  const Explosive* explosive =
+      entity.isValid() ? entity.getComponent<const Explosive>() : nullptr;
+
+  if (!explosive)
+    return;
+
+  if (!explosive->leavesWreck)
+  {
+    prefabs().despawn(entity);
+    return;
+  }
+
+  // Its wreck, as its blast left it: its parts long gone, the rest burnt out.
+  burnOut(entity);
+
+  for (const sfs::Entity& part : m_parts)
+    prefabs().despawn(part);
+
+  entity.removeComponent<Explosive>();
 }
 
 void ExplosiveSystem::onZombieKilled(const ZombieKilledEvent& killed)

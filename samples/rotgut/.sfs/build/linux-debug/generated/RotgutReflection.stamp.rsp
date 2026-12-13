@@ -75,6 +75,8 @@ sfsRegisterModule
 --event-source
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/systems/SurvivorSystem.cpp
 --event-source
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/systems/TownSystem.cpp
+--event-source
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/systems/TrackingSystem.cpp
 --event-source
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/systems/VoiceSystem.cpp
@@ -88,6 +90,7 @@ engine/runtime/scripting/gameModule.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Bleeding.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/BloodTrail.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/BodyAnimation.h
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/BodyPart.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Burning.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Companion.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Dead.h
@@ -96,13 +99,16 @@ engine/runtime/scripting/gameModule.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Knockback.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Mover.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Muzzle.h
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Ragdolled.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Remains.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Survivor.h
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Tile.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Tracker.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Voice.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/components/Zombie.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/ArenaSpec.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/ArsenalSpec.h
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/BlockSpec.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Body.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/EffectsSpec.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Events.h
@@ -118,6 +124,8 @@ engine/runtime/scripting/gameModule.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Stains.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/SurvivorSpec.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Throw.h
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Town.h
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/TownSpec.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Upgrades.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/WeaponSpec.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/ZombieSpec.h
@@ -155,6 +163,7 @@ engine/runtime/scripting/gameModule.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/systems/RemainsSystem.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/systems/RunSystem.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/systems/SurvivorSystem.h
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/systems/TownSystem.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/systems/TrackingSystem.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/systems/VoiceSystem.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/systems/ZombieSystem.h

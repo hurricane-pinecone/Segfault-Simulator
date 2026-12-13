@@ -1,6 +1,7 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/system.h>
 #include "components/Explosive.h"
 #include "data/Events.h"
 
@@ -21,7 +22,9 @@ namespace rotgut
  * and sets them alight if it's fire, catches survivors less hard
  * (SurvivorBlastedEvent), sets off what's Explosive in reach after a short
  * fuse of its own (chains), throws what lies loose (bodies, gibs, debris,
- * the dead frozen where they lay), and is felt (HeavyImpactEvent).
+ * the dead frozen where they lay), and is felt (HeavyImpactEvent). One put
+ * back already spent (SpentExplosiveRestoredEvent) is its wreck at once, or
+ * gone.
  *
  * Its own data: reused lists of what's going off and what a blast reached,
  * and its random draws. Per step: a pass over the explosives; per blast, a
@@ -35,6 +38,8 @@ protected:
   void update(double deltaTime) override;
 
 private:
+  // Burns what's left of it black, and lists its Debris parts (m_parts).
+  void burnOut(const sfs::Entity& entity);
   // Blows it up: its blast, its parts flung, its wreck left or it gone.
   void detonate(const sfs::Entity& entity, const Explosive& explosive);
   // Sets it off, to go once its fuse (at most `fuse`) has burnt.
@@ -42,6 +47,7 @@ private:
   light(const sfs::Entity& entity, Explosive& explosive, float fuse);
   void onExplosion(const ExplosionEvent& explosion);
   void onExplosiveHit(const ExplosiveHitEvent& hit);
+  void onSpentExplosiveRestored(const SpentExplosiveRestoredEvent& restored);
   void onZombieKilled(const ZombieKilledEvent& killed);
 
   std::vector<sfs::Entity> m_going;

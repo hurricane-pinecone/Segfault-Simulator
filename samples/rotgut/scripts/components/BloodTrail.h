@@ -1,7 +1,5 @@
 #pragma once
 
-#include <sfs/sfs.h>
-
 #include <glm/glm/ext/vector_float2.hpp>
 
 namespace rotgut

@@ -1,12 +1,13 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/assets/scriptableObject.h>
+#include <engine/core/ecs/entity.h>
 #include "data/RecruitSpec.h"
 #include "data/WeaponSpec.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
-#include <string>
 
 namespace rotgut
 {
@@ -28,8 +29,6 @@ enum class [[sfs::reflect]] Upgrade : uint8_t
   MatchBarrel,
   ArmourPiercing,
   Incendiary,
-  DragonsBreath,
-  Slugs,
   DrumMag,
   Frag12,
   Overpressure,
@@ -47,9 +46,9 @@ enum class [[sfs::reflect]] Upgrade : uint8_t
 };
 
 /** How many upgrades better what's there (all but Weapon and Recruit). */
-inline constexpr int UPGRADE_COUNT = 23;
+inline constexpr int UPGRADE_COUNT = 21;
 /** How many of them go on a gun (the first ones). */
-inline constexpr int GUN_UPGRADE_COUNT = 16;
+inline constexpr int GUN_UPGRADE_COUNT = 14;
 
 /** Who an upgrade helps. */
 enum class UpgradeScope : uint8_t
@@ -72,7 +71,7 @@ constexpr GunKinds kindBit(GunKind kind)
 }
 
 /** Every gun kind. */
-inline constexpr GunKinds ANY_GUN = 0x1f;
+inline constexpr GunKinds ANY_GUN = 0x3f;
 
 /** A set of upgrades, a bit for each. */
 constexpr uint32_t upgradeBit(Upgrade upgrade)
@@ -95,8 +94,6 @@ struct UpgradeInfo
   bool once;
   /** Whether it's rare: offered seldom. */
   bool rare;
-  /** Upgrades it can't go with on the same gun. */
-  uint32_t excludes;
 };
 
 namespace detail_upgrades
@@ -106,13 +103,7 @@ inline constexpr GunKinds SHOTGUN = kindBit(GunKind::Shotgun);
 inline constexpr GunKinds RIFLE = kindBit(GunKind::Rifle);
 inline constexpr GunKinds SNIPER = kindBit(GunKind::Sniper);
 inline constexpr GunKinds SMG = kindBit(GunKind::Smg);
-// Shotgun shells that change what the gun fires: one of them at most.
-inline constexpr uint32_t SHELLS = upgradeBit(Upgrade::Slugs) |
-                                   upgradeBit(Upgrade::DragonsBreath) |
-                                   upgradeBit(Upgrade::Frag12);
-// What spreads shot: nothing to do with a single heavy round.
-inline constexpr uint32_t SHOT =
-    upgradeBit(Upgrade::Buckshot) | upgradeBit(Upgrade::Choke);
+inline constexpr GunKinds LMG = kindBit(GunKind::Lmg);
 } // namespace detail_upgrades
 
 /** Each Upgrade but Weapon and Recruit, in order. */
@@ -126,108 +117,62 @@ inline constexpr std::array<UpgradeInfo, UPGRADE_COUNT> UPGRADES = []
        S::Gun,
        ANY_GUN,
        false,
-       false,
-       0},
-      {"Hair Trigger", "+20% fire rate", S::Gun, ANY_GUN, false, false, 0},
-      {"Buckshot",
-       "+1 pellet a shot",
-       S::Gun,
-       SHOTGUN,
-       false,
-       false,
-       upgradeBit(Upgrade::Slugs) | upgradeBit(Upgrade::Frag12)},
-      {"Choke",
-       "-30% spread",
-       S::Gun,
-       SHOTGUN,
-       false,
-       false,
-       upgradeBit(Upgrade::Slugs) | upgradeBit(Upgrade::Frag12)},
-      {"Extended Mags", "+30% magazine size", S::Gun, ANY_GUN, false, false, 0},
-      {"Speed Loader", "+25% reload speed", S::Gun, ANY_GUN, false, false, 0},
-      {"Laser Sight",
-       "-40% spread",
-       S::Gun,
-       PISTOL | RIFLE | SMG,
-       true,
-       false,
-       0},
-      {"Scope", "+10% crit chance", S::Gun, RIFLE | SNIPER, true, false, 0},
+       false},
+      {"Hair Trigger", "+20% fire rate", S::Gun, ANY_GUN, false, false},
+      {"Buckshot", "+1 pellet a shot", S::Gun, SHOTGUN, false, false},
+      {"Choke", "-30% spread", S::Gun, SHOTGUN, false, false},
+      {"Extended Mags", "+30% magazine size", S::Gun, ANY_GUN, false, false},
+      {"Speed Loader", "+25% reload speed", S::Gun, ANY_GUN, false, false},
+      {"Laser Sight", "-40% spread", S::Gun, RIFLE | SMG | LMG, true, false},
+      {"Scope", "+10% crit chance", S::Gun, RIFLE | SNIPER, true, false},
       {"Match Barrel",
        "-25% spread, +20% range",
        S::Gun,
        PISTOL | RIFLE | SNIPER,
        true,
-       false,
-       0},
+       false},
       {"AP Rounds",
        "Pierces 1 more",
        S::Gun,
-       PISTOL | RIFLE | SNIPER | SMG,
+       PISTOL | RIFLE | SNIPER | SMG | LMG,
        true,
-       false,
-       0},
+       false},
       {"Incendiary Rounds",
-       "Hits set zombies alight",
+       "Hits set zombies alight, each hotter",
        S::Gun,
-       PISTOL | RIFLE | SNIPER | SMG,
+       PISTOL | RIFLE | SNIPER | SMG | LMG,
        true,
-       false,
-       0},
-      {"Dragon's Breath",
-       "Shells spray fire",
-       S::Gun,
-       SHOTGUN,
-       true,
-       false,
-       SHELLS & ~upgradeBit(Upgrade::DragonsBreath)},
-      {"Slugs",
-       "One heavy slug: pierces 2",
-       S::Gun,
-       SHOTGUN,
-       true,
-       false,
-       (SHELLS & ~upgradeBit(Upgrade::Slugs)) | SHOT},
+       false},
       {"Drum Magazine",
        "Double magazine, slower reload",
        S::Gun,
        SHOTGUN | RIFLE | SMG,
        true,
-       false,
-       0},
+       false},
       {"FRAG-12",
-       "Explosive slugs",
+       "Pellets blow up where they hit",
        S::Gun,
        SHOTGUN,
        true,
-       true,
-       (SHELLS & ~upgradeBit(Upgrade::Frag12)) | SHOT},
+       true},
       {"Overpressure Loads",
        "+50% knockback",
        S::Gun,
        SHOTGUN | RIFLE | SNIPER,
        false,
-       false,
-       0},
-      {"Thick Skin", "+25 max health, everyone", S::Body, 0, false, false, 0},
-      {"Bandages", "Everyone healed to full", S::Body, 0, false, false, 0},
-      {"Adrenaline", "+12% move speed, everyone", S::Body, 0, false, false, 0},
-      {"Rally", "+15% fire rate, whole party", S::Party, 0, false, true, 0},
-      {"Ammo Cache",
-       "+25% magazines, whole party",
-       S::Party,
-       0,
-       false,
-       true,
-       0},
-      {"Range Day", "+15% damage, whole party", S::Party, 0, false, true, 0},
+       false},
+      {"Thick Skin", "+25 max health, everyone", S::Body, 0, false, false},
+      {"Bandages", "Everyone healed to full", S::Body, 0, false, false},
+      {"Adrenaline", "+12% move speed, everyone", S::Body, 0, false, false},
+      {"Rally", "+15% fire rate, whole party", S::Party, 0, false, true},
+      {"Ammo Cache", "+25% magazines, whole party", S::Party, 0, false, true},
+      {"Range Day", "+15% damage, whole party", S::Party, 0, false, true},
       {"Drill Sergeant",
        "+20% reload speed, whole party",
        S::Party,
        0,
        false,
-       true,
-       0},
+       true},
   }};
 }();
 
@@ -264,8 +209,8 @@ constexpr uint64_t withOneMore(uint64_t counts, Upgrade upgrade)
 }
 
 /**
- * Whether a gun upgrade can be offered for a gun: it fits the gun, isn't a
- * part already on it, and goes with what's on it.
+ * Whether a gun upgrade can be offered for a gun: it fits the gun and isn't
+ * a part already on it (everything else stacks).
  * @param upgrade a gun upgrade
  * @param kind the gun's kind
  * @param counts the gun's upgrades (Gunner::upgrades)
@@ -278,22 +223,7 @@ inline bool fitsGun(Upgrade upgrade, GunKind kind, uint64_t counts)
   if (info.scope != UpgradeScope::Gun || !(info.guns & kindBit(kind)))
     return false;
 
-  if (info.once && countOf(counts, upgrade) > 0)
-    return false;
-
-  for (int i = 0; i < GUN_UPGRADE_COUNT; ++i)
-  {
-    const Upgrade other = static_cast<Upgrade>(i);
-
-    if (countOf(counts, other) == 0)
-      continue;
-
-    if ((info.excludes & upgradeBit(other)) ||
-        (upgradeInfo(other).excludes & upgradeBit(upgrade)))
-      return false;
-  }
-
-  return true;
+  return !info.once || countOf(counts, upgrade) == 0;
 }
 
 /** One of the picks a level up offers. */
@@ -302,7 +232,7 @@ struct [[sfs::reflect]] Offer
   /** What it is. */
   Upgrade upgrade = Upgrade::HollowPoints;
   /** Whose gun it's for (gun upgrades and Weapon). */
-  sfs::Entity who;
+  [[sfs::hide]] sfs::Entity who;
   /** The gun, if it's Upgrade::Weapon. */
   sfs::AssetRef<WeaponSpec> weapon;
   /** Who joins, if it's Upgrade::Recruit. */

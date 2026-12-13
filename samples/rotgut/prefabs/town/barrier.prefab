@@ -1,0 +1,45 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Barrier"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "BoxCollider3DComponent": {
+   "size": [
+    2.0,
+    0.6,
+    0.8
+   ],
+   "offset": [
+    0.0,
+    0.0,
+    0.4
+   ],
+   "trigger": false
+  },
+  "children": [
+   {
+    "$prefab": "asset:8a10b5ad1d485256938d1fea1b2fd8c8",
+    "$id": "model"
+   }
+  ]
+ }
+}

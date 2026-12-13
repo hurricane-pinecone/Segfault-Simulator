@@ -1,0 +1,367 @@
+{
+ "formatVersion": 1,
+ "type": "BlockSpec",
+ "fields": {
+  "title": "carPark",
+  "ground": "asset:8d263ab6cf5f55fab53a8c7d6f638d59",
+  "weight": 3.0,
+  "slots": [
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -14.3,
+     -9.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -11.700000000000001,
+     -9.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -9.100000000000001,
+     -9.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -6.5,
+     -9.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -3.9000000000000004,
+     -9.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -1.3000000000000007,
+     -9.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     1.3000000000000007,
+     -9.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     3.8999999999999986,
+     -9.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     6.5,
+     -9.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     9.100000000000001,
+     -9.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     11.7,
+     -9.0,
+     0.0
+    ],
+    "yaw": -90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -14.3,
+     9.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -11.700000000000001,
+     9.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -9.100000000000001,
+     9.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -6.5,
+     9.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -3.9000000000000004,
+     9.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     -1.3000000000000007,
+     9.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     1.3000000000000007,
+     9.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     3.8999999999999986,
+     9.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     6.5,
+     9.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     9.100000000000001,
+     9.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:a041df18f7db5f3092bbf86caaf6b799",
+     "asset:36dd0662ca455ab989400fb2e2b2aea1",
+     "asset:cbebd956bf6052d4aad93d3dbe995478"
+    ],
+    "at": [
+     11.7,
+     9.0,
+     0.0
+    ],
+    "yaw": 90,
+    "yawJitter": 3,
+    "chance": 0.55
+   },
+   {
+    "choices": [
+     "asset:4ac038da78a95c33bbc4c26ba8fb091f"
+    ],
+    "at": [
+     0,
+     0,
+     0.0
+    ],
+    "yaw": 0.0,
+    "yawJitter": 0.0,
+    "chance": 1.0
+   },
+   {
+    "choices": [
+     "asset:4cefc755853352b3bee11e199d3e0d9b"
+    ],
+    "at": [
+     15,
+     0,
+     0.0
+    ],
+    "yaw": 0,
+    "yawJitter": 40,
+    "chance": 0.5
+   }
+  ]
+ }
+}

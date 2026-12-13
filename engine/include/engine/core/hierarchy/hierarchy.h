@@ -501,6 +501,40 @@ EntityView findDescendant(const EntityView& root)
 }
 
 /**
+ * The entity itself or its nearest ancestor that matches the terms (as a
+ * query matches them), as Unity's GetComponentInParent: what a struck bone
+ * or collider belongs to, e.g. findAncestor<Enemy>(hit). It walks the parent
+ * links up from the entity, allocating nothing.
+ * @param entity where to start
+ * @return the match, or an invalid entity if none matches (or `entity` is
+ *         destroyed or stale)
+ */
+template <typename TTerm, typename... TTerms>
+Entity findAncestor(const Entity& entity)
+{
+  if (!entity.isValid())
+    return {};
+
+  Registry* registry = detail::EntityAccess::registry(entity);
+  const DenseLinks& nodes = registry->links().nodes;
+  const QuerySignature& wanted = detail::querySignature<TTerm, TTerms...>();
+
+  for (Entity::EntityId at = entity.getId(); at != HierarchyLinks::kNone;
+       at = nodes[at].to)
+    if (registry->matches(at, wanted))
+      return at == entity.getId() ? entity : registry->getEntity(at);
+
+  return {};
+}
+
+/** findAncestor() from a reached entity, read-only. */
+template <typename TTerm, typename... TTerms>
+EntityView findAncestor(const EntityView& entity)
+{
+  return findAncestor<TTerm, TTerms...>(detail::EntityAccess::entity(entity));
+}
+
+/**
  * The registry's root entities (those with no parent), in id order, as a
  * forward range of Entity. It reads the registry as it goes (no list is
  * kept), so it's never stale; creating entities while walking it is safe.

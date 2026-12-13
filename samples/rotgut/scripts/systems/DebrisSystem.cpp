@@ -1,9 +1,16 @@
 #include "systems/DebrisSystem.h"
 
+#include <engine/core/components/contactReportComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include "components/BodyPart.h"
+#include "components/Explosive.h"
 #include "components/Survivor.h"
 #include "components/Zombie.h"
 #include "data/Events.h"
 
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
@@ -34,8 +41,8 @@ void DebrisSystem::update(double deltaTime)
 {
   const float dt = static_cast<float>(deltaTime);
 
-  for (auto [entity, debris, report] :
-       getEntities<Debris, const sfs::ContactReportComponent>())
+  for (auto [debris, report] :
+       getEntities<Debris, const sfs::ContactReportComponent>().components())
   {
     debris.cooldown = std::max(debris.cooldown - dt, 0.0f);
 
@@ -52,9 +59,9 @@ void DebrisSystem::update(double deltaTime)
 
       const glm::vec3 into = -contact.relativeVelocity / speed;
       const float damage = speed * debris.damagePerSpeed;
-      int part = -1;
 
-      if (const sfs::Entity zombie = zombieOf(contact.b, part);
+      if (const sfs::Entity zombie =
+              sfs::hierarchy::findAncestor<Zombie>(contact.b);
           zombie.isValid())
       {
         debris.cooldown = COOLDOWN;
@@ -68,7 +75,7 @@ void DebrisSystem::update(double deltaTime)
                              0.0f,
                              false,
                              PUSH,
-                             part});
+                             partOf(contact.b)});
       }
       else if (contact.b.hasComponent<Survivor>())
       {

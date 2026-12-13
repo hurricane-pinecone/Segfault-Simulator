@@ -1,14 +1,29 @@
 #include "systems/KnockdownSystem.h"
 
+#include <engine/core/components/capsuleCollider3DComponent.h>
+#include <engine/core/components/ragdollComponent.h>
+#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include <engine/runtime/facilities/physics3D.h>
+#include "components/Knockback.h"
 #include "components/Mover.h"
+#include "components/Zombie.h"
+#include "data/Body.h"
 #include "data/Events.h"
 #include "data/Throw.h"
 
+#include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/quaternion_trigonometric.hpp>
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace rotgut
 {

@@ -1,6 +1,16 @@
 #include "systems/MovementSystem.h"
 
+#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
+#include "components/Mover.h"
+
+#include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/quaternion_trigonometric.hpp>
+#include <glm/glm/ext/scalar_constants.hpp>
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/gtc/constants.hpp>
 
@@ -45,16 +55,13 @@ void MovementSystem::update(double deltaTime)
 {
   const float dt = static_cast<float>(deltaTime);
 
-  for (auto [entity, mover, body] :
-       getEntities<Mover, const sfs::RigidBody3DComponent>())
+  for (auto [mover, body] :
+       getEntities<Mover, const sfs::RigidBody3DComponent>().components())
   {
-    if (!mover.facing.isValid() && !findFacing(entity, mover))
-      continue;
-
     const glm::vec2 going(body.velocity);
-    const glm::vec2 way = glm::length(mover.look) > 1e-3f ? mover.look
-                          : glm::length(going) > STILL    ? going
-                                                          : glm::vec2(0.0f);
+    const glm::vec2 drift =
+        glm::length(going) > STILL ? going : glm::vec2(0.0f);
+    const glm::vec2 way = glm::length(mover.look) > 1e-3f ? mover.look : drift;
     auto* facing = mover.facing.getComponent<sfs::TransformComponent>();
 
     if (!facing || glm::length(way) <= 1e-3f)
@@ -66,22 +73,6 @@ void MovementSystem::update(double deltaTime)
                                   mover.turnRate * dt);
     facing->rotation = glm::angleAxis(yaw + step, glm::vec3(0.0f, 0.0f, 1.0f));
   }
-}
-
-bool MovementSystem::findFacing(const sfs::Entity& entity, Mover& mover)
-{
-  for (const sfs::Entity node : sfs::hierarchy::descendants(entity))
-  {
-    const auto* name = node.getComponent<const sfs::NameComponent>();
-
-    if (name && name->name == "Facing")
-    {
-      mover.facing = node;
-      return true;
-    }
-  }
-
-  return false;
 }
 
 } // namespace rotgut

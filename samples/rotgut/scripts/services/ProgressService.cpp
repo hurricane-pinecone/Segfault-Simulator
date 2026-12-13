@@ -1,7 +1,14 @@
 #include "services/ProgressService.h"
 
+#include <engine/core/logger/logger.h>
+#include <engine/runtime/facilities/saves.h>
+#include "data/Events.h"
+#include "data/Progress.h"
+#include "data/Upgrades.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace rotgut
 {

@@ -1,6 +1,7 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/system.h>
 #include "components/Knockback.h"
 #include "components/Zombie.h"
 

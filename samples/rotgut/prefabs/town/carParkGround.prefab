@@ -1,0 +1,77 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Tile"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "children": [
+   {
+    "NameComponent": {
+     "name": "Ground"
+    },
+    "TransformComponent": {
+     "position": [
+      0,
+      0,
+      -0.2
+     ],
+     "rotation": [
+      1.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      48.0,
+      48.0,
+      0.2
+     ]
+    },
+    "MeshRendererComponent": {
+     "mesh": "builtin:cube",
+     "materials": [
+      "asset:460d2f03b8dc57919c68b2db7c133ba5"
+     ],
+     "tint": [
+      1,
+      1,
+      1,
+      1
+     ],
+     "castsShadow": true
+    },
+    "BoxCollider3DComponent": {
+     "size": [
+      1,
+      1,
+      1
+     ],
+     "offset": [
+      0,
+      0,
+      0.5
+     ],
+     "trigger": false
+    }
+   }
+  ]
+ }
+}

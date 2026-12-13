@@ -1,9 +1,21 @@
 #include "services/DamageService.h"
 
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/hierarchy/hierarchy.h>
 #include "components/Mover.h"
+#include "components/Zombie.h"
+#include "data/Body.h"
+#include "data/Events.h"
+#include "data/ZombieSpec.h"
 
 #include <glm/glm/ext/matrix_float4x4.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
+#include <glm/glm/ext/vector_float4.hpp>
 #include <glm/glm/matrix.hpp>
+
+#include <cstddef>
+#include <cstdlib>
 
 namespace rotgut
 {

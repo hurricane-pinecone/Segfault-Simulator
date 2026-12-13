@@ -1,0 +1,27 @@
+{
+ "formatVersion": 1,
+ "type": "WeaponSpec",
+ "fields": {
+  "title": "LMG",
+  "kind": "Lmg",
+  "trait": "150-round belt, slow reload",
+  "damage": 24.0,
+  "fireRate": 8.0,
+  "pellets": 1,
+  "spread": 5.0,
+  "range": 16.0,
+  "pierce": 1,
+  "pierceDamage": 0.6,
+  "kick": 0.18,
+  "volume": 0.5,
+  "critChance": 0.1,
+  "critDamage": 2.0,
+  "dismembers": true,
+  "magazine": 150,
+  "reloadTime": 5.0,
+  "icon": "asset:7bca45ba069b50f58e0a9fd3c2f46a05",
+  "model": "asset:a82f38a9254e5eff9e439feb48da68a8",
+  "sound": "assets/sounds/rifle.wav",
+  "reloadSound": "assets/sounds/reload.wav"
+ }
+}

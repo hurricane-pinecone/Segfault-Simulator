@@ -1,5 +1,17 @@
 #include "services/BlastService.h"
 
+#include <engine/core/particles/particleCurves.h>
+#include <engine/core/particles/particleEffect.h>
+#include <engine/core/particles/particleEngine.h>
+#include <engine/core/types/blendMode.h>
+#include <engine/runtime/facilities/audio.h>
+#include <engine/runtime/facilities/graphics.h>
+#include <engine/runtime/rendering/modules/particleModule.h>
+#include "data/Events.h"
+
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
+
 namespace rotgut
 {
 

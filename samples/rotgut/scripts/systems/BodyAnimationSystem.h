@@ -1,7 +1,8 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "components/BodyAnimation.h"
+#include <engine/core/components/animatorComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/system.h>
 
 #include <string>
 
@@ -25,7 +26,6 @@ protected:
 private:
   // Finds a body's animator below it (once its model has loaded); false
   // while it's not there yet.
-  static bool findRig(const sfs::Entity& entity, BodyAnimation& animation);
   // Plays `clip` on `animator` from its start if it isn't playing already.
   static void
   play(sfs::AnimatorComponent& animator, const std::string& clip, bool loop);

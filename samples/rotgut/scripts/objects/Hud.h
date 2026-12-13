@@ -1,12 +1,16 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/runtime/input/input.h>
+#include <engine/runtime/ui/layer.h>
+#include <engine/runtime/ui/ui.h>
 #include "components/Gunner.h"
-#include "components/Survivor.h"
 #include "data/Firing.h"
 #include "data/Picks.h"
 #include "data/Progress.h"
 #include "data/RunState.h"
+#include "data/Upgrades.h"
+#include "data/WeaponSpec.h"
 
 #include <string>
 

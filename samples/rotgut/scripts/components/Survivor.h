@@ -1,6 +1,6 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/assets/scriptableObject.h>
 #include "data/SurvivorSpec.h"
 
 #include <string>

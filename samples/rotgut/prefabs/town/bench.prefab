@@ -1,0 +1,45 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Bench"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "BoxCollider3DComponent": {
+   "size": [
+    1.6,
+    0.47,
+    0.95
+   ],
+   "offset": [
+    0.0,
+    -0.01,
+    0.475
+   ],
+   "trigger": false
+  },
+  "children": [
+   {
+    "$prefab": "asset:c3a06b271e72595b8dddd44b88c3e735",
+    "$id": "model"
+   }
+  ]
+ }
+}

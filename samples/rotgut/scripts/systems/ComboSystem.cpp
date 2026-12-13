@@ -1,5 +1,9 @@
 #include "systems/ComboSystem.h"
 
+#include <engine/core/events/eventTraits.h>
+#include "data/Events.h"
+#include "data/RunState.h"
+
 #include <algorithm>
 
 namespace rotgut
@@ -48,8 +52,9 @@ void ComboSystem::onZombieKilled(const ZombieKilledEvent&)
   ++combo->count;
   combo->left = WINDOW;
   combo->best = std::max(combo->best, combo->count);
-  combo->multiplier = std::min(
-      1.0f + STEP * static_cast<float>(combo->count / KILLS_A_STEP), MOST);
+  // Whole steps only: the multiplier rises once every KILLS_A_STEP kills.
+  const int steps = combo->count / KILLS_A_STEP;
+  combo->multiplier = std::min(1.0f + STEP * static_cast<float>(steps), MOST);
 }
 
 } // namespace rotgut

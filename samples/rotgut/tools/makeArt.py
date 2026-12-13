@@ -90,6 +90,133 @@ def box(size, centre):
     return positions, normals, uvs, indices
 
 
+def rotate(q, v):
+    """`v` turned by the quaternion `q` (x, y, z, w)."""
+    x, y, z, w = q
+    tx, ty, tz = 2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])
+    return (v[0] + w * tx + y * tz - z * ty,
+            v[1] + w * ty + z * tx - x * tz,
+            v[2] + w * tz + x * ty - y * tx)
+
+
+def _sub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _unit(v):
+    length = math.sqrt(_dot(v, v)) or 1.0
+    return (v[0] / length, v[1] / length, v[2] / length)
+
+
+def solid(size, centre, opts):
+    """A shaped part's positions, normals, UVs and indices (Z-up), `size` its
+    bottom's width and depth and its height (a cylinder's: its bounds).
+    opts: 'top' (x, y), the top face's size as a share of the bottom's (a
+    cylinder's: of its radius at its +axis end); 'shift' (x, y), how far the
+    top sits from the bottom (a slanted pillar); 'cyl', a cylinder along 'x',
+    'y' or 'z', with 'sides' faces round, smooth-shaded; 'rot', (pitch, roll,
+    yaw) degrees about its centre. Faces are mapped flat on the two world axes
+    across them, TEXTURE_TILE metres a repeat."""
+    positions, normals, uvs, indices = [], [], [], []
+    top = opts.get('top', (1.0, 1.0))
+    turn = euler(*opts['rot']) if 'rot' in opts else None
+    shift = random.Random(hash((tuple(size), tuple(centre))) & 0xffff)
+    off = (shift.random(), shift.random())
+
+    def turned(v):
+        return rotate(turn, v) if turn else v
+
+    def face(points, point_normals=None, uv=None):
+        """A flat or smooth polygon, wound to face out (away from the part's
+        centre, or along its normals)."""
+        local = [turned(p) for p in points]
+        world = [tuple(centre[k] + p[k] for k in range(3)) for p in local]
+        if point_normals is None:
+            n = _unit(_cross(_sub(local[1], local[0]), _sub(local[2], local[0])))
+            mid = tuple(sum(p[k] for p in local) / len(local) for k in range(3))
+            if _dot(mid, n) < 0:
+                n = (-n[0], -n[1], -n[2])
+            point_normals = [n] * len(points)
+        else:
+            point_normals = [_unit(turned(n)) for n in point_normals]
+        n = tuple(sum(v[k] for v in point_normals) for k in range(3))
+        axis = max(range(3), key=lambda k: abs(n[k]))
+        a, b = [k for k in range(3) if k != axis]
+        base = len(positions)
+        for i, p in enumerate(world):
+            positions.append(p)
+            normals.append(point_normals[i])
+            if uv:
+                uvs.append((uv[i][0] / TEXTURE_TILE + off[0], uv[i][1] / TEXTURE_TILE + off[1]))
+            else:
+                uvs.append((p[a] / TEXTURE_TILE + off[0], p[b] / TEXTURE_TILE + off[1]))
+        for i in range(1, len(world) - 1):
+            facing = _cross(_sub(world[i], world[0]), _sub(world[i + 1], world[0]))
+            if _dot(facing, n) >= 0:
+                indices.extend([base, base + i, base + i + 1])
+            else:
+                indices.extend([base, base + i + 1, base + i])
+
+    if 'cyl' in opts:
+        axis = 'xyz'.index(opts['cyl'])
+        across = [k for k in range(3) if k != axis]
+        radius = (size[across[0]] / 2, size[across[1]] / 2)
+        half = size[axis] / 2
+        sides = opts.get('sides', 12)
+        slope = radius[0] * (1.0 - top[0]) / (2 * half) if half else 0.0
+
+        def point(i, end):
+            angle = 2 * math.pi * i / sides
+            scale = top[0] if end > 0 else 1.0
+            p = [0.0, 0.0, 0.0]
+            p[across[0]] = math.cos(angle) * radius[0] * scale
+            p[across[1]] = math.sin(angle) * radius[1] * scale
+            p[axis] = end * half
+            return tuple(p)
+
+        def side_normal(i):
+            angle = 2 * math.pi * i / sides
+            n = [0.0, 0.0, 0.0]
+            n[across[0]] = math.cos(angle) / max(radius[0], 1e-6)
+            n[across[1]] = math.sin(angle) / max(radius[1], 1e-6)
+            length = math.hypot(n[across[0]], n[across[1]])
+            n[across[0]] /= length
+            n[across[1]] /= length
+            n[axis] = slope
+            return _unit(n)
+
+        round_by = math.pi * (radius[0] + radius[1]) / sides
+        for i in range(sides):
+            j = (i + 1) % sides
+            face([point(i, -1), point(j, -1), point(j, 1), point(i, 1)],
+                 [side_normal(i), side_normal(j), side_normal(j), side_normal(i)],
+                 [(i * round_by, -half), ((i + 1) * round_by, -half),
+                  ((i + 1) * round_by, half), (i * round_by, half)])
+        face([point(i, 1) for i in range(sides)])
+        face([point(i, -1) for i in range(sides)])
+    else:
+        sx, sy, sz = size
+        dx, dy = opts.get('shift', (0.0, 0.0))
+        corners = ((-1, -1), (1, -1), (1, 1), (-1, 1))
+        bottom = [(-dx / 2 + a * sx / 2, -dy / 2 + b * sy / 2, -sz / 2) for a, b in corners]
+        upper = [(dx / 2 + a * sx * top[0] / 2, dy / 2 + b * sy * top[1] / 2, sz / 2)
+                 for a, b in corners]
+        face(bottom)
+        face(upper)
+        for i in range(4):
+            j = (i + 1) % 4
+            face([bottom[i], bottom[j], upper[j], upper[i]])
+    return positions, normals, uvs, indices
+
+
 class Model:
     """A glTF file being built: nodes with meshes, materials and clips."""
 
@@ -138,10 +265,21 @@ class Model:
         return len(self.accessors) - 1
 
     def mesh(self, name, parts):
-        """parts: (size, centre, material) boxes, in the node's frame."""
+        """parts: (size, centre, material) boxes, or (size, centre, material,
+        opts) shaped parts (solid()), in the node's frame. Each material's
+        parts are one primitive, drawn at once."""
+        by_material = {}
+        for part in parts:
+            size, centre, material = part[:3]
+            made = box(size, centre) if len(part) == 3 else solid(size, centre, part[3])
+            into = by_material.setdefault(material, ([], [], [], []))
+            base = len(into[0])
+            for k in range(3):
+                into[k].extend(made[k])
+            into[3].extend(base + i for i in made[3])
         primitives = []
-        for size, centre, material in parts:
-            positions, normals, uvs, indices = box(size, centre)
+        for material, (positions, normals, uvs, indices) in by_material.items():
+            assert len(positions) < 65536, name
             up = [y_up(p) for p in positions]
             lo = [min(p[k] for p in up) for k in range(3)]
             hi = [max(p[k] for p in up) for k in range(3)]
@@ -831,88 +969,244 @@ def gibs():
 
 
 # A car: its body, and the parts a blast tears off it. Each part is its own
-# node (name: where it sits on the car, its boxes about that point by material,
-# its mass in kg, whether it flies off), so the game can throw it.
+# node (name: where it sits on the car, its parts about that point by
+# material, its mass in kg, whether it flies off), so the game can throw it.
+# A sedan, +X its front: a body on four wheels, a glass cabin under a roof on
+# slanted pillars, and the hood, trunk, front doors and bumpers that come off.
 CAR_COLOURS = {'red': (0.32, 0.08, 0.06), 'blue': (0.08, 0.14, 0.3), 'white': (0.62, 0.62, 0.6)}
+
+
+def _car_side(side):
+    """The parts each side of the car has (side: 1 left, -1 right)."""
+    y = 0.70 * side
+    lean = -0.105 * side  # how far the cabin's side leans in, bottom to top
+    return [
+        ((0.08, 0.07, 0.5), (0.55, y, 1.03), 'Paint', {'shift': (-0.54, lean)}),   # A pillar
+        ((0.09, 0.07, 0.5), (-0.35, y, 1.03), 'Paint', {'shift': (0.0, lean)}),    # B pillar
+        ((0.34, 0.07, 0.5), (-1.04, y, 1.03), 'Paint', {'shift': (0.3, lean)}),    # C pillar
+        ((0.05, 0.32, 0.13), (1.985, 0.58 * side, 0.64), 'Headlight', {}),
+        ((0.05, 0.1, 0.06), (1.985, 0.79 * side, 0.62), 'Indicator', {}),
+        ((0.05, 0.34, 0.13), (-1.985, 0.58 * side, 0.66), 'Taillight', {}),
+    ]
+
+
+def _car_door(side):
+    """A front door, about its middle: the panel, its window, handle and
+    mirror (side: 1 left, -1 right)."""
+    return [((1.05, 0.04, 0.42), (0, 0, 0), 'Paint', {}),
+            ((1.05, 0.03, 0.48), (-0.106, -0.08 * side, 0.46), 'Glass',
+             {'top': (0.595, 1.0), 'shift': (-0.2125, -0.10 * side)}),
+            ((0.12, 0.03, 0.03), (-0.32, 0.03 * side, 0.12), 'Chrome', {}),
+            ((0.1, 0.16, 0.09), (0.45, 0.08 * side, 0.27), 'Paint', {}),
+            ((0.01, 0.13, 0.07), (0.395, 0.09 * side, 0.27), 'Glass', {})]
+
+
+def _car_bumper(end):
+    """A bumper, about its middle (end: 1 front, -1 back)."""
+    return [((0.16, 1.72, 0.18), (0, 0, 0), 'Chrome', {'top': (0.8, 0.97)}),
+            ((0.12, 1.6, 0.06), (-0.02 * end, 0, -0.11), 'Trim', {}),
+            ((0.02, 0.42, 0.11), (0.085 * end, 0, 0.02), 'Plate', {})]
+
+
+def _car_wheel(side):
+    """A wheel, about its hub: the tyre, the rim and its cap."""
+    return [((0.68, 0.24, 0.68), (0, 0, 0), 'Tyre', {'cyl': 'y', 'sides': 14}),
+            ((0.42, 0.26, 0.42), (0, 0.005 * side, 0), 'Hub', {'cyl': 'y', 'sides': 14}),
+            ((0.14, 0.28, 0.14), (0, 0.01 * side, 0), 'Chrome', {'cyl': 'y', 'sides': 8})]
+
+
+CAR_BODY = [
+    ((3.7, 1.5, 0.12), (0, 0, 0.3), 'Trim', {}),                                     # underside
+    ((4.0, 1.66, 0.44), (0, 0, 0.56), 'Paint', {'top': (0.985, 0.97)}),               # body
+    ((1.7, 1.69, 0.1), (0, 0, 0.4), 'Trim', {}),                                      # sills
+    ((1.7, 1.672, 0.035), (0, 0, 0.66), 'Trim', {}),                                  # side strip
+    ((0.015, 1.668, 0.4), (-0.33, 0, 0.56), 'Trim', {}),                              # door seams
+    ((0.015, 1.668, 0.4), (-0.87, 0, 0.56), 'Trim', {}),
+    ((0.12, 1.69, 0.03), (-0.5, 0, 0.7), 'Chrome', {}),                               # back door handles
+    ((2.14, 1.5, 0.5), (-0.31, 0, 1.03), 'Glass', {'top': (1.3 / 2.14, 0.86), 'shift': (-0.12, 0)}),
+    ((1.38, 1.36, 0.06), (-0.37, 0, 1.3), 'Paint', {'top': (0.93, 0.93)}),            # roof
+    ((0.04, 0.8, 0.16), (1.99, 0, 0.62), 'Trim', {}),                                 # grille
+    ((0.04, 0.76, 0.1), (-1.985, 0, 0.66), 'Trim', {}),                               # tail panel
+    ((0.22, 0.07, 0.07), (-1.98, 0.5, 0.33), 'Trim', {'cyl': 'x', 'sides': 8}),       # exhaust
+] + [part for x in (1.3, -1.3) for part in (
+    ((0.82, 1.672, 0.38), (x, 0, 0.53), 'Well', {}),                                  # wheel arch
+    ((0.98, 1.70, 0.12), (x, 0, 0.72), 'Paint', {'top': (0.7, 0.99)}))                # its lip
+] + _car_side(1) + _car_side(-1)
+
 CAR_PARTS = {
-    'Body': ((0, 0, 0), [((4.0, 1.6, 0.5), (0, 0, 0.6), 'Paint'),
-                         ((2.2, 1.5, 0.6), (-0.3, 0, 1.15), 'Paint'),
-                         ((0.05, 1.4, 0.45), (0.82, 0, 1.15), 'Glass'),
-                         ((0.05, 1.4, 0.45), (-1.42, 0, 1.15), 'Glass'),
-                         ((1.0, 1.0, 0.05), (-0.3, 0.3, 1.46), 'Rust')], 900.0, False),
-    'Hood': ((1.4, 0, 0.88), [((1.2, 1.55, 0.07), (0, 0, 0), 'Paint')], 18.0, True),
-    'Trunk': ((-1.6, 0, 0.88), [((0.8, 1.55, 0.07), (0, 0, 0), 'Paint')], 14.0, True),
-    'DoorL': ((-0.25, 0.83, 0.75), [((1.3, 0.07, 0.6), (0, 0, 0), 'Paint'),
-                                    ((1.0, 0.05, 0.4), (0, 0, 0.48), 'Glass')], 25.0, True),
-    'DoorR': ((-0.25, -0.83, 0.75), [((1.3, 0.07, 0.6), (0, 0, 0), 'Paint'),
-                                     ((1.0, 0.05, 0.4), (0, 0, 0.48), 'Glass')], 25.0, True),
-    'BumperFront': ((2.06, 0, 0.42), [((0.12, 1.75, 0.22), (0, 0, 0), 'Chrome')], 10.0, True),
-    'BumperBack': ((-2.06, 0, 0.42), [((0.12, 1.75, 0.22), (0, 0, 0), 'Chrome')], 10.0, True),
-    'WheelFL': ((1.3, 0.85, 0.35), [((0.7, 0.3, 0.7), (0, 0, 0), 'Tyre'),
-                                    ((0.32, 0.32, 0.32), (0, 0.01, 0), 'Hub')], 20.0, True),
-    'WheelFR': ((1.3, -0.85, 0.35), [((0.7, 0.3, 0.7), (0, 0, 0), 'Tyre'),
-                                     ((0.32, 0.32, 0.32), (0, -0.01, 0), 'Hub')], 20.0, True),
-    'WheelRL': ((-1.3, 0.85, 0.35), [((0.7, 0.3, 0.7), (0, 0, 0), 'Tyre'),
-                                     ((0.32, 0.32, 0.32), (0, 0.01, 0), 'Hub')], 20.0, True),
-    'WheelRR': ((-1.3, -0.85, 0.35), [((0.7, 0.3, 0.7), (0, 0, 0), 'Tyre'),
-                                      ((0.32, 0.32, 0.32), (0, -0.01, 0), 'Hub')], 20.0, True),
+    'Body': ((0, 0, 0), CAR_BODY, 900.0, False),
+    'Hood': ((1.39, 0, 0.78), [((1.15, 1.6, 0.06), (0, 0, 0.03), 'Paint', {'top': (0.97, 0.96)})],
+             18.0, True),
+    'Trunk': ((-1.64, 0, 0.78), [((0.66, 1.6, 0.06), (0, 0, 0.03), 'Paint', {'top': (0.95, 0.96)})],
+              14.0, True),
+    'DoorL': ((0.2, 0.845, 0.56), _car_door(1), 25.0, True),
+    'DoorR': ((0.2, -0.845, 0.56), _car_door(-1), 25.0, True),
+    'BumperFront': ((2.06, 0, 0.44), _car_bumper(1), 10.0, True),
+    'BumperBack': ((-2.06, 0, 0.44), _car_bumper(-1), 10.0, True),
+    'WheelFL': ((1.3, 0.85, 0.34), _car_wheel(1), 20.0, True),
+    'WheelFR': ((1.3, -0.85, 0.34), _car_wheel(-1), 20.0, True),
+    'WheelRL': ((-1.3, 0.85, 0.34), _car_wheel(1), 20.0, True),
+    'WheelRR': ((-1.3, -0.85, 0.34), _car_wheel(-1), 20.0, True),
 }
 # Where a car's lights sit (front corners), for its alarm.
 CAR_LIGHTS = {'LightL': (2.08, 0.6, 0.62), 'LightR': (2.08, -0.6, 0.62)}
-# A gas can and a propane tank: their boxes, about their feet.
-GAS_CAN = [((0.32, 0.18, 0.4), (0, 0, 0.2), 'Red'), ((0.06, 0.06, 0.08), (0.1, 0, 0.44), 'Black'),
-           ((0.2, 0.04, 0.04), (-0.02, 0, 0.42), 'Black')]
-PROPANE = [((0.36, 0.36, 0.8), (0, 0, 0.42), 'Tank'), ((0.3, 0.3, 0.06), (0, 0, 0.86), 'Tank'),
-           ((0.1, 0.1, 0.12), (0, 0, 0.94), 'Brass'), ((0.4, 0.4, 0.04), (0, 0, 0.02), 'Black')]
+
+# A jerry can and a propane tank: their parts, about their feet.
+GAS_CAN = [
+    ((0.30, 0.17, 0.34), (0, 0, 0.18), 'Red', {'top': (0.96, 0.97)}),
+    ((0.31, 0.175, 0.02), (0, 0, 0.03), 'RedDark', {}),
+    ((0.26, 0.15, 0.04), (0, 0, 0.36), 'Red', {'top': (0.8, 0.8)}),
+    ((0.17, 0.03, 0.03), (-0.04, 0, 0.425), 'Red', {}),
+    ((0.03, 0.03, 0.05), (-0.11, 0, 0.39), 'Red', {}),
+    ((0.03, 0.03, 0.05), (0.03, 0, 0.39), 'Red', {}),
+    ((0.06, 0.06, 0.05), (0.1, 0, 0.4), 'Black', {'cyl': 'z', 'sides': 8}),
+    ((0.07, 0.07, 0.025), (0.1, 0, 0.43), 'Black', {'cyl': 'z', 'sides': 8}),
+] + [((0.03, 0.006, 0.26), (0, 0.087 * side, 0.18), 'RedDark', {'shift': (lean, 0)})
+     for side in (1, -1) for lean in (0.2, -0.2)]                                     # the X pressed in
+
+PROPANE = [
+    ((0.32, 0.32, 0.09), (0, 0, 0.045), 'Tank', {'cyl': 'z', 'sides': 16}),           # foot ring
+    ((0.36, 0.36, 0.6), (0, 0, 0.4), 'Tank', {'cyl': 'z', 'sides': 16}),
+    ((0.365, 0.365, 0.14), (0, 0, 0.46), 'Label', {'cyl': 'z', 'sides': 16}),
+    ((0.366, 0.366, 0.012), (0, 0, 0.66), 'Seam', {'cyl': 'z', 'sides': 16}),
+    ((0.36, 0.36, 0.08), (0, 0, 0.74), 'Tank', {'cyl': 'z', 'sides': 16, 'top': (0.7, 0.7)}),
+    ((0.25, 0.25, 0.03), (0, 0, 0.795), 'Tank', {'cyl': 'z', 'sides': 16, 'top': (0.6, 0.6)}),
+    ((0.25, 0.25, 0.02), (0, 0, 0.815), 'Tank', {'cyl': 'z', 'sides': 16}),
+    ((0.05, 0.05, 0.09), (0, 0, 0.86), 'Brass', {'cyl': 'z', 'sides': 8}),            # valve
+    ((0.1, 0.1, 0.02), (0, 0, 0.92), 'Black', {'cyl': 'z', 'sides': 10}),
+    ((0.06, 0.03, 0.03), (0.04, 0, 0.87), 'Brass', {}),
+] + [((0.025, 0.09, 0.15),                                                            # the guard, a
+      (0.115 * math.cos(math.radians(a)), 0.115 * math.sin(math.radians(a)), 0.885),  # gap each side
+      'Tank', {'rot': (0, 0, a)}) for a in (45, 90, 135, 225, 270, 315)]
+
+# A crate: planked, on a frame of corner posts, rails and braces.
+CRATE = [((0.94, 0.94, 0.94), (0, 0, 0.5), 'Wood', {})] + [
+    ((0.1, 0.1, 1.0), (x, y, 0.5), 'Frame', {}) for x in (-0.45, 0.45) for y in (-0.45, 0.45)
+] + [part for z in (0.05, 0.95) for s in (-1, 1) for part in (
+    ((0.8, 0.06, 0.1), (0, 0.47 * s, z), 'Frame', {}),
+    ((0.06, 0.8, 0.1), (0.47 * s, 0, z), 'Frame', {}))
+] + [part for s in (-1, 1) for part in (
+    ((0.1, 0.05, 0.78), (0, 0.475 * s, 0.5), 'Frame', {'shift': (0.68 * s, 0)}),
+    ((0.05, 0.1, 0.78), (0.475 * s, 0, 0.5), 'Frame', {'shift': (0, 0.68 * s)}))]
+
+H, R = STREET_LIGHT_HEIGHT, STREET_LIGHT_REACH
+# A street light, about its foot: a tapered pole on a concrete plinth, its arm
+# (braced) out along +X to a lamp head glowing underneath.
+STREET_LIGHT = [
+    ((0.42, 0.42, 0.1), (0, 0, 0.05), 'Concrete', {}),
+    ((0.3, 0.3, 0.45), (0, 0, 0.325), 'Pole', {'cyl': 'z', 'sides': 10, 'top': (0.6, 0.6)}),
+    ((0.17, 0.17, H - 0.5), (0, 0, (H + 0.5) / 2), 'Pole', {'cyl': 'z', 'sides': 10, 'top': (0.65, 0.65)}),
+    ((0.16, 0.16, 0.06), (0, 0, 2.6), 'Pole', {'cyl': 'z', 'sides': 10}),
+    ((0.12, 0.12, 0.06), (0, 0, H + 0.02), 'Pole', {'cyl': 'z', 'sides': 10, 'top': (0.5, 0.5)}),
+    ((R, 0.08, 0.07), (R / 2, 0, H - 0.1), 'Pole', {'cyl': 'x', 'sides': 8, 'top': (0.75, 0.75)}),
+    ((0.04, 0.04, 0.55), (0.35, 0, H - 0.42), 'Pole', {'shift': (0.6, 0)}),
+    ((0.66, 0.32, 0.16), (R, 0, H - 0.1), 'Housing', {'top': (0.85, 0.75)}),
+    ((0.48, 0.22, 0.03), (R, 0, H - 0.19), 'Bulb', {}),
+]
+
+# Pictures props are painted with, multiplied over their colours.
+PAINT_GRIME = 'assets/textures/props/paintGrime.png'
+WOOD = 'assets/textures/props/wood.png'
+
+
+def prop_textures():
+    """Weathered paint (dirt, rust specks and scratches) and planked wood."""
+    size = 256
+    grain = fbm(size, 24, 71, 2)
+    dirt = fbm(size, 4, 61)
+    specks = fbm(size, 24, 67, 2)
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            c = 0.86 + 0.08 * grain[y][x]
+            colour = (c, c, c)
+            colour = mix(colour, (0.58, 0.52, 0.44), smooth(0.5, 0.75, dirt[y][x]) * 0.75)
+            colour = mix(colour, (0.74, 0.55, 0.42), smooth(0.74, 0.8, specks[y][x]) * 0.55)
+            row.append(list(colour))
+        rows.append(row)
+    rng = random.Random(83)
+    for _ in range(60):
+        x, y = rng.random() * size, rng.random() * size
+        a = rng.random() * math.pi
+        for step in range(rng.randint(6, 30)):
+            px, py = int(x + math.cos(a) * step) % size, int(y + math.sin(a) * step) % size
+            rows[py][px] = [min(1.0, v + 0.12) for v in rows[py][px]]
+    save_png(PAINT_GRIME, size, size,
+             [bytearray(b''.join(bytes(int(255 * v) for v in px) + b'\xff' for px in row))
+              for row in rows])
+
+    size = 128
+    streaks = fbm(size, 8, 89, 2)
+    wobble = fbm(size, 4, 97)
+    plank_tone = [0.8 + 0.2 * random.Random(101 + i).random() for i in range(4)]
+    rows = []
+    for y in range(size):
+        plank = y * 4 // size
+        seam = 1.0 - smooth(0.0, 2.0, min(y % (size // 4), size // 4 - 1 - y % (size // 4)))
+        row = bytearray()
+        for x in range(size):
+            lines = 0.5 + 0.5 * math.sin((y + wobble[y][x] * 18) * 1.7 + streaks[y][x] * 6)
+            c = plank_tone[plank] * (0.9 + 0.1 * lines) * (1.0 - 0.6 * seam)
+            row += bytes(int(255 * min(1.0, v)) for v in (c, c * 0.97, c * 0.92)) + b'\xff'
+        rows.append(row)
+    save_png(WOOD, size, size, rows)
+
+
+def _shaped(m, name, parts, looks, at=(0, 0, 0), parent=None):
+    """A node of `parts`, each material made from `looks` (name: (colour,
+    roughness, metal[, glow[, texture]]))."""
+    materials = {}
+    for kind, look in looks.items():
+        colour, rough, metal = look[:3]
+        glow = look[3] if len(look) > 3 else None
+        texture = look[4] if len(look) > 4 else None
+        materials[kind] = m.material(kind, colour, rough, metal, glow, texture)
+    return m.node(name, at, [(size, centre, materials[kind], opts)
+                             for size, centre, kind, opts in parts], parent)
 
 
 def arena_props():
     """Things to fight among: cars that blow apart, gas cans and propane
-    tanks that blow up, and crates."""
+    tanks that blow up, crates and street lights."""
+    prop_textures()
     for colour, paint in CAR_COLOURS.items():
         m = Model('car')
-        materials = {'Paint': m.material('Paint', paint, 0.5, 0.4),
-                     'Glass': m.material('Glass', (0.08, 0.1, 0.12), 0.1),
-                     'Tyre': m.material('Tyre', (0.05, 0.05, 0.05), 0.9),
-                     'Hub': m.material('Hub', (0.4, 0.4, 0.42), 0.4, 0.8),
-                     'Chrome': m.material('Chrome', (0.6, 0.6, 0.62), 0.2, 0.9),
-                     'Rust': m.material('Rust', (0.35, 0.18, 0.08), 1.0)}
+        looks = {'Paint': (paint, 0.5, 0.4, None, PAINT_GRIME),
+                 'Glass': ((0.05, 0.07, 0.09), 0.08, 0.2),
+                 'Tyre': ((0.05, 0.05, 0.05), 0.9, 0.0),
+                 'Hub': ((0.4, 0.4, 0.42), 0.4, 0.8),
+                 'Chrome': ((0.6, 0.6, 0.62), 0.2, 0.9),
+                 'Trim': ((0.04, 0.04, 0.045), 0.6, 0.0),
+                 'Well': ((0.015, 0.015, 0.015), 1.0, 0.0),
+                 'Headlight': ((0.85, 0.83, 0.72), 0.15, 0.0),
+                 'Indicator': ((0.7, 0.35, 0.05), 0.25, 0.0),
+                 'Taillight': ((0.45, 0.03, 0.02), 0.25, 0.0),
+                 'Plate': ((0.75, 0.72, 0.6), 0.6, 0.0, None, PAINT_GRIME)}
         car = m.node('Car')
-        for name, (at, boxes, _, _) in CAR_PARTS.items():
-            m.node(name, at, [(size, centre, materials[kind]) for size, centre, kind in boxes], car)
+        for name, (at, parts, _, _) in CAR_PARTS.items():
+            used = {kind for _, _, kind, _ in parts}
+            _shaped(m, name, parts, {k: v for k, v in looks.items() if k in used}, at, car)
         m.save('assets/models/car_%s.gltf' % colour)
-    for name, boxes, colours in (
-            ('gasCan', GAS_CAN, {'Red': ((0.7, 0.06, 0.04), 0.5, 0.3),
+    for name, parts, looks in (
+            ('gasCan', GAS_CAN, {'Red': ((0.7, 0.06, 0.04), 0.5, 0.3, None, PAINT_GRIME),
+                                 'RedDark': ((0.45, 0.04, 0.03), 0.5, 0.3, None, PAINT_GRIME),
                                  'Black': ((0.05, 0.05, 0.05), 0.7, 0.2)}),
-            ('propane', PROPANE, {'Tank': ((0.8, 0.8, 0.78), 0.4, 0.5),
+            ('propane', PROPANE, {'Tank': ((0.8, 0.8, 0.78), 0.4, 0.5, None, PAINT_GRIME),
+                                  'Label': ((0.55, 0.1, 0.06), 0.5, 0.2, None, PAINT_GRIME),
+                                  'Seam': ((0.45, 0.45, 0.44), 0.5, 0.5),
                                   'Brass': ((0.7, 0.55, 0.2), 0.3, 0.9),
-                                  'Black': ((0.05, 0.05, 0.05), 0.7, 0.2)})):
+                                  'Black': ((0.05, 0.05, 0.05), 0.7, 0.2)}),
+            ('crate', CRATE, {'Wood': ((0.38, 0.28, 0.17), 0.9, 0.0, None, WOOD),
+                              'Frame': ((0.25, 0.17, 0.1), 0.9, 0.0, None, WOOD)}),
+            ('streetLight', STREET_LIGHT, {
+                'Concrete': ((0.42, 0.41, 0.39), 0.95, 0.0),
+                'Pole': ((0.2, 0.21, 0.22), 0.6, 0.6, None, PAINT_GRIME),
+                'Housing': ((0.26, 0.27, 0.28), 0.5, 0.5, None, PAINT_GRIME),
+                'Bulb': ((1.0, 0.75, 0.45), 0.3, 0.0, (6.0, 3.4, 1.4))})):
         m = Model(name)
-        materials = {kind: m.material(kind, *look) for kind, look in colours.items()}
-        m.node(name[0].upper() + name[1:], (0, 0, 0),
-               [(size, centre, materials[kind]) for size, centre, kind in boxes])
+        _shaped(m, name[0].upper() + name[1:], parts, looks)
         m.save('assets/models/%s.gltf' % name)
-    m = Model('crate')
-    wood = m.material('Wood', (0.45, 0.3, 0.16), 0.9)
-    band = m.material('Band', (0.25, 0.16, 0.08), 0.9)
-    m.node('Crate', (0, 0, 0), [((1.0, 1.0, 1.0), (0, 0, 0.5), wood),
-                                ((1.02, 1.02, 0.1), (0, 0, 0.15), band),
-                                ((1.02, 1.02, 0.1), (0, 0, 0.85), band)])
-    m.save('assets/models/crate.gltf')
-
-    # A street light: a pole on the sidewalk, its arm out over the road
-    # (along +X), the lamp glowing under its head.
-    m = Model('streetLight')
-    steel = m.material('Pole', (0.2, 0.21, 0.22), 0.6, 0.6)
-    housing = m.material('Housing', (0.12, 0.12, 0.13), 0.5, 0.4)
-    bulb = m.material('Bulb', (1.0, 0.75, 0.45), 0.3, glow=(6.0, 3.4, 1.4))
-    m.node('StreetLight', (0, 0, 0), [
-        ((0.3, 0.3, 0.3), (0, 0, 0.15), steel),          # base
-        ((0.14, 0.14, STREET_LIGHT_HEIGHT), (0, 0, STREET_LIGHT_HEIGHT / 2), steel),
-        ((STREET_LIGHT_REACH + 0.1, 0.1, 0.1), (STREET_LIGHT_REACH / 2, 0, STREET_LIGHT_HEIGHT - 0.1), steel),
-        ((0.6, 0.3, 0.14), (STREET_LIGHT_REACH, 0, STREET_LIGHT_HEIGHT - 0.12), housing),
-        ((0.46, 0.2, 0.03), (STREET_LIGHT_REACH, 0, STREET_LIGHT_HEIGHT - 0.2), bulb)])
-    m.save('assets/models/streetLight.gltf')
 
 
 # --- Guns ------------------------------------------------------------------
@@ -976,6 +1270,18 @@ GUNS = {
         ((0.2, 0.015, 0.015), (-0.17, 0, 0.07), 'Steel'),      # wire stock
         ((0.2, 0.015, 0.015), (-0.17, 0, 0.01), 'Steel'),
         ((0.015, 0.04, 0.08), (-0.27, 0, 0.04), 'Steel'),
+    ],
+    'lmg': [
+        ((0.36, 0.07, 0.1), (0.04, 0, 0.045), 'Black'),        # receiver
+        ((0.26, 0.07, 0.07), (0.34, 0, 0.05), 'Olive'),        # handguard
+        ((0.3, 0.032, 0.032), (0.6, 0, 0.055), 'Steel'),       # barrel
+        ((0.06, 0.04, 0.045), (0.76, 0, 0.055), 'Black'),      # flash hider
+        ((0.13, 0.09, 0.13), (0.08, 0.05, -0.065), 'Olive'),   # ammo box
+        ((0.05, 0.04, 0.1), (-0.05, 0, -0.035), 'Black'),      # grip
+        ((0.26, 0.05, 0.1), (-0.27, 0, 0.03), 'Black'),        # stock
+        ((0.14, 0.03, 0.03), (0.1, 0, 0.115), 'Black'),        # carry handle
+        ((0.015, 0.015, 0.14), (0.58, 0.03, -0.02), 'Steel'),  # bipod
+        ((0.015, 0.015, 0.14), (0.58, -0.03, -0.02), 'Steel'),
     ],
 }
 
@@ -1082,13 +1388,18 @@ def guns():
     infinity_icon()
 
 
-# --- The street ------------------------------------------------------------
+# --- The town --------------------------------------------------------------
 
-GROUND_SIZE = 48.0   # the ground's width, metres (the arena's floor)
-STREET_TEXELS = 2048
-ROAD_HALF = 4.0      # the main road, |y| under this
-CROSS = (6.0, 14.0)  # the side street's x span, going off to +y
+# The town is square tiles, each a block with half a road down each of its
+# sides: tiles side by side make the streets. A tile's ground is drawn from
+# above, its middle the origin; every tile's roads, kerbs and walks are the
+# same, so they meet whichever way a tile is turned.
+TILE_SIZE = 48.0
+TILE_TEXELS = 1024
+ROAD_HALF = 4.0      # how far a tile's road reaches in from its edge
 GUTTER, KERB, WALK = 0.3, 0.15, 1.75
+INNER = TILE_SIZE / 2 - ROAD_HALF - GUTTER - KERB - WALK   # the block's half width
+BLOCKS = ('carPark', 'petrol', 'park', 'yards', 'construction')
 
 
 def coarse_noise(rnd, size, octaves):
@@ -1117,34 +1428,40 @@ def coarse_noise(rnd, size, octaves):
     return [[v / total for v in line] for line in out]
 
 
-def street_surface(x, y):
-    """What's at (x, y) metres: 'road', 'gutter', 'kerb', 'walk', 'drive' or
-    'lawn'."""
-    side = abs(y)
-    # The side street: its own road, gutters, kerbs and walks, off to +y.
-    if y > ROAD_HALF and CROSS[0] - GUTTER - KERB - WALK < x < CROSS[1] + GUTTER + KERB + WALK:
-        edge = min(x - CROSS[0], CROSS[1] - x)
-        if edge >= 0:
-            return 'road'
-        if edge > -GUTTER:
-            return 'gutter'
-        if edge > -GUTTER - KERB:
-            return 'kerb'
-        if side > ROAD_HALF + GUTTER + KERB + WALK:
-            return 'walk'
-    if side < ROAD_HALF:
+def edge_surface(x, y):
+    """What the edge of every tile is at (x, y): 'road', 'gutter', 'kerb' or
+    'walk'; None inside the block."""
+    edge = TILE_SIZE / 2 - max(abs(x), abs(y))
+    if edge < ROAD_HALF:
         return 'road'
-    if side < ROAD_HALF + GUTTER:
+    if edge < ROAD_HALF + GUTTER:
         return 'gutter'
-    if side < ROAD_HALF + GUTTER + KERB:
+    if edge < ROAD_HALF + GUTTER + KERB:
         return 'kerb'
-    if side < ROAD_HALF + GUTTER + KERB + WALK:
+    if edge < ROAD_HALF + GUTTER + KERB + WALK:
         return 'walk'
-    # Driveways out to the houses.
-    for at in ((-16.0, 1), (-5.0, 1), (17.0, 1), (-12.0, -1), (2.0, -1), (13.0, -1)):
-        if (y > 0) == (at[1] > 0) and abs(x - at[0]) < 1.8:
+    return None
+
+
+def block_surface(kind, x, y):
+    """What a block of `kind` is at (x, y), inside its walks."""
+    if kind == 'carPark':
+        return 'lot'
+    if kind == 'petrol':
+        if 2.5 < x < 9.5 and 3.4 < abs(y) < 4.6:
+            return 'island'
+        return 'concrete'
+    if kind == 'park':
+        if abs(x) < 1.2 or abs(y) < 1.2:
+            return 'path'
+        return 'grass'
+    if kind == 'yards':
+        if 10.0 < abs(x) < 13.5 and abs(y) > 6.0 and (x > 0) == (y > 0):
             return 'drive'
-    return 'lawn'
+        if 3.0 < abs(x) < 7.0 and 3.0 < abs(y) < 7.0:
+            return 'patio'
+        return 'lawn'
+    return 'dirt'
 
 
 SURFACES = {  # base colour (sRGB), grain, coarse mottle
@@ -1153,183 +1470,365 @@ SURFACES = {  # base colour (sRGB), grain, coarse mottle
     'kerb': ((150, 147, 140), 8, 8),
     'walk': ((132, 129, 122), 10, 12),
     'drive': ((124, 120, 112), 10, 14),
+    'patio': ((138, 132, 122), 8, 10),
     'lawn': ((82, 80, 56), 14, 26),
+    'lot': ((92, 92, 94), 16, 16),
+    'concrete': ((136, 134, 128), 9, 14),
+    'island': ((150, 147, 140), 8, 8),
+    'grass': ((70, 82, 48), 16, 28),
+    'path': ((128, 116, 96), 18, 12),
+    'dirt': ((104, 88, 66), 18, 30),
 }
 
 
-def street():
-    """The arena's floor, a suburban street seen from above: a road up the
-    middle with a side street off it, kerbs, sidewalks, driveways and dead
-    lawns, worn markings, cracks, patches and oil."""
-    rnd = random.Random(29)
-    size = STREET_TEXELS
-    metre = size / GROUND_SIZE
-    mottle = coarse_noise(rnd, 256, 5)
-    shift = size // 256
+class Ground:
+    """A tile's ground picture being drawn: its surfaces, then marks on
+    them."""
 
-    def world(c, r):
-        return -GROUND_SIZE / 2 + (c + 0.5) / metre, GROUND_SIZE / 2 - (r + 0.5) / metre
+    def __init__(self, kind, seed):
+        self.rnd = random.Random(seed)
+        self.size = TILE_TEXELS
+        self.metre = self.size / TILE_SIZE
+        mottle = coarse_noise(self.rnd, 256, 5)
+        shift = self.size // 256
+        self.kinds, self.pixels = [], []
+        for r in range(self.size):
+            y = TILE_SIZE / 2 - (r + 0.5) / self.metre
+            kinds_row, row = [], bytearray(self.size * 3)
+            mrow = mottle[r // shift]
+            for c in range(self.size):
+                x = -TILE_SIZE / 2 + (c + 0.5) / self.metre
+                surface = edge_surface(x, y) or block_surface(kind, x, y)
+                kinds_row.append(surface)
+                base, grain, coarse = SURFACES[surface]
+                m = mrow[c // shift]
+                v = self.rnd.uniform(-grain, grain) + m * coarse
+                if surface in ('lawn', 'grass'):
+                    tint = (v * 0.8, v, v * 0.5 - m * 8)
+                elif surface == 'dirt':
+                    tint = (v, v * 0.9, v * 0.75)
+                else:
+                    tint = (v, v, v)
+                i = c * 3
+                for k in range(3):
+                    row[i + k] = max(0, min(255, int(base[k] + tint[k])))
+            self.kinds.append(kinds_row)
+            self.pixels.append(row)
 
-    # Each texel's surface, then its colour.
-    kinds = []
-    pixels = []
-    for r in range(size):
-        y = GROUND_SIZE / 2 - (r + 0.5) / metre
-        kinds_row = []
-        row = bytearray(size * 3)
-        mrow = mottle[r // shift]
-        for c in range(size):
-            x = -GROUND_SIZE / 2 + (c + 0.5) / metre
-            kind = street_surface(x, y)
-            kinds_row.append(kind)
-            base, grain, coarse = SURFACES[kind]
-            v = rnd.uniform(-grain, grain) + mrow[c // shift] * coarse
-            if kind == 'lawn':
-                tint = (v * 0.8, v, v * 0.5 - mrow[c // shift] * 8)
-            else:
-                tint = (v, v, v)
-            i = c * 3
-            row[i] = max(0, min(255, int(base[0] + tint[0])))
-            row[i + 1] = max(0, min(255, int(base[1] + tint[1])))
-            row[i + 2] = max(0, min(255, int(base[2] + tint[2])))
-        kinds.append(kinds_row)
-        pixels.append(row)
+    def world(self, c, r):
+        return -TILE_SIZE / 2 + (c + 0.5) / self.metre, TILE_SIZE / 2 - (r + 0.5) / self.metre
 
-    def texel(x, y):
-        return int((x + GROUND_SIZE / 2) * metre), int((GROUND_SIZE / 2 - y) * metre)
+    def texel(self, x, y):
+        return int((x + TILE_SIZE / 2) * self.metre), int((TILE_SIZE / 2 - y) * self.metre)
 
-    def shade(c, r, factor, only=None, add=(0, 0, 0)):
-        if 0 <= c < size and 0 <= r < size and (only is None or kinds[r][c] in only):
-            i = c * 3
-            row = pixels[r]
+    def shade(self, c, r, factor, only=None, add=(0, 0, 0)):
+        if 0 <= c < self.size and 0 <= r < self.size and \
+                (only is None or self.kinds[r][c] in only):
+            row, i = self.pixels[r], c * 3
             for k in range(3):
                 row[i + k] = max(0, min(255, int(row[i + k] * factor + add[k])))
 
-    def paint(c, r, colour, wear, only=('road',)):
-        # A worn marking: patchy, the road showing through.
-        if rnd.random() < wear:
+    def paint(self, c, r, colour, wear, only):
+        # A worn marking: patchy, the ground showing through.
+        if self.rnd.random() < wear:
             return
-        if 0 <= c < size and 0 <= r < size and kinds[r][c] in only:
-            i = c * 3
-            row = pixels[r]
+        if 0 <= c < self.size and 0 <= r < self.size and self.kinds[r][c] in only:
+            row, i = self.pixels[r], c * 3
             for k in range(3):
                 row[i + k] = int(row[i + k] * 0.25 + colour[k] * 0.75)
 
-    def rect(x0, x1, y0, y1, each):
-        c0, r1 = texel(x0, y0)
-        c1, r0 = texel(x1, y1)
-        for r in range(max(r0, 0), min(r1 + 1, size)):
-            for c in range(max(c0, 0), min(c1 + 1, size)):
+    def rect(self, x0, x1, y0, y1, each):
+        c0, r1 = self.texel(x0, y0)
+        c1, r0 = self.texel(x1, y1)
+        for r in range(max(r0, 0), min(r1 + 1, self.size)):
+            for c in range(max(c0, 0), min(c1 + 1, self.size)):
                 each(c, r)
 
-    white, yellow = (196, 194, 182), (196, 160, 62)
+    def sides(self, x0, x1, y0, y1, each):
+        """A rect laid out along the +X side, and turned to each other side."""
+        for turn in range(4):
+            corners = [(x0, y0), (x1, y1)]
+            for _ in range(turn):
+                corners = [(-y, x) for x, y in corners]
+            (ax, ay), (bx, by) = corners
+            self.rect(min(ax, bx), max(ax, bx), min(ay, by), max(ay, by), each)
 
-    # Sidewalk slabs' joints, every 1.5 m, and the kerb's edge.
-    for r in range(size):
-        for c in range(size):
-            kind = kinds[r][c]
-            if kind == 'walk':
-                x, y = world(c, r)
-                if (x % 1.5) < 0.03 or abs(abs(y) - (ROAD_HALF + GUTTER + KERB + WALK / 2)) < 0.015:
-                    shade(c, r, 0.72)
-            elif kind == 'kerb':
-                x, y = world(c, r)
-                if (x % 2.0) < 0.025:
-                    shade(c, r, 0.8)
-
-    # The centre line, dashed, on the main road but not across the junction.
-    x = -GROUND_SIZE / 2
-    while x < GROUND_SIZE / 2:
-        if not (CROSS[0] - 1 < x < CROSS[1] + 1):
-            rect(x, x + 3.0, -0.07, 0.07, lambda c, r: paint(c, r, yellow, 0.25))
-        x += 7.5
-    # Edge lines.
-    for side in (-1, 1):
-        rect(-GROUND_SIZE / 2, GROUND_SIZE / 2, side * (ROAD_HALF - 0.35) - 0.06,
-             side * (ROAD_HALF - 0.35) + 0.06,
-             lambda c, r: paint(c, r, white, 0.35))
-    # The side street's stop line and crosswalk.
-    rect(CROSS[0] + 0.3, (CROSS[0] + CROSS[1]) / 2 - 0.1, ROAD_HALF + 1.2, ROAD_HALF + 1.6,
-         lambda c, r: paint(c, r, white, 0.2))
-    x = CROSS[0] + 0.5
-    while x < CROSS[1] - 0.5:
-        rect(x, x + 0.5, ROAD_HALF + 2.2, ROAD_HALF + 5.0, lambda c, r: paint(c, r, white, 0.3))
-        x += 1.0
-    # A crosswalk over the main road, where the side street meets it.
-    y = -ROAD_HALF + 0.3
-    while y < ROAD_HALF - 0.3:
-        rect(CROSS[0] - 3.5, CROSS[0] - 0.8, y, y + 0.5, lambda c, r: paint(c, r, white, 0.3))
-        y += 1.0
-
-    # Patches: the road dug up and filled, darker and smoother.
-    for _ in range(9):
-        px, py = rnd.uniform(-22, 22), rnd.uniform(-3.6, 3.6)
-        if rnd.random() < 0.3:
-            px, py = rnd.uniform(CROSS[0], CROSS[1]), rnd.uniform(5, 22)
-        w, h = rnd.uniform(0.8, 3.0), rnd.uniform(0.6, 2.0)
-        rect(px, px + w, py, py + h, lambda c, r: shade(c, r, 0.88, ('road',)))
-        # Its sealed edge.
-        for ex in (px, px + w):
-            rect(ex - 0.02, ex + 0.02, py, py + h, lambda c, r: shade(c, r, 0.72, ('road',)))
-        for ey in (py, py + h):
-            rect(px, px + w, ey - 0.02, ey + 0.02, lambda c, r: shade(c, r, 0.72, ('road',)))
-
-    # Oil: soft dark stains down the middle of each lane.
-    for _ in range(26):
-        ox = rnd.uniform(-23, 23)
-        oy = rnd.choice((-1, 1)) * rnd.uniform(1.4, 2.6)
-        radius = rnd.uniform(0.25, 0.7)
-        c0, r0 = texel(ox, oy)
-        reach = int(radius * metre * 1.4)
+    def stain(self, x, y, radius, strength, only):
+        c0, r0 = self.texel(x, y)
+        reach = int(radius * self.metre * 1.4)
         for r in range(r0 - reach, r0 + reach):
             for c in range(c0 - reach, c0 + reach):
-                d = math.hypot((c - c0) / 1.4, r - r0) / (radius * metre)
+                d = math.hypot((c - c0) / 1.4, r - r0) / (radius * self.metre)
                 if d < 1:
-                    shade(c, r, 1 - 0.35 * (1 - d) ** 1.5, ('road',))
+                    self.shade(c, r, 1 - strength * (1 - d) ** 1.5, only)
 
-    # Cracks: wandering dark lines, branching now and then.
-    def crack(x, y, heading, length, only):
-        step = 0.6 / metre
+    def crack(self, x, y, heading, length, only):
+        step = 0.6 / self.metre
         while length > 0:
-            heading += rnd.uniform(-0.35, 0.35)
+            heading += self.rnd.uniform(-0.35, 0.35)
             x += math.cos(heading) * step
             y += math.sin(heading) * step
-            c, r = texel(x, y)
-            shade(c, r, 0.7, only)
+            c, r = self.texel(x, y)
+            self.shade(c, r, 0.7, only)
             length -= step
-            if rnd.random() < 0.004:
-                crack(x, y, heading + rnd.choice((-1, 1)) * 0.9, length * 0.4, only)
-    for _ in range(35):
-        crack(rnd.uniform(-24, 24), rnd.uniform(-4, 4), rnd.uniform(0, 6.3),
-              rnd.uniform(0.8, 4.0), ('road', 'gutter'))
-    for _ in range(12):
-        crack(rnd.uniform(CROSS[0], CROSS[1]), rnd.uniform(4, 24), rnd.uniform(0, 6.3),
-              rnd.uniform(0.8, 3.0), ('road',))
+            if self.rnd.random() < 0.004:
+                self.crack(x, y, heading + self.rnd.choice((-1, 1)) * 0.9, length * 0.4, only)
+
+    def save(self, relative):
+        rgba = []
+        for row in self.pixels:
+            out = bytearray(self.size * 4)
+            out[0::4], out[1::4], out[2::4] = row[0::3], row[1::3], row[2::3]
+            out[3::4] = b'\xff' * self.size
+            rgba.append(out)
+        save_png(relative, self.size, self.size, rgba)
+
+
+WHITE, YELLOW = (196, 194, 182), (196, 160, 62)
+CROSSING = (150, 148, 140)  # crosswalks, worn greyer than fresh lines
+
+
+def draw_streets(g):
+    """The roads round a tile, the same on every side: the centre line on the
+    tile's edge (its other half the next tile's), edge lines, crosswalks at
+    the corners, slab joints, cracks, patches and oil."""
+    half = TILE_SIZE / 2
+    road = ('road',)
+    # Slab joints and the kerb's edge, measured along each side from its
+    # middle so they meet the next tile's.
+    for r in range(g.size):
+        for c in range(g.size):
+            kind = g.kinds[r][c]
+            if kind not in ('walk', 'kerb'):
+                continue
+            x, y = g.world(c, r)
+            along = y if abs(x) > abs(y) else x
+            if kind == 'walk' and (along % 1.5 < 0.03 or
+                                   abs(half - max(abs(x), abs(y)) -
+                                       (ROAD_HALF + GUTTER + KERB + WALK / 2)) < 0.015):
+                g.shade(c, r, 0.72)
+            elif kind == 'kerb' and along % 2.0 < 0.025:
+                g.shade(c, r, 0.8)
+    # The centre line, dashed the same from each side's middle out, stopping
+    # short of the junctions.
+    for at in (-12.0, -6.0, 0.0, 6.0, 12.0):
+        g.sides(half - 0.08, half, at - 1.5, at + 1.5, lambda c, r: g.paint(c, r, YELLOW, 0.12, road))
+    # Edge lines along each block.
+    edge = half - ROAD_HALF + 0.35
+    g.sides(edge, edge + 0.12, -half + ROAD_HALF + 2.5, half - ROAD_HALF - 2.5,
+            lambda c, r: g.paint(c, r, WHITE, 0.35, road))
+    # Crosswalks over each road at both its ends, stripes along the road from
+    # the edge in (the next tile's stripes the rest).
+    for end in (-1, 1):
+        lo = sorted((end * (half - ROAD_HALF - 3.6), end * (half - ROAD_HALF - 0.6)))
+        stripe = 0.25
+        while stripe < ROAD_HALF - 0.3:
+            g.sides(half - stripe - 0.45, half - stripe, lo[0], lo[1],
+                    lambda c, r: g.paint(c, r, CROSSING, 0.12, road))
+            stripe += 1.0
+        g.sides(half - ROAD_HALF + 0.2, half - 0.2, end * (half - ROAD_HALF - 4.2) - 0.2,
+                end * (half - ROAD_HALF - 4.2) + 0.2, lambda c, r: g.paint(c, r, CROSSING, 0.12, road))
+    # Patches: dug up and filled, darker and smoother.
+    rnd = g.rnd
+    for _ in range(8):
+        along, w = rnd.uniform(-22, 20), rnd.uniform(0.8, 3.0)
+        across, h = rnd.uniform(half - 3.8, half - 1.2), rnd.uniform(0.6, 1.8)
+        turn = rnd.randrange(4)
+        corners = [(across, along), (across + h, along + w)]
+        for _ in range(turn):
+            corners = [(-y, x) for x, y in corners]
+        (ax, ay), (bx, by) = corners
+        x0, x1, y0, y1 = min(ax, bx), max(ax, bx), min(ay, by), max(ay, by)
+        g.rect(x0, x1, y0, y1, lambda c, r: g.shade(c, r, 0.88, road))
+        for ex in (x0, x1):
+            g.rect(ex - 0.02, ex + 0.02, y0, y1, lambda c, r: g.shade(c, r, 0.72, road))
+        for ey in (y0, y1):
+            g.rect(x0, x1, ey - 0.02, ey + 0.02, lambda c, r: g.shade(c, r, 0.72, road))
+    # Oil down the lanes, cracks in the road and the walks.
+    for _ in range(18):
+        across, along = rnd.uniform(half - 3.2, half - 1.0), rnd.uniform(-22, 22)
+        x, y = [(across, along), (-along, across), (-across, -along), (along, -across)][rnd.randrange(4)]
+        g.stain(x, y, rnd.uniform(0.25, 0.7), 0.35, road)
     for _ in range(40):
-        y = rnd.choice((-1, 1)) * (ROAD_HALF + GUTTER + KERB + rnd.uniform(0.1, WALK))
-        crack(rnd.uniform(-24, 24), y, rnd.uniform(0, 6.3), rnd.uniform(0.3, 1.2),
-              ('walk', 'drive'))
+        across, along = rnd.uniform(half - 4, half), rnd.uniform(-24, 24)
+        x, y = [(across, along), (-along, across), (-across, -along), (along, -across)][rnd.randrange(4)]
+        g.crack(x, y, rnd.uniform(0, 6.3), rnd.uniform(0.8, 4.0), ('road', 'gutter'))
+    for _ in range(40):
+        across = half - ROAD_HALF - GUTTER - KERB - rnd.uniform(0.1, WALK)
+        along = rnd.uniform(-20, 20)
+        x, y = [(across, along), (-along, across), (-across, -along), (along, -across)][rnd.randrange(4)]
+        g.crack(x, y, rnd.uniform(0, 6.3), rnd.uniform(0.3, 1.2), ('walk',))
+    # A storm drain on each side.
+    g.sides(half - ROAD_HALF - GUTTER, half - ROAD_HALF, -9.0, -8.1,
+            lambda c, r: g.shade(c, r, 0.25 if (r // 3 + c // 3) % 2 else 0.55))
 
-    # A manhole cover and a storm drain.
-    mx, my = -9.0, -1.2
-    c0, r0 = texel(mx, my)
-    reach = int(0.4 * metre)
-    for r in range(r0 - reach, r0 + reach + 1):
-        for c in range(c0 - reach, c0 + reach + 1):
-            d = math.hypot(c - c0, r - r0) / metre
-            if d < 0.36:
-                ring = 0.6 if d > 0.32 else (0.7 if int((c - c0) / metre * 16) % 2 else 0.82)
-                shade(c, r, ring, ('road',), (6, 5, 4))
-    rect(-2.0, -1.1, ROAD_HALF, ROAD_HALF + GUTTER,
-         lambda c, r: shade(c, r, 0.25 if (c // 3) % 2 else 0.55))
 
-    rgba = []
-    for row in pixels:
-        out = bytearray(size * 4)
-        out[0::4], out[1::4], out[2::4] = row[0::3], row[1::3], row[2::3]
-        out[3::4] = b'\xff' * size
-        rgba.append(out)
-    save_png('assets/textures/street.png', size, size, rgba)
+def draw_block(g, kind):
+    """What's drawn on a block of `kind`, inside its walks."""
+    rnd = g.rnd
+    if kind == 'carPark':
+        lot = ('lot',)
+        for row in (-9.0, 9.0):
+            for k in range(12):
+                x = -15.6 + 2.6 * k
+                g.rect(x - 0.06, x + 0.06, row - 2.5, row + 2.5, lambda c, r: g.paint(c, r, WHITE, 0.3, lot))
+            back = row + (2.5 if row > 0 else -2.5)
+            g.rect(-15.6, 13.0, back - 0.06, back + 0.06, lambda c, r: g.paint(c, r, WHITE, 0.3, lot))
+        for _ in range(40):
+            g.stain(rnd.uniform(-15, 13), rnd.choice((-9, 9)) + rnd.uniform(-1.2, 1.2),
+                    rnd.uniform(0.2, 0.6), 0.4, lot)
+        for _ in range(30):
+            g.crack(rnd.uniform(-17, 17), rnd.uniform(-17, 17), rnd.uniform(0, 6.3),
+                    rnd.uniform(0.8, 4.0), lot)
+    elif kind == 'petrol':
+        slab = ('concrete',)
+        for r in range(g.size):
+            for c in range(g.size):
+                if g.kinds[r][c] == 'concrete':
+                    x, y = g.world(c, r)
+                    if x % 4.0 < 0.04 or y % 4.0 < 0.04:
+                        g.shade(c, r, 0.78)
+        for _ in range(30):
+            g.stain(rnd.uniform(1, 11), rnd.choice((-1, 1)) * rnd.uniform(5, 8),
+                    rnd.uniform(0.2, 0.7), 0.45, slab)
+        for _ in range(20):
+            g.crack(rnd.uniform(-17, 17), rnd.uniform(-17, 17), rnd.uniform(0, 6.3),
+                    rnd.uniform(0.5, 2.5), slab)
+    elif kind == 'park':
+        for _ in range(14):
+            g.stain(rnd.uniform(-17, 17), rnd.uniform(-17, 17), rnd.uniform(1.0, 2.5), 0.25, ('grass',))
+    elif kind == 'yards':
+        for _ in range(20):
+            g.crack(rnd.uniform(-17, 17), rnd.uniform(-17, 17), rnd.uniform(0, 6.3),
+                    rnd.uniform(0.3, 1.5), ('drive', 'patio'))
+        for _ in range(10):
+            g.stain(rnd.uniform(-17, 17), rnd.uniform(-17, 17), rnd.uniform(1.0, 2.2), 0.2, ('lawn',))
+    else:
+        dirt = ('dirt',)
+        # Tyre tracks, crossing the site, and puddles.
+        for _ in range(6):
+            x, y, heading = rnd.uniform(-16, 16), rnd.uniform(-16, 16), rnd.uniform(0, 6.3)
+            for step in range(400):
+                heading += rnd.uniform(-0.02, 0.02)
+                x += math.cos(heading) * 0.08
+                y += math.sin(heading) * 0.08
+                for offset in (-0.9, 0.9):
+                    ox, oy = x - math.sin(heading) * offset, y + math.cos(heading) * offset
+                    g.rect(ox - 0.15, ox + 0.15, oy - 0.15, oy + 0.15,
+                           lambda c, r: g.shade(c, r, 0.9, dirt))
+        for _ in range(8):
+            g.stain(rnd.uniform(-16, 16), rnd.uniform(-16, 16), rnd.uniform(0.6, 1.6), 0.5, dirt)
+
+
+def town_grounds():
+    """Each kind of block's ground picture."""
+    for index, kind in enumerate(BLOCKS):
+        g = Ground(kind, 101 + index)
+        draw_streets(g)
+        draw_block(g, kind)
+        g.save('assets/textures/blocks/%s.png' % kind)
+
+
+# Props the town's blocks are furnished with: their parts about their feet
+# (solid()'s), and the looks of their materials (colour, roughness, metal[,
+# glow[, texture]]).
+PUMP = [
+    ((1.0, 0.6, 0.15), (0, 0, 0.075), 'Concrete', {}),
+    ((0.8, 0.45, 1.5), (0, 0, 0.9), 'PumpRed', {}),
+    ((0.85, 0.5, 0.25), (0, 0, 1.775), 'PumpWhite', {}),
+    ((0.5, 0.01, 0.25), (0, 0.228, 1.38), 'Screen', {}),
+    ((0.5, 0.01, 0.25), (0, -0.228, 1.38), 'Screen', {}),
+    ((0.08, 0.12, 0.2), (0.3, 0.27, 1.0), 'Black', {}),
+    ((0.08, 0.12, 0.2), (-0.3, -0.27, 1.0), 'Black', {}),
+    ((0.04, 0.04, 0.7), (0.3, 0.3, 0.7), 'Black', {}),
+    ((0.04, 0.04, 0.7), (-0.3, -0.3, 0.7), 'Black', {}),
+]
+KIOSK = [
+    ((8.0, 10.0, 3.0), (0, 0, 1.5), 'Wall', {}),
+    ((8.45, 10.45, 0.4), (0, 0, 2.95), 'Fascia', {}),
+    ((8.3, 10.3, 0.2), (0, 0, 3.2), 'Roof', {}),
+    ((0.05, 6.0, 1.4), (4.0, 0.8, 1.45), 'Glass', {}),
+    ((0.05, 1.4, 2.1), (4.01, -3.4, 1.05), 'Glass', {}),
+    ((1.2, 0.8, 0.6), (-2.0, 2.5, 3.6), 'Metal', {}),
+    ((1.6, 0.02, 0.9), (-1.0, 5.01, 1.4), 'Metal', {}),
+]
+TREE = [
+    ((0.35, 0.35, 2.8), (0, 0, 1.4), 'Bark', {'cyl': 'z', 'sides': 8, 'top': (0.7, 0.7)}),
+    ((3.2, 3.0, 1.6), (0, 0, 3.4), 'Leaves', {'cyl': 'z', 'sides': 10, 'top': (0.65, 0.65)}),
+    ((2.3, 2.2, 1.2), (0.2, -0.1, 4.6), 'Leaves', {'cyl': 'z', 'sides': 9, 'top': (0.4, 0.4)}),
+    ((1.4, 1.4, 0.9), (-0.9, 0.6, 2.9), 'Leaves', {'cyl': 'z', 'sides': 8, 'top': (0.6, 0.6)}),
+]
+BUSH = [
+    ((1.4, 1.2, 0.7), (0, 0, 0.35), 'Leaves', {'cyl': 'z', 'sides': 9, 'top': (0.75, 0.75)}),
+    ((0.9, 0.9, 0.5), (0.15, -0.1, 0.85), 'Leaves', {'cyl': 'z', 'sides': 8, 'top': (0.5, 0.5)}),
+]
+BENCH = [
+    ((1.6, 0.45, 0.05), (0, 0, 0.45), 'Wood', {}),
+    ((1.6, 0.05, 0.4), (0, -0.22, 0.75), 'Wood', {'shift': (0, -0.08)}),
+] + [((0.06, 0.45, 0.45), (x, 0, 0.225), 'Metal', {}) for x in (-0.7, 0.7)]
+FENCE = [((0.1, 0.1, 1.3), (x, 0, 0.65), 'Fence', {}) for x in (-1.45, 1.45)] + \
+    [((3.0, 0.05, 0.1), (0, -0.04, z), 'Fence', {}) for z in (0.3, 1.0)] + \
+    [((0.14, 0.03, 1.2), (-1.35 + 0.18 * k, 0.0, 0.62 + 0.04 * (k % 2)), 'Board', {})
+     for k in range(16)]
+SHED = [
+    ((2.4, 2.0, 2.0), (0, 0, 1.0), 'ShedWall', {}),
+    ((2.7, 2.3, 0.6), (0, 0, 2.3), 'ShedRoof', {'top': (1.0, 0.08)}),
+    ((0.05, 0.9, 1.7), (1.21, 0.3, 0.85), 'Door', {}),
+    ((0.05, 0.5, 0.4), (1.21, -0.55, 1.35), 'Glass', {}),
+]
+BARRIER = [
+    ((2.0, 0.6, 0.8), (0, 0, 0.4), 'Concrete', {'top': (1.0, 0.35)}),
+] + [((0.25, 0.42, 0.25), (-0.75 + 0.5 * k, 0, 0.55), 'Stripe', {'top': (1.0, 0.6)})
+     for k in range(4)]
+CONE = [
+    ((0.42, 0.42, 0.03), (0, 0, 0.015), 'Orange', {}),
+    ((0.32, 0.32, 0.62), (0, 0, 0.34), 'Orange', {'cyl': 'z', 'sides': 10, 'top': (0.15, 0.15)}),
+    ((0.25, 0.25, 0.1), (0, 0, 0.42), 'White', {'cyl': 'z', 'sides': 10, 'top': (0.82, 0.82)}),
+]
+SKIP = [
+    ((3.0, 1.6, 1.2), (0, 0, 0.62), 'Skip', {'top': (1.08, 1.08)}),
+    ((3.15, 1.7, 0.06), (0, 0, 1.22), 'Skip', {}),
+    ((3.0, 1.62, 0.04), (0, 0, 1.18), 'Rubble', {}),
+] + [((0.12, 1.75, 0.12), (x, 0, 0.1), 'Black', {}) for x in (-1.2, 1.2)]
+
+PROP_LOOKS = {
+    'pump': (PUMP, {'Concrete': ((0.42, 0.41, 0.39), 0.95, 0.0),
+                    'PumpRed': ((0.55, 0.06, 0.04), 0.45, 0.3, None, PAINT_GRIME),
+                    'PumpWhite': ((0.75, 0.74, 0.7), 0.5, 0.2, None, PAINT_GRIME),
+                    'Screen': ((0.05, 0.12, 0.06), 0.2, 0.0, (0.15, 0.6, 0.25)),
+                    'Black': ((0.04, 0.04, 0.04), 0.6, 0.2)}),
+    'kiosk': (KIOSK, {'Wall': ((0.55, 0.5, 0.42), 0.9, 0.0, None, PAINT_GRIME),
+                      'Fascia': ((0.5, 0.08, 0.05), 0.5, 0.2, None, PAINT_GRIME),
+                      'Roof': ((0.16, 0.16, 0.17), 0.9, 0.0, None, PAINT_GRIME),
+                      'Glass': ((0.05, 0.07, 0.09), 0.08, 0.2),
+                      'Metal': ((0.4, 0.41, 0.42), 0.5, 0.6, None, PAINT_GRIME)}),
+    'tree': (TREE, {'Bark': ((0.26, 0.19, 0.13), 0.95, 0.0, None, WOOD),
+                    'Leaves': ((0.24, 0.3, 0.13), 0.9, 0.0, None, PAINT_GRIME)}),
+    'bush': (BUSH, {'Leaves': ((0.22, 0.28, 0.12), 0.9, 0.0, None, PAINT_GRIME)}),
+    'bench': (BENCH, {'Wood': ((0.38, 0.27, 0.16), 0.85, 0.0, None, WOOD),
+                      'Metal': ((0.1, 0.1, 0.11), 0.5, 0.6)}),
+    'fence': (FENCE, {'Fence': ((0.34, 0.3, 0.25), 0.9, 0.0, None, WOOD),
+                      'Board': ((0.42, 0.37, 0.3), 0.9, 0.0, None, WOOD)}),
+    'shed': (SHED, {'ShedWall': ((0.3, 0.36, 0.3), 0.8, 0.1, None, PAINT_GRIME),
+                    'ShedRoof': ((0.2, 0.2, 0.21), 0.7, 0.4, None, PAINT_GRIME),
+                    'Door': ((0.36, 0.3, 0.22), 0.8, 0.0, None, WOOD),
+                    'Glass': ((0.05, 0.07, 0.09), 0.08, 0.2)}),
+    'barrier': (BARRIER, {'Concrete': ((0.52, 0.51, 0.48), 0.95, 0.0, None, PAINT_GRIME),
+                          'Stripe': ((0.6, 0.1, 0.07), 0.8, 0.0, None, PAINT_GRIME)}),
+    'cone': (CONE, {'Orange': ((0.85, 0.3, 0.05), 0.6, 0.0, None, PAINT_GRIME),
+                    'White': ((0.85, 0.85, 0.82), 0.4, 0.0)}),
+    'skip': (SKIP, {'Skip': ((0.62, 0.45, 0.08), 0.6, 0.4, None, PAINT_GRIME),
+                    'Rubble': ((0.2, 0.18, 0.16), 1.0, 0.0, None, PAINT_GRIME),
+                    'Black': ((0.05, 0.05, 0.05), 0.7, 0.2)}),
+}
+
+
+def town_props():
+    """The props the town's blocks are furnished with."""
+    for name, (parts, looks) in PROP_LOOKS.items():
+        m = Model(name)
+        _shaped(m, name[0].upper() + name[1:], parts, looks)
+        m.save('assets/models/town/%s.gltf' % name)
 
 
 # --- Sounds ----------------------------------------------------------------
@@ -1700,7 +2199,8 @@ def main():
     gibs()
     arena_props()
     guns()
-    street()
+    town_grounds()
+    town_props()
     sounds()
     blood()
     print('Made the art in', os.path.join(ROOT, 'assets'))

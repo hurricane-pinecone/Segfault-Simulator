@@ -1,7 +1,7 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "components/Dead.h"
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/system.h>
 
 #include <vector>
 

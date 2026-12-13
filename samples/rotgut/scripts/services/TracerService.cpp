@@ -1,8 +1,18 @@
 #include "services/TracerService.h"
 
+#include <engine/core/ecs/entity.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include <engine/core/particles/particleCurves.h>
+#include <engine/core/particles/particleEffect.h>
+#include <engine/core/particles/particleEngine.h>
+#include <engine/core/types/blendMode.h>
+#include <engine/runtime/facilities/graphics.h>
+#include <engine/runtime/rendering/modules/particleModule.h>
 #include "components/Muzzle.h"
+#include "data/Events.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 
 namespace rotgut
 {
@@ -30,14 +40,10 @@ void TracerService::onPelletFired(const PelletFiredEvent& fired)
     return;
 
   // From the gun's barrel as it's drawn, where there is one.
-  glm::vec3 from = fired.from;
-
-  for (const sfs::Entity node : sfs::hierarchy::descendants(fired.shooter))
-    if (node.hasComponent<Muzzle>())
-    {
-      from = sfs::hierarchy::worldPosition(node);
-      break;
-    }
+  const sfs::Entity muzzle =
+      sfs::hierarchy::findDescendant<Muzzle>(fired.shooter);
+  const glm::vec3 from =
+      muzzle.isValid() ? sfs::hierarchy::worldPosition(muzzle) : fired.from;
 
   const glm::vec3 velocity = (fired.to - from) / FLIGHT;
   sfs::ParticleSpawnParams flight;

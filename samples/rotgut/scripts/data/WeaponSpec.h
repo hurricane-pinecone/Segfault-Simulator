@@ -1,6 +1,7 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/assets/prefabRef.h>
+#include <engine/core/assets/scriptableObject.h>
 
 #include <cstdint>
 #include <string>
@@ -16,6 +17,17 @@ enum class [[sfs::reflect]] GunKind : uint8_t
   Rifle,
   Sniper,
   Smg,
+  Lmg,
+};
+
+/** Which zombie a gun picks to shoot at. */
+enum class [[sfs::reflect]] Targeting : uint8_t
+{
+  /** The nearest it can see. */
+  Nearest,
+  /** The nearest special zombie it can see (ZombieSpec::special); with none,
+   *  the nearest. */
+  Specials,
 };
 
 /**
@@ -31,6 +43,8 @@ struct WeaponSpec : sfs::ScriptableObject
   std::string title;
   /** What kind of gun it is. */
   GunKind kind = GunKind::Pistol;
+  /** Which zombie it picks to shoot at. */
+  Targeting targeting = Targeting::Nearest;
   /** What sets it apart, as the picks show it. */
   std::string trait;
   /** Its picture on the HUD ("asset:<id>" of an image). */

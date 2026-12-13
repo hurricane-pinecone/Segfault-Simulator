@@ -536,6 +536,8 @@ struct LintFile
    * reverse-scan.
    */
   std::vector<TSNode> loops;
+  /** for and while loops, for ancestor-search. */
+  std::vector<TSNode> walks;
   /** Constructor definitions (in class or out of line). */
   std::vector<TSNode> constructors;
 };
@@ -543,7 +545,8 @@ struct LintFile
 /**
  * The entity API rules (entityLints.cpp): has-then-get, is-alive, row-lookup,
  * filter-in-loop, unused-row-entity, unused-row-component, row-component-copy,
- * mutable-read, reverse-scan, setup-in-constructor and component-pointer, run
+ * mutable-read, reverse-scan, ancestor-search, descendant-search,
+ * setup-in-constructor and component-pointer, run
  * over the sites the walk found once it's done.
  * Their diagnostics go to file.out.
  *

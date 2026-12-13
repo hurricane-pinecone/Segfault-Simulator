@@ -1,0 +1,45 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Cone"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "BoxCollider3DComponent": {
+   "size": [
+    0.42,
+    0.42,
+    0.65
+   ],
+   "offset": [
+    0.0,
+    0.0,
+    0.325
+   ],
+   "trigger": false
+  },
+  "children": [
+   {
+    "$prefab": "asset:43108d127ddf536aa0ea52b50d86111d",
+    "$id": "model"
+   }
+  ]
+ }
+}

@@ -1,11 +1,20 @@
 #include "systems/BodyAnimationSystem.h"
 
+#include <engine/core/components/animatorComponent.h>
+#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include "components/BodyAnimation.h"
 #include "components/Dead.h"
 #include "components/Knockback.h"
 #include "components/Survivor.h"
 #include "components/Zombie.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
+
+#include <string>
 
 namespace rotgut
 {
@@ -22,8 +31,9 @@ void BodyAnimationSystem::update(double)
 {
   for (auto [entity, animation] : getEntities<BodyAnimation>())
   {
-    if (!animation.rig.isValid() && !findRig(entity, animation))
-      continue;
+    if (!animation.rig.isValid())
+      animation.rig =
+          sfs::hierarchy::findDescendant<sfs::AnimatorComponent>(entity);
 
     auto* animator = animation.rig.getComponent<sfs::AnimatorComponent>();
 
@@ -75,31 +85,18 @@ void BodyAnimationSystem::update(double)
     const bool crawling = zombie && zombie->state == ZombieState::Crawling &&
                           !animation.crawlClip.empty();
     const bool moving = speed > STILL;
-    const std::string& clip = !moving    ? animation.idleClip
-                              : crawling ? animation.crawlClip
-                                         : animation.walkClip;
+    const std::string& gait =
+        crawling ? animation.crawlClip : animation.walkClip;
+    const std::string& clip = moving ? gait : animation.idleClip;
 
     if (clip.empty())
       continue;
 
     play(*animator, clip, true);
-    animator->speed = moving ? speed / (crawling ? animation.crawlStride
-                                                 : animation.walkStride)
-                             : 1.0f;
+    const float stride =
+        crawling ? animation.crawlStride : animation.walkStride;
+    animator->speed = moving ? speed / stride : 1.0f;
   }
-}
-
-bool BodyAnimationSystem::findRig(const sfs::Entity& entity,
-                                  BodyAnimation& animation)
-{
-  for (const sfs::Entity node : sfs::hierarchy::descendants(entity))
-    if (node.hasComponent<sfs::AnimatorComponent>())
-    {
-      animation.rig = node;
-      return true;
-    }
-
-  return false;
 }
 
 void BodyAnimationSystem::play(sfs::AnimatorComponent& animator,

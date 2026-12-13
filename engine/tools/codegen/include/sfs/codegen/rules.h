@@ -102,6 +102,8 @@ enum class RuleId : uint8_t
   SystemLookup,
   KeepsFacility,
   ReverseScan,
+  AncestorSearch,
+  DescendantSearch,
   UnmarkedComponentUse,
   WallClock,
   BadIgnore,

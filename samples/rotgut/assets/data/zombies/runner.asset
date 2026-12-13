@@ -12,6 +12,7 @@
   "attackInterval": 0.7,
   "attackReach": 1.0,
   "heft": 0.7,
+  "special": true,
   "xp": 2,
   "coins": 1
  }

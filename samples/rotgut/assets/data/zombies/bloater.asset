@@ -14,6 +14,7 @@
   "heft": 2.0,
   "burstRadius": 3.6,
   "burstDamage": 75.0,
+  "special": true,
   "xp": 3,
   "coins": 2
  }

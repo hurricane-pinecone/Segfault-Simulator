@@ -124,18 +124,10 @@ constexpr int MOST_SUBSTEPS = 16;
 
 // The nearest ContactReportComponent at or above a body's entity; null when
 // there is none.
-ContactReportComponent* reportOf(Entity entity)
+ContactReportComponent* reportOf(const Entity& entity)
 {
-  while (entity.isValid())
-  {
-    if (ContactReportComponent* report =
-            entity.getComponent<ContactReportComponent>())
-      return report;
-
-    entity = hierarchy::parentOf(entity);
-  }
-
-  return nullptr;
+  return hierarchy::findAncestor<ContactReportComponent>(entity)
+      .getComponent<ContactReportComponent>();
 }
 
 // Hands each contact to the reports of both sides, `a` being the report's own
@@ -744,16 +736,8 @@ private:
 // else on its nearest ancestor (null: none).
 const RagdollComponent* ragdollOf(const Entity& entity, Entity& owner)
 {
-  for (Entity at = entity; at.isValid(); at = hierarchy::parentOf(at))
-  {
-    if (const RagdollComponent* ragdoll = at.getComponent<RagdollComponent>())
-    {
-      owner = at;
-      return ragdoll;
-    }
-  }
-
-  return nullptr;
+  owner = hierarchy::findAncestor<RagdollComponent>(entity);
+  return owner.getComponent<const RagdollComponent>();
 }
 
 // Whether an entity is a bone of a ragdoll whose bones have no bodies now: a

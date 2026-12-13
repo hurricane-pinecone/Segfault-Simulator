@@ -1,9 +1,22 @@
 #include "systems/RemainsSystem.h"
 
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/query.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/prefabs.h>
+#include "components/Remains.h"
+#include "data/Events.h"
 #include "data/GoreSpec.h"
 
+#include <glm/glm/ext/vector_float3.hpp>
+
 #include <algorithm>
+#include <cstddef>
 #include <limits>
+#include <utility>
+#include <vector>
 
 namespace rotgut
 {
@@ -14,7 +27,11 @@ namespace
 constexpr float SPENT = std::numeric_limits<float>::max();
 } // namespace
 
-void RemainsSystem::create() { registerComponent<Remains>(); }
+void RemainsSystem::create()
+{
+  registerComponent<Remains>();
+  events().on<TileClearedEvent>(this, &RemainsSystem::onTileCleared);
+}
 
 void RemainsSystem::update(double deltaTime)
 {
@@ -29,9 +46,8 @@ void RemainsSystem::update(double deltaTime)
   for (auto [entity, remains] : getEntities<Remains>())
   {
     remains.age += dt;
-    auto& aged = remains.kind == RemainsKind::Corpse  ? m_corpses
-                 : remains.kind == RemainsKind::Wreck ? m_wrecks
-                                                      : m_gibs;
+    auto& loose = remains.kind == RemainsKind::Wreck ? m_wrecks : m_gibs;
+    auto& aged = remains.kind == RemainsKind::Corpse ? m_corpses : loose;
     aged.emplace_back(remains.age > remains.life ? SPENT : remains.age, entity);
   }
 
@@ -55,6 +71,23 @@ void RemainsSystem::clear(std::vector<std::pair<float, sfs::Entity>>& aged,
   for (std::size_t i = 0; i < aged.size(); ++i)
     if (i >= keep || aged[i].first == SPENT)
       prefabs().despawn(aged[i].second);
+}
+
+void RemainsSystem::onTileCleared(const TileClearedEvent& cleared)
+{
+  m_cleared.clear();
+
+  for (const sfs::Entity& entity : getEntities<sfs::With<Remains>>())
+  {
+    const glm::vec3 at = sfs::hierarchy::worldPosition(entity);
+
+    if (at.x >= cleared.lo.x && at.x < cleared.hi.x && at.y >= cleared.lo.y &&
+        at.y < cleared.hi.y)
+      m_cleared.push_back(entity);
+  }
+
+  for (const sfs::Entity& remains : m_cleared)
+    prefabs().despawn(remains);
 }
 
 } // namespace rotgut

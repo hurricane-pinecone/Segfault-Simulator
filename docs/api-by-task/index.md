@@ -1,0 +1,89 @@
+# Which API for which job
+
+Look up what you're trying to do, and use what the row names. Each row links to
+the page that explains it. SFS already ships most of what a game reaches for:
+before writing a helper that searches, scans or keeps a list, check here.
+
+Include each header you use, as named in the rows (`<engine/...>`), rather
+than an umbrella header.
+
+## Where data lives
+
+| You want | Use | Header |
+| --- | --- | --- |
+| Data about one entity (its health, speed, what it's doing) | A component: a plain struct, no logic. Fields the editor shouldn't show are `[[sfs::hide]]`; what the thing always has is a nested `[[sfs::reflect]]` struct. [ECS](../core/ecs/index.md) | your own header |
+| Data about the scene, not any one entity (a clock, the weather, a run's score) | Scene data: a struct marked `[[sfs::scene_data]]`, added with `registry->addSceneData<T>()`, written by one owner with `sceneData<T>()`, read by everyone else with `sceneData<const T>()`. [ECS](../core/ecs/index.md) | `<engine/core/ecs/sceneData.h>` |
+| Data shared by many entities (a model's specs, a weapon type) | A ScriptableObject asset (`struct WeaponSpec : sfs::ScriptableObject`), held with `sfs::AssetRef<T>`, lists with `sfs::AssetRefList<T>`; found by name with `assets().find<T>("name")`, all of a type with `assets().all<T>()`. [Game scripts](../editor/scripting/index.md) | `<engine/core/assets/scriptableObject.h>` |
+| Something to spawn later (a bullet, a car, a gib) | An `sfs::PrefabRef` field, spawned with `prefabs().spawn(ref, transform, parent)` and removed with `prefabs().despawn(root)`. [Prefab system](../runtime/systems/prefab-system/index.md) | `<engine/core/assets/prefabRef.h>`, `<engine/runtime/facilities/prefabs.h>` |
+
+## Linking entities
+
+| You want | Use | Header |
+| --- | --- | --- |
+| A link read from both sides, or one that must end when its target goes (a rider and its mount, a limb and its body, a member and its team) | A relationship: `struct [[sfs::relationship]] PartOf { ... };`, `part.addRelation<PartOf>(body)`, read with `part.relation<PartOf>()` (its target) and `body.relations<PartOf>()` (its sources). Never an entity field you scan for the other side. [Relationships](../core/relationships/index.md) | `<engine/core/ecs/entity.h>` |
+| A model's own part, set once (its muzzle, its ragdoll node) | A plain `sfs::Entity` field on the component, set when the part is found or spawned. Not a search each time you need it. [ECS](../core/ecs/index.md) | `<engine/core/ecs/entity.h>` |
+| Parent and children (what moves with what) | The hierarchy: `hierarchy::setParent`, `setParentKeepWorld`, `parentOf`, `rootOf`, `childrenOf`, `findChild<T>`, `findDescendant<T>`, `findAncestor<T>` (what a struck bone or collider belongs to), `descendants`, `worldPosition`. [Parents & children](../core/hierarchy/index.md) | `<engine/core/hierarchy/hierarchy.h>` |
+
+To get from an entity to something linked to it, follow the link: a
+relationship, an entity field, or the hierarchy. What a part belongs to (the
+enemy a hit bone is part of) is `findAncestor<Enemy>(bone)`, and a part below
+an entity is `findDescendant<Tag>(entity)`: never a hand-written loop over
+`parentOf` or the children. A loop comparing an array's entries, or every
+row's field, with an entity you hold means a link is missing: make it a
+relationship. sfs-lsp reports those (`ancestor-search`, `descendant-search`,
+`reverse-scan`).
+
+## Finding entities
+
+| You want | Use | Header |
+| --- | --- | --- |
+| The entities your system works on | `registerComponent<T>()` in `create()`, then `getEntities<Ts...>()` in `update()`. [ECS](../core/ecs/index.md) | `<engine/core/ecs/system.h>` |
+| Some other kind of entity | `registry->query<Ts...>()` (scripts: `scene().query<Ts...>()`): cached, kept current, shared. [ECS](../core/ecs/index.md) | `<engine/core/ecs/query.h>` |
+| Only entities that have a component you don't read | `sfs::With<T>` in the query (it binds nothing); without one, `sfs::Excluding<T>`; one of several, `sfs::Any<A, B>`. Loop over `.components()` when you don't use the entity. | `<engine/core/ecs/query.h>` |
+| To set up or release something as entities join or leave | `onEntityAdded` / `onEntityRemoved` on a system, or `observe<Ts...>(added, removed)` for another kind. Never a list of your own. [ECS](../core/ecs/index.md) | `<engine/core/ecs/system.h>` |
+
+## Systems talking to each other
+
+| You want | Use | Header |
+| --- | --- | --- |
+| To say something happened | News: a struct marked `[[sfs::event_news]]` (named `...Event`), or `[[sfs::event_entity_news]]` when it's about one entity; `send(E{...})`. [Events](../core/events/index.md) | `<engine/core/events/events.h>` |
+| To hear it | `events().on<E>(this, &MySystem::onE)` in `create()`. | `<engine/core/events/events.h>` |
+| To ask for something and get an answer | A request (`[[sfs::event_request(...)]]`, `...Request`) sent through an `sfs::EventRequester` member, answered by `...Response`s only it gets. [Events](../core/events/index.md) | `<engine/core/events/eventConsumer.h>` |
+| Logic that only runs when an event brings it work | A Service (`sfs::Service`): no update, no queries; it works on what its events hand it. [Services](../core/services/index.md) | `<engine/core/ecs/service.h>` |
+| Work too slow for one frame | A background job: `jobs().submit(job)`. [Background jobs](../runtime/jobs/index.md) | `<engine/runtime/facilities/jobs.h>` |
+
+Never a flag or request field on a component, a `getSystem` call or a callback
+to tell another system something.
+
+## Asking the world
+
+All through the engine's facilities, called directly
+([facilities](../runtime/facilities/index.md)).
+
+| You want | Use | Header |
+| --- | --- | --- |
+| What a line hits | `physics().raycast(ray, max)`; everything along it, `raycastAll`. | `<engine/runtime/facilities/physics3D.h>` |
+| What's in a space | `physics().overlap(shape, position, rotation, out, filter)`, or just whether anything is: `overlaps(...)`. | `<engine/runtime/facilities/physics3D.h>` |
+| A body's velocity, or to push it | `physics().velocity(e)`; `addForce`, `addImpulse`; or set the rigid body's `velocity`. [3D physics](../runtime/physics-3d/index.md) | `<engine/runtime/facilities/physics3D.h>` |
+| What's under the mouse | `cameras().screenRay(pixel)`, then a raycast; or `meshes().pickEntity(ray)`. | `<engine/runtime/facilities/cameras.h>` |
+| Time | `update(deltaTime)`'s step; `time().gameTime()`, `realTime()`, `paused()`. | `<engine/runtime/facilities/time.h>` |
+
+## Doing things
+
+| You want | Use | Header |
+| --- | --- | --- |
+| Sound | `audio().play(clip, volume)`, `playAt(clip, position, ...)`, `playMusic`. [Audio](../runtime/audio/index.md) | `<engine/runtime/facilities/audio.h>` |
+| Camera shake | `cameras().shake(strength, duration, decay)`. | `<engine/runtime/facilities/cameras.h>` |
+| Particles, decals | A `ParticleEmitterComponent`, or `graphics().module<sfs::ParticleModule>()` for bursts. [Particles in your game](../runtime/particles/index.md) | `<engine/runtime/facilities/graphics.h>` |
+| Animation | An `AnimatorComponent`; `animation().play(animator, clip, fade)`. [Skeletal animation](../runtime/animation/index.md) | `<engine/runtime/facilities/animation.h>` |
+| Player input | A GameObject's `onProcessInput(input)`: `input.keyboard().keyHeld(sfs::Key::W)`, `input.gamepad().leftStick()`. [Input](../runtime/input/index.md) | `<engine/runtime/input/input.h>` |
+| On-screen UI | `sfs::ui` views from a layer's `body`. [Game UI](../runtime/ui/index.md) | `<engine/runtime/ui/ui.h>` |
+| Saving | `saves().save(name, data)`, `load(name, data)`. [Saves](../runtime/saves/index.md) | `<engine/runtime/facilities/saves.h>` |
+| Debug lines and shapes | `debugDraw().line(...)`, `box`, `sphere`: shown in the editor and dev builds only. [Debug drawing](../runtime/rendering/debug-drawing/index.md) | `<engine/runtime/facilities/debugDraw.h>` |
+| To report bad data | `LOG_ERROR` / `LOG_WARN`, then carry on with a safe fallback. Never throw or abort. | `<engine/core/logger/logger.h>` |
+
+## Before you finish
+
+Run `sfs-lsp --check` on what you wrote ([sfs-lsp](../editor/sfs-lsp/index.md)).
+It knows the patterns above, and its fixes apply many of them for you
+(`sfs-lsp --fix RULE PATH`).

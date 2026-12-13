@@ -1,11 +1,16 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/assets/prefabRef.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/system.h>
 #include "data/ArenaSpec.h"
 #include "data/Events.h"
 #include "data/RunState.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
+
 #include <random>
+#include <vector>
 
 namespace rotgut
 {
@@ -27,6 +32,7 @@ protected:
   void update(double deltaTime) override;
 
 private:
+  void onTileCleared(const TileClearedEvent& cleared);
   void onZombieKilled(const ZombieKilledEvent& killed);
   // The kind of zombie to bring now, `minutes` into the run (null: none).
   const sfs::PrefabRef* pick(const ArenaSpec& arena, float minutes);
@@ -38,6 +44,7 @@ private:
              float minutes,
              const float* angle);
 
+  std::vector<sfs::Entity> m_cleared;
   std::minstd_rand m_random;
 };
 

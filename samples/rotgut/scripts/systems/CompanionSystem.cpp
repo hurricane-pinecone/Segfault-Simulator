@@ -1,13 +1,29 @@
 #include "systems/CompanionSystem.h"
 
+#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/ecs/registry.h>
+#include <engine/core/logger/logger.h>
+#include <engine/runtime/facilities/physics3D.h>
+#include <engine/runtime/facilities/prefabs.h>
+#include "components/Companion.h"
 #include "components/Gunner.h"
 #include "components/Knockback.h"
+#include "components/Survivor.h"
 #include "components/Zombie.h"
+#include "data/Events.h"
+#include "data/RecruitSpec.h"
+#include "data/Upgrades.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <optional>
 
 namespace rotgut
@@ -90,7 +106,7 @@ void CompanionSystem::update(double)
                          : glm::vec2(0.0f);
 
     // Away from zombies too near, the nearer the harder.
-    for (auto [zombie, state, where] : zombies)
+    for (auto [state, where] : zombies.components())
     {
       if (state.state == ZombieState::Dead)
         continue;
@@ -125,8 +141,8 @@ void CompanionSystem::onUpgradeChosen(const UpgradeChosenEvent& chosen)
   // The first place no one living keeps.
   std::array<bool, PLACES.size()> taken{};
 
-  for (auto [entity, companion, survivor] :
-       getEntities<const Companion, const Survivor>())
+  for (auto [companion, survivor] :
+       getEntities<const Companion, const Survivor>().components())
     if (survivor.alive)
       taken[static_cast<std::size_t>(companion.slot) % PLACES.size()] = true;
 

@@ -1,8 +1,9 @@
 // The entity API rules: has-then-get, is-alive, row-lookup, filter-in-loop,
 // unused-row-entity, row-component-copy, mutable-read, reverse-scan,
-// setup-in-constructor and component-pointer. Each looks around a site the
-// walk found (a hasComponent, isAlive, getComponent or sceneData call, a
-// range-for loop, a constructor) once the walk is done, and fixes what it can
+// ancestor-search, descendant-search, setup-in-constructor and
+// component-pointer. Each looks around a site the walk found (a hasComponent,
+// isAlive, getComponent or sceneData call, a range-for, for or while loop, a
+// constructor) once the walk is done, and fixes what it can
 // rewrite exactly. A fix that can't be made safely is left out and the
 // warning stands.
 
@@ -6650,6 +6651,239 @@ struct Rules
     }
   }
 
+  // ------------------------------------------- ancestor-search and
+  // descendant-search
+
+  /*
+   * ancestor-search: a for or while loop that steps an entity up to its
+   * parent (`at = hierarchy::parentOf(at)`) and tests it for a component on
+   * the way (`at.hasComponent<T>()`, `at.getComponent<T>()`,
+   * `at.matches<...>()`), stopping at the first match: the test is in the
+   * loop's condition, or in an `if` whose body returns or breaks. Reported on
+   * the loop.
+   */
+  void ancestorSearch(TSNode loop)
+  {
+    std::string_view walker;
+
+    walkTree(loop,
+             [&](TSNode node)
+             {
+               if (kind(node) != Kind::AssignmentExpression)
+                 return Next::Descend;
+
+               const TSNode left = field(node, "left");
+               const TSNode right = unparenthesised(field(node, "right"));
+
+               if (kind(left) == Kind::Identifier &&
+                   hierarchyCall(right, "parentOf") &&
+                   text(namedChild(field(right, "arguments"), 0)) == text(left))
+               {
+                 walker = text(left);
+                 return Next::Stop;
+               }
+
+               return Next::Descend;
+             });
+
+    const TSNode test = walker.empty() ? TSNode{} : componentTest(loop, walker);
+
+    if (ts_node_is_null(test) || !stopsAtMatch(loop, test))
+      return;
+
+    f.report(RuleId::AncestorSearch,
+             loop,
+             "This loop walks up the parents looking for a component. Call "
+             "sfs::hierarchy::findAncestor<T>(entity) instead: it gives the "
+             "entity itself or its nearest ancestor with T.");
+  }
+
+  /*
+   * descendant-search: a range-for over everything below an entity
+   * (`hierarchy::descendants(e)`) or its children (`hierarchy::childrenOf(e)`),
+   * with no terms, whose first step tests the loop's entity for a component:
+   * an `if`, with no else, whose condition does (`node.hasComponent<T>()`, a
+   * lookup declared in it; one that only continues must negate the test), or
+   * a lookup (`auto* t = node.getComponent<T>();`)
+   * followed by an `if` with no else (`if (!t) continue;`, `if (t) ...`).
+   * Reported on the test. A test of the entity's NameComponent is told to hold
+   * the part in an `[[sfs::part]]` field instead.
+   */
+  void descendantSearch(TSNode loop)
+  {
+    const TSNode range = unparenthesised(field(loop, "right"));
+    const bool children = hierarchyCall(range, "childrenOf");
+
+    if (!children && !hierarchyCall(range, "descendants"))
+      return;
+
+    const std::string_view entity = f.declaredName(field(loop, "declarator"));
+
+    if (entity.empty())
+      return;
+
+    std::vector<TSNode> statements;
+    statementsOf(field(loop, "body"), statements);
+
+    if (statements.empty())
+      return;
+
+    const TSNode first = statements[0];
+    TSNode test{};
+
+    if (kind(first) == Kind::IfStatement &&
+        ts_node_is_null(field(first, "alternative")))
+    {
+      test = componentTest(field(first, "condition"), entity);
+
+      // `if (node.hasComponent<T>()) continue;` skips a kind, not finds one.
+      if (!ts_node_is_null(test) && onlyContinues(first) &&
+          !negates(field(first, "condition"), test))
+        test = TSNode{};
+    }
+    else if (kind(first) == Kind::Declaration && statements.size() > 1 &&
+             kind(statements[1]) == Kind::IfStatement &&
+             ts_node_is_null(field(statements[1], "alternative")))
+      test = componentTest(first, entity);
+
+    if (ts_node_is_null(test))
+      return;
+
+    TSNode templateArguments;
+    f.calleeName(test, templateArguments);
+    const std::string_view component =
+        lastName(unconst(trimmed(innerText(templateArguments))));
+
+    if (component == "NameComponent")
+    {
+      f.report(RuleId::DescendantSearch,
+               test,
+               "This loop finds a part by its name. Hold it in an entity "
+               "field set in the prefab, [[sfs::part(\"Name\")]] "
+               "sfs::Entity part;, and read the field.");
+      return;
+    }
+
+    f.report(RuleId::DescendantSearch,
+             test,
+             children
+                 ? "This loop tests each child for a component. Pass it to "
+                   "the walk: sfs::hierarchy::childrenOf<T>(entity) for each "
+                   "match, findChild<T>(entity) for the first."
+                 : "This loop tests everything below an entity for a "
+                   "component. Pass it to the walk: "
+                   "sfs::hierarchy::descendants<T>(root) for each match, "
+                   "findDescendant<T>(root) for the first.");
+  }
+
+  // Whether `call` is SFS's hierarchy::`name`(...), spelled
+  // `sfs::hierarchy::name` (or `hierarchy::name` where SFS's names are
+  // visible), with no template arguments.
+  bool hierarchyCall(TSNode call, std::string_view name) const
+  {
+    if (kind(call) != Kind::CallExpression)
+      return false;
+
+    const std::string_view spelled = text(field(call, "function"));
+
+    if (spelled.find('<') != std::string_view::npos)
+      return false;
+
+    return f.isSfsNameAt(call, spelled, "hierarchy::" + std::string(name));
+  }
+
+  // The first component test of `entity` in `node`: a hasComponent<T>(),
+  // getComponent<T>() or matches<...>() call on it; null if none.
+  TSNode componentTest(TSNode node, std::string_view entity) const
+  {
+    TSNode found{};
+
+    walkTree(
+        node,
+        [&](TSNode at)
+        {
+          if (kind(at) != Kind::CallExpression)
+            return Next::Descend;
+
+          TSNode templateArguments;
+          const std::string_view callee = f.calleeName(at, templateArguments);
+          const TSNode receiver = f.receiverOf(at);
+
+          if ((callee == "hasComponent" || callee == "getComponent" ||
+               callee == "matches") &&
+              !ts_node_is_null(templateArguments) &&
+              kind(receiver) == Kind::Identifier && text(receiver) == entity)
+          {
+            found = at;
+            return Next::Stop;
+          }
+
+          return Next::Descend;
+        });
+    return found;
+  }
+
+  // Whether a walk up the parents stops where `test` matches: the test is in
+  // the loop's condition, or in an `if` inside the loop whose body returns or
+  // breaks.
+  bool stopsAtMatch(TSNode loop, TSNode test) const
+  {
+    if (within(test, field(loop, "condition")))
+      return true;
+
+    for (TSNode at = parent(test); !same(at, loop); at = parent(at))
+    {
+      if (ts_node_is_null(at))
+        return false;
+
+      if (kind(at) != Kind::IfStatement)
+        continue;
+
+      bool leaves = false;
+      walkTree(field(at, "consequence"),
+               [&](TSNode node)
+               {
+                 leaves = kind(node) == Kind::ReturnStatement ||
+                          kind(node) == Kind::BreakStatement;
+                 return leaves ? Next::Stop : Next::Descend;
+               });
+
+      if (leaves)
+        return true;
+    }
+
+    return false;
+  }
+
+  // Whether an `if`'s body is only `continue;`, braced or not.
+  bool onlyContinues(TSNode statement) const
+  {
+    std::vector<TSNode> steps;
+    statementsOf(field(statement, "consequence"), steps);
+    return steps.size() == 1 && kind(steps[0]) == Kind::ContinueStatement;
+  }
+
+  // Whether a condition is `!test` (parentheses aside).
+  bool negates(TSNode condition, TSNode test) const
+  {
+    TSNode value = condition;
+
+    if (kind(value) == Kind::ConditionClause)
+      value = field(value, "value");
+
+    value = unparenthesised(value);
+    return kind(value) == Kind::UnaryExpression &&
+           same(unparenthesised(field(value, "argument")), test);
+  }
+
+  // A template argument list's text without its angle brackets.
+  std::string_view innerText(TSNode templateArguments) const
+  {
+    const std::string_view spelled = text(templateArguments);
+    return spelled.size() >= 2 ? spelled.substr(1, spelled.size() - 2)
+                               : std::string_view{};
+  }
+
   void run()
   {
     for (const TSNode call : f.aliveCalls)
@@ -6675,7 +6909,11 @@ struct Rules
       }
 
       reverseScan(loop);
+      descendantSearch(loop);
     }
+
+    for (const TSNode loop : f.walks)
+      ancestorSearch(loop);
 
     for (const TSNode call : f.lookups)
     {

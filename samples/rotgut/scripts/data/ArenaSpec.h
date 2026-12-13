@@ -1,6 +1,7 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/assets/prefabRef.h>
+#include <engine/core/assets/scriptableObject.h>
 
 #include <string>
 #include <vector>
@@ -54,9 +55,6 @@ struct ArenaSpec : sfs::ScriptableObject
   /** How far from the player zombies come in, metres (off screen). */
   [[sfs::range(5, 60)]] float spawnNear = 17.0f;
   [[sfs::range(5, 60)]] float spawnFar = 21.0f;
-  /** How far from the arena's middle they may come in, metres (inside its
-   *  walls). */
-  [[sfs::range(5, 200)]] float arenaHalf = 21.0f;
   /** Props that blow up, scattered about and kept topped up (gas cans,
    *  propane tanks). */
   std::vector<sfs::PrefabRef> props;
@@ -66,6 +64,8 @@ struct ArenaSpec : sfs::ScriptableObject
   [[sfs::range(0.5, 120)]] float propEvery = 6.0f;
   /** How far from the player one is put down at least, metres. */
   [[sfs::range(0, 50)]] float propClearance = 7.0f;
+  /** How far from the player one is put down at most, metres. */
+  [[sfs::range(0, 60)]] float propReach = 20.0f;
   /** Experience the party's second level takes. */
   [[sfs::range(1, 100)]] int firstLevelXp = 5;
   /** How much more each level after takes. */

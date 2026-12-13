@@ -1,0 +1,75 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Pump"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "BoxCollider3DComponent": {
+   "size": [
+    1.0,
+    0.66,
+    1.9
+   ],
+   "offset": [
+    0.0,
+    0.0,
+    0.95
+   ],
+   "trigger": false
+  },
+  "Explosive": {
+   "health": 60.0,
+   "radius": 7.0,
+   "damage": 220.0,
+   "fuse": 1.2,
+   "leavesWreck": false
+  },
+  "ParticleEmitterComponent": {
+   "effect": "rotgut.fire",
+   "offset": [
+    0,
+    0,
+    1.2
+   ],
+   "enabled": false,
+   "rate": 1.0,
+   "turnWithEntity": false,
+   "inheritVelocity": 0.0,
+   "tint": [
+    1,
+    1,
+    1,
+    1
+   ],
+   "shapeScale": [
+    1.6,
+    1.6
+   ],
+   "maxParticles": 0
+  },
+  "children": [
+   {
+    "$prefab": "asset:6160360129255c669d6bb03f5e8107fd",
+    "$id": "model"
+   }
+  ]
+ }
+}

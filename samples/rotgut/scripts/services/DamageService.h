@@ -1,8 +1,12 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/service.h>
 #include "components/Zombie.h"
+#include "data/Body.h"
 #include "data/Events.h"
+
+#include <glm/glm/ext/vector_float3.hpp>
 
 namespace rotgut
 {

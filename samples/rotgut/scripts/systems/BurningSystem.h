@@ -1,7 +1,8 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "components/Burning.h"
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/system.h>
+#include <engine/runtime/rendering/modules/particleModule.h>
 #include "data/Events.h"
 
 #include <random>
@@ -13,8 +14,9 @@ namespace rotgut
 /**
  * Fire on zombies (Burning): a burning round sets what it hits alight
  * (ZombieShotEvent's burn), which burns it a while (ZombieShotEvent, fire's
- * own, a few times a second), throws flames up it ("rotgut.fire") and embers
- * off it, and now and then catches the zombies pressed against it.
+ * own, a few times a second; each burning round that hits it while it burns
+ * adds a fire, up to five, each as hot), throws flames up it ("rotgut.fire")
+ * and embers off it, and now and then catches the zombies pressed against it.
  * The dead burn out.
  *
  * Its own data: the step's zombies catching fire, a buffer reused, its random
@@ -37,8 +39,8 @@ private:
     float damage = 0.0f;
   };
 
-  // Sets `zombie` alight for `seconds` at `damage` a second, or longer and
-  // hotter if it already burns less.
+  // Sets `zombie` alight for `seconds` at `damage` a second; one already
+  // burning gains a fire, and burns longer and hotter if it burnt less.
   void ignite(const sfs::Entity& zombie, float seconds, float damage);
   void onZombieShot(const ZombieShotEvent& shot);
   // The particle module, with the flames registered.

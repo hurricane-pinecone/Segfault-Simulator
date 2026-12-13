@@ -1,8 +1,13 @@
 #include "systems/VoiceSystem.h"
 
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/runtime/facilities/audio.h>
+#include "components/Voice.h"
 #include "data/Random.h"
 
 #include <algorithm>
+#include <random>
 
 namespace rotgut
 {
@@ -19,8 +24,8 @@ void VoiceSystem::update(double deltaTime)
   const float dt = static_cast<float>(deltaTime);
   m_budget = std::min(m_budget + dt * NOISES_PER_SECOND, 2.0f);
 
-  for (auto [entity, voice, transform] :
-       getEntities<Voice, const sfs::TransformComponent>())
+  for (auto [voice, transform] :
+       getEntities<Voice, const sfs::TransformComponent>().components())
   {
     voice.nextIn -= dt;
 

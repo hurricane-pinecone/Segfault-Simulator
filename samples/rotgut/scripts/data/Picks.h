@@ -1,6 +1,5 @@
 #pragma once
 
-#include <sfs/sfs.h>
 #include "data/Upgrades.h"
 
 #include <array>

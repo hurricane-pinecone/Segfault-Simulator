@@ -1,15 +1,28 @@
 #include "systems/PickSystem.h"
 
+#include <engine/core/assets/scriptableObject.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/query.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/logger/logger.h>
+#include <engine/runtime/facilities/assets.h>
 #include "components/Companion.h"
 #include "components/Gunner.h"
 #include "components/Survivor.h"
 #include "data/ArenaSpec.h"
 #include "data/ArsenalSpec.h"
+#include "data/Events.h"
+#include "data/Picks.h"
 #include "data/Random.h"
+#include "data/RecruitSpec.h"
 #include "data/RosterSpec.h"
+#include "data/Upgrades.h"
+#include "data/WeaponSpec.h"
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <random>
 #include <string>
 
 namespace rotgut
@@ -161,8 +174,8 @@ bool PickSystem::offerRecruit(Offer& offer)
   std::array<std::size_t, 16> left{};
   std::size_t count = 0;
 
-  for (auto [entity, companion, survivor] :
-       registry->query<const Companion, const Survivor>())
+  for (const Survivor& survivor :
+       registry->query<sfs::With<Companion>, const Survivor>())
     living += survivor.alive ? 1 : 0;
 
   if (living >= arena->maxCompanions)
@@ -174,7 +187,7 @@ bool PickSystem::offerRecruit(Offer& offer)
     const RecruitSpec* recruit = roster->recruits.get(i);
     bool joined = false;
 
-    for (auto [entity, companion] : registry->query<const Companion>())
+    for (const Companion& companion : registry->query<const Companion>())
       joined = joined || companion.recruit.get() == recruit;
 
     if (recruit && !joined)

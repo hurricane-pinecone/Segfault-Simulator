@@ -1,6 +1,11 @@
 #include "services/FeedbackService.h"
 
+#include <engine/core/components/transformComponent.h>
+#include <engine/runtime/facilities/audio.h>
+#include <engine/runtime/facilities/cameras.h>
 #include "components/Companion.h"
+#include "data/Events.h"
+#include "data/WeaponSpec.h"
 
 namespace rotgut
 {

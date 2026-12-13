@@ -1,0 +1,45 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Fence"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "BoxCollider3DComponent": {
+   "size": [
+    3.0,
+    0.115,
+    1.3
+   ],
+   "offset": [
+    0.0,
+    -0.007,
+    0.65
+   ],
+   "trigger": false
+  },
+  "children": [
+   {
+    "$prefab": "asset:36582708eed25f38869b82573ae5e79f",
+    "$id": "model"
+   }
+  ]
+ }
+}

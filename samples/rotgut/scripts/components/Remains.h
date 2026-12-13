@@ -1,7 +1,5 @@
 #pragma once
 
-#include <sfs/sfs.h>
-
 #include <cstdint>
 
 namespace rotgut

@@ -1,7 +1,14 @@
 #include "objects/Player.h"
 
+#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/runtime/facilities/physics3D.h>
+#include <engine/runtime/input/input.h>
+#include <engine/runtime/input/keyboardInput.h>
 #include "components/Knockback.h"
+#include "components/Survivor.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
 namespace rotgut
@@ -20,7 +27,7 @@ void Player::onProcessInput(const sfs::Input& input)
   const sfs::KeyboardInput& keys = input.keyboard();
 
   // The camera looks along +X: up the screen is +X, left is +Y.
-  glm::vec2 move{0.0f};
+  glm::vec2 move = autoWalk;
   move.x +=
       keys.keyHeld(sfs::Key::W) || keys.keyHeld(sfs::Key::Up) ? 1.0f : 0.0f;
   move.x -=

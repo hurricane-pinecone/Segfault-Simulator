@@ -602,6 +602,34 @@ int main()
     CHECK(!hierarchy::findDescendant<Tagged>(Entity()).isValid());
   }
 
+  TEST("findAncestor should find the entity itself or its nearest match above")
+  {
+    Registry registry;
+    Entity top = registry.createEntity();
+    Entity middle = registry.createEntity();
+    Entity bottom = registry.createEntity();
+    Entity apart = registry.createEntity();
+    hierarchy::setParent(middle, top);
+    hierarchy::setParent(bottom, middle);
+    top.addComponent<Tagged>();
+    middle.addComponent<Tagged>();
+    middle.addComponent<Marked>();
+    bottom.addComponent<Marked>();
+
+    CHECK(hierarchy::findAncestor<Marked>(bottom) == bottom);
+    CHECK(hierarchy::findAncestor<Tagged>(bottom) == middle);
+    CHECK(hierarchy::findAncestor<Tagged, Excluding<Marked>>(bottom) == top);
+    CHECK(!hierarchy::findAncestor<NameComponent>(bottom).isValid());
+    CHECK(!hierarchy::findAncestor<Tagged>(apart).isValid());
+    CHECK(!hierarchy::findAncestor<Tagged>(Entity()).isValid());
+    CHECK(hierarchy::findAncestor<Tagged>(EntityView(bottom)) ==
+          EntityView(middle));
+
+    registry.destroyEntity(bottom);
+    registry.flushEntities();
+    CHECK(!hierarchy::findAncestor<Tagged>(bottom).isValid());
+  }
+
   TEST("descendants should walk in preorder, skipping subtrees when asked")
   {
     Registry registry;

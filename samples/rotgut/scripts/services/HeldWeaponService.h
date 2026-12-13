@@ -1,7 +1,10 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/service.h>
 #include "data/Events.h"
+
+#include <vector>
 
 namespace rotgut
 {
@@ -19,6 +22,9 @@ protected:
 
 private:
   void onWeaponEquipped(const WeaponEquippedEvent& equipped);
+
+  // What the hand held, to put away: kept so equipping allocates nothing.
+  std::vector<sfs::Entity> m_held;
 };
 
 } // namespace rotgut

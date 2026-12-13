@@ -1,7 +1,13 @@
 #pragma once
+// sfs-ignore-file(no-script-type): helpers, nothing to register
 
-#include <sfs/sfs.h>
+#include <engine/core/components/ragdollComponent.h>
+#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include "components/Ragdolled.h"
 
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <limits>
@@ -29,31 +35,27 @@ inline void throwRagdoll(const sfs::Entity& body,
   sfs::RigidBody3DComponent* struck = nullptr;
   float nearest = std::numeric_limits<float>::max();
 
-  for (const sfs::Entity node : sfs::hierarchy::descendants(body))
+  for (auto [node, bone] :
+       sfs::hierarchy::descendants<sfs::RigidBody3DComponent>(body))
   {
-    auto* bone = node.getComponent<sfs::RigidBody3DComponent>();
-
-    if (!bone)
-      continue;
-
-    bone->velocity += whole;
+    bone.velocity += whole;
     const float away =
         glm::distance(sfs::hierarchy::worldPosition(node), point);
 
     if (away < nearest)
     {
       nearest = away;
-      struck = bone;
+      struck = &bone;
     }
   }
 
   if (struck)
     struck->velocity += part;
 
-  for (const sfs::Entity node : sfs::hierarchy::descendants(body))
-    if (auto* bone = node.getComponent<sfs::RigidBody3DComponent>();
-        bone && glm::length(bone->velocity) > fastest)
-      bone->velocity = glm::normalize(bone->velocity) * fastest;
+  for (sfs::RigidBody3DComponent& bone :
+       sfs::hierarchy::descendants<sfs::RigidBody3DComponent>(body))
+    if (glm::length(bone.velocity) > fastest)
+      bone.velocity = glm::normalize(bone.velocity) * fastest;
 }
 
 /**
@@ -64,26 +66,23 @@ inline void throwRagdoll(const sfs::Entity& body,
  */
 inline void stillRagdoll(const sfs::Entity& body)
 {
-  for (const sfs::Entity node : sfs::hierarchy::descendants(body))
-    if (auto* bone = node.getComponent<sfs::RigidBody3DComponent>())
-    {
-      bone->velocity = glm::vec3(0.0f);
-      bone->angularVelocity = glm::vec3(0.0f);
-    }
+  for (sfs::RigidBody3DComponent& bone :
+       sfs::hierarchy::descendants<sfs::RigidBody3DComponent>(body))
+  {
+    bone.velocity = glm::vec3(0.0f);
+    bone.angularVelocity = glm::vec3(0.0f);
+  }
 }
 
 /**
- * Its ragdoll's root (the entity with its RagdollComponent), below `body`.
+ * A body's ragdoll: the model node its Ragdolled names.
  * @param body the body
- * @return the ragdoll, or an invalid entity if it has none
+ * @return its ragdoll node, or an invalid entity if it has none
  */
 inline sfs::Entity ragdollOf(const sfs::Entity& body)
 {
-  for (const sfs::Entity node : sfs::hierarchy::descendants(body))
-    if (node.hasComponent<sfs::RagdollComponent>())
-      return node;
-
-  return {};
+  const Ragdolled* ragdolled = body.getComponent<const Ragdolled>();
+  return ragdolled ? ragdolled->ragdoll : sfs::Entity();
 }
 
 } // namespace rotgut

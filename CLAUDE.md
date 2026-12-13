@@ -1,6 +1,8 @@
 # Segfault Simulator (SFS): rules for AI agents
 
 SFS is a general game engine. Nothing game-specific goes in it. Read README.md and docs/ before changing an area.
+Before writing game or engine code, read docs/api-by-task/index.md: what SFS already ships for each job (links,
+queries, events, facilities), and the header each lives in.
 That includes its words: docs, docstrings, comments, log lines and test names use generic examples (`Player`,
 `Enemy`, `Health`, `Door`, `Pickup`), never a game's terms or its types.
 Engine bar: a feature belongs in SFS only if a production-ready general engine (Unity, Unreal, Godot) would ship it

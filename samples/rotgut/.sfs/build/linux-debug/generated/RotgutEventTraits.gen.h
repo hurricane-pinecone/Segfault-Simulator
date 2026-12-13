@@ -6,294 +6,204 @@
 
 #include <engine/core/events/eventTraits.h>
 
-namespace rotgut
-{
-struct ZombieShotEvent;
-}
-namespace rotgut
-{
-struct LimbSeveredEvent;
-}
-namespace rotgut
-{
-struct ZombieKilledEvent;
-}
-namespace rotgut
-{
-struct CorpseShotEvent;
-}
-namespace rotgut
-{
-struct ZombieStrikeEvent;
-}
-namespace rotgut
-{
-struct SurvivorBlastedEvent;
-}
-namespace rotgut
-{
-struct ExplosiveHitEvent;
-}
-namespace rotgut
-{
-struct HeavyImpactEvent;
-}
-namespace rotgut
-{
-struct GunFiredEvent;
-}
-namespace rotgut
-{
-struct PelletFiredEvent;
-}
-namespace rotgut
-{
-struct GunReloadingEvent;
-}
-namespace rotgut
-{
-struct LevelUpEvent;
-}
-namespace rotgut
-{
-struct WeaponEquippedEvent;
-}
-namespace rotgut
-{
-struct PlayerHurtEvent;
-}
-namespace rotgut
-{
-struct PlayerDiedEvent;
-}
-namespace rotgut
-{
-struct UpgradeChosenEvent;
-}
-namespace rotgut
-{
-struct SurvivorDownedEvent;
-}
-namespace rotgut
-{
-struct SurvivorRevivedEvent;
-}
-namespace rotgut
-{
-struct CompanionLostEvent;
-}
-namespace rotgut
-{
-struct CompanionJoinedEvent;
-}
-namespace rotgut
-{
-struct ExplosionEvent;
-}
-namespace rotgut
-{
-struct PicksDoneEvent;
-}
-namespace rotgut
-{
-struct RunStartedEvent;
-}
-namespace rotgut
-{
-struct HordeSurgeEvent;
-}
-namespace rotgut
-{
-struct RunEndedEvent;
-}
-namespace rotgut
-{
-struct MetaUpgradeBoughtEvent;
-}
+namespace rotgut { struct ZombieShotEvent; }
+namespace rotgut { struct LimbSeveredEvent; }
+namespace rotgut { struct ZombieKilledEvent; }
+namespace rotgut { struct CorpseShotEvent; }
+namespace rotgut { struct ZombieStrikeEvent; }
+namespace rotgut { struct SurvivorBlastedEvent; }
+namespace rotgut { struct ExplosiveHitEvent; }
+namespace rotgut { struct HeavyImpactEvent; }
+namespace rotgut { struct GunFiredEvent; }
+namespace rotgut { struct PelletFiredEvent; }
+namespace rotgut { struct GunReloadingEvent; }
+namespace rotgut { struct LevelUpEvent; }
+namespace rotgut { struct WeaponEquippedEvent; }
+namespace rotgut { struct PlayerHurtEvent; }
+namespace rotgut { struct PlayerDiedEvent; }
+namespace rotgut { struct UpgradeChosenEvent; }
+namespace rotgut { struct SurvivorDownedEvent; }
+namespace rotgut { struct SurvivorRevivedEvent; }
+namespace rotgut { struct CompanionLostEvent; }
+namespace rotgut { struct CompanionJoinedEvent; }
+namespace rotgut { struct ExplosionEvent; }
+namespace rotgut { struct PicksDoneEvent; }
+namespace rotgut { struct RunStartedEvent; }
+namespace rotgut { struct HordeSurgeEvent; }
+namespace rotgut { struct RunEndedEvent; }
+namespace rotgut { struct TileClearedEvent; }
+namespace rotgut { struct SpentExplosiveRestoredEvent; }
+namespace rotgut { struct MetaUpgradeBoughtEvent; }
 
 namespace sfs::detail
 {
 template <>
 struct EventTraits<::rotgut::ZombieShotEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::LimbSeveredEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::ZombieKilledEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::CorpseShotEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::ZombieStrikeEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::SurvivorBlastedEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::ExplosiveHitEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::HeavyImpactEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::GunFiredEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::PelletFiredEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::GunReloadingEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::LevelUpEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::WeaponEquippedEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::PlayerHurtEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::PlayerDiedEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::UpgradeChosenEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::SurvivorDownedEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::SurvivorRevivedEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::CompanionLostEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::CompanionJoinedEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::ExplosionEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::PicksDoneEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::RunStartedEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::HordeSurgeEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::RunEndedEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
+};
+template <>
+struct EventTraits<::rotgut::TileClearedEvent>
+{
+  static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
+};
+template <>
+struct EventTraits<::rotgut::SpentExplosiveRestoredEvent>
+{
+  static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 template <>
 struct EventTraits<::rotgut::MetaUpgradeBoughtEvent>
 {
-  using Ancestors = TypeList<>;
-
   static constexpr EventKind kind = EventKind::News;
+  using Ancestors = TypeList<>;
 };
 } // namespace sfs::detail
 
@@ -301,30 +211,13 @@ struct EventTraits<::rotgut::MetaUpgradeBoughtEvent>
 // against (engine/core/ecs/sceneData.h).
 #include <engine/core/ecs/sceneData.h>
 
-namespace rotgut
-{
-struct Party;
-}
-namespace rotgut
-{
-struct Picks;
-}
-namespace rotgut
-{
-struct Progress;
-}
-namespace rotgut
-{
-struct RunState;
-}
-namespace rotgut
-{
-struct Horde;
-}
-namespace rotgut
-{
-struct Combo;
-}
+namespace rotgut { struct Party; }
+namespace rotgut { struct Picks; }
+namespace rotgut { struct Progress; }
+namespace rotgut { struct RunState; }
+namespace rotgut { struct Horde; }
+namespace rotgut { struct Combo; }
+namespace rotgut { struct Town; }
 
 namespace sfs::detail
 {
@@ -355,6 +248,11 @@ struct SceneDataTraits<::rotgut::Horde>
 };
 template <>
 struct SceneDataTraits<::rotgut::Combo>
+{
+  static constexpr bool MARKED = true;
+};
+template <>
+struct SceneDataTraits<::rotgut::Town>
 {
   static constexpr bool MARKED = true;
 };

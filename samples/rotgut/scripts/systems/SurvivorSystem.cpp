@@ -1,14 +1,24 @@
 #include "systems/SurvivorSystem.h"
 
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
 #include "components/Companion.h"
+#include "components/Survivor.h"
 #include "components/Tracker.h"
+#include "data/Events.h"
 #include "data/Party.h"
 #include "data/Progress.h"
+#include "data/SurvivorSpec.h"
+#include "data/Upgrades.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace rotgut
 {
@@ -179,7 +189,7 @@ void SurvivorSystem::onUpgradeChosen(const UpgradeChosenEvent& chosen)
   if (chosen.offer.upgrade != Upgrade::Bandages)
     return;
 
-  for (auto [entity, survivor] : getEntities<Survivor>())
+  for (Survivor& survivor : getEntities<Survivor>())
     if (survivor.alive && survivor.bleeding <= 0.0f)
       survivor.health = survivor.maxHealth;
 }

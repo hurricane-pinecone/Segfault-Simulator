@@ -1,17 +1,20 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "components/Explosive.h"
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/system.h>
+#include "data/Events.h"
 
 #include <random>
+#include <vector>
 
 namespace rotgut
 {
 
 /**
- * Keeps the arena stocked with things to shoot that blow up: while fewer
+ * Keeps the streets stocked with things to shoot that blow up: while fewer
  * than the arena's most lie about (Scattered), another is put down every so
- * often at a clear spot away from the player.
+ * often at a clear spot round the player, not too near; those on a tile
+ * that's cleared go with it (TileClearedEvent).
  *
  * Its own data: when the next one's due, and its random draws. Per step: a
  * timer, and now and then a spawn (a few overlap queries).
@@ -23,6 +26,9 @@ protected:
   void update(double deltaTime) override;
 
 private:
+  void onTileCleared(const TileClearedEvent& cleared);
+
+  std::vector<sfs::Entity> m_cleared;
   float m_nextIn = 0.0f;
   std::minstd_rand m_random;
 };

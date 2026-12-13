@@ -4,11 +4,11 @@
  "fields": {
   "title": "Handgun",
   "kind": "Pistol",
-  "trait": "Reliable",
+  "trait": "Never misses",
   "damage": 22.0,
   "fireRate": 3.0,
   "pellets": 1,
-  "spread": 4.0,
+  "spread": 0.0,
   "range": 14.0,
   "kick": 0.11,
   "volume": 0.45,

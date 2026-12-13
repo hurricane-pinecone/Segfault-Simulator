@@ -1,9 +1,12 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/assets/scriptableObject.h>
+#include <engine/core/ecs/entity.h>
 #include "data/Body.h"
 #include "data/Upgrades.h"
+#include "data/WeaponSpec.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 
 // What the game's parts tell each other.
@@ -269,6 +272,8 @@ struct [[sfs::event_news]] ExplosionEvent
   /** Whether it's fire (a fireball, and it sets zombies alight); else gore
    *  (a body bursting). */
   bool fiery = true;
+  /** Whether a fiery one sets the zombies near its middle alight. */
+  bool ignites = true;
 };
 
 /** The picks due are all made: the run goes on (PickSystem). */
@@ -299,6 +304,23 @@ struct [[sfs::event_news]] RunEndedEvent
   int kills = 0;
   /** Coins earned, before any bonus. */
   int coins = 0;
+};
+
+/** A tile of the town was cleared, the player far from it (TownSystem):
+ *  what lay loose on it goes with it. */
+struct [[sfs::event_news]] TileClearedEvent
+{
+  /** Its corners, the least and the most. */
+  glm::vec2 lo{0.0f};
+  glm::vec2 hi{0.0f};
+};
+
+/** Something that blows up was put back on a tile the player came back to,
+ *  already spent there (TownSystem): it's as it was left. */
+struct [[sfs::event_news]] SpentExplosiveRestoredEvent
+{
+  /** What was put back. */
+  sfs::Entity entity;
 };
 
 /** The player asked to buy a lasting upgrade (Hud). */

@@ -1,5 +1,13 @@
 #include "systems/CorpseSystem.h"
 
+#include <engine/core/components/ragdollComponent.h>
+#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/query.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include <engine/runtime/facilities/physics3D.h>
+#include "components/Dead.h"
 #include "data/Throw.h"
 
 #include <glm/glm/geometric.hpp>
@@ -40,9 +48,10 @@ void CorpseSystem::update(double deltaTime)
 
     float fastest = 0.0f;
 
-    for (const sfs::Entity node : sfs::hierarchy::descendants(entity))
-      if (node.hasComponent<sfs::RigidBody3DComponent>())
-        fastest = std::max(fastest, glm::length(physics().velocity(node)));
+    for (const sfs::Entity bone :
+         sfs::hierarchy::descendants<sfs::With<sfs::RigidBody3DComponent>>(
+             entity))
+      fastest = std::max(fastest, glm::length(physics().velocity(bone)));
 
     settling.still = fastest < STILL ? settling.still + dt : 0.0f;
 

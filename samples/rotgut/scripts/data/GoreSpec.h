@@ -1,6 +1,7 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/assets/prefabRef.h>
+#include <engine/core/assets/scriptableObject.h>
 
 #include <glm/glm/ext/vector_float3.hpp>
 

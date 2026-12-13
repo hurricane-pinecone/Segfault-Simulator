@@ -1,14 +1,23 @@
 #include "services/DeathService.h"
 
+#include <engine/core/components/capsuleCollider3DComponent.h>
+#include <engine/core/components/ragdollComponent.h>
+#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/prefabs.h>
 #include "components/Dead.h"
 #include "components/Knockback.h"
 #include "components/Mover.h"
 #include "components/Remains.h"
 #include "components/Tracker.h"
 #include "components/Voice.h"
+#include "data/Events.h"
 #include "data/GoreSpec.h"
 #include "data/Throw.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
 namespace rotgut

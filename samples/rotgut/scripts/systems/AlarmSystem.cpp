@@ -1,9 +1,18 @@
 #include "systems/AlarmSystem.h"
 
+#include <engine/core/components/pointLightComponent.h>
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/runtime/facilities/audio.h>
+#include "components/Explosive.h"
 #include "components/Tracker.h"
+#include "data/Events.h"
 #include "data/Random.h"
 
 #include <cmath>
+#include <cstdint>
+#include <random>
 
 namespace rotgut
 {
@@ -19,8 +28,6 @@ constexpr float LIT = 6.0f;
 // Seconds between alarms going off by themselves.
 constexpr float SOONEST = 70.0f;
 constexpr float LATEST = 110.0f;
-// The lights' names (makeArt.py's CAR_LIGHTS).
-constexpr const char* LIGHTS[2] = {"LightL", "LightR"};
 } // namespace
 
 void AlarmSystem::create()
@@ -96,17 +103,6 @@ void AlarmSystem::sound(const sfs::Entity& car, CarAlarm& alarm)
 
   if (!car.hasComponent<Prey>())
     car.addComponent<Prey>();
-
-  for (std::size_t i = 0; i < alarm.lights.size(); ++i)
-  {
-    if (alarm.lights[i].isValid())
-      continue;
-
-    for (const sfs::Entity node : sfs::hierarchy::descendants(car))
-      if (const auto* name = node.getComponent<const sfs::NameComponent>();
-          name && name->name == LIGHTS[i])
-        alarm.lights[i] = node;
-  }
 }
 
 } // namespace rotgut

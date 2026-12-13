@@ -45,14 +45,23 @@
    "touchStatic": false
   },
   "Zombie": {
-   "spec": "asset:6a1751120c415908b74137cd25df8701"
+   "spec": "asset:6a1751120c415908b74137cd25df8701",
+   "parts": [
+    "1/3282466349",
+    "1/3666194959",
+    "1/3182271374",
+    "1/3264680308",
+    "1/3306474660",
+    "1/2904897031"
+   ]
   },
   "Tracker": {
    "speed": 1.4,
    "reach": 1.0
   },
   "Mover": {
-   "turnRate": 5.0
+   "turnRate": 5.0,
+   "facing": "2"
   },
   "BodyAnimation": {
    "walkClip": "lurch",
@@ -64,6 +73,9 @@
    "getUpFrontClip": "getUpFront",
    "walkStride": 1.4,
    "crawlStride": 0.55
+  },
+  "Ragdolled": {
+   "ragdoll": "1"
   },
   "Voice": {
    "sounds": [
@@ -100,7 +112,7 @@
       1
      ]
     },
-    "$id": "facing",
+    "$id": 2,
     "children": [
      {
       "$prefab": "asset:626f6ae029fa5e08a7eb199da6ffa543",
@@ -161,6 +173,9 @@
          "gravityScale": 1.0,
          "lockRotation": false,
          "touchStatic": false
+        },
+        "BodyPart": {
+         "part": "Torso"
         }
        },
        "3666194959": {
@@ -211,6 +226,9 @@
          "bendLimit": 35,
          "sideLimit": 20,
          "friction": 1.0
+        },
+        "BodyPart": {
+         "part": "Torso"
         }
        },
        "3282466349": {
@@ -261,6 +279,9 @@
          "bendLimit": 40,
          "sideLimit": 30,
          "friction": 1.0
+        },
+        "BodyPart": {
+         "part": "Head"
         }
        },
        "3182271374": {
@@ -311,6 +332,9 @@
          "bendLimit": 85,
          "sideLimit": 50,
          "friction": 1.0
+        },
+        "BodyPart": {
+         "part": "ArmL"
         }
        },
        "3264680308": {
@@ -361,6 +385,9 @@
          "bendLimit": 85,
          "sideLimit": 50,
          "friction": 1.0
+        },
+        "BodyPart": {
+         "part": "ArmR"
         }
        },
        "3306474660": {
@@ -411,6 +438,9 @@
          "bendLimit": 60,
          "sideLimit": 20,
          "friction": 1.0
+        },
+        "BodyPart": {
+         "part": "LegL"
         }
        },
        "2904897031": {
@@ -461,10 +491,13 @@
          "bendLimit": 60,
          "sideLimit": 20,
          "friction": 1.0
+        },
+        "BodyPart": {
+         "part": "LegR"
         }
        }
       },
-      "$id": "model"
+      "$id": 1
      }
     ]
    }

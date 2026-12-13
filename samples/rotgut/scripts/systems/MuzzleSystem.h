@@ -1,7 +1,6 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "components/Muzzle.h"
+#include <engine/core/ecs/system.h>
 #include "data/Events.h"
 
 namespace rotgut

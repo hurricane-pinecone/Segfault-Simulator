@@ -1,9 +1,14 @@
 #include "services/KnockbackService.h"
 
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
 #include "components/Knockback.h"
 #include "components/Survivor.h"
 #include "components/Zombie.h"
+#include "data/Events.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>

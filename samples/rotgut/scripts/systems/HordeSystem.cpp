@@ -1,16 +1,33 @@
 #include "systems/HordeSystem.h"
 
+#include <engine/core/assets/prefabRef.h>
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/query.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/physics3D.h>
+#include <engine/runtime/facilities/prefabs.h>
+#include <engine/runtime/systems/collisionWorld3D.h>
 #include "components/Companion.h"
 #include "components/Survivor.h"
 #include "components/Zombie.h"
+#include "data/ArenaSpec.h"
+#include "data/Events.h"
 #include "data/Random.h"
+#include "data/RunState.h"
 
+#include <glm/glm/ext/quaternion_float.hpp>
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/gtc/constants.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <tuple>
+#include <vector>
 
 namespace rotgut
 {
@@ -25,12 +42,20 @@ constexpr int TRIES = 6;
 constexpr float SURGE_SPREAD = 0.5f;
 // How much room a zombie needs where it comes in, metres.
 constexpr float ROOM = 0.5f;
+
+// Whether `at` lies on the cleared tile.
+bool inside(const glm::vec3& at, const TileClearedEvent& cleared)
+{
+  return at.x >= cleared.lo.x && at.x < cleared.hi.x && at.y >= cleared.lo.y &&
+         at.y < cleared.hi.y;
+}
 } // namespace
 
 void HordeSystem::create()
 {
   m_random = runRandom();
   registry->addSceneData<Horde>();
+  events().on<TileClearedEvent>(this, &HordeSystem::onTileCleared);
   events().on<ZombieKilledEvent>(this, &HordeSystem::onZombieKilled);
 }
 
@@ -71,8 +96,8 @@ void HordeSystem::update(double deltaTime)
 
   glm::vec2 player{0.0f};
 
-  for (auto [entity, survivor, transform] :
-       registry->query<const Survivor, const sfs::TransformComponent>())
+  for (auto [entity, transform] :
+       registry->query<sfs::With<Survivor>, const sfs::TransformComponent>())
     if (!entity.hasComponent<Companion>())
     {
       player = glm::vec2(transform.position);
@@ -108,6 +133,28 @@ void HordeSystem::update(double deltaTime)
 
     horde->surging = std::max(horde->surging - 1, 0);
     horde->nextIn += 1.0f / std::max(rate, 0.1f);
+  }
+}
+
+void HordeSystem::onTileCleared(const TileClearedEvent& cleared)
+{
+  // The living left far behind go with their tile; the dead are remains.
+  m_cleared.clear();
+
+  for (auto [entity, zombie, transform] :
+       registry->query<const Zombie, const sfs::TransformComponent>())
+    if (zombie.state != ZombieState::Dead &&
+        inside(transform.position, cleared))
+      m_cleared.push_back(entity);
+
+  Horde* horde = registry->sceneData<Horde>();
+
+  for (const sfs::Entity& zombie : m_cleared)
+  {
+    prefabs().despawn(zombie);
+
+    if (horde)
+      horde->alive = std::max(horde->alive - 1, 0);
   }
 }
 
@@ -164,13 +211,7 @@ bool HordeSystem::spawn(const ArenaSpec& arena,
   {
     const float heading = angle ? *angle + spread(m_random) : turn(m_random);
     const glm::vec2 out(std::cos(heading), std::sin(heading));
-    const glm::vec2 at = glm::clamp(player + out * away(m_random),
-                                    glm::vec2(-arena.arenaHalf),
-                                    glm::vec2(arena.arenaHalf));
-
-    // Pushed in by the walls, too near to be off screen.
-    if (glm::distance(at, player) < arena.spawnNear * 0.6f)
-      continue;
+    const glm::vec2 at = player + out * away(m_random);
 
     if (physics().overlaps(room,
                            glm::vec3(at, 0.9f),

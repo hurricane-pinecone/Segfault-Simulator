@@ -107,6 +107,8 @@ ignored; everything else is a warning.
 | `system-lookup` | sfs-lsp | warning | Game code should not look systems up. Use the engine's facilities (`physics()`, `navigation()`, `graphics()`, ...) for engine features; read game state from components and scene data, and send what one part tells another as an event. |
 | `keeps-facility` | sfs-lsp | warning | A facility is valid for the step that got it: get it where you use it, and hand workers its snapshots. |
 | `reverse-scan` | sfs-lsp | warning | This loop finds who points at an entity. Make the link a relationship (`[[sfs::relationship]]`) and walk `target.relations<R>()`. |
+| `ancestor-search` | sfs-lsp | warning | This loop walks up the parents looking for a component. Call `sfs::hierarchy::findAncestor<T>(entity)` instead. |
+| `descendant-search` | sfs-lsp | warning | This loop tests what's below an entity for a component or a name. Pass the component to the walk (`descendants<T>()`, `findDescendant<T>()`, `childrenOf<T>()`, `findChild<T>()`), or hold a part found by name in an `[[sfs::part]]` field. |
 | `unmarked-component-use` | sfs-lsp | warning | A component call (`addComponent<T>()`, `getComponent<T>()`, a query term...) should name a component, but this names a plain struct of the project's, which isn't registered. Mark the struct `[[sfs::component]]`, or `[[sfs::tag]]` when it has no data. |
 | `wall-clock` | sfs-lsp | warning | Game code should not read the wall clock: a run on a fixed frame time would play differently each time. Time gameplay by the `time()` facility's `gameTime()` or `frame()`; `realTime()` only for what follows the player's own time, such as a display's refresh, and diagnostics with `sfs::Stopwatch`. |
 | `bad-ignore` | sfs-codegen, sfs-lsp | warning | An `sfs-ignore` comment should name known warning rules in the right form. Fix the comment. |
@@ -472,6 +474,39 @@ the engine keeps both sides, so nothing has to search for the reverse.
   another entity; a hierarchy walk (`hierarchy::childrenOf(e)`), a braced
   list or a map. A plain entity field that's a task's orders, a record or a
   transient pick has no reverse to look for, so it isn't one.
+
+### Hierarchy searches
+
+The [hierarchy](../../core/hierarchy/index.md)'s finders take a query's terms,
+so a walk never needs to test each entity itself.
+
+- `ancestor-search`: a `for` or `while` loop that steps an entity up to its
+  parent (`at = sfs::hierarchy::parentOf(at)`) and tests it on the way
+  (`at.hasComponent<T>()`, `at.getComponent<T>()` or `at.matches<...>()`, in
+  the loop's condition or body). It's reported on the loop:
+
+  ```cpp
+  for (sfs::Entity at = hit; at.isValid(); at = sfs::hierarchy::parentOf(at))
+    if (at.hasComponent<Enemy>()) // ancestor-search, on the loop
+      return at;
+  ```
+
+  `sfs::hierarchy::findAncestor<Enemy>(hit)` gives the entity itself or its
+  nearest ancestor with an `Enemy`. Not reported: a walk that tests nothing
+  (counting the depth) or tests another entity, or a `parentOf` that isn't
+  SFS's.
+- `descendant-search`: a range-for over `sfs::hierarchy::descendants(e)` or
+  `childrenOf(e)`, given no terms, whose first step tests the loop's entity
+  for a component: an `if` with no `else` whose condition does, or a lookup
+  (`Rotor* rotor = node.getComponent<Rotor>();`) followed by an `if` with no
+  `else` (`if (!rotor) continue;`, `if (rotor && ...)`). It's reported on the test, and told to pass the component to the
+  walk: `descendants<T>(root)` or `childrenOf<T>(e)` for each match,
+  `findDescendant<T>(root)` or `findChild<T>(e)` for the first. A test of the
+  entity's `NameComponent` (a part found by its name) is told to hold the part
+  in an entity field set in the prefab, `[[sfs::part("Name")]] sfs::Entity
+  part;`, instead. Not reported: a walk given terms, one whose first test has
+  an `else` (it handles two kinds), one that tests another entity, or one that
+  does anything else first.
 
 ### Attributes outside codegen
 

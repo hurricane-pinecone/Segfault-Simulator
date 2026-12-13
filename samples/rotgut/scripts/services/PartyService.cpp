@@ -1,9 +1,12 @@
 #include "services/PartyService.h"
 
+#include <engine/runtime/facilities/assets.h>
 #include "data/ArenaSpec.h"
+#include "data/Events.h"
 #include "data/Firing.h"
 #include "data/Party.h"
 #include "data/RunState.h"
+#include "data/Upgrades.h"
 
 #include <cmath>
 

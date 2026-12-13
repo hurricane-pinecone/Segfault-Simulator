@@ -1,6 +1,7 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/ecs/service.h>
+#include <engine/runtime/rendering/modules/particleModule.h>
 #include "data/Events.h"
 
 namespace rotgut

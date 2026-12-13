@@ -1,0 +1,25 @@
+{
+ "formatVersion": 1,
+ "baseColor": [
+  1,
+  1,
+  1,
+  1
+ ],
+ "baseTexture": "asset:ca92efb35e4a51e1a89707e7df17d887",
+ "metallicRoughnessTexture": "",
+ "normalTexture": "",
+ "normalScale": 1,
+ "tiling": [
+  1,
+  1
+ ],
+ "offset": [
+  0,
+  0
+ ],
+ "metallic": 0.0,
+ "roughness": 0.88,
+ "alphaMode": "opaque",
+ "alphaCutoff": 0.5
+}

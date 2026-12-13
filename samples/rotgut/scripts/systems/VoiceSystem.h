@@ -1,7 +1,6 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "components/Voice.h"
+#include <engine/core/ecs/system.h>
 
 #include <random>
 

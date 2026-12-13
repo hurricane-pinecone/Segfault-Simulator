@@ -1,17 +1,20 @@
 #include "services/HeldWeaponService.h"
 
+#include <engine/core/components/pointLightComponent.h>
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include <engine/core/logger/logger.h>
+#include <engine/runtime/facilities/prefabs.h>
 #include "components/Companion.h"
+#include "components/Gunner.h"
+#include "data/Events.h"
+#include "data/WeaponSpec.h"
 
 #include <vector>
 
 namespace rotgut
 {
-
-namespace
-{
-// The node of the player's model a gun is held by.
-constexpr const char* HAND = "Hand";
-} // namespace
 
 void HeldWeaponService::create()
 {
@@ -20,29 +23,22 @@ void HeldWeaponService::create()
 
 void HeldWeaponService::onWeaponEquipped(const WeaponEquippedEvent& equipped)
 {
-  sfs::Entity hand;
-
-  for (const sfs::Entity node : sfs::hierarchy::descendants(equipped.holder))
-    if (const auto* name = node.getComponent<const sfs::NameComponent>();
-        name && name->name == HAND)
-    {
-      hand = node;
-      break;
-    }
+  const Gunner* gunner = equipped.holder.getComponent<const Gunner>();
+  const sfs::Entity hand = gunner ? gunner->hand : sfs::Entity();
 
   if (!hand.isValid())
   {
-    LOG_WARN("Rotgut: a gunner's model has no \"Hand\" to hold a gun");
+    LOG_WARN("Rotgut: a gunner has no hand set to hold a gun");
     return;
   }
 
   // What it held before goes.
-  std::vector<sfs::Entity> held;
+  m_held.clear();
 
   for (const sfs::Entity child : sfs::hierarchy::childrenOf(hand))
-    held.push_back(child);
+    m_held.push_back(child);
 
-  for (const sfs::Entity& gun : held)
+  for (const sfs::Entity& gun : m_held)
     prefabs().despawn(gun);
 
   const WeaponSpec& weapon = equipped.weapon.getOrDefault();
@@ -58,9 +54,9 @@ void HeldWeaponService::onWeaponEquipped(const WeaponEquippedEvent& equipped)
   if (!gun.isValid() || !equipped.holder.hasComponent<Companion>())
     return;
 
-  for (const sfs::Entity node : sfs::hierarchy::descendants(gun))
-    if (auto* light = node.getComponent<sfs::PointLightComponent>())
-      light->castsShadow = false;
+  for (sfs::PointLightComponent& light :
+       sfs::hierarchy::descendants<sfs::PointLightComponent>(gun))
+    light.castsShadow = false;
 }
 
 } // namespace rotgut

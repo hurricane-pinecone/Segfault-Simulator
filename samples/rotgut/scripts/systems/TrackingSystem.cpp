@@ -1,11 +1,24 @@
 #include "systems/TrackingSystem.h"
 
+#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/query.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/rendering/camera.h>
+#include <engine/runtime/facilities/physics3D.h>
+#include <engine/runtime/systems/raycastHit3D.h>
 #include "components/Knockback.h"
+#include "components/Mover.h"
+#include "components/Tracker.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <optional>
 
@@ -41,10 +54,9 @@ void TrackingSystem::update(double deltaTime)
   std::fill(m_heads.begin(), m_heads.end(), NONE);
   m_cells.clear();
 
-  for (auto [entity, tracker, transform, body] :
-       getEntities<const Tracker,
-                   const sfs::TransformComponent,
-                   const sfs::RigidBody3DComponent>())
+  for (const sfs::TransformComponent& transform :
+       getEntities<sfs::With<Tracker, sfs::RigidBody3DComponent>,
+                   const sfs::TransformComponent>())
   {
     const glm::vec2 at(transform.position);
     const int cell = cellOf(at);

@@ -1,10 +1,21 @@
 #include "systems/BleedOutSystem.h"
 
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/queryView.h>
+#include <engine/core/hierarchy/hierarchy.h>
+#include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/graphics.h>
+#include <engine/runtime/facilities/physics3D.h>
+#include <engine/runtime/rendering/modules/decalModule.h>
+#include "components/BleedOut.h"
 #include "data/GoreSpec.h"
 #include "data/Random.h"
 #include "data/Stains.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
+
+#include <random>
 
 namespace rotgut
 {

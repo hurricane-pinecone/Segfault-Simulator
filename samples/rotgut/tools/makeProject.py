@@ -11,7 +11,7 @@ import os
 import uuid
 
 from makeArt import (GUNS, ROAD_HALF, GUTTER, KERB, STREET_LIGHT_HEIGHT, STREET_LIGHT_REACH,
-                     ZOMBIE_LOOKS, RECRUIT_LOOKS, PLAYER_LOOK, Model, body_parts, zombie_look,
+                     TILE_SIZE, BLOCKS, PROP_LOOKS, ZOMBIE_LOOKS, RECRUIT_LOOKS, PLAYER_LOOK, Model, body_parts, zombie_look,
                      CAR_COLOURS, CAR_PARTS, CAR_LIGHTS, GAS_CAN, PROPANE)
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
@@ -133,6 +133,11 @@ BONES = [
 ]
 
 
+# Which part of the body each bone is (BodyPart): the hips count as the torso.
+BONE_PARTS = {'Hips': 'Torso', 'Torso': 'Torso', 'Head': 'Head', 'ArmL': 'ArmL',
+              'ArmR': 'ArmR', 'LegL': 'LegL', 'LegR': 'LegR'}
+
+
 def ragdoll(look, root):
     """A body's ragdoll as overrides on its model instance: `root` (the
     model's own overrides) gets the RagdollComponent, and each bone a box
@@ -141,8 +146,8 @@ def ragdoll(look, root):
     overrides = {'': dict(root, RagdollComponent={'simulating': False})}
     for path, part, mass, joint in BONES:
         boxes = parts[part]
-        lo = [min(c[i] - s[i] / 2 for s, c, _ in boxes) for i in range(3)]
-        hi = [max(c[i] + s[i] / 2 for s, c, _ in boxes) for i in range(3)]
+        lo = [min(c[i] - s[i] / 2 for s, c, *_ in boxes) for i in range(3)]
+        hi = [max(c[i] + s[i] / 2 for s, c, *_ in boxes) for i in range(3)]
         bone = {'BoxCollider3DComponent': {
                     'size': [round(hi[i] - lo[i], 4) for i in range(3)],
                     'offset': [round((hi[i] + lo[i]) / 2, 4) for i in range(3)],
@@ -157,8 +162,30 @@ def ragdoll(look, root):
                 '$target': node_id(to), 'anchor': [0, 0, 0], 'twistAxis': list(twist),
                 'bendAxis': list(bend), 'twistMin': twist_min, 'twistMax': twist_max,
                 'bendLimit': bend_limit, 'sideLimit': side_limit, 'friction': 1.0}
+        bone['BodyPart'] = {'part': BONE_PARTS[path.rsplit('/', 1)[-1]]}
         overrides[node_id(path)] = bone
     return overrides
+
+
+# A body prefab's Facing node's and model instance's $ids: its Ragdolled
+# names the model, its Mover the Facing node (references take numeric ids).
+FACING_ID = 2
+BODY_MODEL_ID = 1
+# A body's parts' bones, in Part order (Zombie.parts), and the node a gun is
+# held by (Gunner.hand), as paths in its model.
+PART_BONES = ['Rig/Hips/Torso/Head', 'Rig/Hips/Torso', 'Rig/Hips/Torso/ArmL',
+              'Rig/Hips/Torso/ArmR', 'Rig/Hips/LegL', 'Rig/Hips/LegR']
+HAND_NODE = 'Rig/Hips/Torso/ArmR/Hand'
+
+
+def in_model(model, path):
+    """A reference to a node of a body's model: `model` names the model
+    instance ("1" in a prefab, "/2" in the scene), `path` the node."""
+    return '%s/%s' % (model, node_id(path))
+
+
+# A car prefab's lights' $ids: its CarAlarm names them.
+CAR_LIGHT_IDS = {'LightL': 2, 'LightR': 3}
 
 
 def body_model(relative, look, root, sid=None):
@@ -197,8 +224,9 @@ def scriptable(relative, kind, fields):
 
 def metas():
     for folder in ('assets/models', 'assets/models/gibs', 'assets/models/guns',
-                   'assets/models/survivors',
+                   'assets/models/survivors', 'assets/models/town', 'assets/textures/blocks',
                    'assets/models/zombies', 'assets/textures/body', 'assets/textures/fx',
+                   'assets/textures/props',
                    'assets/sounds', 'assets/music', 'assets/textures', 'assets/textures/icons'):
         for name in sorted(os.listdir(os.path.join(ROOT, folder))):
             if name.endswith(('.gltf', '.wav', '.png')):
@@ -223,19 +251,19 @@ ZOMBIES = {
     'runner': ('runner', {'speed': 3.8, 'crawlSpeed': 1.0, 'headHealth': 14.0,
                           'torsoHealth': 50.0, 'limbHealth': 18.0, 'overkill': 22.0,
                           'attackDamage': 7.0, 'attackInterval': 0.7, 'attackReach': 1.0,
-                          'heft': 0.7, 'xp': 2, 'coins': 1}),
+                          'heft': 0.7, 'special': True, 'xp': 2, 'coins': 1}),
     # Slow and swollen: they burst when they die, hurting and throwing all
     # round them.
     'bloater': ('bloater', {'speed': 0.95, 'crawlSpeed': 0.4, 'headHealth': 40.0,
                             'torsoHealth': 130.0, 'limbHealth': 45.0, 'overkill': 30.0,
                             'attackDamage': 14.0, 'attackInterval': 1.4, 'attackReach': 1.25,
                             'heft': 2.0, 'burstRadius': 3.6, 'burstDamage': 75.0,
-                            'xp': 3, 'coins': 2}),
+                            'special': True, 'xp': 3, 'coins': 2}),
     # Huge: a magazine to drop, barely shoved, and their blows throw you.
     'brute': ('brute', {'speed': 1.25, 'crawlSpeed': 0.5, 'headHealth': 220.0,
                         'torsoHealth': 650.0, 'limbHealth': 180.0, 'overkill': 200.0,
                         'attackDamage': 28.0, 'attackInterval': 1.6, 'attackReach': 1.5,
-                        'heft': 4.0, 'knock': 9.0, 'xp': 8, 'coins': 5}),
+                        'heft': 4.0, 'knock': 9.0, 'special': True, 'xp': 8, 'coins': 5}),
 }
 
 
@@ -250,21 +278,27 @@ RECRUITS = {
 
 WEAPONS = {
     # asset: fields; each has its model, icon and report by its name
-    'handgun': {'title': 'Handgun', 'kind': 'Pistol', 'trait': 'Reliable', 'damage': 22.0, 'fireRate': 3.0,
-                'pellets': 1, 'spread': 4.0, 'range': 14.0, 'kick': 0.11, 'volume': 0.45, 'critChance': 0.08, 'critDamage': 2.0, 'magazine': 12, 'reloadTime': 1.1},
+    'handgun': {'title': 'Handgun', 'kind': 'Pistol', 'trait': 'Never misses', 'damage': 22.0, 'fireRate': 3.0,
+                'pellets': 1, 'spread': 0.0, 'range': 14.0, 'kick': 0.11, 'volume': 0.45, 'critChance': 0.08, 'critDamage': 2.0, 'magazine': 12, 'reloadTime': 1.1},
     'shotgun': {'title': 'Shotgun', 'kind': 'Shotgun', 'trait': 'Ten pellets: brutal up close',
                 'damage': 28.0, 'fireRate': 1.5, 'pellets': 10, 'spread': 7.0,
                 'range': 12.0, 'kick': 0.45, 'volume': 0.6, 'dismembers': True, 'critChance': 0.12, 'critDamage': 2.0, 'magazine': 6, 'reloadTime': 2.2},
     'rifle': {'title': 'Assault Rifle', 'kind': 'Rifle', 'trait': 'Pierces 1, half damage after',
               'damage': 18.0, 'fireRate': 7.5, 'pellets': 1, 'spread': 3.0, 'range': 18.0,
               'pierce': 1, 'pierceDamage': 0.5, 'kick': 0.14, 'volume': 0.45, 'critChance': 0.15, 'critDamage': 2.0, 'dismembers': True, 'magazine': 30, 'reloadTime': 1.8},
-    'sniper': {'title': 'Sniper Rifle', 'kind': 'Sniper', 'trait': 'Long range, pierces 2',
+    'sniper': {'title': 'Sniper Rifle', 'kind': 'Sniper', 'targeting': 'Specials',
+               'trait': 'Picks off special zombies, pierces 5',
                'damage': 120.0, 'fireRate': 0.9, 'pellets': 1, 'spread': 0.5,
-               'range': 32.0, 'pierce': 2, 'pierceDamage': 1.0, 'kick': 0.5,
+               'range': 32.0, 'pierce': 5, 'pierceDamage': 1.0, 'kick': 0.5,
                'volume': 0.6, 'dismembers': True, 'critChance': 0.35, 'critDamage': 2.5, 'magazine': 5, 'reloadTime': 2.4},
-    'smg': {'title': 'SMG', 'kind': 'Smg', 'trait': 'Rapid fire, light hits', 'damage': 10.0,
-            'fireRate': 16.0, 'pellets': 1, 'spread': 7.0, 'range': 12.0, 'kick': 0.07,
-            'volume': 0.3, 'critChance': 0.05, 'critDamage': 2.0, 'magazine': 32, 'reloadTime': 1.5},
+    'smg': {'title': 'SMG', 'kind': 'Smg', 'trait': 'Rapid fire, fast reload: stacks fire',
+            'damage': 10.0, 'fireRate': 18.0, 'pellets': 1, 'spread': 7.0, 'range': 12.0,
+            'kick': 0.07, 'volume': 0.3, 'critChance': 0.05, 'critDamage': 2.0, 'magazine': 32,
+            'reloadTime': 0.8},
+    'lmg': {'title': 'LMG', 'kind': 'Lmg', 'trait': '150-round belt, slow reload',
+            'damage': 24.0, 'fireRate': 8.0, 'pellets': 1, 'spread': 5.0, 'range': 16.0,
+            'pierce': 1, 'pierceDamage': 0.6, 'kick': 0.18, 'volume': 0.5, 'critChance': 0.1,
+            'critDamage': 2.0, 'dismembers': True, 'magazine': 150, 'reloadTime': 5.0},
 }
 
 
@@ -273,21 +307,24 @@ def stain(name):
 
 
 def materials():
-    # The arena's floor: a suburban street (makeArt's street.png), one image
-    # over the whole ground.
-    write('assets/materials/street.mat', {
-        'formatVersion': 1, 'baseColor': [1, 1, 1, 1],
-        'baseTexture': ref('assets/textures/street.png'), 'metallicRoughnessTexture': '',
-        'normalTexture': '', 'normalScale': 1, 'tiling': [1, 1], 'offset': [0, 0],
-        'metallic': 0.0, 'roughness': 0.88, 'alphaMode': 'opaque', 'alphaCutoff': 0.5})
-    meta('assets/materials/street.mat')
+    # Each kind of block's ground (makeArt's blocks/*.png), one image over
+    # the whole tile.
+    for kind in BLOCKS:
+        relative = 'assets/materials/blocks/%s.mat' % kind
+        write(relative, {
+            'formatVersion': 1, 'baseColor': [1, 1, 1, 1],
+            'baseTexture': ref('assets/textures/blocks/%s.png' % kind),
+            'metallicRoughnessTexture': '', 'normalTexture': '', 'normalScale': 1,
+            'tiling': [1, 1], 'offset': [0, 0], 'metallic': 0.0, 'roughness': 0.88,
+            'alphaMode': 'opaque', 'alphaCutoff': 0.5})
+        meta(relative)
 
 
 def data():
     for name, (_, fields) in ZOMBIES.items():
         scriptable('assets/data/zombies/%s.asset' % name, 'ZombieSpec', fields)
     for name, fields in WEAPONS.items():
-        report = 'shot' if name == 'handgun' else name
+        report = {'handgun': 'shot', 'lmg': 'rifle'}.get(name, name)
         scriptable('assets/data/weapons/%s.asset' % name, 'WeaponSpec', dict(
             fields, icon=ref('assets/textures/icons/%s.png' % name),
             model=ref('prefabs/guns/%s.prefab' % name),
@@ -321,7 +358,7 @@ def data():
         'spawnRate': 1.2, 'spawnRateGrowth': 0.9, 'maxAlive': 40, 'maxAliveGrowth': 25,
         'maxAliveCap': 220, 'speedGrowth': 0.04, 'surgeEvery': 65.0, 'surgeWarning': 3.0,
         'surgeSize': 25, 'surgeGrowth': 15, 'surgeRate': 14.0,
-        'spawnNear': 17.0, 'spawnFar': 21.0, 'arenaHalf': HALF - 1.0,
+        'spawnNear': 17.0, 'spawnFar': 21.0, 'propReach': 20.0,
         # Gas cans three times as often as propane tanks.
         'props': [ref('prefabs/props/gasCan.prefab')] * 3 + [ref('prefabs/props/propane.prefab')],
         'mostProps': 10, 'propEvery': 6.0, 'propClearance': 7.0,
@@ -383,19 +420,22 @@ def prefabs():
                                                 'trigger': False, 'layer': CHARACTER_LAYER}},
                 body(round(70.0 * wide * wide * tall, 1), friction=0.0, lock=True,
                      damping=0.3),
-                {'Zombie': {'spec': ref('assets/data/zombies/%s.asset' % name)}},
+                {'Zombie': {'spec': ref('assets/data/zombies/%s.asset' % name),
+                            'parts': [in_model(str(BODY_MODEL_ID), bone)
+                                      for bone in PART_BONES]}},
                 {'Tracker': {'speed': 1.4, 'reach': 1.0}},
-                {'Mover': {'turnRate': 5.0}},
+                {'Mover': {'turnRate': 5.0, 'facing': str(FACING_ID)}},
                 {'BodyAnimation': {'walkClip': look['walk'], 'idleClip': '', 'crawlClip': 'crawl',
                                    'attackClip': 'attack', 'dieClip': 'die',
                                    'getUpBackClip': 'getUpBack',
                                    'getUpFrontClip': 'getUpFront',
                                    'walkStride': spec['speed'], 'crawlStride': spec['crawlSpeed']}},
+                {'Ragdolled': {'ragdoll': str(BODY_MODEL_ID)}},
                 {'Voice': {'sounds': groans, 'volume': 0.55, 'nearDistance': 3.0,
                            'farDistance': 26.0, 'minGap': 4.0, 'maxGap': 11.0}},
-                children=[entity('Facing', transform(), **{'$id': 'facing'},
+                children=[entity('Facing', transform(), **{'$id': FACING_ID},
                                  children=[body_model(art_path, zombie_look(kind, index),
-                                                      shown, 'model')])]))
+                                                      shown, BODY_MODEL_ID)])]))
 
     # Survivors who join the party: the player's body, run by the party's
     # systems rather than a player's hands.
@@ -408,16 +448,17 @@ def prefabs():
                                             'layer': CHARACTER_LAYER}},
             body(70.0, friction=0.0, lock=True, damping=0.0),
             {'Survivor': {'spec': ref('assets/data/companion.asset')}},
-            {'Gunner': {}},
+            {'Gunner': {'hand': in_model(str(BODY_MODEL_ID), HAND_NODE)}},
             {'Companion': {}},
-            {'Mover': {'turnRate': 12.0}},
+            {'Mover': {'turnRate': 12.0, 'facing': str(FACING_ID)}},
             {'BodyAnimation': {'walkClip': 'run', 'idleClip': 'idle', 'crawlClip': '',
                                'attackClip': '', 'dieClip': 'die', 'walkStride': 5.5,
                                'crawlStride': 1.0}},
             {'Prey': {}},
-            children=[entity('Facing', transform(), **{'$id': 'facing'},
+            {'Ragdolled': {'ragdoll': str(BODY_MODEL_ID)}},
+            children=[entity('Facing', transform(), **{'$id': FACING_ID},
                              children=[body_model(art_path, RECRUIT_LOOKS[name],
-                                                  animated(art_path, 'idle'), 'model')])]))
+                                                  animated(art_path, 'idle'), BODY_MODEL_ID)])]))
 
     # The parts a body comes apart into: a box each, bleeding a while.
     gibs = {'head': ((0.28, 0.26, 0.3), 4.0), 'arm': ((0.14, 0.14, 0.8), 3.0),
@@ -444,8 +485,8 @@ def prefabs():
         for name, (_, boxes, mass, flies) in CAR_PARTS.items():
             if not flies:
                 continue
-            lo = [min(c[i] - s[i] / 2 for s, c, _ in boxes) for i in range(3)]
-            hi = [max(c[i] + s[i] / 2 for s, c, _ in boxes) for i in range(3)]
+            lo = [min(c[i] - s[i] / 2 for s, c, *_ in boxes) for i in range(3)]
+            hi = [max(c[i] + s[i] / 2 for s, c, *_ in boxes) for i in range(3)]
             parts[node_id('Car/' + name)] = dict(
                 box([round(hi[i] - lo[i], 3) for i in range(3)],
                     [round((hi[i] + lo[i]) / 2, 3) for i in range(3)]),
@@ -459,15 +500,16 @@ def prefabs():
                                                   'radius': 7.0, 'offset': [0, 0, 0],
                                                   'castsShadow': False, 'sourceRadius': 0.1,
                                                   'spot': True, 'innerAngle': 20.0,
-                                                  'outerAngle': 60.0}}, sid=name.lower())
+                                                  'outerAngle': 60.0}}, sid=CAR_LIGHT_IDS[name])
                   for name, at in CAR_LIGHTS.items()]
         prefab('prefabs/props/car_%s.prefab' % colour, entity(
             'Car', transform(), box((4.2, 1.8, 1.6), (0, 0, 0.8)),
             {'Explosive': {'health': 160.0, 'radius': 5.5, 'damage': 150.0, 'fuse': 2.5,
                            'leavesWreck': True}},
-            {'CarAlarm': {'duration': 12.0}},
+            {'CarAlarm': {'duration': 12.0,
+                          'lights': [str(CAR_LIGHT_IDS[name]) for name in CAR_LIGHTS]}},
             flames((1.4, 0, 1.0)),
-            children=[{'$prefab': ref(art), '$overrides': parts, '$id': 'model'}] + lights))
+            children=[{'$prefab': ref(art), '$overrides': parts, '$id': 1}] + lights))
     # A gas can and a propane tank: knocked about, and they go up when shot.
     for name, boxes, size, mass, blast in (
             ('gasCan', GAS_CAN, (0.32, 0.18, 0.42), 6.0,
@@ -499,54 +541,129 @@ def prefabs():
         children=[model('assets/models/crate.gltf', sid='model')]))
 
 
-# --- The arena -------------------------------------------------------------
+# --- The town --------------------------------------------------------------
 
-HALF = 22.0  # the arena runs -HALF..HALF each way
-
-
-def wall(name, at, size):
-    return entity(name, transform(at, scale=size), cube((0.22, 0.21, 0.2)),
-                  box((1, 1, 1), (0, 0, 0.5)))
+# Where a tile's walk meets its kerb, from its middle; the road beyond.
+KERB_LINE = TILE_SIZE / 2 - ROAD_HALF - GUTTER - KERB
+CARS = ['prefabs/props/car_%s.prefab' % colour for colour in CAR_COLOURS]
 
 
-def placed(relative, at, yaw=0.0):
-    return {'$prefab': ref(relative),
-            '$overrides': {'': transform(at, quat_z(yaw))}}
+def slot(choices, at, yaw=0.0, chance=1.0, jitter=0.0):
+    """A place on a tile something may stand: one of `choices` (prefab
+    paths), at `at` turned `yaw` (and up to `jitter` either way), with
+    `chance`."""
+    if isinstance(choices, str):
+        choices = [choices]
+    return {'choices': [ref(c) for c in choices], 'at': [at[0], at[1], 0.0], 'yaw': yaw,
+            'yawJitter': jitter, 'chance': chance}
+
+
+def town_prop(name, box_parts, explosive=None):
+    """A town prop: its model, a box round `box_parts` (all of it if None),
+    and a blast if it goes up."""
+    parts, _ = PROP_LOOKS[name]
+    parts = box_parts or parts
+    lo = [min(c[i] - s[i] / 2 for s, c, *_ in parts) for i in range(3)]
+    hi = [max(c[i] + s[i] / 2 for s, c, *_ in parts) for i in range(3)]
+    extra = []
+    if explosive:
+        extra = [{'Explosive': dict(explosive, leavesWreck=False)}, flames((0, 0, 1.2))]
+    prefab('prefabs/town/%s.prefab' % name, entity(
+        name[0].upper() + name[1:], transform(),
+        box([round(hi[i] - lo[i], 3) for i in range(3)],
+            [round((hi[i] + lo[i]) / 2, 3) for i in range(3)]), *extra,
+        children=[model('assets/models/town/%s.gltf' % name, sid='model')]))
+
+
+def town():
+    """The town's props, its blocks' grounds, and what stands on each."""
+    from makeArt import TREE
+    for name in PROP_LOOKS:
+        town_prop(name, TREE[:1] if name == 'tree' else None,
+                  {'health': 60.0, 'radius': 7.0, 'damage': 220.0, 'fuse': 1.2}
+                  if name == 'pump' else None)
+    for kind in BLOCKS:
+        prefab('prefabs/town/%sGround.prefab' % kind, entity(
+            'Tile', transform(), children=[entity(
+                'Ground', transform((0, 0, -0.2), scale=(TILE_SIZE, TILE_SIZE, 0.2)),
+                {'MeshRendererComponent': {
+                    'mesh': 'builtin:cube',
+                    'materials': [ref('assets/materials/blocks/%s.mat' % kind)],
+                    'tint': [1, 1, 1, 1], 'castsShadow': True}},
+                box((1, 1, 1), (0, 0, 0.5)))]))
+
+    light, crate = 'prefabs/props/streetLight.prefab', 'prefabs/props/crate.prefab'
+    tree, bush, bench = 'prefabs/town/tree.prefab', 'prefabs/town/bush.prefab', \
+        'prefabs/town/bench.prefab'
+    fence, barrier, cone = 'prefabs/town/fence.prefab', 'prefabs/town/barrier.prefab', \
+        'prefabs/town/cone.prefab'
+    blocks = {
+        # Two rows of bays, cars in about half, a lamp in the middle.
+        'carPark': (3.0, [slot(CARS, (-14.3 + 2.6 * k, row), 90 if row > 0 else -90, 0.55, 3)
+                          for row in (-9.0, 9.0) for k in range(11)] +
+                    [slot(light, (0, 0)), slot(cone, (15, 0), 0, 0.5, 40)]),
+        # Pumps on their islands, a kiosk, cars filling up.
+        'petrol': (1.5, [slot('prefabs/town/pump.prefab', (x, side * 4.0), 0, 0.9)
+                         for x in (4.0, 8.0) for side in (-1, 1)] +
+                   [slot('prefabs/town/kiosk.prefab', (-10, 0)),
+                    slot(CARS, (6.0, 7.2), 0, 0.5, 4), slot(CARS, (6.0, -7.2), 180, 0.5, 4),
+                    slot(crate, (-15.5, 7), 0, 0.7, 30), slot(crate, (-15.5, 8.2), 0, 0.5, 30),
+                    slot(barrier, (14, 12), 90, 0.6), slot(barrier, (14, -12), 90, 0.6),
+                    slot(light, (12, 0))]),
+        # Trees round paths crossing it, bushes, benches by the paths.
+        'park': (2.0, [slot(tree, (x * sx, y * sy), 0, 0.8, 180)
+                       for x, y in ((6, 6), (13, 5), (5, 13), (14, 14), (10, 10))
+                       for sx in (-1, 1) for sy in (-1, 1)] +
+                 [slot(bush, (x * sx, y * sy), 0, 0.6, 180)
+                  for x, y in ((3, 9), (9, 3), (16, 9))
+                  for sx in (-1, 1) for sy in (-1, 1)] +
+                 [slot(bench, (at, -2.3), 0, 0.7) for at in (-8, 8)] +
+                 [slot(bench, (at, 2.3), 180, 0.7) for at in (-4, 12)] +
+                 [slot(light, (2.0, 2.0), 45, 0.8)]),
+        # Two yards split by a fence, a shed and a car on each drive.
+        'yards': (3.0, [slot(fence, (-16.5 + 3 * k, 0), 0, 0.85) for k in range(12)] +
+                  [slot(fence, (0, sy * (1.5 + 3 * k)), 90, 0.7)
+                   for k in range(5) for sy in (-1, 1)] +
+                  [slot(CARS, (11.75 * s, 12 * s), 90, 0.7, 4) for s in (-1, 1)] +
+                  [slot('prefabs/town/shed.prefab', (-14 * s, 13 * s), 90 * s, 0.8)
+                   for s in (-1, 1)] +
+                  [slot(tree, (-6 * s, 12 * s), 0, 0.6, 180) for s in (-1, 1)] +
+                  [slot(bush, (x * s, y * s), 0, 0.6, 180)
+                   for x, y in ((3, 15), (15, 3), (-15, 4)) for s in (-1, 1)] +
+                  [slot(bench, (5 * s, 5 * s), 45, 0.6) for s in (-1, 1)]),
+        # A site: barriers round it, a skip, stacks of crates, cones.
+        'construction': (1.5, [slot(barrier, (16.5, -12 + 3 * k), 90, 0.8) for k in range(9)] +
+                         [slot(barrier, (-12 + 3 * k, -16.5), 0, 0.8) for k in range(9)] +
+                         [slot('prefabs/town/skip.prefab', (-9, 10), 15, 0.9),
+                          slot(CARS, (8, 9), 35, 0.4, 20)] +
+                         [slot(crate, (x, y), 0, 0.7, 45)
+                          for x, y in ((-4, -6), (-5.1, -6), (-4.5, -7.1), (6, -4), (7.1, -4),
+                                       (-12, -2), (-12, -3.1), (2, 12))] +
+                         [slot(cone, (x, y), 0, 0.7, 60)
+                          for x, y in ((12, 2), (10, 4), (8, 6), (-14, 14), (0, -12),
+                                       (2, -12), (4, -12))]),
+    }
+    names = []
+    for kind, (weight, slots) in blocks.items():
+        relative = 'assets/data/blocks/%s.asset' % kind
+        scriptable(relative, 'BlockSpec', {
+            'title': kind, 'ground': ref('prefabs/town/%sGround.prefab' % kind),
+            'weight': weight, 'slots': slots})
+        names.append(ref(relative))
+    # Along the +X side's road: lamps on the walk reaching out over it, cars
+    # parked by the kerb.
+    scriptable('assets/data/town.asset', 'TownSpec', {
+        'tileSize': TILE_SIZE, 'loadDistance': 40.0, 'unloadDistance': 70.0, 'blocks': names,
+        'roadside': [slot(light, (KERB_LINE - 0.35, -6.0), 0, 0.35),
+                     slot(CARS, (KERB_LINE + 1.4, -13.0), 90, 0.3, 3),
+                     slot(CARS, (KERB_LINE + 1.4, 3.0), -90, 0.3, 3),
+                     slot(CARS, (KERB_LINE + 1.4, 12.0), 90, 0.3, 3)]})
 
 
 def scene():
     survivor = ref('assets/data/survivor.asset')
     player_art = 'assets/models/player.gltf'
-    entities = [
-        entity('Ground', transform((0, 0, -0.2), scale=(HALF * 2 + 4, HALF * 2 + 4, 0.2)),
-               {'MeshRendererComponent': {'mesh': 'builtin:cube',
-                                          'materials': [ref('assets/materials/street.mat')],
-                                          'tint': [1, 1, 1, 1], 'castsShadow': True}},
-               box((1, 1, 1), (0, 0, 0.5))),
-        wall('Wall North', (HALF + 0.5, 0, 0), (1, HALF * 2 + 2, 2.4)),
-        wall('Wall South', (-HALF - 0.5, 0, 0), (1, HALF * 2 + 2, 2.4)),
-        wall('Wall West', (0, HALF + 0.5, 0), (HALF * 2 + 2, 1, 2.4)),
-        wall('Wall East', (0, -HALF - 0.5, 0), (HALF * 2 + 2, 1, 2.4)),
-    ]
-
-    # Wrecks and crates to dodge round, kept clear of the middle.
-    colours = list(CAR_COLOURS)
-    for i, (at, yaw) in enumerate((((9, 7, 0), 30), ((-8, -10, 0), -65), ((-12, 9, 0), 80),
-                                   ((13, -11, 0), 5), ((-3, 12, 0), 95), ((16, 14, 0), -20))):
-        entities.append(placed('prefabs/props/car_%s.prefab' % colours[i % len(colours)], at,
-                               yaw))
-    for at in ((5, -6, 0), (6, -6, 0), (5.5, -6, 1), (-5, 5, 0), (-6, 4.4, 0), (15, 3, 0),
-               (-15, -3, 0), (-15, -2, 0), (2, 14, 0), (3, 14, 0), (-3, -15, 0)):
-        entities.append(placed('prefabs/props/crate.prefab', at, (at[0] * 37) % 90))
-
-    # Street lights along both sidewalks, staggered, and one up the side
-    # street; each arm reaches out over the road.
-    kerb = ROAD_HALF + GUTTER + KERB + 0.35
-    for x, side in ((-17, 1), (-3, 1), (17, 1), (-10, -1), (4, -1), (19, -1)):
-        entities.append(placed('prefabs/props/streetLight.prefab', (x, side * kerb, 0),
-                               -90 * side))
-    entities.append(placed('prefabs/props/streetLight.prefab', (14 + GUTTER + KERB + 0.35, 15, 0),
-                           180))
+    entities = []
 
     entities.append(entity(
         'Player', transform((0, 0, 0)),
@@ -554,15 +671,17 @@ def scene():
                                         'trigger': False, 'layer': CHARACTER_LAYER}},
         body(80.0, friction=0.0, lock=True, damping=0.0),
         {'Survivor': {'spec': survivor}},
-        {'Gunner': {}},
-        {'Mover': {'turnRate': 14.0}},
+        {'Gunner': {'hand': in_model('/2', HAND_NODE)}},
+        {'Mover': {'turnRate': 14.0, 'facing': '/3'}},
         {'BodyAnimation': {'walkClip': 'run', 'idleClip': 'idle', 'crawlClip': '',
                            'attackClip': '', 'dieClip': 'die', 'walkStride': 5.5,
                            'crawlStride': 1.0}},
         {'Prey': {}},
         {'ScriptComponent': {'script': 'Player', 'fields': {}}},
-        children=[entity('Facing', transform(), children=[
-            body_model(player_art, PLAYER_LOOK, animated(player_art, 'idle'))])],
+        {'Ragdolled': {'ragdoll': '/2'}},
+        children=[entity('Facing', transform(), **{'$sceneId': 3}, children=[
+            dict(body_model(player_art, PLAYER_LOOK, animated(player_art, 'idle')),
+                 **{'$sceneId': 2})])],
         **{'$sceneId': 1}))
 
     # Looking down at them from behind and above, along +X.
@@ -585,7 +704,7 @@ def scene():
                     'MovementSystem', 'BodyAnimationSystem', 'VoiceSystem', 'MuzzleSystem',
                     'RunSystem', 'HordeSystem', 'ComboSystem', 'KnockdownSystem',
                     'ExplosiveSystem', 'DebrisSystem', 'AlarmSystem', 'PropSystem',
-                    'PickSystem', 'RemainsSystem', 'CorpseSystem', 'BleedingSystem', 'BleedOutSystem',
+                    'PickSystem', 'TownSystem', 'RemainsSystem', 'CorpseSystem', 'BleedingSystem', 'BleedOutSystem',
                     'BloodTrailSystem'],
         'services': ['DamageService', 'DeathService', 'GoreService', 'FeedbackService',
                      'HeldWeaponService', 'MusicService', 'ProgressService',
@@ -613,6 +732,7 @@ def main():
     materials()
     data()
     prefabs()
+    town()
     scene()
     print('Wrote the project in', ROOT)
 

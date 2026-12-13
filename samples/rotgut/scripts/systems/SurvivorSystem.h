@@ -1,8 +1,10 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "components/Survivor.h"
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/system.h>
 #include "data/Events.h"
+
+#include <glm/glm/ext/vector_float3.hpp>
 
 #include <vector>
 

@@ -4996,10 +4996,9 @@ void InspectorPanel::drawUnusedOverrides(EditorContext& context,
     }
 
     if (!m_unused.items.empty())
-      for (const sfs::Entity& entity : sfs::hierarchy::descendants(root))
-        if (const auto* prefabLink =
-                entity.getComponent<const sfs::PrefabLinkComponent>();
-            prefabLink && (prefabLink->id & sfs::kModelNodeIdBit) != 0)
+      for (const sfs::PrefabLinkComponent& prefabLink :
+           sfs::hierarchy::descendants<const sfs::PrefabLinkComponent>(root))
+        if ((prefabLink.id & sfs::kModelNodeIdBit) != 0)
         {
           m_unused.modelNodes = true;
           break;

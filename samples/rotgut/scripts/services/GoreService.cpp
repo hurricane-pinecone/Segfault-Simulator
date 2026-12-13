@@ -1,19 +1,42 @@
 #include "services/GoreService.h"
 
+#include <engine/core/assets/prefabRef.h>
+#include <engine/core/components/particleEmitterComponent.h>
+#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/components/transformComponent.h>
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/registry.h>
+#include <engine/core/particles/particleCurves.h>
+#include <engine/core/particles/particleEffect.h>
+#include <engine/core/particles/particleEngine.h>
+#include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/audio.h>
+#include <engine/runtime/facilities/graphics.h>
+#include <engine/runtime/facilities/prefabs.h>
+#include <engine/runtime/rendering/modules/decalModule.h>
+#include <engine/runtime/rendering/modules/particleModule.h>
 #include "components/Bleeding.h"
 #include "components/BleedOut.h"
 #include "components/BloodTrail.h"
 #include "components/Zombie.h"
+#include "data/Body.h"
 #include "data/EffectsSpec.h"
+#include "data/Events.h"
+#include "data/GoreSpec.h"
 #include "data/Random.h"
 #include "data/Stains.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <iterator>
+#include <random>
 #include <string>
+#include <vector>
 
 namespace rotgut
 {
@@ -116,10 +139,10 @@ void GoreService::onLimbSevered(const LimbSeveredEvent& severed)
   // Before the gib, whose own emitter bleeds with these effects.
   sfs::ParticleModule* module = particles();
   const GoreSpec& gore = goreSpec(assets());
+  const bool arm = severed.part == Part::ArmL || severed.part == Part::ArmR;
+  const sfs::PrefabRef& limb = arm ? gore.armGib : gore.legGib;
   const sfs::PrefabRef& prefab =
-      severed.part == Part::Head                                 ? gore.headGib
-      : severed.part == Part::ArmL || severed.part == Part::ArmR ? gore.armGib
-                                                                 : gore.legGib;
+      severed.part == Part::Head ? gore.headGib : limb;
   throwGib(prefab, severed.joint, severed.direction, severed.force);
   audio().playAt(gore.crunch, severed.joint, 0.9f);
 

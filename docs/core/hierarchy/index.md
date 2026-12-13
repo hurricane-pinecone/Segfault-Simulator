@@ -46,6 +46,7 @@ All are in `sfs::hierarchy`.
 | `descendants(root)` | Everything below `root` (not `root` itself), parents first |
 | `descendants<Terms...>(root)` | The entities below `root` that match the terms, parents first, as rows |
 | `findDescendant<Terms...>(root)` | The first entity below `root`, parents first, that matches the terms |
+| `findAncestor<Terms...>(entity)` | The entity itself or its nearest ancestor that matches the terms (Unity's `GetComponentInParent`): what a struck bone or collider belongs to. Walks the parent links up, allocating nothing |
 | `roots(registry)` | The entities with no parent, in id order (`scene.roots()` from a scene) |
 | `preorder(registry)` | Every entity, parents first, with its parent's place in the list (`scene.preorder()` from a scene) |
 | `worldMatrix(entity)` | Local-to-world matrix: the parents' matrices times the entity's own. Always fresh (see [World matrices](#world-matrices)) |
@@ -170,6 +171,10 @@ for (Rotor& spin : sfs::hierarchy::childrenOf<Rotor>(robot))
 // takes several terms, as a query does.
 const sfs::Entity head = sfs::hierarchy::findChild<Head>(robot);
 const sfs::Entity mount = sfs::hierarchy::findDescendant<WeaponMount>(robot);
+
+// Up instead: the robot a hit collider belongs to, whether it hit the robot's
+// own body or a part anywhere below it.
+const sfs::EntityView hitRobot = sfs::hierarchy::findAncestor<Robot>(hit.entity);
 const sfs::Entity lamp = sfs::hierarchy::findChild<Lamp, sfs::Excluding<Broken>>(robot);
 const sfs::Entity rig = sfs::hierarchy::findChild<sfs::AnimatorComponent>(guard);
 if (rig.isValid())

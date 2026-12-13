@@ -13,6 +13,7 @@
   "attackReach": 1.5,
   "heft": 4.0,
   "knock": 9.0,
+  "special": true,
   "xp": 8,
   "coins": 5
  }

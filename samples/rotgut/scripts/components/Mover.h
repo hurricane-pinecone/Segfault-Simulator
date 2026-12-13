@@ -1,6 +1,6 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/ecs/entity.h>
 
 #include <glm/glm/ext/vector_float2.hpp>
 
@@ -19,8 +19,9 @@ struct [[sfs::component]] Mover
 
   /** A way to face (flat) instead of where it goes; zero: where it goes. */
   [[sfs::hide]] glm::vec2 look{0.0f};
-  /** The node turned to face its way (the model's parent, "Facing"). */
-  [[sfs::hide]] sfs::Entity facing;
+  /** The node turned to face its way (the model's parent, "Facing"; set in
+   *  its prefab). */
+  [[sfs::part("Facing")]] sfs::Entity facing;
 };
 
 } // namespace rotgut

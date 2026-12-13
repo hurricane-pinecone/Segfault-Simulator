@@ -1,6 +1,6 @@
 #pragma once
 
-#include <sfs/sfs.h>
+#include <engine/core/ecs/entity.h>
 
 namespace rotgut
 {

@@ -1,7 +1,7 @@
 #pragma once
 
-#include <sfs/sfs.h>
-#include "components/Mover.h"
+#include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/system.h>
 
 namespace rotgut
 {
@@ -21,7 +21,6 @@ protected:
 private:
   // Finds a mover's Facing node below it (once its model has loaded); false
   // while it's not there yet.
-  static bool findFacing(const sfs::Entity& entity, Mover& mover);
 };
 
 } // namespace rotgut
