@@ -2,4 +2,4 @@
 sort-fields: false
 # The clang-format version that formats this tree (CI and the pre-commit hook use it too).
 clang-format: 17.0.6
-exclude: engine/lib, editor/lib, build, build-win, build-web, samples/platformer2d/.sfs, samples/showcase3d/.sfs
+exclude: engine/lib, editor/lib, build, build-win, build-web, samples/platformer2d/.sfs, samples/rotgut/.sfs

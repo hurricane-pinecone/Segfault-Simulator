@@ -36,7 +36,7 @@ engine/src/shaders → the WGSL shaders, embedded into engine-webgpu
 engine/docs/       → contributor docs (internal engine design)
 editor/            → SfsEditor, the editor
 player/            → SfsPlayer, which plays an exported game
-samples/           → the sample projects, made in the editor (showcase3d,
+samples/           → the sample projects, made in the editor (rotgut,
                      platformer2d)
 ```
 
@@ -120,7 +120,7 @@ crun-web
 ```
 
 The web build emits both sample projects into the Pages artifact
-(`build-web/bin`): Glowfall Isle (`samples/showcase3d`) at the root
+(`build-web/bin`): Rotgut (`samples/rotgut`) at the root
 (`index.html`) and Neon Sprint (`samples/platformer2d`) under
 `samplePlatformer/`. The `deploy-web` workflow publishes that directory, so they
 land at the site root and `<site>/samplePlatformer` respectively. It needs a

@@ -157,10 +157,16 @@ void PlayerApp::fail(const std::string& message, int exitCode)
 
   const std::string title =
       m_manifest.name.empty() ? std::string("Game") : m_manifest.name;
-  // Works without a window too (when one couldn't be made).
+  // Works without a window too (when one couldn't be made). In a browser the
+  // log file is in memory only: its lines are in the browser's console.
+#ifdef __EMSCRIPTEN__
+  const std::string details =
+      "\n\nDetails are in the browser's developer console.";
+#else
   const std::string details = m_logPath.empty()
                                   ? std::string()
                                   : "\n\nDetails are in " + m_logPath.string();
+#endif
   SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
                            title.c_str(),
                            (message + details).c_str(),
@@ -250,10 +256,17 @@ int PlayerApp::play(const std::vector<std::string>& arguments)
   // A headless game still lays its UI out at the window's size.
   if (!init(title, m_manifest.windowWidth, m_manifest.windowHeight))
   {
+#ifdef __EMSCRIPTEN__
+    fail("The game couldn't start: this browser didn't give it WebGPU "
+         "graphics. It needs a recent Chrome, Edge or Safari with WebGPU on, "
+         "and hardware acceleration enabled.",
+         sfs::exitCodes::COULD_NOT_START);
+#else
     fail("The game couldn't start: no graphics driver it can use was found "
          "(it needs Vulkan, Direct3D 12, Metal or OpenGL). Updating the "
          "graphics driver may help.",
          sfs::exitCodes::COULD_NOT_START);
+#endif
     return exitCode();
   }
 

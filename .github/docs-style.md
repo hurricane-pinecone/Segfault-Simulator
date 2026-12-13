@@ -81,7 +81,7 @@ on each PR.
   - Never use farming or any other game's terms: no farms, farm hands,
     tractors, crops, fields of crops, harvests or seeds, and no types from a
     game built on the engine.
-  - Never reference the sample projects' code (`samples/showcase3d`,
+  - Never reference the sample projects' code (`samples/rotgut`,
     `samples/platformer2d`, their scripts and scenes).
   - Use neutral names any game could have: `Player`, `Enemy`, `Health`,
     `Door`, `Pickup`, `Projectile`, `Spawner`, `Inventory`, `DamageTaken`,
