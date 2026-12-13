@@ -53,6 +53,12 @@ function(sfs_add_web_game target)
     if(no_scene)
         message(FATAL_ERROR "${project_file} names no start scene")
     endif()
+    # Its render scale, if it names one (the share of the window the 3D scene
+    # is drawn at), into game.json as an export writes it.
+    string(JSON render_scale ERROR_VARIABLE no_scale GET "${project}" renderScale)
+    if(no_scale)
+        set(render_scale 1)
+    endif()
     string(REGEX REPLACE "[^A-Za-z0-9]" "_" module "${name}")
     if(module STREQUAL "" OR module MATCHES "^[0-9]")
         set(module "Game${module}")
@@ -89,7 +95,8 @@ function(sfs_add_web_game target)
     file(WRITE "${staging}/game.json"
         "{\n  \"formatVersion\": 1,\n  \"name\": ${name_json},\n"
         "  \"moduleName\": ${module_json},\n  \"startScene\": ${start_scene_json},\n"
-        "  \"windowWidth\": ${ARG_WIDTH},\n  \"windowHeight\": ${ARG_HEIGHT}\n}\n")
+        "  \"windowWidth\": ${ARG_WIDTH},\n  \"windowHeight\": ${ARG_HEIGHT},\n"
+        "  \"renderScale\": ${render_scale}\n}\n")
 
     # The page: the engine's shell, filled in for this game.
     file(READ "${SFS_WEB_GAME_ENGINE_DIR}/web/shell.html" shell)

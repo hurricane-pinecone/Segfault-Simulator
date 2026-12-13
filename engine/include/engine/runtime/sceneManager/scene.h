@@ -169,6 +169,9 @@ public:
   template <typename TObject>
   TObject& attachObject(const Entity& entity);
 
+  /** The game's sound: one-off sounds, music, volumes (facility::Audio). */
+  inline facility::Audio audio();
+
   /** The scene's cameras (facility::Cameras). */
   inline facility::Cameras cameras();
 
@@ -445,6 +448,10 @@ public:
    * @return a range of Entity, read from the registry as it goes
    */
   inline hierarchy::RootRange roots() { return hierarchy::roots(m_registry); }
+
+  /** The game's saves: reflected structs kept between runs (facility::Saves).
+   */
+  inline facility::Saves saves();
 
   /**
    * The scene's one T, a type marked [[sfs::scene_data]] (a match's scoreboard,

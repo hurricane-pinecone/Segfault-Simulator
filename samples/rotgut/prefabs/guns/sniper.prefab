@@ -1,0 +1,77 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Sniper"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "children": [
+   {
+    "$prefab": "asset:d9e9baeaa2555e8b8b9e14f7fa0d0347",
+    "$id": "model"
+   },
+   {
+    "NameComponent": {
+     "name": "Muzzle"
+    },
+    "TransformComponent": {
+     "position": [
+      1.05,
+      0.0,
+      0.055
+     ],
+     "rotation": [
+      1.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      1,
+      1,
+      1
+     ]
+    },
+    "PointLightComponent": {
+     "color": [
+      1.0,
+      0.75,
+      0.35
+     ],
+     "intensity": 0.0,
+     "radius": 5.0,
+     "offset": [
+      0,
+      0,
+      0
+     ],
+     "castsShadow": true,
+     "sourceRadius": 0.05,
+     "spot": false
+    },
+    "Muzzle": {
+     "glow": 6.0,
+     "fade": 30.0
+    },
+    "$id": "muzzle"
+   }
+  ]
+ }
+}

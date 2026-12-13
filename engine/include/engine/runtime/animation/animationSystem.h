@@ -36,6 +36,15 @@ class MeshLibrary;
  *   deform that entity's copy of the mesh on the GPU, and which culling,
  *   picking and deformers read the pose from.
  *
+ * An animator whose entity has a simulating RagdollComponent leaves its
+ * joints to physics while the game plays: its time stops, nothing is sampled
+ * and its skinned meshes follow the joints where physics has them. Once the
+ * ragdoll lets go it blends from where they lay into its clip over the
+ * ragdoll's blendTime, from their world placements, so the game may move the
+ * character first (to where the body lies, to get up from there). One whose
+ * ragdoll keeps its pose (RagdollComponent::keepPose) leaves its joints
+ * where they lie instead.
+ *
  * An animator none of whose skinned meshes was drawn since its last pose
  * (off screen, out of every shadow) is posed only every few updates; its
  * time still runs. Which updates those are comes from its own and its
@@ -118,15 +127,21 @@ private:
   void bind(const Entity& entity, AnimatorBinding& binding);
   void bindNodes(const Entity& entity, AnimatorBinding& binding);
   void bindSkins(AnimatorBinding& binding);
+  // Blends m_pose from where its ragdoll let go of its joints, by how much
+  // of the blend is left.
+  void blendFromLetGo(const Entity& entity, const AnimatorBinding& binding);
   // The animator's clips (null: none, or not loaded); `waiting` says whether
   // they, or a mesh that tells whose they are, are still loading.
   std::shared_ptr<const AnimationSet>
   clipsFor(const AnimatorComponent& animator, bool& waiting) const;
   // Each node relative to the animator (m_models), down the tree.
   void composeModels(const AnimatorBinding& binding);
-  // Samples its clips, moves its joints (playing) and poses its skinned
-  // meshes.
-  void pose(AnimatorComponent& animator);
+  // A limp ragdoll's skinned meshes posed from its joints where physics has
+  // them, its clips left alone; where they are is kept for the let-go blend.
+  void follow(const Entity& entity, AnimatorBinding& binding);
+  // Samples its clips, blends from a ragdoll's let-go, moves its joints
+  // (playing) and poses its skinned meshes.
+  void pose(const Entity& entity, AnimatorComponent& animator, float seconds);
   // Its clips' layers sampled and blended into m_pose, from rest.
   void sample(AnimatorComponent& animator);
   // Each skinned mesh's palette and bounds, to the mesh library.

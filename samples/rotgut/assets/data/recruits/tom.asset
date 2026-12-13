@@ -1,0 +1,10 @@
+{
+ "formatVersion": 1,
+ "type": "RecruitSpec",
+ "fields": {
+  "title": "Tom",
+  "blurb": "Night guard. Steady.",
+  "prefab": "asset:405d7379169654b9a3fd5722162e5112",
+  "weapon": "asset:1ea922a06d1d5bc3b0cc128aa4270104"
+ }
+}

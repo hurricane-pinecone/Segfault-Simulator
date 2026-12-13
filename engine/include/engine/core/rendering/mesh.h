@@ -168,6 +168,10 @@ struct MeshMaterial
   // without mipmaps, so IRenderer::updateTexture() can change them in place.
   std::shared_ptr<const TextureData> terrainPaint;
   std::shared_ptr<const TextureData> terrainTint;
+  // A stain layer's tiles (IRenderer::createStainLayer()), drawn in place of
+  // the standard surface: each instance's uvRect picks its tile (x: the
+  // tile's index plus where in it the quad starts; see DecalModule). 0: none.
+  uint32_t stainLayer = 0;
 
   // Materials (by name, e.g. "asset:<id>") to draw instead while a visual
   // style with the tag is active: (tag, material) pairs (see

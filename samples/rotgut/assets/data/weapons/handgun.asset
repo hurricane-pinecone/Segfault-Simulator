@@ -1,0 +1,24 @@
+{
+ "formatVersion": 1,
+ "type": "WeaponSpec",
+ "fields": {
+  "title": "Handgun",
+  "kind": "Pistol",
+  "trait": "Reliable",
+  "damage": 22.0,
+  "fireRate": 3.0,
+  "pellets": 1,
+  "spread": 4.0,
+  "range": 14.0,
+  "kick": 0.11,
+  "volume": 0.45,
+  "critChance": 0.08,
+  "critDamage": 2.0,
+  "magazine": 12,
+  "reloadTime": 1.1,
+  "icon": "asset:1a32534d2010544cbb112c3774c5c98e",
+  "model": "asset:772e28ffc0ad5b8aa916c9755409d6ee",
+  "sound": "assets/sounds/shot.wav",
+  "reloadSound": "assets/sounds/reload.wav"
+ }
+}

@@ -1,0 +1,10 @@
+{
+ "formatVersion": 1,
+ "type": "RecruitSpec",
+ "fields": {
+  "title": "Marcy",
+  "blurb": "Ex-army medic. Brutal up close.",
+  "prefab": "asset:56ffb6eae10f521c88e74e92d3f55387",
+  "weapon": "asset:890f55e218525a92ac4bde80a4cfed49"
+ }
+}

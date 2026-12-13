@@ -1,0 +1,9 @@
+{
+ "formatVersion": 1,
+ "type": "SurvivorSpec",
+ "fields": {
+  "health": 80.0,
+  "speed": 5.5,
+  "hurtGrace": 0.5
+ }
+}

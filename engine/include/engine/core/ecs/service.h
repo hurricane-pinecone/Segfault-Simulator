@@ -58,6 +58,8 @@ protected:
   inline facility::Animation animation() const;
   /** The scene's asset loading (facility::Assets). */
   inline facility::Assets assets() const;
+  /** The game's sound: one-off sounds, music, volumes (facility::Audio). */
+  inline facility::Audio audio() const;
   /** The scene's cameras (facility::Cameras). */
   inline facility::Cameras cameras() const;
 
@@ -112,6 +114,10 @@ protected:
    */
   template <typename T>
   void removeSceneData();
+
+  /** The game's saves: reflected structs kept between runs (facility::Saves).
+   */
+  inline facility::Saves saves() const;
 
   /**
    * The scene's one T, a type marked [[sfs::scene_data]] (a clock, the weather,

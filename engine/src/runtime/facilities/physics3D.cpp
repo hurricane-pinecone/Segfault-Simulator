@@ -92,30 +92,24 @@ std::optional<RaycastHit3D> Physics3D::raycast(const Ray& ray,
   return physics ? physics->raycast(ray, maxDistance) : std::nullopt;
 }
 
+std::size_t Physics3D::raycastAll(const Ray& ray,
+                                  std::span<RaycastHit3D> out,
+                                  float maxDistance) const
+{
+  const PhysicsSystem3D* physics = backend();
+  return physics ? physics->raycastAll(ray, out, maxDistance) : 0;
+}
+
 uint64_t Physics3D::revision() const
 {
   const PhysicsSystem3D* physics = backend();
   return physics ? physics->revision() : 0;
 }
 
-void Physics3D::setAngularVelocity(const Entity& entity,
-                                   const glm::vec3& radiansPerSecond) const
-{
-  if (PhysicsSystem3D* physics = backend())
-    physics->setAngularVelocity(entity, radiansPerSecond);
-}
-
 void Physics3D::setGravity(const glm::vec3& gravity) const
 {
   if (PhysicsSystem3D* physics = backend())
     physics->setGravity(gravity);
-}
-
-void Physics3D::setVelocity(const Entity& entity,
-                            const glm::vec3& velocity) const
-{
-  if (PhysicsSystem3D* physics = backend())
-    physics->setVelocity(entity, velocity);
 }
 
 std::shared_ptr<const CollisionWorld3D>

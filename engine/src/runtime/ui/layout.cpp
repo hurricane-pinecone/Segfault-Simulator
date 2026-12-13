@@ -1202,9 +1202,10 @@ private:
       Rect filled = rect;
       filled.width = rect.width * std::clamp(node.value, 0.0f, 1.0f);
 
+      // Filled in its tint (tint(colour)), as SwiftUI's is, or the accent.
       if (filled.width > 0.5f)
         box(filled,
-            toVec(m_theme.accent, env.opacity),
+            toVec(env.mask ? env.color : m_theme.accent, env.opacity),
             std::min(radius, filled.width * 0.5f));
 
       break;

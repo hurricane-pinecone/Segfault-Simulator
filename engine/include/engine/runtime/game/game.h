@@ -215,6 +215,14 @@ public:
   }
 
   /**
+   * Draws the 3D scene at a share of the window's resolution, each way, the
+   * UI at the window's own (IRenderer::setRenderScale()): below 1 for speed,
+   * stretched to fill it. Takes effect from the next frame.
+   * @param scale the share, kept between 0.25 and 2
+   */
+  void setRenderScale(float scale);
+
+  /**
    * Runs the game as a command line says (RunOptions, docs/runtime/headless),
    * before setup(): the game's arguments; fixed frames; a deterministic run
    * (fixed frames, every scene's jobs and planning in lockstep, the engine's
@@ -228,6 +236,16 @@ public:
    *         trace file that can't be written
    */
   bool setRunOptions(const RunOptions& options);
+
+  /**
+   * Where the game's saves go (facility::Saves), for the whole process: the
+   * player gives the game's own folder for its user files, the editor the
+   * project's, so a game played in either finds the same saves. A run's
+   * `--save-dir` (setRunOptions()) replaces it.
+   * @param folder the folder (made when the first save is written); empty:
+   *        none, and saves().available() is false
+   */
+  static void setSaveFolder(const std::filesystem::path& folder);
 
   /** Starts the game's scenes: their backends, then onSetup(). */
   void setup();

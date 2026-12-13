@@ -1,6 +1,8 @@
 #include "../../testHarness.h"
 #include "../rendering/mockRenderer.h"
 #include "engine/core/components/boxCollider3DComponent.h"
+#include "engine/core/components/cameraComponent.h"
+#include "engine/core/components/cameraFollowComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/registry.h"
@@ -228,7 +230,7 @@ int main()
       CHECK(!physics.overlaps(CollisionShape3D{}, {}, yawRotation(0.0f)));
       CHECK(!physics.hasBody(entity));
       CHECK(physics.revision() == 0u);
-      physics.setVelocity(entity, {1.0f, 0.0f, 0.0f});
+      physics.addImpulse(entity, {1.0f, 0.0f, 0.0f});
 
       const facility::Navigation navigation = scene.navigation();
       CHECK(!navigation.available());
@@ -372,6 +374,46 @@ int main()
     CHECK(!world.scene->physics().available());
     CHECK(snapshot && snapshot->size() == 1u);
     CHECK(snapshot && snapshot->bodies().front().id == world.box.getId());
+  }
+
+  TEST("cameras().shake() should start a shake on a following camera, and "
+       "pass over one that follows nothing")
+  {
+    AssetStore store;
+    Scene scene{0, SceneBackends{.assetStore = store}};
+    Entity camera = scene.createEntity();
+    camera.addComponent<CameraFollowComponent>();
+    Entity still = scene.createEntity();
+    scene.flushEntities();
+
+    scene.cameras().shake(camera, 2.0f, 0.3f, 2.0f);
+    const auto* follow = camera.getComponent<CameraFollowComponent>();
+    CHECK(follow->shakeStrength == 1.0f);
+    CHECK(follow->shakeDuration == 0.3f);
+    CHECK(follow->shakeDecay == 2.0f);
+    scene.cameras().shake(still, 1.0f);
+    CHECK(!still.hasComponent<CameraFollowComponent>());
+  }
+
+  TEST("cameras().shake() with no camera named should shake the active one")
+  {
+    World world;
+    Entity camera = world.scene->createEntity();
+    camera.addComponent<TransformComponent>();
+    camera.addComponent<CameraComponent>();
+    camera.addComponent<CameraFollowComponent>();
+    Entity other = world.scene->createEntity();
+    other.addComponent<TransformComponent>();
+    CameraComponent off;
+    off.active = false;
+    other.addComponent<CameraComponent>(off);
+    other.addComponent<CameraFollowComponent>();
+    world.step();
+
+    world.scene->cameras().shake(0.5f, 0.4f);
+    CHECK(camera.getComponent<CameraFollowComponent>()->shakeStrength == 0.5f);
+    CHECK(camera.getComponent<CameraFollowComponent>()->shakeDuration == 0.4f);
+    CHECK(other.getComponent<CameraFollowComponent>()->shakeStrength == 0.0f);
   }
 
   return testing::report("facilitiesTests");

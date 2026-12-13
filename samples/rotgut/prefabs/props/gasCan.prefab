@@ -1,0 +1,87 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "GasCan"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "BoxCollider3DComponent": {
+   "size": [
+    0.32,
+    0.18,
+    0.42
+   ],
+   "offset": [
+    0,
+    0,
+    0.21
+   ],
+   "trigger": false
+  },
+  "RigidBody3DComponent": {
+   "mass": 6.0,
+   "kinematic": false,
+   "friction": 0.6,
+   "bounciness": 0.2,
+   "linearDamping": 0.1,
+   "angularDamping": 0.2,
+   "gravityScale": 1.0,
+   "lockRotation": false,
+   "touchStatic": false
+  },
+  "Explosive": {
+   "health": 15.0,
+   "radius": 3.2,
+   "damage": 80.0,
+   "fuse": 0.15,
+   "leavesWreck": false
+  },
+  "Scattered": {},
+  "ParticleEmitterComponent": {
+   "effect": "rotgut.fire",
+   "offset": [
+    0,
+    0,
+    0.42
+   ],
+   "enabled": false,
+   "rate": 1.0,
+   "turnWithEntity": false,
+   "inheritVelocity": 0.0,
+   "tint": [
+    1,
+    1,
+    1,
+    1
+   ],
+   "shapeScale": [
+    1.6,
+    1.6
+   ],
+   "maxParticles": 0
+  },
+  "children": [
+   {
+    "$prefab": "asset:c331413c85505926a6623209331e5db8",
+    "$id": "model"
+   }
+  ]
+ }
+}

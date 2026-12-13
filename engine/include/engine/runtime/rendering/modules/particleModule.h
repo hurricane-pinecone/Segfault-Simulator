@@ -9,7 +9,6 @@
 
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace sfs
@@ -55,12 +54,24 @@ protected:
   bool rebuildsEveryFrame() const override { return true; }
 
 private:
+  // A look's material: its texture, drawn glowing (additive) or blended, lit
+  // or not. Few: found by a look along them, nothing built to look one up.
+  struct Look
+  {
+    std::string texture;
+    bool glow = false;
+    bool lit = false;
+    MaterialHandle material;
+  };
+
   AssetStore& m_assets;
   Registry* m_registry = nullptr;
   std::unique_ptr<IParticleCollisionSource> m_collision;
   MeshHandle m_quad;
+  // This frame's batches, their room kept from frame to frame.
+  std::vector<ParticleSpriteBatch> m_batches;
   MeshHandle m_litQuad; // a lit effect's (ParticleEffectDesc::lit)
-  std::unordered_map<std::string, MaterialHandle> m_materials;
+  std::vector<Look> m_looks;
 };
 
 } // namespace sfs

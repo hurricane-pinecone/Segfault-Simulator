@@ -1,0 +1,45 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Crate"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "BoxCollider3DComponent": {
+   "size": [
+    1,
+    1,
+    1
+   ],
+   "offset": [
+    0,
+    0,
+    0.5
+   ],
+   "trigger": false
+  },
+  "children": [
+   {
+    "$prefab": "asset:f2e8f49dd2405c099ee385a695a032e0",
+    "$id": "model"
+   }
+  ]
+ }
+}

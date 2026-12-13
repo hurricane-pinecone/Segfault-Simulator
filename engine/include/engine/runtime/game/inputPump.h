@@ -24,10 +24,10 @@ struct SceneView
 };
 
 /**
- * Turns the platform's mouse and keyboard events into a frame's Input, as
- * Game polls them: mouse positions relative to where the scene is drawn and in
- * the pixels it's drawn in, presses that happen between frames kept. Game owns
- * one.
+ * Turns the platform's mouse, keyboard and gamepad events into a frame's Input,
+ * as Game polls them: mouse positions relative to where the scene is drawn and
+ * in the pixels it's drawn in, presses that happen between frames kept. Game
+ * owns one.
  */
 class InputPump
 {
@@ -43,15 +43,16 @@ public:
    */
   void beginFrame(const SceneView& view, glm::vec2 scale, bool mouse);
 
-  /** Ends the frame's polling: the keyboard's state is read. */
+  /** Ends the frame's polling: the keyboard's and gamepads' state is read. */
   void endFrame();
 
   /** @return the frame's input */
   inline Input& input() { return m_input; }
 
   /**
-   * Puts a mouse or keyboard event into the frame's input. Only the view's
-   * window gives mouse positions and presses.
+   * Puts a mouse, keyboard or gamepad event into the frame's input: a pad
+   * plugged in or out, a button's press. Only the view's window gives mouse
+   * positions and presses.
    * @param event the event (others are ignored)
    */
   void pump(const SDL_Event& event);

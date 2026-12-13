@@ -947,8 +947,8 @@ int main()
     shadows.pointLights = 2;
     h.system.setShadowSettings(shadows);
 
-    // Five lights along y through the target, one off behind the camera, and
-    // one that doesn't cast.
+    // Five lights along y through the target, one off behind the camera, one
+    // that doesn't cast, and one that's off (nearest of all, but dark).
     for (int i = 0; i < 5; ++i)
     {
       Entity lamp = h.scene.createEntity();
@@ -969,6 +969,11 @@ int main()
     PointLightComponent noShadow{glm::vec3(1.0f), 1.0f, 2.0f};
     noShadow.castsShadow = false;
     plain.addComponent<PointLightComponent>(noShadow);
+    Entity dark = h.scene.createEntity();
+    dark.addComponent<TransformComponent>(
+        TransformComponent{{0.0f, 0.5f, 0.0f}});
+    dark.addComponent<PointLightComponent>(
+        PointLightComponent{glm::vec3(1.0f), 0.0f, 2.0f});
 
     // A box by the first light, and one well away from every light.
     const MeshHandle box = h.system.meshes().add(meshes::box({1, 1, 1}));

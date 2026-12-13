@@ -1,0 +1,244 @@
+#include "systems/KnockdownSystem.h"
+
+#include "components/Mover.h"
+#include "data/Events.h"
+#include "data/Throw.h"
+
+#include <glm/glm/ext/quaternion_trigonometric.hpp>
+#include <glm/glm/geometric.hpp>
+
+#include <algorithm>
+#include <cmath>
+
+namespace rotgut
+{
+
+namespace
+{
+// Shoved this hard, m/s, a zombie goes down.
+constexpr float KNOCKDOWN = 5.0f;
+// A stagger: the fastest it throws a body back, how quickly that dies away
+// (a second's share), and how long it lasts for each m/s, at most.
+constexpr float MAX_STAGGER = 6.0f;
+constexpr float STAGGER_DRAG = 7.0f;
+constexpr float STAGGER_PER_SPEED = 0.08f;
+constexpr float LONGEST_STAGGER = 0.6f;
+// A fall: how much of the shove throws the whole body and the part struck,
+// how much it lifts, and the fastest a bone may fly.
+constexpr float BODY_SHARE = 0.8f;
+constexpr float PART_SHARE = 0.5f;
+constexpr float LIFT = 0.35f;
+constexpr float FASTEST = 14.0f;
+// How long it lies at least and at most, and how slow its middle must be to
+// count as come to rest.
+constexpr float LIE_LEAST = 1.2f;
+constexpr float LIE_MOST = 4.0f;
+constexpr float AT_REST = 0.4f;
+// How long its get-up clip takes (makeArt.py's getUpBack and getUpFront).
+constexpr float GET_UP = 1.4f;
+// How hard a fall is felt, for each m/s of the shove.
+constexpr float FELT_PER_SPEED = 0.04f;
+} // namespace
+
+void KnockdownSystem::create() { registerComponent<Shove>(); }
+
+void KnockdownSystem::update(double deltaTime)
+{
+  const float dt = static_cast<float>(deltaTime);
+
+  // The shoves this step: a stagger, a fall, or more throw for one down.
+  m_done.clear();
+
+  for (auto [entity, shove] : getEntities<const Shove>())
+  {
+    m_done.push_back(entity);
+    const Zombie* zombie = entity.getComponent<const Zombie>();
+
+    if (zombie && zombie->state == ZombieState::Dead)
+      continue;
+
+    if (entity.hasComponent<KnockedDown>())
+    {
+      if (entity.getComponent<const KnockedDown>()->stage == FallStage::Lying)
+        throwRagdoll(entity,
+                     shove.point,
+                     shove.velocity * BODY_SHARE,
+                     shove.velocity * PART_SHARE,
+                     FASTEST);
+
+      continue;
+    }
+
+    const float speed = glm::length(shove.velocity);
+
+    if (zombie && zombie->ready && speed >= KNOCKDOWN &&
+        ragdollOf(entity).isValid())
+    {
+      knockDown(entity, shove);
+      continue;
+    }
+
+    auto* body = entity.getComponent<sfs::RigidBody3DComponent>();
+
+    if (!body)
+      continue;
+
+    glm::vec2 back(shove.velocity);
+    const float flat = glm::length(back);
+
+    if (flat < 1e-3f)
+      continue;
+
+    back *= std::min(flat, MAX_STAGGER) / flat;
+    const float left = std::min(STAGGER_PER_SPEED * flat, LONGEST_STAGGER);
+    const bool reeling = entity.hasComponent<Staggered>();
+
+    if (!reeling)
+      entity.addComponent<Staggered>();
+
+    Staggered& staggered = *entity.getComponent<Staggered>();
+    staggered.left = std::max(staggered.left, left);
+    const glm::vec2 already =
+        reeling ? glm::vec2(body->velocity) : glm::vec2(0.0f);
+    body->velocity = glm::vec3(already + back, body->velocity.z);
+  }
+
+  for (const sfs::Entity& entity : m_done)
+    entity.removeComponent<Shove>();
+
+  // Staggering bodies slow, then find their feet.
+  m_done.clear();
+
+  for (auto [entity, staggered, body] :
+       registry->query<Staggered, sfs::RigidBody3DComponent>())
+  {
+    staggered.left -= dt;
+    const float keep = std::exp(-STAGGER_DRAG * dt);
+    body.velocity = glm::vec3(glm::vec2(body.velocity) * keep, body.velocity.z);
+
+    if (staggered.left <= 0.0f)
+    {
+      body.velocity = glm::vec3(0.0f, 0.0f, body.velocity.z);
+      m_done.push_back(entity);
+    }
+  }
+
+  for (const sfs::Entity& entity : m_done)
+    entity.removeComponent<Staggered>();
+
+  // The fallen lie, then get up.
+  m_done.clear();
+
+  for (auto [entity, fallen, zombie] :
+       registry->query<KnockedDown, const Zombie>())
+  {
+    fallen.time += dt;
+
+    if (fallen.stage == FallStage::GettingUp)
+    {
+      if (fallen.time >= GET_UP)
+        m_done.push_back(entity);
+
+      continue;
+    }
+
+    const sfs::Entity& torso =
+        zombie.parts[static_cast<std::size_t>(Part::Torso)];
+    const bool still =
+        torso.isValid() && glm::length(physics().velocity(torso)) < AT_REST;
+
+    if ((fallen.time >= LIE_LEAST && still) || fallen.time >= LIE_MOST)
+      if (!standUp(entity, zombie, fallen))
+        m_done.push_back(entity);
+  }
+
+  for (const sfs::Entity& entity : m_done)
+    entity.removeComponent<KnockedDown>();
+}
+
+void KnockdownSystem::knockDown(const sfs::Entity& zombie, const Shove& shove)
+{
+  zombie.addComponent<KnockedDown>();
+  zombie.removeComponent<Staggered>();
+
+  // It looks nowhere while it's down: its facing stays as it fell.
+  if (auto* mover = zombie.getComponent<Mover>())
+    mover->look = glm::vec2(0.0f);
+
+  // Its capsule stands aside while it lies: no longer in anyone's way, nor
+  // moving.
+  if (auto* capsule = zombie.getComponent<sfs::CapsuleCollider3DComponent>())
+    capsule->trigger = true;
+
+  if (auto* body = zombie.getComponent<sfs::RigidBody3DComponent>())
+  {
+    body->kinematic = true;
+    body->velocity = glm::vec3(0.0f);
+  }
+
+  ragdollOf(zombie).getComponent<sfs::RagdollComponent>()->simulating = true;
+  const float speed = glm::length(shove.velocity);
+  const glm::vec3 thrown =
+      shove.velocity +
+      glm::vec3(0.0f, 0.0f, LIFT * glm::length(glm::vec2(shove.velocity)));
+  throwRagdoll(
+      zombie, shove.point, thrown * BODY_SHARE, thrown * PART_SHARE, FASTEST);
+  send(HeavyImpactEvent{std::clamp(speed * FELT_PER_SPEED, 0.2f, 0.6f)});
+}
+
+bool KnockdownSystem::standUp(const sfs::Entity& entity,
+                              const Zombie& zombie,
+                              KnockedDown& fallen)
+{
+  const sfs::Entity ragdoll = ragdollOf(entity);
+  const sfs::Entity& torso =
+      zombie.parts[static_cast<std::size_t>(Part::Torso)];
+
+  if (ragdoll.isValid())
+    ragdoll.getComponent<sfs::RagdollComponent>()->simulating = false;
+
+  stillRagdoll(entity);
+
+  if (auto* capsule = entity.getComponent<sfs::CapsuleCollider3DComponent>())
+    capsule->trigger = false;
+
+  if (auto* body = entity.getComponent<sfs::RigidBody3DComponent>())
+  {
+    body->kinematic = false;
+    body->velocity = glm::vec3(0.0f);
+  }
+
+  if (!torso.isValid())
+    return false;
+
+  // Set down where its middle lies, facing along its body: its feet ahead
+  // lying on its back (the get-up clip has it so), its head lying on its
+  // front.
+  const glm::mat4 lying = sfs::hierarchy::worldMatrix(torso);
+  const glm::vec3 spine = glm::vec3(lying[2]);
+  fallen.faceDown = glm::vec3(lying[0]).z < 0.0f;
+  const sfs::Entity hips = sfs::hierarchy::parentOf(torso);
+  const glm::vec3 middle =
+      sfs::hierarchy::worldPosition(hips.isValid() ? hips : torso);
+
+  if (auto* placed = entity.getComponent<sfs::TransformComponent>())
+    placed->position = glm::vec3(glm::vec2(middle), placed->position.z);
+
+  glm::vec2 ahead = glm::vec2(fallen.faceDown ? spine : -spine);
+  const Mover* mover = entity.getComponent<const Mover>();
+
+  if (glm::length(ahead) > 1e-3f && mover && mover->facing.isValid())
+    if (auto* facing = mover->facing.getComponent<sfs::TransformComponent>())
+      facing->rotation = glm::angleAxis(
+          std::atan2(ahead.y, ahead.x), glm::vec3(0.0f, 0.0f, 1.0f));
+
+  // Legless, it drags itself on from where it lies.
+  if (!has(zombie, Part::LegL) || !has(zombie, Part::LegR))
+    return false;
+
+  fallen.stage = FallStage::GettingUp;
+  fallen.time = 0.0f;
+  return true;
+}
+
+} // namespace rotgut

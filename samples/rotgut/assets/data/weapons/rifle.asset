@@ -1,0 +1,27 @@
+{
+ "formatVersion": 1,
+ "type": "WeaponSpec",
+ "fields": {
+  "title": "Assault Rifle",
+  "kind": "Rifle",
+  "trait": "Pierces 1, half damage after",
+  "damage": 18.0,
+  "fireRate": 7.5,
+  "pellets": 1,
+  "spread": 3.0,
+  "range": 18.0,
+  "pierce": 1,
+  "pierceDamage": 0.5,
+  "kick": 0.14,
+  "volume": 0.45,
+  "critChance": 0.15,
+  "critDamage": 2.0,
+  "dismembers": true,
+  "magazine": 30,
+  "reloadTime": 1.8,
+  "icon": "asset:e0adcdedd8bd5af898159c610a279f9c",
+  "model": "asset:1d6d3f5aa9775680b67738bc8e5d14f6",
+  "sound": "assets/sounds/rifle.wav",
+  "reloadSound": "assets/sounds/reload.wav"
+ }
+}

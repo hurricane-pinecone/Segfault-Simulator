@@ -8,6 +8,7 @@
 #include "engine/runtime/game/game.h"
 #include "engine/runtime/game/gameManifest.h"
 #include "engine/runtime/game/runOptions.h"
+#include "engine/runtime/game/userFolder.h"
 #include "engine/runtime/rendering/backend/iRenderBackend.h"
 #include "engine/runtime/rendering/backend/nullRenderBackend.h"
 #include "engine/runtime/rendering/backend/renderBackends.h"
@@ -48,9 +49,6 @@
   #include <windows.h>
   #include <cstdio>
 #endif
-
-// Every game's folder for its own files (the log) is under this one.
-constexpr const char* ORGANIZATION = "SegfaultSimulator";
 
 PlayerApp::~PlayerApp()
 {
@@ -118,8 +116,10 @@ void PlayerApp::onSetup()
   if (!m_manifest.name.empty())
     setWindowTitle(m_manifest.name);
 
-    // Scripts first: the scene's components and game objects live in the module
-    // (compiled into this player on the web, which can't load libraries).
+  setRenderScale(m_manifest.renderScale);
+
+  // Scripts first: the scene's components and game objects live in the module
+  // (compiled into this player on the web, which can't load libraries).
 #ifdef SFS_STATIC_GAME_MODULE
   sfsRegisterModule(sfs::reflect::types());
 #else
@@ -259,6 +259,9 @@ int PlayerApp::play(const std::vector<std::string>& arguments)
 
   setMaxFrameRate(m_manifest.maxFrameRate);
 
+  if (const std::filesystem::path folder = userFolder(); !folder.empty())
+    setSaveFolder(folder / "saves");
+
   if (!setRunOptions(m_options))
   {
     fail("The game can't run as its command line asks (the log says why).",
@@ -294,39 +297,14 @@ void PlayerApp::attachParentConsole()
 #endif
 }
 
-std::string PlayerApp::folderName(const std::string& name)
-{
-  std::string folder;
-
-  for (const char c : name)
-  {
-    const bool kept = std::isalnum(static_cast<unsigned char>(c)) || c == ' ' ||
-                      c == '-' || c == '_' || c == '.';
-    folder += kept ? c : '_';
-  }
-
-  // Windows drops these from a folder's name.
-  while (!folder.empty() && (folder.back() == ' ' || folder.back() == '.'))
-    folder.pop_back();
-
-  return folder.empty() ? std::string("Game") : folder;
-}
-
 std::filesystem::path PlayerApp::gameLogPath() const
 {
-  // The game's own folder for its files (%APPDATA%\SegfaultSimulator\<game> on
-  // Windows, ~/.local/share/SegfaultSimulator/<game> on Linux): next to the
-  // executable may not be writable (Program Files, a Steam library).
-  const std::string game = folderName(
-      m_manifest.name.empty() ? m_folder.parent_path().filename().string()
-                              : m_manifest.name);
-  std::filesystem::path folder = m_folder;
+  // Next to the executable may not be writable (Program Files, a Steam
+  // library): the game's own folder for its user files is.
+  std::filesystem::path folder = userFolder();
 
-  if (char* pref = SDL_GetPrefPath(ORGANIZATION, game.c_str()))
-  {
-    folder = std::filesystem::path(pref);
-    SDL_free(pref);
-  }
+  if (folder.empty())
+    folder = m_folder;
 
   // The last run's log is kept beside this one's: the one before a crash is
   // usually the one wanted.
@@ -413,6 +391,7 @@ std::string PlayerApp::readManifest()
   {
     m_manifest.name = m_folder.filename().string();
     m_manifest.development = true;
+    m_manifest.renderScale = sfs::GameManifest::projectRenderScale(m_folder);
   }
 
   if (!m_options.module.empty())
@@ -513,4 +492,11 @@ void PlayerApp::LogFile::sync()
   flushWanted = true;
   wake.notify_one();
   written.wait(lock, [&] { return done >= upTo || !writer.joinable(); });
+}
+
+std::filesystem::path PlayerApp::userFolder() const
+{
+  return sfs::userFolder(m_manifest.name.empty()
+                             ? m_folder.parent_path().filename().string()
+                             : m_manifest.name);
 }

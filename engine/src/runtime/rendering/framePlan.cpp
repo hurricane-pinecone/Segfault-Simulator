@@ -198,32 +198,35 @@ void FramePlan::addMesh(const MeshBatch& batch,
   // middle.
   if (batch.together && !batch.instances.empty())
   {
-    std::vector<std::pair<float, const MeshInstance*>> order;
-    order.reserve(batch.instances.size());
+    m_blendSort.clear();
     float total = 0.0f;
 
-    for (const MeshInstance& instance : batch.instances)
+    for (uint32_t i = 0; i < batch.instances.size(); ++i)
     {
-      const float distance =
-          glm::distance(glm::vec3(instance.model[3]), m_frame.cameraPosition);
+      const float distance = glm::distance(
+          glm::vec3(batch.instances[i].model[3]), m_frame.cameraPosition);
       total += distance;
-      order.emplace_back(distance, &instance);
+      m_blendSort.emplace_back(distance, i);
     }
 
-    std::stable_sort(order.begin(),
-                     order.end(),
-                     [](const auto& a, const auto& b)
-                     { return a.first > b.first; });
+    // Farthest first; level ones keep the order they came in.
+    std::sort(m_blendSort.begin(),
+              m_blendSort.end(),
+              [](const auto& a, const auto& b) {
+                return a.first != b.first ? a.first > b.first
+                                          : a.second < b.second;
+              });
     Draw together = base;
     together.firstInstance = static_cast<uint32_t>(m_instances.size());
-    together.instanceCount = static_cast<uint32_t>(order.size());
+    together.instanceCount = static_cast<uint32_t>(m_blendSort.size());
     together.allSections = true;
+    m_instances.reserve(m_instances.size() + m_blendSort.size());
 
-    for (const auto& [distance, instance] : order)
-      m_instances.push_back(*instance);
+    for (const auto& [distance, i] : m_blendSort)
+      m_instances.push_back(batch.instances[i]);
 
     m_blendDraws.push_back(
-        {together, total / static_cast<float>(order.size())});
+        {together, total / static_cast<float>(m_blendSort.size())});
   }
 
   // Faded instances (tint alpha below 1) draw see-through, after everything
@@ -331,8 +334,10 @@ PostUniforms FramePlan::bloomUniforms(glm::ivec2 sourceSize) const
                     std::max(bloom.intensity, 0.0f))};
 }
 
-PostUniforms FramePlan::compositeUniforms(glm::ivec2 viewport) const
+PostUniforms FramePlan::compositeUniforms(glm::ivec2 source,
+                                          glm::ivec2 output) const
 {
+  const glm::ivec2 viewport = glm::max(source, glm::ivec2(1));
   const BloomSettings& bloom = m_frame.bloom;
   const ColorGrading& grading = m_frame.grading;
   PostUniforms out{};
@@ -354,6 +359,10 @@ PostUniforms FramePlan::compositeUniforms(glm::ivec2 viewport) const
                         std::clamp(grading.vignetteSoftness, 0.0f, 1.0f),
                         static_cast<float>(std::max(viewport.x, 1)) /
                             static_cast<float>(std::max(viewport.y, 1)));
+  out.scale = glm::vec4(
+      glm::vec2(glm::max(output, glm::ivec2(1))) / glm::vec2(viewport),
+      0.0f,
+      0.0f);
   const glm::mat3 balance =
       whiteBalanceMatrix(grading.temperature, grading.tint);
 

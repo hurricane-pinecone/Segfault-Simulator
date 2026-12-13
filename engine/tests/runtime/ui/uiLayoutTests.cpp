@@ -501,6 +501,20 @@ int main()
 
     if (laid.quads.size() == 2u)
       CHECK(near(laid.quads[1].rect.z, laid.quads[0].rect.z * 0.25f));
+
+    // Tinted, the fill takes the tint; the track keeps its colour.
+    Laid tinted = lay(ProgressBar(0.5f)
+                          .tint(Color::rgb(255, 0, 0))
+                          .align(Alignment::TopLeading));
+    CHECK(tinted.quads.size() == 2u);
+
+    if (tinted.quads.size() == 2u)
+    {
+      CHECK(near(tinted.quads[1].color.r, 1.0f) &&
+            near(tinted.quads[1].color.g, 0.0f));
+      CHECK(!near(tinted.quads[0].color.r, 1.0f) ||
+            !near(tinted.quads[0].color.g, 0.0f));
+    }
   }
 
   TEST("images should show at their own size, shrink to fit a frame keeping "

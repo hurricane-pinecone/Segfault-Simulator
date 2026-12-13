@@ -30,6 +30,11 @@ struct ParticleSpawnParams
   glm::vec2 velocity{0.0f, 0.0f};
   float velocityZ = 0.0f;
 
+  // Added to every particle's start height: a burst from above the ground it
+  // lands on (a hit at head height whose spray falls to the floor), as an
+  // emitter's offset.z lifts its particles.
+  float height = 0.0f;
+
   // When true and `velocity` is non-zero, the emission spread/cone is centred
   // on the velocity's direction instead of +X, so the spray fans along the
   // impact.
@@ -44,16 +49,21 @@ struct ParticleSprite
   float height = 0.0f; // above the ground it moves over
   float size = 1.0f;   // across, in the game's units (pixels on screen)
   float rotation = 0.0f;
+  // How fast it's moving: across the plane, and up (a stretched effect's
+  // streaks lie along it).
+  glm::vec3 velocity{0.0f};
   glm::vec4 color{1.0f}; // linear RGB, and alpha (not premultiplied)
   glm::vec4 uvRect{0.0f, 0.0f, 1.0f, 1.0f}; // its texture's frame
 };
 
-// One effect's live particles, sharing a texture and blending.
+// One effect's live particles (every occurrence of it), sharing a texture and
+// blending: drawn together.
 struct ParticleSpriteBatch
 {
   const std::string* textureId = nullptr;
   BlendMode blend = BlendMode::Alpha;
-  bool lit = false; // lit by the scene's light (ParticleEffectDesc::lit)
+  bool lit = false;     // lit by the scene's light (ParticleEffectDesc::lit)
+  float stretch = 0.0f; // streaks along velocity (ParticleEffectDesc::stretch)
   std::vector<ParticleSprite> sprites;
 };
 
@@ -129,7 +139,10 @@ public:
                   float elevation = 0.0f,
                   const ParticleSpawnParams& spawn = {});
 
-  // The live particles as drawn, a batch an effect instance.
+  // The live particles as drawn: a batch an effect, every occurrence of it
+  // (its entity emitters' and its bursts') in it, so a hundred fires are one
+  // batch, not a hundred. `out`'s batches and their room are reused: kept
+  // from frame to frame it allocates nothing once grown.
   void sprites(std::vector<ParticleSpriteBatch>& out) const;
 
   float timeScale() const { return m_timeScale; }
@@ -236,6 +249,11 @@ private:
   // fire-and-forget bursts. Both drain their particles before being dropped.
   std::unordered_map<Entity::EntityId, EmitterInstance> m_entityEmitters;
   std::vector<EmitterInstance> m_bursts;
+  // Finished bursts kept with their particles' room, to be the next ones
+  // (bursts come and go many times a second: none allocates once warm).
+  std::vector<EmitterInstance> m_spareBursts;
+  // Each effect's batch in sprites()' output this call (-1: none yet).
+  mutable std::vector<int> m_batchOf;
   glm::vec2 m_wind{0.0f};
   std::vector<WindZoneArea> m_windZones;
   // Global live-particle ceiling (see setMaxParticles).

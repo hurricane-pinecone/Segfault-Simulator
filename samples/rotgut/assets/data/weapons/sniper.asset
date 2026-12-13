@@ -1,0 +1,27 @@
+{
+ "formatVersion": 1,
+ "type": "WeaponSpec",
+ "fields": {
+  "title": "Sniper Rifle",
+  "kind": "Sniper",
+  "trait": "Long range, pierces 2",
+  "damage": 120.0,
+  "fireRate": 0.9,
+  "pellets": 1,
+  "spread": 0.5,
+  "range": 32.0,
+  "pierce": 2,
+  "pierceDamage": 1.0,
+  "kick": 0.5,
+  "volume": 0.6,
+  "dismembers": true,
+  "critChance": 0.35,
+  "critDamage": 2.5,
+  "magazine": 5,
+  "reloadTime": 2.4,
+  "icon": "asset:83b62d2d645057e3a4dc68fc5a60c227",
+  "model": "asset:1232ef4aeceb58af8dec9d70445f672f",
+  "sound": "assets/sounds/sniper.wav",
+  "reloadSound": "assets/sounds/reload.wav"
+ }
+}

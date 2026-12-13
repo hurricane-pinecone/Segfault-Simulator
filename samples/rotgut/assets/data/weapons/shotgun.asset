@@ -1,0 +1,25 @@
+{
+ "formatVersion": 1,
+ "type": "WeaponSpec",
+ "fields": {
+  "title": "Shotgun",
+  "kind": "Shotgun",
+  "trait": "Ten pellets: brutal up close",
+  "damage": 28.0,
+  "fireRate": 1.5,
+  "pellets": 10,
+  "spread": 7.0,
+  "range": 12.0,
+  "kick": 0.45,
+  "volume": 0.6,
+  "dismembers": true,
+  "critChance": 0.12,
+  "critDamage": 2.0,
+  "magazine": 6,
+  "reloadTime": 2.2,
+  "icon": "asset:6c96fd4ff5bb54ed906ba5cf78400935",
+  "model": "asset:8e84f80939825e5e95ece4f7fb8feebc",
+  "sound": "assets/sounds/shotgun.wav",
+  "reloadSound": "assets/sounds/reload.wav"
+ }
+}

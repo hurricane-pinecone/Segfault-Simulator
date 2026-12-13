@@ -1415,6 +1415,14 @@ void RenderSystem::chooseShadowedLights()
     if (!light.castsShadow)
       continue;
 
+    // An unlit light (a flash between flashes) casts nothing to see, so it
+    // spends no shadow map.
+    if (light.intensity <= 0.0f)
+    {
+      light.castsShadow = false;
+      continue;
+    }
+
     // By day, under a physical sky, a lamp too dim to see casts nothing
     // either.
     if (m_frameSky.physical &&

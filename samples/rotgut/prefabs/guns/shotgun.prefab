@@ -1,0 +1,77 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Shotgun"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "children": [
+   {
+    "$prefab": "asset:9de49727344951678e27f118703e1201",
+    "$id": "model"
+   },
+   {
+    "NameComponent": {
+     "name": "Muzzle"
+    },
+    "TransformComponent": {
+     "position": [
+      0.78,
+      0.0,
+      0.065
+     ],
+     "rotation": [
+      1.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      1,
+      1,
+      1
+     ]
+    },
+    "PointLightComponent": {
+     "color": [
+      1.0,
+      0.75,
+      0.35
+     ],
+     "intensity": 0.0,
+     "radius": 5.0,
+     "offset": [
+      0,
+      0,
+      0
+     ],
+     "castsShadow": true,
+     "sourceRadius": 0.05,
+     "spot": false
+    },
+    "Muzzle": {
+     "glow": 6.0,
+     "fade": 30.0
+    },
+    "$id": "muzzle"
+   }
+  ]
+ }
+}

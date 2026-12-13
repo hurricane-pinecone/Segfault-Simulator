@@ -125,6 +125,8 @@ protected:
   inline facility::Animation animation() const;
   /** The scene's asset loading (facility::Assets). */
   inline facility::Assets assets() const;
+  /** The game's sound: one-off sounds, music, volumes (facility::Audio). */
+  inline facility::Audio audio() const;
   /** The scene's cameras (facility::Cameras). */
   inline facility::Cameras cameras() const;
   /**
@@ -196,7 +198,6 @@ protected:
   inline facility::Physics3D physics() const;
   /** Prefab copies made as the game runs (facility::Prefabs). */
   inline facility::Prefabs prefabs() const;
-
   /**
    * Adds a term to what an entity needs to be one of this system's entities
    * (getEntities(), onEntityAdded()), as Registry::query() takes them: a
@@ -218,6 +219,9 @@ protected:
    * TransformComponent.
    */
   virtual void render() {}
+  /** The game's saves: reflected structs kept between runs (facility::Saves).
+   */
+  inline facility::Saves saves() const;
   /** The scene's clocks: game and real time, frames, pace (facility::Time). */
   inline facility::Time time() const;
   /**

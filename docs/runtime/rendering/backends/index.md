@@ -128,6 +128,26 @@ present mode over both, where the window has it (it tears). It's a
 [debug feature](../debug-drawing/index.md#debug-features), so it works in
 development builds only (the editor, Debug builds and development exports).
 
+### Render scale
+
+The 3D scene can be drawn at a share of the window's resolution, each way,
+and stretched to fill it (Unreal's screen percentage, Unity's render scale):
+at 0.7 it shades about half the pixels, for a softer picture, which is what
+holds the frame rate on a high-resolution screen or in a browser, where
+the GPU's time goes mostly into shading every pixel. Every scene pass (the
+lit pass, shadows' lookups, ambient occlusion, TAA, depth of field, bloom)
+works at the smaller size; the composite samples it, bilinearly, into the
+window, and the UI is drawn after at the window's own resolution, so text
+stays sharp. Above 1 it's drawn larger and shrunk (supersampling), up to 2;
+the least is 0.25.
+
+A game sets its default in `game.json` (`"renderScale": 0.75`); a settings
+menu changes it with `graphics().setRenderScale(scale)`, for every scene,
+from the next frame (`Game::setRenderScale` too). `SFS_RENDER_SCALE=0.5`
+forces it while developing (a [debug
+feature](../debug-drawing/index.md#debug-features)). `IRenderer::setRenderScale`
+is where it lands; a backend without it keeps 1.
+
 Each frame waits for the window's next picture (`wgpuSurfaceGetCurrentTexture`)
 at its start. `SFS_LATE_ACQUIRE=1` waits as late as it can instead: the
 renderer records its offscreen passes (skinning, occlusion, grass, shadows,

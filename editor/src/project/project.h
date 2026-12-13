@@ -59,6 +59,13 @@ public:
 
   std::filesystem::path prefabsFolder() const { return m_root / "prefabs"; }
 
+  /**
+   * The share of the window's resolution the game's 3D scene is drawn at
+   * (`renderScale` in the project file; 1 when it names none): an export
+   * writes it into game.json.
+   */
+  float renderScale() const { return m_renderScale; }
+
   const std::filesystem::path& root() const { return m_root; }
 
   std::filesystem::path scenesFolder() const { return m_root / "scenes"; }
@@ -84,5 +91,6 @@ private:
 
   std::filesystem::path m_root;
   std::string m_name;
+  float m_renderScale = 1.0f;
   std::filesystem::path m_startScene;
 };

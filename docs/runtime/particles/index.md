@@ -141,6 +141,11 @@ impact.aimAlongVelocity = true;  // fan the spray along that direction
 particles.spawnBurst("splash", pos, height, impact);
 ```
 
+`impact.height` lifts the burst's particles above the ground they land on, as
+an emitter's `offset.z` does: blood from a hit at head height, falling to the
+floor it marks (`spawnBurst(name, pos, floor, impact)` with `impact.height` the
+hit's height above that floor).
+
 ## Making decals stick
 
 An effect with `leavesDecal = true` stamps a mark where a particle lands. Marks
@@ -185,8 +190,10 @@ custom shaping — is authoring; see [Decals & splatter](../../core/particles/de
   or on whatever the particles fall onto, and raise the `offset`'s z), skipping
   the sweep.
 - **Bounded marks.** `decals.setMaxDecals(n)` caps how many marks are kept (the
-  oldest go first), and `decals.setCoverage(cellSize, perCell)` keeps a spot
-  that's hit again and again from piling up marks.
+  oldest go first, 20000 by default), and `decals.setCoverage(cellSize,
+  perCell)` keeps a spot that's hit again and again from piling up marks (4
+  lasting marks a spot by default, a spot being twice a mark's size unless
+  `cellSize` is given).
 
 ## Module API
 

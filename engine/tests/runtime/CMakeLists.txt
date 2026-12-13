@@ -24,6 +24,7 @@ add_runtime_test(spriteFrameTests assetStore/spriteFrameTests.cpp)
 add_runtime_test(physicsSystem2DTests systems/physicsSystem2DTests.cpp)
 add_runtime_test(cameraSystemTests systems/cameraSystemTests.cpp)
 add_runtime_test(physicsSystem3DTests systems/physicsSystem3DTests.cpp)
+add_runtime_test(ragdollTests systems/ragdollTests.cpp)
 add_runtime_test(colliderFitTests systems/colliderFitTests.cpp)
 add_runtime_test(prefabSystemTests systems/prefabSystemTests.cpp)
 add_runtime_test(transformSystemTests systems/transformSystemTests.cpp)
@@ -50,6 +51,10 @@ add_runtime_test(terrainParticleCollisionTests particles/terrainParticleCollisio
 # input/
 add_runtime_test(keyboardInputTests input/keyboardInputTests.cpp)
 add_runtime_test(mouseInputTests input/mouseInputTests.cpp)
+add_runtime_test(gamepadInputTests input/gamepadInputTests.cpp)
+
+# audio/
+add_runtime_test(audioTests audio/audioTests.cpp)
 
 # facilities/
 add_runtime_test(facilitiesTests facilities/facilitiesTests.cpp)
@@ -100,6 +105,18 @@ if(SFS_CODEGEN_AVAILABLE)
         "${value_types}" "${CMAKE_CURRENT_SOURCE_DIR}/serialization")
     sfs_generate_reflection(valueTypesTests
         MODULE ValueTypesTests
+        FUNCTION tests::registerValueTypes
+        FUNCTION_HEADER "${value_types}/registerValueTypes.h"
+        INCLUDE_ROOT "${value_types}"
+        HEADERS "${value_types}/Door.h" "${value_types}/Spawner.h"
+                "${value_types}/EnemyDef.h" "${value_types}/Banner.h"
+                "${value_types}/PropDef.h")
+    # Saves of the same reflected types.
+    add_runtime_test(savesTests facilities/savesTests.cpp)
+    target_include_directories(savesTests PRIVATE
+        "${value_types}" "${CMAKE_CURRENT_SOURCE_DIR}/serialization")
+    sfs_generate_reflection(savesTests
+        MODULE SavesTests
         FUNCTION tests::registerValueTypes
         FUNCTION_HEADER "${value_types}/registerValueTypes.h"
         INCLUDE_ROOT "${value_types}"

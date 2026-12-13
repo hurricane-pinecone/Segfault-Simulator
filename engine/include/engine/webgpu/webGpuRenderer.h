@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/core/util/profiling.h"
 #include "engine/runtime/rendering/framePlan.h"
 #include "engine/runtime/rendering/grassTiles.h"
 #include "engine/runtime/rendering/iRenderer.h"
@@ -109,7 +110,9 @@ public:
   void destroyMesh(MeshHandle mesh) override;
   // Its name shows in the lit pass's GPU timing rows, and picks it out for
   // the switches that leave meshes out of passes (SFS_RAIN_MAP_EXCLUDE...).
+  float renderScale() const override;
   void setMeshName(MeshHandle mesh, std::string_view name) override;
+  void setRenderScale(float scale) override;
   // Skinned copies: their own vertex buffer, deformed by a compute pass
   // (skinning.wgsl) before the frame's first pass in frames they're drawn
   // in after a new pose; drawn as any mesh after that, in every pass.
@@ -123,6 +126,9 @@ public:
   void updateMaterial(MaterialHandle handle,
                       const MeshMaterial& material) override;
   void destroyMaterial(MaterialHandle material) override;
+  uint32_t createStainLayer(const StainLayerSettings& settings) override;
+  void destroyStainLayer(uint32_t layer) override;
+  void stampStains(uint32_t layer, const StainUpdate& update) override;
   void setTerrainPuddles(MaterialHandle material,
                          const TerrainPuddles& puddles) override;
   void setTerrainDeformation(MaterialHandle material,
@@ -305,6 +311,52 @@ private:
     uint64_t version = 0; // new each time it's made (nextVersion())
     // A terrain's, kept to make it again with new puddles.
     std::shared_ptr<const TerrainMaterial> terrain;
+    // A stain layer's (MeshMaterial::stainLayer), kept to make it again when
+    // the layer grows; 0 none.
+    uint32_t stainLayer = 0;
+    float roughness = 1.0f; // its MeshMaterial's
+  };
+
+  // A stain's shape on the GPU: its image, and the bind group stamping it.
+  struct GpuStainShape
+  {
+    std::shared_ptr<GpuTexture> image;
+    wgpu::BindGroup bindings;
+  };
+
+  // A stamp as the stamping pipeline reads it (stainStamp.wgsl's Stamp).
+  struct StainInstance
+  {
+    glm::vec4 centreHalfU{0.0f};
+    glm::vec4 halfV{0.0f};
+    glm::vec4 color{0.0f};
+  };
+
+  // A stain layer on the GPU (see stains.h): its tiles, a texture array
+  // grown by doubling (one render target view a tile), and what's to be
+  // stamped into them this frame.
+  struct GpuStainLayer
+  {
+    StainLayerSettings settings;
+    wgpu::Texture texture;
+    wgpu::TextureView view; // all its tiles, as an array
+    std::vector<wgpu::TextureView> tileViews;
+    uint32_t capacity = 0; // tiles the array holds
+    wgpu::Texture retired; // the array before it last grew (kept a frame)
+    std::vector<uint32_t> cleared; // this frame's
+    std::vector<StainStamp> stamps;
+    std::vector<const TextureData*> shapes; // by StainStamp::shape
+  };
+
+  // One tile's pass this frame: its stamps' run of m_stainInstances, and
+  // whether it's emptied first.
+  struct StainRun
+  {
+    const GpuStainLayer* layer = nullptr;
+    uint32_t tile = 0;
+    uint32_t first = 0;
+    uint32_t count = 0;
+    bool clear = false;
   };
 
   // A terrain material's deformation on the GPU: as set, its window of the
@@ -458,6 +510,8 @@ private:
   bool createSkyResources();
   // Render a physical sky's reflections again if it changed (its revision).
   void encodeSky();
+  // This frame's stamps into the stain layers' tiles, before anything's drawn.
+  void encodeStains();
   void encodeSkyBackground(WGPURenderPassEncoder pass);
   // The depth, HDR scene and bloom textures, sized to the viewport.
   void ensureTargets();
@@ -545,6 +599,13 @@ private:
   // Find the puddles of terrains whose ground, deformation or settings
   // changed (puddles.h), before they're drawn.
   void findPuddles();
+  // A stain layer's array grown to hold `tiles` (what it held copied over),
+  // and the materials drawing it made again.
+  bool growStainLayer(uint32_t id, GpuStainLayer& layer, uint32_t tiles);
+  // A material drawing a stain layer (nothing, if there's no such layer).
+  std::optional<GpuMaterial> makeStainMaterial(const MeshMaterial& material);
+  // The pipeline stamping stains (built the first time; null if it doesn't).
+  WGPURenderPipeline stainStampPipeline();
   void encodeGrass(WGPURenderPassEncoder pass);
   // The frame's grass into the sun's shadow map being drawn (group 0 bound at
   // `offset`, the map's).
@@ -700,6 +761,25 @@ private:
   // Terrain materials' puddles, by material id (setTerrainPuddles()), and
   // what finds them: its passes (puddles.wgsl) and their two work textures.
   std::unordered_map<uint32_t, GpuPuddles> m_puddles;
+  // Stain layers, by id, and the shapes stamped into them, by image.
+  std::unordered_map<uint32_t, GpuStainLayer> m_stainLayers;
+  uint32_t m_nextStainLayer = 1;
+  std::unordered_map<const TextureData*, GpuStainShape> m_stainShapes;
+  wgpu::BindGroupLayout m_stainShapeLayout;
+  wgpu::RenderPipeline m_stainStampPipeline;
+  bool m_stainStampBroken = false;
+  wgpu::Buffer m_stainStamps; // this frame's stamps, as instances
+  uint64_t m_stainStampsSize = 0;
+  // A frame's scratch for the stamps: in order by tile, each tile's first,
+  // which are emptied, the instances (and their shapes) and the passes.
+  std::vector<uint32_t> m_stainOrder;
+  std::vector<uint32_t> m_stainStarts;
+  std::vector<uint8_t> m_stainClearing;
+  std::vector<StainInstance> m_stainInstances;
+  std::vector<const TextureData*> m_stainInstanceShapes;
+  std::vector<StainRun> m_stainRuns;
+  std::shared_ptr<const Surface> m_stainSurface;
+  bool m_stainSurfaceBroken = false;
   wgpu::BindGroupLayout m_puddleLayout;
   std::array<wgpu::ComputePipeline, 6> m_puddlePipelines;
   std::array<GpuImage, 2> m_puddleWork;
@@ -779,18 +859,22 @@ private:
   void copyGrassStats();
   void readGrassStats();
 
-  // Timing the frame's passes on the GPU, for measuring what they cost: with
-  // SFS_GPU_TIMING set, on a device with timestamp queries, their averages
-  // are logged every few seconds. Each pass writes a timestamp as it begins
-  // and ends, under the label of what's encoding it (m_passLabel; passes of
-  // one label add up); every few frames they're copied out and read back.
+  // Timing the frame's passes on the GPU, for measuring what they cost:
+  // while the profiler's on (each read-back frame's passes add to its
+  // "gpu time/<label>" names, and "gpu time/frame" its span), or with
+  // SFS_GPU_TIMING set (their averages logged every few seconds), on a device
+  // with timestamp queries. Each pass writes a timestamp as it begins and
+  // ends, under the label of what's encoding it (m_passLabel; passes of one
+  // label add up); each frame's are copied out to a readback buffer of their
+  // own and read a few frames later, so every frame is measured.
   static constexpr uint32_t kTimedPasses = 128; // the most timed in a frame
+  static constexpr uint32_t kTimingSlots = 4;   // frames read back at once
   struct GpuTiming
   {
     enum class Readback
     {
       Idle,
-      Copied,  // this frame's copied out, to map once it's submitted
+      Copied,  // a frame's copied out, to map once it's submitted
       Mapping, // waiting on the map
       Mapped,
     };
@@ -801,25 +885,50 @@ private:
       uint32_t frames = 0; // the frames it ran in
       bool nested = false; // a span inside a pass (counted in the pass's)
     };
+    // One frame's timestamps on their way back.
+    struct Slot
+    {
+      wgpu::Buffer readback;
+      Readback state = Readback::Idle;
+      std::array<const char*, kTimedPasses> labels{};
+      std::array<bool, kTimedPasses> nested{};
+      uint32_t count = 0;
+    };
+    // A label's profiler name ("gpu time/<label>"), made once, and what its
+    // passes took in the frame being read.
+    struct Name
+    {
+      const char* label = nullptr;
+      const profiling::Marker* marker = nullptr;
+      int64_t nanos = 0;
+    };
 
     wgpu::QuerySet queries;
     wgpu::Buffer resolved;
-    wgpu::Buffer readback;
-    Readback state = Readback::Idle;
+    std::array<Slot, kTimingSlots> slots;
+    uint32_t nextSlot = 0;
     std::array<const char*, kTimedPasses> labels{}; // this frame's passes
     std::array<bool, kTimedPasses> nested{};
     uint32_t used = 0;
-    std::array<const char*, kTimedPasses> copiedLabels{}; // the frame read back
-    std::array<bool, kTimedPasses> copiedNested{};
-    uint32_t copied = 0;
-    int openSpan = -1;     // the span inside a pass begun, not yet ended
-    std::vector<Row> rows; // in the order first seen
-    double span = 0.0;     // first pass's start to last's end, summed
+    int openSpan = -1; // the span inside a pass begun, not yet ended
+    bool logs = false; // the periodic averages (SFS_GPU_TIMING)
+    std::vector<Name> names;
+    const profiling::Marker* frameMarker = nullptr; // "gpu time/frame"
+    std::vector<Row> rows;                          // in the order first seen
+    double span = 0.0; // first pass's start to last's end, summed
     uint32_t readbacks = 0;
     WGPUPassTimestampWrites renderWrites{};
     WGPUPassTimestampWrites computeWrites{};
   };
+  // The scene's share of the output's resolution (setRenderScale()), a
+  // development override of it (SFS_RENDER_SCALE), and the size the scene's
+  // drawn at this frame: every scene target and pass's (the output's,
+  // m_viewport, is the composite's and the UI's).
+  float m_renderScale = 1.0f;
+  std::optional<float> m_forcedRenderScale;
+  glm::ivec2 m_sceneSize{0};
   std::unique_ptr<GpuTiming> m_timing;
+  bool m_timingTried = false; // started, or found the device can't
   const char* m_passLabel = "other";
   // Draw calls recorded in the frame's current step (the profiler's
   // counters: each step's, a frame).
@@ -833,7 +942,14 @@ private:
   // time inside passes); ended by the next span, or endTimedSpan().
   void beginTimedSpan(WGPURenderPassEncoder pass, const char* label);
   void endTimedSpan(WGPURenderPassEncoder pass);
+  // Starts timing the GPU, if the device can; `logs`: the periodic averages
+  // too.
+  void startTiming(bool logs);
+  // The frames read back so far into the profiler (and the averages), and
+  // the next ones' maps asked for; timing started once the profiler's on.
   void readTiming();
+  // One frame's timestamps, mapped, into the profiler and the averages.
+  void readTimingSlot(GpuTiming::Slot& slot);
   void copyTiming();
 
   wgpu::Buffer m_frameUniforms;

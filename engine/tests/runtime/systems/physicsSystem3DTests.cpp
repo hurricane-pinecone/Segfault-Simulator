@@ -8,6 +8,7 @@
 #include "engine/core/ecs/entity.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/rendering/camera.h"
+#include "engine/core/sceneData/physicsLayers3D.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/facilities/physics3D.h"
 #include "engine/runtime/game/collision.h"
@@ -23,6 +24,7 @@
 #include <glm/glm/ext/vector_float3.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -329,7 +331,7 @@ int main()
                         { return involves(c, floor, crate); }) == 1);
     CHECK(!begun.empty() && !begun.front().trigger);
 
-    world.physics.setVelocity(crate, {0.0f, 0.0f, 8.0f}); // jump off
+    crate.getComponent<RigidBody3DComponent>()->velocity = {0.0f, 0.0f, 8.0f};
     world.run(0.3, nullptr, &ended);
     CHECK(std::any_of(ended.begin(),
                       ended.end(),
@@ -377,6 +379,40 @@ int main()
     CHECK(testing::approx(hit->normal.z, 1.0f, 1e-3f));
     CHECK(!world.physics.raycast(Ray{{50.0f, 0.0f, 10.0f}, {0.0f, 0.0f, -1.0f}})
                .has_value());
+  }
+
+  TEST("raycastAll should hit every solid body along the ray once, nearest "
+       "first, skipping triggers")
+  {
+    World world;
+    Entity floor = world.ground();
+    Entity low = world.box({0.0f, 0.0f, 2.0f}, {2.0f, 2.0f, 1.0f}, false);
+    Entity high = world.box({0.0f, 0.0f, 6.0f}, {2.0f, 2.0f, 1.0f}, false);
+    world.box({0.0f, 0.0f, 4.0f},
+              {2.0f, 2.0f, 1.0f},
+              false,
+              true); // a trigger in the way
+    world.run(FRAME);
+
+    const Ray down{{0.0f, 0.0f, 10.0f}, {0.0f, 0.0f, -1.0f}};
+    std::array<RaycastHit3D, 4> hits{};
+    const std::size_t count = world.physics.raycastAll(down, hits);
+    CHECK(count == 3u);
+
+    if (count == 3u)
+    {
+      CHECK(hits[0].entity == high);
+      CHECK(testing::approx(hits[0].distance, 3.5f, 1e-3f));
+      CHECK(hits[1].entity == low);
+      CHECK(hits[2].entity == floor);
+      CHECK(testing::approx(hits[2].normal.z, 1.0f, 1e-3f));
+    }
+
+    // Only as many as there's room for: the nearest.
+    std::array<RaycastHit3D, 1> nearest{};
+    CHECK(world.physics.raycastAll(down, nearest) == 1u);
+    CHECK(nearest[0].entity == high);
+    CHECK(world.physics.raycastAll(down, nearest, 3.0f) == 0u);
   }
 
   TEST("moving a body's transform from code should move the body")
@@ -461,13 +497,60 @@ int main()
     Entity puck = world.box({0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, true);
     puck.getComponent<RigidBody3DComponent>()->linearDamping = 0.0f;
     world.run(FRAME);
-    world.physics.setVelocity(puck, {2.0f, 0.0f, 0.0f});
+    puck.getComponent<RigidBody3DComponent>()->velocity = {2.0f, 0.0f, 0.0f};
     world.run(1.0);
     CHECK(testing::approx(hierarchy::worldPosition(puck).x, 2.0f, 0.1f));
     CHECK(testing::approx(world.physics.velocity(puck).x, 2.0f, 1e-3f));
     world.physics.addImpulse(puck, {0.0f, 3.0f, 0.0f}); // mass 1: +3 m/s
     world.run(FRAME);
     CHECK(testing::approx(world.physics.velocity(puck).y, 3.0f, 1e-2f));
+  }
+
+  TEST("a body made with a velocity should move at it from its first update")
+  {
+    World world;
+    world.physics.setGravity(glm::vec3(0.0f));
+    Entity thrown = world.box({0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, true);
+    RigidBody3DComponent* body = thrown.getComponent<RigidBody3DComponent>();
+    body->linearDamping = 0.0f;
+    body->angularDamping = 0.0f;
+    body->velocity = {0.0f, 4.0f, 0.0f};
+    body->angularVelocity = {0.0f, 0.0f, 2.0f};
+    world.run(FRAME);
+    CHECK(testing::approx(world.physics.velocity(thrown).y, 4.0f, 1e-3f));
+    CHECK(
+        testing::approx(world.physics.angularVelocity(thrown).z, 2.0f, 1e-2f));
+    world.run(1.0);
+    CHECK(testing::approx(hierarchy::worldPosition(thrown).y, 4.0f, 0.15f));
+  }
+
+  TEST("a body's velocity field should hold what code wrote, not what it does")
+  {
+    World world;
+    world.ground();
+    Entity crate = world.box({0.0f, 0.0f, 0.5f}, {1.0f, 1.0f, 1.0f}, true);
+    RigidBody3DComponent* body = crate.getComponent<RigidBody3DComponent>();
+    body->velocity = {0.0f, 0.0f, 6.0f};
+    world.run(0.3);
+    // Gravity slows it, but the field keeps what was asked.
+    CHECK(world.physics.velocity(crate).z < 5.0f);
+    CHECK(body->velocity == glm::vec3(0.0f, 0.0f, 6.0f));
+
+    // A new value is given to the body at the next update.
+    body->velocity = {0.0f, 0.0f, 3.0f};
+    world.run(FRAME);
+    CHECK(testing::approx(world.physics.velocity(crate).z, 3.0f, 0.3f));
+  }
+
+  TEST("a velocity on a kinematic body should be ignored")
+  {
+    World world;
+    Entity lift = world.box({0.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}, true);
+    lift.getComponent<RigidBody3DComponent>()->kinematic = true;
+    world.run(FRAME);
+    lift.getComponent<RigidBody3DComponent>()->velocity = {5.0f, 0.0f, 0.0f};
+    world.run(0.5);
+    CHECK(testing::approx(hierarchy::worldPosition(lift).x, 0.0f, 1e-4f));
   }
 
   TEST("removing an entity's colliders or the entity should remove its body")
@@ -814,6 +897,58 @@ int main()
       };
       CHECK(with(begun) == (gap < 0.0f ? 1 : 0));
       CHECK(with(ended) == with(begun));
+    }
+  }
+
+  TEST("bodies on layers the scene ignores should pass through each other, "
+       "and still meet every other layer")
+  {
+    World world;
+    world.ground();
+    // A block on layer 2 stands in the way of a crate on layer 1 dropped on
+    // it.
+    Entity block = world.box({0.0f, 0.0f, 0.5f}, {1.0f, 1.0f, 1.0f}, false);
+    block.getComponent<BoxCollider3DComponent>()->layer = 2;
+    Entity crate = world.box({0.0f, 0.0f, 2.5f}, {0.5f, 0.5f, 0.5f}, true);
+    crate.getComponent<BoxCollider3DComponent>()->layer = 1;
+    world.run(1.5);
+    CHECK(world.z(crate) > 1.1f);
+
+    // Layers 1 and 2 pass through each other: it drops through the block
+    // onto the ground (layer 0).
+    PhysicsLayers3D& layers = world.scene.addSceneData<PhysicsLayers3D>();
+    ignoreLayerCollision(layers, 1, 2);
+    CHECK(!layersCollide(layers, 2, 1));
+    CHECK(layersCollide(layers, 1, 0));
+    crate.getComponent<TransformComponent>()->position = {0.0f, 0.0f, 2.5f};
+    world.run(1.5);
+    CHECK(testing::approx(world.z(crate), 0.25f, 0.05f));
+  }
+
+  TEST("a contact should tell how fast the bodies met, from either side")
+  {
+    World world;
+    Entity floor = world.ground();
+    // Dropped from 1.25 m (its bottom), it lands at about 5 m/s.
+    Entity crate = world.box({0.0f, 0.0f, 1.75f}, {1.0f, 1.0f, 1.0f}, true);
+    std::vector<Contact3D> begun;
+    world.run(1.0, &begun);
+    const Contact3D* landed = nullptr;
+
+    for (const Contact3D& contact : begun)
+      if (involves(contact, floor, crate))
+        landed = &contact;
+
+    CHECK(landed != nullptr);
+
+    if (landed)
+    {
+      // Seen from the crate, the floor comes up at it.
+      const glm::vec3 floorAgainstCrate = landed->a == crate
+                                              ? landed->relativeVelocity
+                                              : -landed->relativeVelocity;
+      CHECK(testing::approx(floorAgainstCrate.z, 4.95f, 0.4f));
+      CHECK(std::abs(landed->relativeVelocity.x) < 0.1f);
     }
   }
 

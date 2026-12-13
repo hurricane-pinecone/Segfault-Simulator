@@ -1,0 +1,466 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Car"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "BoxCollider3DComponent": {
+   "size": [
+    4.2,
+    1.8,
+    1.6
+   ],
+   "offset": [
+    0,
+    0,
+    0.8
+   ],
+   "trigger": false
+  },
+  "Explosive": {
+   "health": 160.0,
+   "radius": 5.5,
+   "damage": 150.0,
+   "fuse": 2.5,
+   "leavesWreck": true
+  },
+  "CarAlarm": {
+   "duration": 12.0
+  },
+  "ParticleEmitterComponent": {
+   "effect": "rotgut.fire",
+   "offset": [
+    1.4,
+    0,
+    1.0
+   ],
+   "enabled": false,
+   "rate": 1.0,
+   "turnWithEntity": false,
+   "inheritVelocity": 0.0,
+   "tint": [
+    1,
+    1,
+    1,
+    1
+   ],
+   "shapeScale": [
+    1.6,
+    1.6
+   ],
+   "maxParticles": 0
+  },
+  "children": [
+   {
+    "$prefab": "asset:7b12d499730b5ed3bc4ad9da04abff7c",
+    "$overrides": {
+     "3370226704": {
+      "BoxCollider3DComponent": {
+       "size": [
+        1.2,
+        1.55,
+        0.07
+       ],
+       "offset": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "trigger": false
+      },
+      "RigidBody3DComponent": {
+       "mass": 18.0,
+       "kinematic": true,
+       "friction": 0.7,
+       "bounciness": 0.2,
+       "linearDamping": 0.05,
+       "angularDamping": 0.3,
+       "gravityScale": 1.0,
+       "lockRotation": false,
+       "touchStatic": false
+      },
+      "Debris": {
+       "damagePerSpeed": 7.0,
+       "minSpeed": 4.0
+      }
+     },
+     "4270995916": {
+      "BoxCollider3DComponent": {
+       "size": [
+        0.8,
+        1.55,
+        0.07
+       ],
+       "offset": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "trigger": false
+      },
+      "RigidBody3DComponent": {
+       "mass": 14.0,
+       "kinematic": true,
+       "friction": 0.7,
+       "bounciness": 0.2,
+       "linearDamping": 0.05,
+       "angularDamping": 0.3,
+       "gravityScale": 1.0,
+       "lockRotation": false,
+       "touchStatic": false
+      },
+      "Debris": {
+       "damagePerSpeed": 7.0,
+       "minSpeed": 4.0
+      }
+     },
+     "2395804784": {
+      "BoxCollider3DComponent": {
+       "size": [
+        1.3,
+        0.07,
+        0.98
+       ],
+       "offset": [
+        0.0,
+        0.0,
+        0.19
+       ],
+       "trigger": false
+      },
+      "RigidBody3DComponent": {
+       "mass": 25.0,
+       "kinematic": true,
+       "friction": 0.7,
+       "bounciness": 0.2,
+       "linearDamping": 0.05,
+       "angularDamping": 0.3,
+       "gravityScale": 1.0,
+       "lockRotation": false,
+       "touchStatic": false
+      },
+      "Debris": {
+       "damagePerSpeed": 7.0,
+       "minSpeed": 4.0
+      }
+     },
+     "3013800627": {
+      "BoxCollider3DComponent": {
+       "size": [
+        1.3,
+        0.07,
+        0.98
+       ],
+       "offset": [
+        0.0,
+        0.0,
+        0.19
+       ],
+       "trigger": false
+      },
+      "RigidBody3DComponent": {
+       "mass": 25.0,
+       "kinematic": true,
+       "friction": 0.7,
+       "bounciness": 0.2,
+       "linearDamping": 0.05,
+       "angularDamping": 0.3,
+       "gravityScale": 1.0,
+       "lockRotation": false,
+       "touchStatic": false
+      },
+      "Debris": {
+       "damagePerSpeed": 7.0,
+       "minSpeed": 4.0
+      }
+     },
+     "3237757191": {
+      "BoxCollider3DComponent": {
+       "size": [
+        0.12,
+        1.75,
+        0.22
+       ],
+       "offset": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "trigger": false
+      },
+      "RigidBody3DComponent": {
+       "mass": 10.0,
+       "kinematic": true,
+       "friction": 0.7,
+       "bounciness": 0.2,
+       "linearDamping": 0.05,
+       "angularDamping": 0.3,
+       "gravityScale": 1.0,
+       "lockRotation": false,
+       "touchStatic": false
+      },
+      "Debris": {
+       "damagePerSpeed": 7.0,
+       "minSpeed": 4.0
+      }
+     },
+     "2508341285": {
+      "BoxCollider3DComponent": {
+       "size": [
+        0.12,
+        1.75,
+        0.22
+       ],
+       "offset": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "trigger": false
+      },
+      "RigidBody3DComponent": {
+       "mass": 10.0,
+       "kinematic": true,
+       "friction": 0.7,
+       "bounciness": 0.2,
+       "linearDamping": 0.05,
+       "angularDamping": 0.3,
+       "gravityScale": 1.0,
+       "lockRotation": false,
+       "touchStatic": false
+      },
+      "Debris": {
+       "damagePerSpeed": 7.0,
+       "minSpeed": 4.0
+      }
+     },
+     "4253402321": {
+      "BoxCollider3DComponent": {
+       "size": [
+        0.7,
+        0.32,
+        0.7
+       ],
+       "offset": [
+        0.0,
+        0.01,
+        0.0
+       ],
+       "trigger": false
+      },
+      "RigidBody3DComponent": {
+       "mass": 20.0,
+       "kinematic": true,
+       "friction": 0.7,
+       "bounciness": 0.2,
+       "linearDamping": 0.05,
+       "angularDamping": 0.3,
+       "gravityScale": 1.0,
+       "lockRotation": false,
+       "touchStatic": false
+      },
+      "Debris": {
+       "damagePerSpeed": 7.0,
+       "minSpeed": 4.0
+      }
+     },
+     "3093519577": {
+      "BoxCollider3DComponent": {
+       "size": [
+        0.7,
+        0.32,
+        0.7
+       ],
+       "offset": [
+        0.0,
+        -0.01,
+        0.0
+       ],
+       "trigger": false
+      },
+      "RigidBody3DComponent": {
+       "mass": 20.0,
+       "kinematic": true,
+       "friction": 0.7,
+       "bounciness": 0.2,
+       "linearDamping": 0.05,
+       "angularDamping": 0.3,
+       "gravityScale": 1.0,
+       "lockRotation": false,
+       "touchStatic": false
+      },
+      "Debris": {
+       "damagePerSpeed": 7.0,
+       "minSpeed": 4.0
+      }
+     },
+     "4036074769": {
+      "BoxCollider3DComponent": {
+       "size": [
+        0.7,
+        0.32,
+        0.7
+       ],
+       "offset": [
+        0.0,
+        0.01,
+        0.0
+       ],
+       "trigger": false
+      },
+      "RigidBody3DComponent": {
+       "mass": 20.0,
+       "kinematic": true,
+       "friction": 0.7,
+       "bounciness": 0.2,
+       "linearDamping": 0.05,
+       "angularDamping": 0.3,
+       "gravityScale": 1.0,
+       "lockRotation": false,
+       "touchStatic": false
+      },
+      "Debris": {
+       "damagePerSpeed": 7.0,
+       "minSpeed": 4.0
+      }
+     },
+     "3446650989": {
+      "BoxCollider3DComponent": {
+       "size": [
+        0.7,
+        0.32,
+        0.7
+       ],
+       "offset": [
+        0.0,
+        -0.01,
+        0.0
+       ],
+       "trigger": false
+      },
+      "RigidBody3DComponent": {
+       "mass": 20.0,
+       "kinematic": true,
+       "friction": 0.7,
+       "bounciness": 0.2,
+       "linearDamping": 0.05,
+       "angularDamping": 0.3,
+       "gravityScale": 1.0,
+       "lockRotation": false,
+       "touchStatic": false
+      },
+      "Debris": {
+       "damagePerSpeed": 7.0,
+       "minSpeed": 4.0
+      }
+     }
+    },
+    "$id": "model"
+   },
+   {
+    "NameComponent": {
+     "name": "LightL"
+    },
+    "TransformComponent": {
+     "position": [
+      2.08,
+      0.6,
+      0.62
+     ],
+     "rotation": [
+      0.9990482215818578,
+      0.0,
+      0.043619387365336,
+      0.0
+     ],
+     "scale": [
+      1,
+      1,
+      1
+     ]
+    },
+    "PointLightComponent": {
+     "color": [
+      1.0,
+      0.7,
+      0.3
+     ],
+     "intensity": 0.0,
+     "radius": 7.0,
+     "offset": [
+      0,
+      0,
+      0
+     ],
+     "castsShadow": false,
+     "sourceRadius": 0.1,
+     "spot": true,
+     "innerAngle": 20.0,
+     "outerAngle": 60.0
+    },
+    "$id": "lightl"
+   },
+   {
+    "NameComponent": {
+     "name": "LightR"
+    },
+    "TransformComponent": {
+     "position": [
+      2.08,
+      -0.6,
+      0.62
+     ],
+     "rotation": [
+      0.9990482215818578,
+      0.0,
+      0.043619387365336,
+      0.0
+     ],
+     "scale": [
+      1,
+      1,
+      1
+     ]
+    },
+    "PointLightComponent": {
+     "color": [
+      1.0,
+      0.7,
+      0.3
+     ],
+     "intensity": 0.0,
+     "radius": 7.0,
+     "offset": [
+      0,
+      0,
+      0
+     ],
+     "castsShadow": false,
+     "sourceRadius": 0.1,
+     "spot": true,
+     "innerAngle": 20.0,
+     "outerAngle": 60.0
+    },
+    "$id": "lightr"
+   }
+  ]
+ }
+}

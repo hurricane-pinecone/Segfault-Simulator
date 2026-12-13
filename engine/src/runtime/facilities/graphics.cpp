@@ -35,6 +35,18 @@ Graphics Graphics::in(Registry* registry)
   return Graphics(registry ? registry->tryGetSystem<RenderSystem>() : nullptr);
 }
 
+float Graphics::renderScale() const
+{
+  RenderSystem* render = backend();
+  return render ? render->renderer().renderScale() : 1.0f;
+}
+
+void Graphics::setRenderScale(float scale) const
+{
+  if (RenderSystem* render = backend())
+    render->renderer().setRenderScale(scale);
+}
+
 void Graphics::setTemporalAntiAliasing(std::optional<bool> on) const
 {
   if (RenderSystem* render = backend())

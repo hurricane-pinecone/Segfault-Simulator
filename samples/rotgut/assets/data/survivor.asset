@@ -1,0 +1,10 @@
+{
+ "formatVersion": 1,
+ "type": "SurvivorSpec",
+ "fields": {
+  "health": 100.0,
+  "speed": 5.5,
+  "weapon": "asset:73a7f26b7ea753b5b55ec1a2d0775afb",
+  "hurtGrace": 0.35
+ }
+}

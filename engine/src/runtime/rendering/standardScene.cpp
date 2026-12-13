@@ -24,6 +24,7 @@
 #include "engine/runtime/scripting/scriptRegistry.h"
 #include "engine/runtime/serialization/sceneOverride.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
+#include "engine/runtime/systems/audioSystem.h"
 #include "engine/runtime/systems/deformationSystem.h"
 #include "engine/runtime/systems/prefabSystem.h"
 
@@ -108,7 +109,7 @@ void StandardScene::onInit()
   // After the puddles, which bake with its tracks.
   m_render->withModule<DeformationModule>(*renderer);
   m_render->withModule<SpriteModule>(assetStore());
-  auto& decals = m_render->withModule<DecalModule>(assetStore());
+  auto& decals = m_render->withModule<DecalModule>(assetStore(), renderer);
   m_render->withModule<ParticleModule>(assetStore()).enableStains(decals);
   m_render->withModule<UiModule>(*this);
   // Deformers press deformable surfaces (drawn by DeformationModule): before
@@ -119,6 +120,8 @@ void StandardScene::onInit()
   addSystem<AnimationSystem>(m_render->meshes(), assetStore());
   // Prefab copies made while the game runs (needs the render system's meshes).
   addSystem<PrefabSystem>(*this);
+  // Sounds, heard from the listener as the frame left it.
+  addSystem<AudioSystem>(&assetStore());
 
   MeshLibrary& library = m_render->meshes();
   // Named, so scenes that use them save and load.

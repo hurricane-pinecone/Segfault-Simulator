@@ -72,6 +72,13 @@ struct DecalSpec
   bool useParticleColor = true; // tint from the particle's current colour
   glm::vec3 color{0.35f, 0.0f, 0.0f}; // used when !useParticleColor
 
+  // The mark's surface, as light falls on it: a normal map ("asset:<id>" of
+  // a texture, read as data; empty: flat), turned with the mark, and how
+  // rough it is (1: matte, like dust or paint; low: wet and glossy, like
+  // blood or oil, catching highlights).
+  std::string normalTexture;
+  float roughness = 1.0f;
+
   // Impact speed (in the effect's velocity units) at which the splatter shaping
   // elongates / fans fully -- a few tiles/sec on the iso path, a few hundred
   // px/sec on the flat path. See decalSplatter.h.
@@ -165,6 +172,11 @@ struct ParticleEffectDesc
   // own colour. For dust, sand, spray in a lit 3D world, which unlit would
   // glow at night and look dim by day. Off for light (sparks, embers).
   bool lit = false;
+  // Drawn stretched along its velocity, as Unity's stretched billboards:
+  // seconds of its motion its length grows by (a quad `size` across and
+  // size + speed * stretch long, its speed as the camera sees it). For
+  // tracers, rain, sparks thrown fast. 0: a plain billboard.
+  float stretch = 0.0f;
   GroundBehavior ground = GroundBehavior::None;
   float stickDuration =
       0.0f; // Stick: extra seconds a grounded particle lingers

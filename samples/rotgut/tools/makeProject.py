@@ -1,0 +1,621 @@
+#!/usr/bin/env python3
+"""Writes Rotgut's project files from code: the assets' .meta files, the
+shared data (.asset), the prefabs and the arena scene.
+
+Run makeArt.py first: this gives every model and sound its .meta. Ids are
+made from the file's path, so they stay the same each time it's run.
+"""
+import json
+import math
+import os
+import uuid
+
+from makeArt import (GUNS, ROAD_HALF, GUTTER, KERB, STREET_LIGHT_HEIGHT, STREET_LIGHT_REACH,
+                     ZOMBIE_LOOKS, RECRUIT_LOOKS, PLAYER_LOOK, Model, body_parts, zombie_look,
+                     CAR_COLOURS, CAR_PARTS, CAR_LIGHTS, GAS_CAN, PROPANE)
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+NAMESPACE = uuid.UUID('6f1b8c0e-5a2d-4e7b-9c3f-0d4e5f6a7b8c')
+
+
+def asset_id(relative):
+    return uuid.uuid5(NAMESPACE, relative).hex
+
+
+def ref(relative):
+    return 'asset:' + asset_id(relative)
+
+
+def write(relative, data):
+    path = os.path.join(ROOT, relative)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w') as out:
+        json.dump(data, out, indent=1)
+        out.write('\n')
+
+
+def meta(relative):
+    write(relative + '.meta', {'formatVersion': 1, 'id': asset_id(relative), 'settings': {}})
+
+
+def quat_z(degrees):
+    """A turn about Z, as a scene saves it: [w, x, y, z]."""
+    half = math.radians(degrees) / 2
+    return [math.cos(half), 0.0, 0.0, math.sin(half)]
+
+
+def quat_y(degrees):
+    half = math.radians(degrees) / 2
+    return [math.cos(half), 0.0, math.sin(half), 0.0]
+
+
+def transform(position=(0, 0, 0), rotation=(1.0, 0.0, 0.0, 0.0), scale=(1, 1, 1)):
+    return {'TransformComponent': {'position': list(position), 'rotation': list(rotation),
+                                   'scale': list(scale)}}
+
+
+def entity(name, *parts, children=None, sid=None, **extra):
+    e = {'NameComponent': {'name': name}}
+    for part in parts:
+        e.update(part)
+    e.update(extra)
+    if sid:
+        e['$id'] = sid
+    if children:
+        e['children'] = children
+    return e
+
+
+def model(relative, overrides=None, sid=None):
+    """A model placed as a prefab instance."""
+    m = {'$prefab': ref(relative)}
+    if overrides:
+        m['$overrides'] = {'': overrides}
+    if sid:
+        m['$id'] = sid
+    return m
+
+
+def animated(relative, clip):
+    return {'AnimatorComponent': {'clip': clip, 'loop': True, 'playing': True, 'speed': 1.0,
+                                  'fade': 0.2, 'source': ref(relative)}}
+
+
+def box(size, at, trigger=False):
+    return {'BoxCollider3DComponent': {'size': list(size), 'offset': list(at), 'trigger': trigger}}
+
+
+def body(mass, friction=0.5, lock=False, damping=0.05, bounce=0.0):
+    return {'RigidBody3DComponent': {'mass': mass, 'kinematic': False, 'friction': friction,
+                                     'bounciness': bounce, 'linearDamping': damping,
+                                     'angularDamping': 0.2, 'gravityScale': 1.0,
+                                     'lockRotation': lock, 'touchStatic': False}}
+
+
+# --- Ragdolls ---------------------------------------------------------------
+
+# Collider layers: ragdoll bones, and the living's capsules (the scene has
+# them pass through each other); everything else is on layer 0.
+RAGDOLL_LAYER = 1
+CHARACTER_LAYER = 2
+
+def node_id(name_path):
+    """A model node's stable id: the engine's stableNodeId() of its name path
+    ("Rig/Hips/Torso"): FNV-1a 64, splitmix64's finaliser, bit 31 set."""
+    state = 14695981039346656037
+    for byte in name_path.encode('utf-8'):
+        state = ((state ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    state = ((state ^ (state >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    state = ((state ^ (state >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    state ^= state >> 31
+    return str(0x80000000 | (state & 0x7FFFFFFF))
+
+
+# Each bone of a body's rig (makeArt's build_body): its name path, the part
+# its collider fits (body_parts), its mass in kg, and the bone it hangs from
+# with its joint (twist axis along the bone, bend axis across it, in the
+# bone's frame: x forward, y left, z up; limits in degrees), none for the
+# root. A body weighs about 70 kg.
+BONES = [
+    ('Rig/Hips', 'Hips', 12.0, None),
+    ('Rig/Hips/Torso', 'Torso', 22.0,
+     ('Rig/Hips', (0, 0, 1), (0, 1, 0), (-20, 20), 35, 20)),
+    ('Rig/Hips/Torso/Head', 'Head', 5.0,
+     ('Rig/Hips/Torso', (0, 0, 1), (0, 1, 0), (-45, 45), 40, 30)),
+    ('Rig/Hips/Torso/ArmL', 'ArmL', 4.0,
+     ('Rig/Hips/Torso', (0, 0, -1), (0, 1, 0), (-45, 45), 85, 50)),
+    ('Rig/Hips/Torso/ArmR', 'ArmR', 4.0,
+     ('Rig/Hips/Torso', (0, 0, -1), (0, 1, 0), (-45, 45), 85, 50)),
+    ('Rig/Hips/LegL', 'Leg', 11.0,
+     ('Rig/Hips', (0, 0, -1), (0, 1, 0), (-15, 15), 60, 20)),
+    ('Rig/Hips/LegR', 'LegBare', 11.0,
+     ('Rig/Hips', (0, 0, -1), (0, 1, 0), (-15, 15), 60, 20)),
+]
+
+
+def ragdoll(look, root):
+    """A body's ragdoll as overrides on its model instance: `root` (the
+    model's own overrides) gets the RagdollComponent, and each bone a box
+    fitted to its part's boxes, a dynamic body and its joint."""
+    parts = body_parts(Model('fit'), look)
+    overrides = {'': dict(root, RagdollComponent={'simulating': False})}
+    for path, part, mass, joint in BONES:
+        boxes = parts[part]
+        lo = [min(c[i] - s[i] / 2 for s, c, _ in boxes) for i in range(3)]
+        hi = [max(c[i] + s[i] / 2 for s, c, _ in boxes) for i in range(3)]
+        bone = {'BoxCollider3DComponent': {
+                    'size': [round(hi[i] - lo[i], 4) for i in range(3)],
+                    'offset': [round((hi[i] + lo[i]) / 2, 4) for i in range(3)],
+                    'trigger': False, 'layer': RAGDOLL_LAYER},
+                'RigidBody3DComponent': {
+                    'mass': mass, 'kinematic': False, 'friction': 0.8, 'bounciness': 0.0,
+                    'linearDamping': 0.1, 'angularDamping': 0.6, 'gravityScale': 1.0,
+                    'lockRotation': False, 'touchStatic': False}}
+        if joint:
+            to, twist, bend, (twist_min, twist_max), bend_limit, side_limit = joint
+            bone['CharacterJoint3DComponent'] = {
+                '$target': node_id(to), 'anchor': [0, 0, 0], 'twistAxis': list(twist),
+                'bendAxis': list(bend), 'twistMin': twist_min, 'twistMax': twist_max,
+                'bendLimit': bend_limit, 'sideLimit': side_limit, 'friction': 1.0}
+        overrides[node_id(path)] = bone
+    return overrides
+
+
+def body_model(relative, look, root, sid=None):
+    """A body's model placed as a prefab instance, its ragdoll set up."""
+    m = {'$prefab': ref(relative), '$overrides': ragdoll(look, root)}
+    if sid:
+        m['$id'] = sid
+    return m
+
+
+def flames(at):
+    """A fire burning at `at`, held back until something lights it."""
+    return {'ParticleEmitterComponent': {'effect': 'rotgut.fire', 'offset': list(at),
+                                         'enabled': False, 'rate': 1.0,
+                                         'turnWithEntity': False, 'inheritVelocity': 0.0,
+                                         'tint': [1, 1, 1, 1], 'shapeScale': [1.6, 1.6],
+                                         'maxParticles': 0}}
+
+
+def cube(colour):
+    return {'MeshRendererComponent': {'mesh': 'builtin:cube', 'tint': list(colour) + [1.0],
+                                      'castsShadow': True}}
+
+
+def prefab(relative, root):
+    write(relative, {'formatVersion': 2, 'root': root})
+    meta(relative)
+
+
+def scriptable(relative, kind, fields):
+    write(relative, {'formatVersion': 1, 'type': kind, 'fields': fields})
+    meta(relative)
+
+
+# --- Assets ----------------------------------------------------------------
+
+def metas():
+    for folder in ('assets/models', 'assets/models/gibs', 'assets/models/guns',
+                   'assets/models/survivors',
+                   'assets/models/zombies', 'assets/textures/body', 'assets/textures/fx',
+                   'assets/sounds', 'assets/music', 'assets/textures', 'assets/textures/icons'):
+        for name in sorted(os.listdir(os.path.join(ROOT, folder))):
+            if name.endswith(('.gltf', '.wav', '.png')):
+                meta(folder + '/' + name)
+
+
+ZOMBIES = {
+    # spec: (the kind of look its zombies wear (makeArt's ZOMBIE_LOOKS), spec fields)
+    'zombie': ('civilian', {'speed': 1.4, 'crawlSpeed': 0.55, 'headHealth': 20.0,
+                          'torsoHealth': 90.0, 'limbHealth': 30.0, 'overkill': 35.0,
+                          'attackDamage': 10.0, 'attackInterval': 1.1, 'attackReach': 1.05,
+                          'xp': 1, 'coins': 1}),
+    'office': ('office', {'speed': 1.05, 'crawlSpeed': 0.45, 'headHealth': 45.0,
+                                'torsoHealth': 170.0, 'limbHealth': 55.0, 'overkill': 45.0,
+                                'attackDamage': 16.0, 'attackInterval': 1.3,
+                                'attackReach': 1.1, 'xp': 3, 'coins': 3}),
+    'worker': ('worker', {'speed': 2.6, 'crawlSpeed': 0.9, 'headHealth': 16.0,
+                                'torsoHealth': 60.0, 'limbHealth': 22.0, 'overkill': 25.0,
+                                'attackDamage': 7.0, 'attackInterval': 0.8, 'attackReach': 1.0,
+                                'xp': 2, 'coins': 2}),
+    # Sprinters: frail, light (thrown far), on you fast.
+    'runner': ('runner', {'speed': 3.8, 'crawlSpeed': 1.0, 'headHealth': 14.0,
+                          'torsoHealth': 50.0, 'limbHealth': 18.0, 'overkill': 22.0,
+                          'attackDamage': 7.0, 'attackInterval': 0.7, 'attackReach': 1.0,
+                          'heft': 0.7, 'xp': 2, 'coins': 1}),
+    # Slow and swollen: they burst when they die, hurting and throwing all
+    # round them.
+    'bloater': ('bloater', {'speed': 0.95, 'crawlSpeed': 0.4, 'headHealth': 40.0,
+                            'torsoHealth': 130.0, 'limbHealth': 45.0, 'overkill': 30.0,
+                            'attackDamage': 14.0, 'attackInterval': 1.4, 'attackReach': 1.25,
+                            'heft': 2.0, 'burstRadius': 3.6, 'burstDamage': 75.0,
+                            'xp': 3, 'coins': 2}),
+    # Huge: a magazine to drop, barely shoved, and their blows throw you.
+    'brute': ('brute', {'speed': 1.25, 'crawlSpeed': 0.5, 'headHealth': 220.0,
+                        'torsoHealth': 650.0, 'limbHealth': 180.0, 'overkill': 200.0,
+                        'attackDamage': 28.0, 'attackInterval': 1.6, 'attackReach': 1.5,
+                        'heft': 4.0, 'knock': 9.0, 'xp': 8, 'coins': 5}),
+}
+
+
+RECRUITS = {
+    # asset: (name, gun, blurb); each has its look (makeArt's RECRUIT_LOOKS)
+    'marcy': ('Marcy', 'shotgun', 'Ex-army medic. Brutal up close.'),
+    'dale': ('Dale', 'sniper', 'Deer hunter. Patient.'),
+    'rosa': ('Rosa', 'smg', 'Bike courier. Fast hands.'),
+    'tom': ('Tom', 'rifle', 'Night guard. Steady.'),
+}
+
+
+WEAPONS = {
+    # asset: fields; each has its model, icon and report by its name
+    'handgun': {'title': 'Handgun', 'kind': 'Pistol', 'trait': 'Reliable', 'damage': 22.0, 'fireRate': 3.0,
+                'pellets': 1, 'spread': 4.0, 'range': 14.0, 'kick': 0.11, 'volume': 0.45, 'critChance': 0.08, 'critDamage': 2.0, 'magazine': 12, 'reloadTime': 1.1},
+    'shotgun': {'title': 'Shotgun', 'kind': 'Shotgun', 'trait': 'Ten pellets: brutal up close',
+                'damage': 28.0, 'fireRate': 1.5, 'pellets': 10, 'spread': 7.0,
+                'range': 12.0, 'kick': 0.45, 'volume': 0.6, 'dismembers': True, 'critChance': 0.12, 'critDamage': 2.0, 'magazine': 6, 'reloadTime': 2.2},
+    'rifle': {'title': 'Assault Rifle', 'kind': 'Rifle', 'trait': 'Pierces 1, half damage after',
+              'damage': 18.0, 'fireRate': 7.5, 'pellets': 1, 'spread': 3.0, 'range': 18.0,
+              'pierce': 1, 'pierceDamage': 0.5, 'kick': 0.14, 'volume': 0.45, 'critChance': 0.15, 'critDamage': 2.0, 'dismembers': True, 'magazine': 30, 'reloadTime': 1.8},
+    'sniper': {'title': 'Sniper Rifle', 'kind': 'Sniper', 'trait': 'Long range, pierces 2',
+               'damage': 120.0, 'fireRate': 0.9, 'pellets': 1, 'spread': 0.5,
+               'range': 32.0, 'pierce': 2, 'pierceDamage': 1.0, 'kick': 0.5,
+               'volume': 0.6, 'dismembers': True, 'critChance': 0.35, 'critDamage': 2.5, 'magazine': 5, 'reloadTime': 2.4},
+    'smg': {'title': 'SMG', 'kind': 'Smg', 'trait': 'Rapid fire, light hits', 'damage': 10.0,
+            'fireRate': 16.0, 'pellets': 1, 'spread': 7.0, 'range': 12.0, 'kick': 0.07,
+            'volume': 0.3, 'critChance': 0.05, 'critDamage': 2.0, 'magazine': 32, 'reloadTime': 1.5},
+}
+
+
+def stain(name):
+    return {'texture': ref('assets/textures/%s.png' % name)}
+
+
+def materials():
+    # The arena's floor: a suburban street (makeArt's street.png), one image
+    # over the whole ground.
+    write('assets/materials/street.mat', {
+        'formatVersion': 1, 'baseColor': [1, 1, 1, 1],
+        'baseTexture': ref('assets/textures/street.png'), 'metallicRoughnessTexture': '',
+        'normalTexture': '', 'normalScale': 1, 'tiling': [1, 1], 'offset': [0, 0],
+        'metallic': 0.0, 'roughness': 0.88, 'alphaMode': 'opaque', 'alphaCutoff': 0.5})
+    meta('assets/materials/street.mat')
+
+
+def data():
+    for name, (_, fields) in ZOMBIES.items():
+        scriptable('assets/data/zombies/%s.asset' % name, 'ZombieSpec', fields)
+    for name, fields in WEAPONS.items():
+        report = 'shot' if name == 'handgun' else name
+        scriptable('assets/data/weapons/%s.asset' % name, 'WeaponSpec', dict(
+            fields, icon=ref('assets/textures/icons/%s.png' % name),
+            model=ref('prefabs/guns/%s.prefab' % name),
+            sound='assets/sounds/%s.wav' % report, reloadSound='assets/sounds/reload.wav'))
+    scriptable('assets/data/arsenal.asset', 'ArsenalSpec', {
+        'weapons': [ref('assets/data/weapons/%s.asset' % name) for name in WEAPONS]})
+    scriptable('assets/data/survivor.asset', 'SurvivorSpec', {
+        'health': 100.0, 'speed': 5.5, 'weapon': ref('assets/data/weapons/handgun.asset'),
+        'hurtGrace': 0.35})
+    # Companions: a little frailer than the player, as quick; their guns are
+    # their RecruitSpec's.
+    scriptable('assets/data/companion.asset', 'SurvivorSpec', {
+        'health': 80.0, 'speed': 5.5, 'hurtGrace': 0.5})
+    for name, (title, weapon, blurb) in RECRUITS.items():
+        scriptable('assets/data/recruits/%s.asset' % name, 'RecruitSpec', {
+            'title': title, 'blurb': blurb, 'prefab': ref('prefabs/survivors/%s.prefab' % name),
+            'weapon': ref('assets/data/weapons/%s.asset' % weapon)})
+    scriptable('assets/data/roster.asset', 'RosterSpec', {
+        'recruits': [ref('assets/data/recruits/%s.asset' % name) for name in RECRUITS]})
+    looks = lambda kind: [ref('prefabs/zombies/%s%d.prefab' % (kind, index))
+                          for index in range(len(ZOMBIE_LOOKS[kind]))]
+    scriptable('assets/data/arena.asset', 'ArenaSpec', {
+        # Civilians three times as often as office workers or labourers, each
+        # look as often as its kind's others.
+        'zombies': [ref('prefabs/zombies/%s%d.prefab' % (kind, index))
+                    for kind, share in (('civilian', 12), ('office', 4), ('worker', 4))
+                    for index in (i % len(ZOMBIE_LOOKS[kind]) for i in range(share))],
+        'runners': looks('runner'), 'bloaters': looks('bloater'), 'brutes': looks('brute'),
+        'runnersFrom': 1.0, 'bloatersFrom': 2.0, 'brutesFrom': 3.0,
+        'runnerShare': 0.2, 'bloaterShare': 0.08, 'bruteShare': 0.04,
+        'spawnRate': 1.2, 'spawnRateGrowth': 0.9, 'maxAlive': 40, 'maxAliveGrowth': 25,
+        'maxAliveCap': 220, 'speedGrowth': 0.04, 'surgeEvery': 65.0, 'surgeWarning': 3.0,
+        'surgeSize': 25, 'surgeGrowth': 15, 'surgeRate': 14.0,
+        'spawnNear': 17.0, 'spawnFar': 21.0, 'arenaHalf': HALF - 1.0,
+        # Gas cans three times as often as propane tanks.
+        'props': [ref('prefabs/props/gasCan.prefab')] * 3 + [ref('prefabs/props/propane.prefab')],
+        'mostProps': 10, 'propEvery': 6.0, 'propClearance': 7.0,
+        # The horde never stops coming: levels take more each time.
+        'firstLevelXp': 5, 'levelXpGrowth': 12, 'maxCompanions': 3,
+        'music': 'assets/music/dread.wav', 'surgeSound': 'assets/sounds/wave.wav'})
+    scriptable('assets/data/effects.asset', 'EffectsSpec', {
+        'drop': ref('assets/textures/fx/drop.png'), 'flame': ref('assets/textures/fx/flame.png'),
+        'smoke': ref('assets/textures/fx/smoke.png')})
+    scriptable('assets/data/gore.asset', 'GoreSpec', {
+        'headGib': ref('prefabs/gibs/head.prefab'), 'armGib': ref('prefabs/gibs/arm.prefab'),
+        'legGib': ref('prefabs/gibs/leg.prefab'), 'chunkGib': ref('prefabs/gibs/chunk.prefab'),
+        'splatters': [stain('bloodSplatter%d' % i) for i in range(3)],
+        'pools': [stain('bloodPool%d' % i) for i in range(6)],
+        'smears': [stain('bloodSmear%d' % i) for i in range(3)],
+        'stainVariance': 0.3, 'trailSpacing': 0.35, 'trailWidth': 0.9, 'trailTime': 30.0,
+        'splatterSize': 1.6, 'poolSize': 1.8, 'poolSpread': 5.0,
+        'stainColor': [0.2, 0.008, 0.006], 'stainRoughness': 0.08,
+        'stainRim': 0.05, 'stainDepthShade': 0.35,
+        'chunks': 10, 'bleedTime': 6.0, 'splat': 'assets/sounds/splat.wav',
+        'splatBig': 'assets/sounds/splatBig.wav', 'crunch': 'assets/sounds/crunch.wav',
+        'maxGibs': 120, 'corpseTime': 25.0, 'maxCorpses': 30, 'maxWrecks': 60})
+
+
+def muzzle_tip(parts):
+    """Where a gun's barrel ends, in its model's frame (barrel along +X): just
+    past the part that reaches furthest forward, at its height."""
+    size, centre, _ = max(parts, key=lambda p: p[1][0] + p[0][0] / 2)
+    return (centre[0] + size[0] / 2 + 0.04, 0.0, centre[2])
+
+
+def prefabs():
+    # Each gun: its model, and the light that flashes at its muzzle.
+    for name, parts in GUNS.items():
+        prefab('prefabs/guns/%s.prefab' % name, entity(
+            name.capitalize(), transform(),
+            children=[model('assets/models/guns/%s.gltf' % name, sid='model'),
+                      entity('Muzzle', transform(muzzle_tip(parts)),
+                             {'PointLightComponent': {'color': [1.0, 0.75, 0.35],
+                                                      'intensity': 0.0, 'radius': 5.0,
+                                                      'offset': [0, 0, 0],
+                                                      'castsShadow': True,
+                                                      'sourceRadius': 0.05,
+                                                      'spot': False}},
+                             {'Muzzle': {'glow': 6.0, 'fade': 30.0}}, sid='muzzle')]))
+    groans = ['assets/sounds/groan%d.wav' % i for i in (1, 2, 3)]
+    for name, (kind, spec) in ZOMBIES.items():
+        for index, look in enumerate(ZOMBIE_LOOKS[kind]):
+            art_path = 'assets/models/zombies/%s%d.gltf' % (kind, index)
+            shown = dict(animated(art_path, 'walk'))
+            shown.update(transform(scale=look['scale']))
+            # Its capsule and weight grow with its look's size.
+            wide, tall = max(look['scale'][0], look['scale'][1]), look['scale'][2]
+            prefab('prefabs/zombies/%s%d.prefab' % (kind, index), entity(
+                'Zombie', transform(),
+                {'CapsuleCollider3DComponent': {'radius': round(0.32 * wide, 3),
+                                                'height': round(1.8 * tall, 3),
+                                                'offset': [0, 0, round(0.9 * tall, 3)],
+                                                'trigger': False, 'layer': CHARACTER_LAYER}},
+                body(round(70.0 * wide * wide * tall, 1), friction=0.0, lock=True,
+                     damping=0.3),
+                {'Zombie': {'spec': ref('assets/data/zombies/%s.asset' % name)}},
+                {'Tracker': {'speed': 1.4, 'reach': 1.0}},
+                {'Mover': {'turnRate': 5.0}},
+                {'BodyAnimation': {'walkClip': look['walk'], 'idleClip': '', 'crawlClip': 'crawl',
+                                   'attackClip': 'attack', 'dieClip': 'die',
+                                   'getUpBackClip': 'getUpBack',
+                                   'getUpFrontClip': 'getUpFront',
+                                   'walkStride': spec['speed'], 'crawlStride': spec['crawlSpeed']}},
+                {'Voice': {'sounds': groans, 'volume': 0.55, 'nearDistance': 3.0,
+                           'farDistance': 26.0, 'minGap': 4.0, 'maxGap': 11.0}},
+                children=[entity('Facing', transform(), **{'$id': 'facing'},
+                                 children=[body_model(art_path, zombie_look(kind, index),
+                                                      shown, 'model')])]))
+
+    # Survivors who join the party: the player's body, run by the party's
+    # systems rather than a player's hands.
+    for name in RECRUITS:
+        art_path = 'assets/models/survivors/%s.gltf' % name
+        prefab('prefabs/survivors/%s.prefab' % name, entity(
+            'Survivor', transform(),
+            {'CapsuleCollider3DComponent': {'radius': 0.32, 'height': 1.8,
+                                            'offset': [0, 0, 0.9], 'trigger': False,
+                                            'layer': CHARACTER_LAYER}},
+            body(70.0, friction=0.0, lock=True, damping=0.0),
+            {'Survivor': {'spec': ref('assets/data/companion.asset')}},
+            {'Gunner': {}},
+            {'Companion': {}},
+            {'Mover': {'turnRate': 12.0}},
+            {'BodyAnimation': {'walkClip': 'run', 'idleClip': 'idle', 'crawlClip': '',
+                               'attackClip': '', 'dieClip': 'die', 'walkStride': 5.5,
+                               'crawlStride': 1.0}},
+            {'Prey': {}},
+            children=[entity('Facing', transform(), **{'$id': 'facing'},
+                             children=[body_model(art_path, RECRUIT_LOOKS[name],
+                                                  animated(art_path, 'idle'), 'model')])]))
+
+    # The parts a body comes apart into: a box each, bleeding a while.
+    gibs = {'head': ((0.28, 0.26, 0.3), 4.0), 'arm': ((0.14, 0.14, 0.8), 3.0),
+            'leg': ((0.26, 0.18, 0.9), 6.0), 'chunk': ((0.16, 0.13, 0.12), 1.5)}
+    for name, (size, mass) in gibs.items():
+        prefab('prefabs/gibs/%s.prefab' % name, entity(
+            'Gib', transform(), box(size, (0, 0, 0)),
+            body(mass, friction=0.9, damping=0.1, bounce=0.15),
+            {'Remains': {'life': 25.0}},
+            {'ParticleEmitterComponent': {'effect': 'rotgut.stump', 'offset': [0, 0, 0],
+                                          'enabled': True, 'rate': 0.5,
+                                          'turnWithEntity': False, 'inheritVelocity': 0.3,
+                                          'tint': [1, 1, 1, 1], 'shapeScale': [1, 1],
+                                          'maxParticles': 0}},
+            {'Bleeding': {'left': 2.0}},
+            children=[model('assets/models/gibs/%s.gltf' % name, sid='model')]))
+
+    # Cars: shot enough they burn, then blow apart, flinging their doors,
+    # hood, trunk, bumpers and wheels (kinematic bodies on the car until
+    # then); a shot sets the alarm off.
+    for colour in CAR_COLOURS:
+        art = 'assets/models/car_%s.gltf' % colour
+        parts = {}
+        for name, (_, boxes, mass, flies) in CAR_PARTS.items():
+            if not flies:
+                continue
+            lo = [min(c[i] - s[i] / 2 for s, c, _ in boxes) for i in range(3)]
+            hi = [max(c[i] + s[i] / 2 for s, c, _ in boxes) for i in range(3)]
+            parts[node_id('Car/' + name)] = dict(
+                box([round(hi[i] - lo[i], 3) for i in range(3)],
+                    [round((hi[i] + lo[i]) / 2, 3) for i in range(3)]),
+                RigidBody3DComponent={'mass': mass, 'kinematic': True, 'friction': 0.7,
+                                      'bounciness': 0.2, 'linearDamping': 0.05,
+                                      'angularDamping': 0.3, 'gravityScale': 1.0,
+                                      'lockRotation': False, 'touchStatic': False},
+                Debris={'damagePerSpeed': 7.0, 'minSpeed': 4.0})
+        lights = [entity(name, transform(at, quat_y(5)),
+                         {'PointLightComponent': {'color': [1.0, 0.7, 0.3], 'intensity': 0.0,
+                                                  'radius': 7.0, 'offset': [0, 0, 0],
+                                                  'castsShadow': False, 'sourceRadius': 0.1,
+                                                  'spot': True, 'innerAngle': 20.0,
+                                                  'outerAngle': 60.0}}, sid=name.lower())
+                  for name, at in CAR_LIGHTS.items()]
+        prefab('prefabs/props/car_%s.prefab' % colour, entity(
+            'Car', transform(), box((4.2, 1.8, 1.6), (0, 0, 0.8)),
+            {'Explosive': {'health': 160.0, 'radius': 5.5, 'damage': 150.0, 'fuse': 2.5,
+                           'leavesWreck': True}},
+            {'CarAlarm': {'duration': 12.0}},
+            flames((1.4, 0, 1.0)),
+            children=[{'$prefab': ref(art), '$overrides': parts, '$id': 'model'}] + lights))
+    # A gas can and a propane tank: knocked about, and they go up when shot.
+    for name, boxes, size, mass, blast in (
+            ('gasCan', GAS_CAN, (0.32, 0.18, 0.42), 6.0,
+             {'health': 15.0, 'radius': 3.2, 'damage': 80.0, 'fuse': 0.15}),
+            ('propane', PROPANE, (0.4, 0.4, 0.98), 18.0,
+             {'health': 35.0, 'radius': 4.2, 'damage': 120.0, 'fuse': 0.8})):
+        prefab('prefabs/props/%s.prefab' % name, entity(
+            name[0].upper() + name[1:], transform(), box(size, (0, 0, size[2] / 2)),
+            body(mass, friction=0.6, damping=0.1, bounce=0.2),
+            {'Explosive': dict(blast, leavesWreck=False)},
+            {'Scattered': {}},
+            flames((0, 0, size[2])),
+            children=[model('assets/models/%s.gltf' % name, sid='model')]))
+    # A street light: its pole stops things, and its lamp shines down on the
+    # road from the arm's end (a spot's +x, turned to point down).
+    prefab('prefabs/props/streetLight.prefab', entity(
+        'StreetLight', transform(), box((0.25, 0.25, STREET_LIGHT_HEIGHT),
+                                        (0, 0, STREET_LIGHT_HEIGHT / 2)),
+        children=[model('assets/models/streetLight.gltf', sid='model'),
+                  entity('Lamp', transform((STREET_LIGHT_REACH, 0, STREET_LIGHT_HEIGHT - 0.25),
+                                           quat_y(90)),
+                         {'PointLightComponent': {'color': [1.0, 0.62, 0.3], 'intensity': 3.5,
+                                                  'radius': 11.0, 'offset': [0, 0, 0],
+                                                  'castsShadow': True, 'sourceRadius': 0.2,
+                                                  'spot': True, 'innerAngle': 5.0,
+                                                  'outerAngle': 48.0}}, sid='lamp')]))
+    prefab('prefabs/props/crate.prefab', entity(
+        'Crate', transform(), box((1, 1, 1), (0, 0, 0.5)),
+        children=[model('assets/models/crate.gltf', sid='model')]))
+
+
+# --- The arena -------------------------------------------------------------
+
+HALF = 22.0  # the arena runs -HALF..HALF each way
+
+
+def wall(name, at, size):
+    return entity(name, transform(at, scale=size), cube((0.22, 0.21, 0.2)),
+                  box((1, 1, 1), (0, 0, 0.5)))
+
+
+def placed(relative, at, yaw=0.0):
+    return {'$prefab': ref(relative),
+            '$overrides': {'': transform(at, quat_z(yaw))}}
+
+
+def scene():
+    survivor = ref('assets/data/survivor.asset')
+    player_art = 'assets/models/player.gltf'
+    entities = [
+        entity('Ground', transform((0, 0, -0.2), scale=(HALF * 2 + 4, HALF * 2 + 4, 0.2)),
+               {'MeshRendererComponent': {'mesh': 'builtin:cube',
+                                          'materials': [ref('assets/materials/street.mat')],
+                                          'tint': [1, 1, 1, 1], 'castsShadow': True}},
+               box((1, 1, 1), (0, 0, 0.5))),
+        wall('Wall North', (HALF + 0.5, 0, 0), (1, HALF * 2 + 2, 2.4)),
+        wall('Wall South', (-HALF - 0.5, 0, 0), (1, HALF * 2 + 2, 2.4)),
+        wall('Wall West', (0, HALF + 0.5, 0), (HALF * 2 + 2, 1, 2.4)),
+        wall('Wall East', (0, -HALF - 0.5, 0), (HALF * 2 + 2, 1, 2.4)),
+    ]
+
+    # Wrecks and crates to dodge round, kept clear of the middle.
+    colours = list(CAR_COLOURS)
+    for i, (at, yaw) in enumerate((((9, 7, 0), 30), ((-8, -10, 0), -65), ((-12, 9, 0), 80),
+                                   ((13, -11, 0), 5), ((-3, 12, 0), 95), ((16, 14, 0), -20))):
+        entities.append(placed('prefabs/props/car_%s.prefab' % colours[i % len(colours)], at,
+                               yaw))
+    for at in ((5, -6, 0), (6, -6, 0), (5.5, -6, 1), (-5, 5, 0), (-6, 4.4, 0), (15, 3, 0),
+               (-15, -3, 0), (-15, -2, 0), (2, 14, 0), (3, 14, 0), (-3, -15, 0)):
+        entities.append(placed('prefabs/props/crate.prefab', at, (at[0] * 37) % 90))
+
+    # Street lights along both sidewalks, staggered, and one up the side
+    # street; each arm reaches out over the road.
+    kerb = ROAD_HALF + GUTTER + KERB + 0.35
+    for x, side in ((-17, 1), (-3, 1), (17, 1), (-10, -1), (4, -1), (19, -1)):
+        entities.append(placed('prefabs/props/streetLight.prefab', (x, side * kerb, 0),
+                               -90 * side))
+    entities.append(placed('prefabs/props/streetLight.prefab', (14 + GUTTER + KERB + 0.35, 15, 0),
+                           180))
+
+    entities.append(entity(
+        'Player', transform((0, 0, 0)),
+        {'CapsuleCollider3DComponent': {'radius': 0.35, 'height': 1.8, 'offset': [0, 0, 0.9],
+                                        'trigger': False, 'layer': CHARACTER_LAYER}},
+        body(80.0, friction=0.0, lock=True, damping=0.0),
+        {'Survivor': {'spec': survivor}},
+        {'Gunner': {}},
+        {'Mover': {'turnRate': 14.0}},
+        {'BodyAnimation': {'walkClip': 'run', 'idleClip': 'idle', 'crawlClip': '',
+                           'attackClip': '', 'dieClip': 'die', 'walkStride': 5.5,
+                           'crawlStride': 1.0}},
+        {'Prey': {}},
+        {'ScriptComponent': {'script': 'Player', 'fields': {}}},
+        children=[entity('Facing', transform(), children=[
+            body_model(player_art, PLAYER_LOOK, animated(player_art, 'idle'))])],
+        **{'$sceneId': 1}))
+
+    # Looking down at them from behind and above, along +X.
+    entities.append(entity(
+        'Camera', transform((-10, 0, 16), quat_y(58)),
+        {'CameraComponent': {'active': True, 'orthographic': False, 'fieldOfView': 46.0,
+                             'nearPlane': 0.3, 'farPlane': 200.0, 'bloom': True,
+                             'depthOfField': False}},
+        {'CameraFollowComponent': {'target': '/1', 'offset': [-10, 0, 16],
+                                   'smoothing': 6.0, 'shakeMaxOffset': 0.7}},
+        {'AudioListenerComponent': {}}))
+    entities.append(entity('Hud', transform(),
+                           {'ScriptComponent': {'script': 'Hud',
+                                                'fields': {'sceneFile': 'scenes/arena.scene'}}}))
+
+    write('scenes/arena.scene', {
+        'formatVersion': 3,
+        'systems': ['PhysicsSystem3D', 'CameraSystem', 'TrackingSystem', 'ZombieSystem',
+                    'SurvivorSystem', 'GunnerSystem', 'CompanionSystem', 'BurningSystem',
+                    'MovementSystem', 'BodyAnimationSystem', 'VoiceSystem', 'MuzzleSystem',
+                    'RunSystem', 'HordeSystem', 'ComboSystem', 'KnockdownSystem',
+                    'ExplosiveSystem', 'DebrisSystem', 'AlarmSystem', 'PropSystem',
+                    'PickSystem', 'RemainsSystem', 'CorpseSystem', 'BleedingSystem', 'BleedOutSystem',
+                    'BloodTrailSystem'],
+        'services': ['DamageService', 'DeathService', 'GoreService', 'FeedbackService',
+                     'HeldWeaponService', 'MusicService', 'ProgressService',
+                     'PartyService', 'BlastService', 'TracerService', 'KnockbackService'],
+        'sceneData': {
+            # Bodies lying limp aren't shoved about by the living walking
+            # through them (they still land on the ground and on each other).
+            'PhysicsLayers3D': {'ignores': [1 << CHARACTER_LAYER if layer == RAGDOLL_LAYER
+                                            else 1 << RAGDOLL_LAYER if layer == CHARACTER_LAYER
+                                            else 0 for layer in range(32)]},
+            'DirectionalLighting': {'direction': [0.6, 0.3, 0.75], 'color': [0.55, 0.62, 0.9],
+                                    'intensity': 0.12},
+            'AmbientLighting': {'intensity': 0.07, 'skyColor': [0.22, 0.27, 0.42]},
+        },
+        'render': {'style': {'kind': '3d'},
+                   'shadows': {'enabled': True, 'distance': 50.0, 'pointLights': 4,
+                               'pointResolution': 512},
+                   'haze': {'strength': 0.3, 'distance': 60.0}},
+        'entities': entities,
+    })
+
+
+def main():
+    metas()
+    materials()
+    data()
+    prefabs()
+    scene()
+    print('Wrote the project in', ROOT)
+
+
+if __name__ == '__main__':
+    main()

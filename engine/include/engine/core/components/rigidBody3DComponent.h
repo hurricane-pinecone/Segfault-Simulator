@@ -1,5 +1,7 @@
 #pragma once
 
+#include <glm/glm/ext/vector_float3.hpp>
+
 namespace sfs
 {
 
@@ -26,6 +28,16 @@ namespace sfs
  * @param bool touchStatic - kinematic: its contacts with static and other
  *                          kinematic bodies are reported too (a machine
  *                          driven by script that must know what it touches)
+ * @param glm::vec3 velocity - dynamic: how fast code asks it to move, m/s
+ * @param glm::vec3 angularVelocity - dynamic: how fast code asks it to spin,
+ *                                    radians/s
+ *
+ * velocity and angularVelocity are what game code asks a dynamic body to
+ * move at: a value written is given to the body at the next physics update
+ * (as it's made, for a new body: a thrown object's speed is set as it's
+ * spawned), and from there physics moves it (gravity, collisions, damping).
+ * They aren't written back: physics().velocity() reads what the body is
+ * doing. A character is moved by writing its velocity each update.
  */
 struct [[sfs::component]] RigidBody3DComponent
 {
@@ -38,6 +50,10 @@ struct [[sfs::component]] RigidBody3DComponent
   [[sfs::range(-2, 2)]] float gravityScale = 1.0f;
   bool lockRotation = false;
   bool touchStatic = false;
+  /** Dynamic: how fast code asks it to move, in m/s (see above). */
+  glm::vec3 velocity{0.0f};
+  /** Dynamic: how fast code asks it to spin, radians a second an axis. */
+  glm::vec3 angularVelocity{0.0f};
 };
 
 } // namespace sfs

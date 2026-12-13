@@ -1,0 +1,9 @@
+{
+ "formatVersion": 1,
+ "type": "EffectsSpec",
+ "fields": {
+  "drop": "asset:244d9314ff295ec1aa86adaa2f11ce59",
+  "flame": "asset:5d3c8cbdb6c4511abf5b023f3bb8025e",
+  "smoke": "asset:f8b4cb2583bd56adbac2dee647b1b784"
+ }
+}

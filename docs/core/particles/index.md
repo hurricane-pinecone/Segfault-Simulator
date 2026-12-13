@@ -74,7 +74,7 @@ Field groups, in brief:
 | Forces | `gravity`, `gravityZ`, `drag`, `windInfluence` (the share of the wind, the scene's `Wind` and the `WindZoneComponent`s its emitter is in, its drag carries it toward) |
 | Over life | `sizeOverLife`, `colorOverLife`, `alphaOverLife` |
 | Look | `look`, `texture`, `frameCols`/`frameRows`/`frameFps`/`frameOverLife` (sprite-sheet animation) |
-| Render / sim | `blend`, `lit`, `ground`, `stickDuration`, `landsOnPlane` |
+| Render / sim | `blend`, `lit`, `stretch` (streaks along its velocity: seconds of its motion its length grows by, as Unity's stretched billboards; for tracers, rain, fast sparks), `ground`, `stickDuration`, `landsOnPlane` |
 | Decals | `leavesDecal`, `decal` |
 | Budget | `maxParticles` |
 

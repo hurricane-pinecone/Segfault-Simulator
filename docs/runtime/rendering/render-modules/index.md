@@ -97,14 +97,18 @@ Marks lie flat on the game's plane where they landed, placed by its `Space2D`
 (in a 3D world, on the ground, a hair above what they landed on), each a
 tinted image drawn see-through. A mark can fade away, run down (a
 drip), and be cut to the surface it landed on. Particles that stain stamp them
-(`ParticleModule::enableStains`), and anything can call `addDecal()`.
+(`ParticleModule::enableStains`), and anything can call `addDecal()`. Marks
+spawned to merge are stamped on the GPU into one stain layer on the ground
+instead, where overlapping marks become one shape with one edge.
 
 | Call | Does |
 | --- | --- |
 | `setLayer(layer)` | The `RenderLayerComponent` layer marks lie on (1 by default: in front of layer 0) |
-| `setMaxDecals(count)` | The most marks kept; the oldest go first (20000 by default) |
-| `setCoverage(cellSize, perCell)` | At most `perCell` lasting marks in each `cellSize` square, so a spot hit again and again doesn't pile up marks |
+| `setMaxDecals(count)` | The most marks kept; the oldest go first (20000 by default; changing it clears the marks) |
+| `setCoverage(cellSize, perCell)` | At most `perCell` lasting marks in each `cellSize` square (4 by default; `cellSize` 0, the default: twice each mark's size), so a spot hit again and again doesn't pile up marks to draw over each other |
 | `count()` | How many marks there are |
+| `setStainLayer(settings)` | How the stain layer that marks spawned with `merge` are stamped into looks, and the most tiles it keeps (see [Merging marks](../../../core/particles/decals/index.md#merging-marks)) |
+| `stainTiles()` | How many of the stain layer's tiles hold stains |
 
 ### VoxelModule
 

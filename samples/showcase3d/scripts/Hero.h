@@ -182,7 +182,8 @@ protected:
     if (velocity.z < 0.0f && m_dashClock <= 0.0f)
       velocity.z -= 7.0f * dt;
 
-    physics().setVelocity(entity(), glm::vec3(run, velocity.z));
+    if (auto* body = entity().getComponent<sfs::RigidBody3DComponent>())
+      body->velocity = glm::vec3(run, velocity.z);
 
     // The model: turned the way it faces, squashed back into shape.
     m_stretch += (1.0f - m_stretch) * std::min(12.0f * dt, 1.0f);
@@ -216,7 +217,8 @@ private:
 
     transform->position = m_spawn + glm::vec3(0.0f, 0.0f, 0.5f);
 
-    physics().setVelocity(entity(), glm::vec3(0.0f));
+    if (auto* body = entity().getComponent<sfs::RigidBody3DComponent>())
+      body->velocity = glm::vec3(0.0f);
 
     m_dashClock = 0.0f;
 

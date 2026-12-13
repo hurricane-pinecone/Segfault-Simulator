@@ -59,18 +59,22 @@ is moved so its world position eases toward it.
 
 ## Screen shake
 
-Call `CameraSystem::shake()` on a camera entity with a
-`CameraFollowComponent` to start a displacement that fades out over the given
-duration. Calling it again while a shake is running restarts it. The shake
+Game code shakes a camera through the cameras facility: `cameras().shake()`
+on a camera entity with a `CameraFollowComponent`, or with no entity to shake
+the scene's active camera (what a Service, which can't change the camera
+itself, does). It starts a displacement that fades out over the given
+duration; calling it again while a shake is running restarts it. The shake
 under way is kept in the component's hidden fields (`shakeOffset`,
 `shakeStrength`...); the system advances it.
 
 ```cpp
-sfs::CameraSystem::shake(
+cameras().shake(
     camera,
     0.8f,  // strength: 0..1 (clamped), scales shakeMaxOffset
     0.3f,  // duration in seconds (default 0.5)
     1.5f); // decay exponent (default 1)
+
+cameras().shake(0.5f, 0.2f); // the active camera
 ```
 
 | Parameter | Type | Default | Purpose |

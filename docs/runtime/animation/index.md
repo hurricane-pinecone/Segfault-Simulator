@@ -96,6 +96,17 @@ Every scene has an `AnimationSystem` (StandardScene adds it). Each update it:
    them to the scene's `MeshLibrary` (`setSkinPose`), keyed by the mesh's
    entity.
 
+An animator whose entity has a simulating `RagdollComponent` (see
+[Joints and ragdolls](../physics-3d/index.md#joints-and-ragdolls)) leaves its
+joints to physics while the game plays: its time stops, nothing is sampled or
+set, and its skinned meshes follow the joints where physics has them. Once the
+ragdoll stops simulating it plays and poses them again, blending over the
+ragdoll's `blendTime` from where physics left each joint to its clip's pose.
+It keeps where the joints lay in the world (a few matrices an animator,
+reused), so the game may move the character's root as the ragdoll lets go and
+the body still starts where it lay. A ragdoll with `keepPose` set leaves its
+joints where physics left them instead (a body frozen where it fell).
+
 An animator none of whose meshes was drawn since its last pose (off screen and
 out of every shadow, or in a [headless run](../headless/index.md), where
 nothing is drawn) is posed only every 8th update; its time runs anyway. Which

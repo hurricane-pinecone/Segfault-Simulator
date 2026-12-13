@@ -56,7 +56,7 @@ nothing while the UI stands still.
 | `Image(picture)` | Pixels the game draws and changes, a `ui::Picture` (see [Pictures](#pictures)) |
 | `Image(texture)` | A picture the GPU draws, a `RenderTexture` such as a camera feed (see [Camera feeds](#camera-feeds)) |
 | `Image::placeholder()` | A soft box where a picture will be |
-| `ProgressBar(fraction)` | A bar filled part way (0 to 1) |
+| `ProgressBar(fraction)` | A bar filled part way (0 to 1), in the theme's accent, or in its `tint(colour)` |
 | `Slider(value, change, low, high, step)` | A knob along a track (160 points wide), from `low` to `high` (0 to 1 by default); dragging it, or pressing the track, calls `change` with the new value, in steps of `step` (0: any) |
 | `Toggle("label", on, change)` | A switch with a label beside it; a click calls `change` with the other state |
 | `Spacer(min)` | Takes up whatever room its stack has spare, pushing the rest apart |

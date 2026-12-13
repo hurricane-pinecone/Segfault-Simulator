@@ -17,6 +17,15 @@ namespace sfs
 struct GameManifest
 {
   /**
+   * The share of the window's resolution a project's 3D scene is drawn at:
+   * the `renderScale` its project file names (1 when it names none), which
+   * an export and a web build carry into game.json.
+   * @param folder the project's folder
+   * @return the scale
+   */
+  static float projectRenderScale(const std::filesystem::path& folder);
+
+  /**
    * The scene a project starts in: the `startScene` its project file
    * (PROJECT_FILE_NAME) names, as the editor sets it.
    * @param folder the project's folder
@@ -70,6 +79,14 @@ struct GameManifest
   std::string moduleName;
   /** The game's name: its window's title. */
   std::string name;
+  /**
+   * The share of the window's resolution the 3D scene is drawn at, each way
+   * ("renderScale"; the UI at the window's own): below 1 draws fewer pixels,
+   * stretched to fill it, for a high-resolution screen or a browser. 1 unless
+   * the game says. A settings menu changes it with
+   * graphics().setRenderScale().
+   */
+  float renderScale = 1.0f;
   /** The scene the game starts in. */
   std::filesystem::path startScene;
   /**

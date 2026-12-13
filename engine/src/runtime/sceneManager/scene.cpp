@@ -222,12 +222,13 @@ const std::string& Scene::name() const { return m_name; }
 
 void Scene::notifyContact(const Contact3D& contact, bool begun)
 {
-  const auto tell = [&](const Entity& self, const Entity& other)
+  const auto tell =
+      [&](const Entity& self, const Entity& other, const glm::vec3& against)
   {
     if (!self.isValid())
       return;
 
-    const Collision3D collision{.other = other};
+    const Collision3D collision{.other = other, .relativeVelocity = against};
 
     // By index: a handler may create objects (which would invalidate an
     // iterator); ones it adds aren't told about this contact.
@@ -250,8 +251,8 @@ void Scene::notifyContact(const Contact3D& contact, bool begun)
   };
   {
     const ObjectCalls calls(*this);
-    tell(contact.a, contact.b);
-    tell(contact.b, contact.a);
+    tell(contact.a, contact.b, contact.relativeVelocity);
+    tell(contact.b, contact.a, -contact.relativeVelocity);
   }
   deleteDestroyedObjects();
 }

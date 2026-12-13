@@ -1,0 +1,24 @@
+{
+ "formatVersion": 1,
+ "type": "WeaponSpec",
+ "fields": {
+  "title": "SMG",
+  "kind": "Smg",
+  "trait": "Rapid fire, light hits",
+  "damage": 10.0,
+  "fireRate": 16.0,
+  "pellets": 1,
+  "spread": 7.0,
+  "range": 12.0,
+  "kick": 0.07,
+  "volume": 0.3,
+  "critChance": 0.05,
+  "critDamage": 2.0,
+  "magazine": 32,
+  "reloadTime": 1.5,
+  "icon": "asset:0b38d515619154d8ab71d75b432f80d4",
+  "model": "asset:1dcadf12ed0358d4a3c73062302a1409",
+  "sound": "assets/sounds/smg.wav",
+  "reloadSound": "assets/sounds/reload.wav"
+ }
+}

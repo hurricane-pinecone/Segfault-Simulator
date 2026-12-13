@@ -78,6 +78,7 @@ std::optional<Project> Project::open(const fs::path& folder)
   LOG_INFO("Opened project '" + name + "' at " + folder.string());
   Project project(resolveFolder(folder), std::move(name));
   project.m_startScene = json.value("startScene", std::string());
+  project.m_renderScale = json.value("renderScale", 1.0f);
   return project;
 }
 

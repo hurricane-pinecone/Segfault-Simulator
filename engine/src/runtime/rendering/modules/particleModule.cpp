@@ -22,6 +22,7 @@
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -86,28 +87,41 @@ void ParticleModule::computeCommands(const RenderContext& context)
   const glm::vec3 across = context.camera->groundRight();
   const glm::vec3 up = glm::cross(across, view);
 
-  std::vector<ParticleSpriteBatch> batches;
-  sprites(batches);
+  sprites(m_batches);
 
-  for (const ParticleSpriteBatch& batch : batches)
+  for (const ParticleSpriteBatch& batch : m_batches)
   {
     if (!batch.textureId)
       continue;
 
     const bool glow = batch.blend == BlendMode::Additive;
-    const std::string name = "particles:" + *batch.textureId +
-                             (glow ? ":add" : ":blend") +
-                             (batch.lit ? ":lit" : "");
-    auto [at, added] = m_materials.emplace(name, MaterialHandle{});
+    auto at = std::find_if(m_looks.begin(),
+                           m_looks.end(),
+                           [&](const Look& look)
+                           {
+                             return look.glow == glow &&
+                                    look.lit == batch.lit &&
+                                    look.texture == *batch.textureId;
+                           });
 
-    if (added)
-      at->second = meshes.setMaterial(
-          name,
-          imageMaterial(m_assets,
-                        *batch.textureId,
-                        {},
-                        glow ? AlphaMode::Additive : AlphaMode::Blend,
-                        !batch.lit));
+    if (at == m_looks.end())
+    {
+      const std::string name = "particles:" + *batch.textureId +
+                               (glow ? ":add" : ":blend") +
+                               (batch.lit ? ":lit" : "");
+      m_looks.push_back(
+          {*batch.textureId,
+           glow,
+           batch.lit,
+           meshes.setMaterial(
+               name,
+               imageMaterial(m_assets,
+                             *batch.textureId,
+                             {},
+                             glow ? AlphaMode::Additive : AlphaMode::Blend,
+                             !batch.lit))});
+      at = m_looks.end() - 1;
+    }
 
     if (batch.lit && !m_litQuad.valid())
       m_litQuad = litQuad(meshes);
@@ -115,7 +129,7 @@ void ParticleModule::computeCommands(const RenderContext& context)
     MeshDrawCommand command;
     command.pass = RenderPass::Transparent;
     command.mesh = batch.lit ? m_litQuad : m_quad;
-    command.materials = {at->second};
+    command.materials = {at->material};
     command.instances.reserve(batch.sprites.size());
     const float scale = space ? space->scale() : 1.0f;
 
@@ -128,13 +142,33 @@ void ParticleModule::computeCommands(const RenderContext& context)
       const float c = std::cos(sprite.rotation), s = std::sin(sprite.rotation);
       // In a 2D game the camera looks straight at the plane: the quad lies in
       // it, turned by the particle's rotation.
-      const glm::vec3 x = space ? glm::vec3(c, s, 0.0f) : c * across + s * up;
-      const glm::vec3 y = space ? glm::vec3(-s, c, 0.0f) : -s * across + c * up;
+      glm::vec3 x = space ? glm::vec3(c, s, 0.0f) : c * across + s * up;
+      glm::vec3 y = space ? glm::vec3(-s, c, 0.0f) : -s * across + c * up;
+      float length = size;
+
+      // A streak: its length along its motion as the camera sees it (in 3D,
+      // the part across the view), its width across that.
+      if (batch.stretch > 0.0f)
+      {
+        const glm::vec3 seen =
+            space ? glm::vec3(glm::vec2(sprite.velocity), 0.0f) * scale
+                  : sprite.velocity - view * glm::dot(sprite.velocity, view);
+        const float speed = glm::length(seen);
+
+        if (speed > 1e-4f)
+        {
+          x = seen / speed;
+          // Turned as a plain billboard is, so it faces the camera.
+          y = space ? glm::vec3(-x.y, x.x, 0.0f) : glm::cross(x, view);
+          length += speed * batch.stretch;
+        }
+      }
+
       MeshInstance instance;
       // In an isometric game, standing up from the plane as sprites do.
       const float lean = space ? space->standingLean() : 0.0f;
       instance.model[0] =
-          glm::vec4(x * size + glm::vec3(0, 0, x.y * size * lean), 0.0f);
+          glm::vec4(x * length + glm::vec3(0, 0, x.y * length * lean), 0.0f);
       instance.model[1] =
           glm::vec4(y * size + glm::vec3(0, 0, y.y * size * lean), 0.0f);
       // (As long as the others: a lit quad's normals lean along it.)

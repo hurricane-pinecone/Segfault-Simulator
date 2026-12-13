@@ -8,7 +8,7 @@ namespace sfs
 
 LinkNode& PagedLinks::at(Entity::EntityId id)
 {
-  const std::size_t page = id / PAGE_SIZE;
+  const std::size_t page = id / NODES_A_PAGE;
 
   if (page >= m_pages.size())
     m_pages.resize(page + 1);
@@ -16,7 +16,7 @@ LinkNode& PagedLinks::at(Entity::EntityId id)
   if (!m_pages[page])
     m_pages[page] = std::make_unique<Page>();
 
-  return (*m_pages[page])[id % PAGE_SIZE];
+  return (*m_pages[page])[id % NODES_A_PAGE];
 }
 
 std::size_t PagedLinks::bytes() const

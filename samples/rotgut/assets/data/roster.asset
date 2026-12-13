@@ -1,0 +1,12 @@
+{
+ "formatVersion": 1,
+ "type": "RosterSpec",
+ "fields": {
+  "recruits": [
+   "asset:91d4308afd4459ff91658e105035636c",
+   "asset:6b9d3bcc9e12515abee28aaf50793ebd",
+   "asset:c66859c0e0c1557cbb232ad8813a1997",
+   "asset:fa537b55419c5993bd8a06c25f32077c"
+  ]
+ }
+}

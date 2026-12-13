@@ -60,6 +60,25 @@ scope costs a call and a branch. A build configured with
 | `job/<Owner>` | Each [background job](../jobs/index.md), named after what submitted it: the system, service, game object or scene whose `jobs()` it came through; `job` when the submitter isn't known. |
 | `job/nav::PlanScheduler` | Each task of a [plan scheduler](../navigation/scheduler.md): route plans, and the game's own plans run on one. |
 
+### The GPU's passes
+
+While the profiler is on (`--profile`, `SFS_PROFILE=1`, Tracy connected),
+the WebGPU renderer times each of its passes on the GPU with timestamp
+queries, on a device that has them, and adds them under
+`gpu time/<pass>` (`gpu time/lit`, `gpu time/bloom`, `gpu time/point
+shadows`...), with `gpu time/frame` the span from the frame's first pass to
+its last. Every frame is measured: its timestamps are read back a few frames
+later, so a report's GPU rows line up with its CPU ones over the run, if not
+frame by frame. Where the device can time inside a pass too (requested with
+`SFS_GPU_TIMING=1`, at start), the lit pass's big draws get rows of their own
+(see [Timing](../rendering/meshes-and-lighting/index.md#timing)).
+
+The GPU runs beside the CPU, a frame or two behind: when the CPU waits on it
+(`backend/acquire (late)`, or the frame cap with vsync), `gpu time/frame` is
+what's holding the frame up. With vsync on, a frame waits for the display
+however fast the GPU is; set `SFS_PRESENT_MODE=mailbox` to see the GPU's
+own pace.
+
 A job runs on a worker thread, beside the frame, so its time adds to the
 frame's total rather than being part of it: the `share` of all jobs together
 can pass 100 %. In a [deterministic run](../headless/index.md) the frame waits
@@ -157,6 +176,7 @@ measuring, never for a decision a game makes: those read the
 ## Reference
 
 - `engine/core/util/profiling.h`: `SFS_PROFILE_SCOPE`, `SFS_PROFILE_FUNCTION`,
-  `SFS_PROFILE_COUNT`, `profiling::label()`, `profiling::Scope`.
+  `SFS_PROFILE_COUNT`, `profiling::label()`, `profiling::Scope`,
+  `profiling::addTime()` (a span timed elsewhere, as the GPU's).
 - `engine/core/util/stopwatch.h`: `Stopwatch`, `StopwatchScope`.
 - `engine/runtime/game/runOptions.h`: `RunOptions::profile` (`--profile`).

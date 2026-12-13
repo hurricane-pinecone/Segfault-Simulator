@@ -119,7 +119,11 @@ public:
     m_hitStop = 0.12f;
   }
 
-  void restart() { scene().game().loadScene(sceneFile); }
+  void restart()
+  {
+    if (sfs::Game* game = scene().tryGame())
+      game->loadScene(sceneFile);
+  }
 
 protected:
   void onCreate(sfs::Scene& scene) override;

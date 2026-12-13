@@ -193,6 +193,10 @@ if(SFS_CODEGEN_AVAILABLE)
             "${ENGINE_COMPONENT_DIR}/boxCollider3DComponent.h"
             "${ENGINE_COMPONENT_DIR}/sphereCollider3DComponent.h"
             "${ENGINE_COMPONENT_DIR}/capsuleCollider3DComponent.h"
+            "${ENGINE_COMPONENT_DIR}/characterJoint3DComponent.h"
+            "${ENGINE_COMPONENT_DIR}/ragdollComponent.h"
+            "${ENGINE_COMPONENT_DIR}/audioSourceComponent.h"
+            "${ENGINE_COMPONENT_DIR}/audioListenerComponent.h"
             "${ENGINE_COMPONENT_DIR}/navAgentComponent.h"
             "${ENGINE_COMPONENT_DIR}/vehicleComponent.h"
             "${ENGINE_COMPONENT_DIR}/grassComponent.h"
@@ -215,6 +219,7 @@ if(SFS_CODEGEN_AVAILABLE)
             "${ENGINE_COMPONENT_DIR}/cameraCollisionComponent.h"
             "${ENGINE_COMPONENT_DIR}/lightningComponent.h"
             "${ENGINE_SCENE_DATA_DIR}/wind.h"
+            "${ENGINE_SCENE_DATA_DIR}/physicsLayers3D.h"
             "${ENGINE_SCENE_DATA_DIR}/directionalLighting.h"
             "${ENGINE_SCENE_DATA_DIR}/ambientLighting.h"
             "${ENGINE_SCENE_DATA_DIR}/celestialBodies.h"
@@ -497,6 +502,23 @@ else()
     # has neither, and leaves those features out.
     target_link_libraries(engine PRIVATE Jolt::Jolt cgltf::cgltf)
     target_compile_definitions(engine PRIVATE SFS_HAS_PHYSICS=1 SFS_HAS_MODEL_IMPORT=1)
+    # Jolt is the optimised package (its Release build) even in a Debug build
+    # of the engine (conan install ... -s "joltphysics/*:build_type=Release"):
+    # at -O0 it's ten times slower and the physics swamps the frame. Its
+    # headers must then leave out the debug code and asserts its Release
+    # library hasn't, which they otherwise switch on without NDEBUG.
+    target_compile_definitions(engine PRIVATE JPH_NO_DEBUG)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" SFS_CONFIG_UPPER)
+    set(SFS_JOLT_INFO "${joltphysics_PACKAGE_FOLDER_${SFS_CONFIG_UPPER}}/conaninfo.txt")
+    if(EXISTS "${SFS_JOLT_INFO}")
+        file(STRINGS "${SFS_JOLT_INFO}" SFS_JOLT_BUILD_TYPE REGEX "^build_type=")
+        if(SFS_JOLT_BUILD_TYPE STREQUAL "build_type=Debug")
+            message(FATAL_ERROR
+                "Jolt is its Debug package, which this engine's headers don't match. "
+                "Install it optimised: conan install . --build=missing "
+                "-s build_type=${CMAKE_BUILD_TYPE} -s \"joltphysics/*:build_type=Release\"")
+        endif()
+    endif()
     # Jolt's package is built for AVX2 (its defines say so) but doesn't pass on
     # the matching compiler flags; the code including its headers needs them.
     # Only that one file (the only one including Jolt) is built for AVX2; the

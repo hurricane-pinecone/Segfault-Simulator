@@ -1,0 +1,76 @@
+{
+ "formatVersion": 1,
+ "type": "GoreSpec",
+ "fields": {
+  "headGib": "asset:83d1662120605c3e8dc8c4349721d05f",
+  "armGib": "asset:e24a8ac2361855b4b168a385da8cc069",
+  "legGib": "asset:254b8ba081665fc992754932ee464666",
+  "chunkGib": "asset:224bd07780325977be47e468bc09d69a",
+  "splatters": [
+   {
+    "texture": "asset:3ce273b02d455072adfbbda06c0be0f5"
+   },
+   {
+    "texture": "asset:c08d91d5f2205e868303f6efe1a3b41c"
+   },
+   {
+    "texture": "asset:af66e03c32b8502c804f4a9ca1a1aa0c"
+   }
+  ],
+  "pools": [
+   {
+    "texture": "asset:59add371f7fa5fb8b193fa6ac12a4ff5"
+   },
+   {
+    "texture": "asset:53c00d97137e5460b4bd9e4727818ff6"
+   },
+   {
+    "texture": "asset:42fac14291865c14a8969e9ac57a2ef3"
+   },
+   {
+    "texture": "asset:b21c57d402fb5678962e074c1ed2af8f"
+   },
+   {
+    "texture": "asset:46288eb23024568cbee0bfe815a01af1"
+   },
+   {
+    "texture": "asset:812c496da03257b49fdc350c12887d38"
+   }
+  ],
+  "smears": [
+   {
+    "texture": "asset:4203c94d434d5967901d20af9b16026d"
+   },
+   {
+    "texture": "asset:b14229ec9ed554ab9f9d54cdaace1313"
+   },
+   {
+    "texture": "asset:d8f78e11810955fdb165cd74c31eed99"
+   }
+  ],
+  "stainVariance": 0.3,
+  "trailSpacing": 0.35,
+  "trailWidth": 0.9,
+  "trailTime": 30.0,
+  "splatterSize": 1.6,
+  "poolSize": 1.8,
+  "poolSpread": 5.0,
+  "stainColor": [
+   0.2,
+   0.008,
+   0.006
+  ],
+  "stainRoughness": 0.08,
+  "stainRim": 0.05,
+  "stainDepthShade": 0.35,
+  "chunks": 10,
+  "bleedTime": 6.0,
+  "splat": "assets/sounds/splat.wav",
+  "splatBig": "assets/sounds/splatBig.wav",
+  "crunch": "assets/sounds/crunch.wav",
+  "maxGibs": 120,
+  "corpseTime": 25.0,
+  "maxCorpses": 30,
+  "maxWrecks": 60
+ }
+}

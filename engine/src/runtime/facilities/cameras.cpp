@@ -50,6 +50,20 @@ Ray Cameras::screenRay(const glm::vec2& pixel) const
   return render ? render->screenRay(pixel) : Ray{};
 }
 
+void Cameras::shake(const Entity& camera,
+                    float strength,
+                    float duration,
+                    float decay) const
+{
+  CameraSystem::shake(camera, strength, duration, decay);
+}
+
+void Cameras::shake(float strength, float duration, float decay) const
+{
+  if (const CameraSystem* cameras = cameraBackend())
+    CameraSystem::shake(cameras->activeCamera(), strength, duration, decay);
+}
+
 std::optional<glm::vec2> Cameras::worldToScreen(const glm::vec3& point) const
 {
   const RenderSystem* render = renderBackend();

@@ -1,0 +1,10 @@
+{
+ "formatVersion": 1,
+ "type": "RecruitSpec",
+ "fields": {
+  "title": "Dale",
+  "blurb": "Deer hunter. Patient.",
+  "prefab": "asset:8a739ed2c0fd558e8dd948e8b451a14c",
+  "weapon": "asset:829ce44d23cf573c98fc8900fa2d05fb"
+ }
+}

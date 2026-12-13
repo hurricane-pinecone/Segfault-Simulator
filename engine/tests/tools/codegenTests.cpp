@@ -855,6 +855,42 @@ sfs::ui::View look(sfs::ui::View view);
           std::string::npos);
   }
 
+  TEST("an AssetRef written unqualified inside a namespace should be named "
+       "in full in the generated code")
+  {
+    ParseResult spec =
+        parseHeader("namespace game { struct ItemDef : "
+                    "sfs::ScriptableObject { int value = 1; }; }",
+                    "ItemDef.h");
+    ParseResult chest = parseHeader(
+        "namespace game { struct [[sfs::component]] Chest { "
+        "sfs::AssetRef<ItemDef> loot; sfs::AssetRefList<ItemDef> spare; "
+        "sfs::AssetRef<sfs::VehicleSpec> cart; }; }",
+        "Chest.h");
+    TypeTable table;
+    table.add(spec.declarations);
+    table.add(chest.declarations);
+    std::vector<Diagnostic> found;
+    resolveFields(*chest.type, table, found);
+    CHECK(found.empty());
+    const FieldModel* loot = findField(*chest.type, "loot");
+    const FieldModel* spare = findField(*chest.type, "spare");
+    const FieldModel* cart = findField(*chest.type, "cart");
+    CHECK(loot && loot->assetType == "game::ItemDef");
+    CHECK(spare && spare->assetType == "game::ItemDef");
+    // A type the run doesn't declare stays as written.
+    CHECK(cart && cart->assetType == "sfs::VehicleSpec");
+
+    GeneratorOptions options;
+    options.module = "game";
+    options.function = "registerTypes";
+    const std::string code = generateRegistration({*chest.type}, options);
+    CHECK(code.find("sfs::AssetRef<game::ItemDef>>") != std::string::npos);
+    CHECK(code.find("sfs::AssetRefList<game::ItemDef>>") != std::string::npos);
+    CHECK(code.find("field.attributes.assetType = \"ItemDef\";") !=
+          std::string::npos);
+  }
+
   TEST("[[sfs::component]] types beside the file's type should be components")
   {
     const ParseResult result = parseHeader(R"(

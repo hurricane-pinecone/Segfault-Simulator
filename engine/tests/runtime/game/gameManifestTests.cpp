@@ -91,6 +91,34 @@ int main()
     CHECK(GameManifest::projectStartScene(folder).empty());
   }
 
+  TEST("a render scale should be written only when it isn't 1, read back, "
+       "and taken from a project file (1 when it names none)")
+  {
+    GameManifest written;
+    written.name = "Game";
+    written.startScene = "scenes/main.scene";
+    CHECK(written.write(folder));
+    {
+      std::ifstream plain(folder / GameManifest::FILE_NAME);
+      const std::string text((std::istreambuf_iterator<char>(plain)),
+                             std::istreambuf_iterator<char>());
+      CHECK(text.find("renderScale") == std::string::npos);
+    }
+
+    written.renderScale = 0.75f;
+    CHECK(written.write(folder));
+    const std::optional<GameManifest> read = GameManifest::read(folder);
+    CHECK(read && read->renderScale == 0.75f);
+
+    std::ofstream(folder / GameManifest::PROJECT_FILE_NAME)
+        << R"({"formatVersion": 1, "startScene": "a.scene",
+              "renderScale": 0.5})";
+    CHECK(GameManifest::projectRenderScale(folder) == 0.5f);
+    std::ofstream(folder / GameManifest::PROJECT_FILE_NAME)
+        << R"({"formatVersion": 1, "startScene": "a.scene"})";
+    CHECK(GameManifest::projectRenderScale(folder) == 1.0f);
+  }
+
   fs::remove_all(folder);
   return testing::report("gameManifestTests");
 }

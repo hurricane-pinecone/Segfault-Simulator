@@ -1,0 +1,73 @@
+{
+ "formatVersion": 1,
+ "type": "ArenaSpec",
+ "fields": {
+  "zombies": [
+   "asset:52ba47a93b3c51b18d98859c5842cd5e",
+   "asset:40c76922fc885c2687f1c3915cb3af0e",
+   "asset:0cbb25da02275d7688954ccd5d917742",
+   "asset:2aa4eb96b392595da6122d7d87e3d1a5",
+   "asset:52ba47a93b3c51b18d98859c5842cd5e",
+   "asset:40c76922fc885c2687f1c3915cb3af0e",
+   "asset:0cbb25da02275d7688954ccd5d917742",
+   "asset:2aa4eb96b392595da6122d7d87e3d1a5",
+   "asset:52ba47a93b3c51b18d98859c5842cd5e",
+   "asset:40c76922fc885c2687f1c3915cb3af0e",
+   "asset:0cbb25da02275d7688954ccd5d917742",
+   "asset:2aa4eb96b392595da6122d7d87e3d1a5",
+   "asset:14d23f526a8458389c49d4f3792eb301",
+   "asset:cabd3abc6d3853bc9f8384592f97a180",
+   "asset:dcd2ef949a5e54f7bcb5ad53e5fbcff5",
+   "asset:14d23f526a8458389c49d4f3792eb301",
+   "asset:48da6d7b4b4e51639c307842f8dd9b5c",
+   "asset:23bc9212ce1e5f7f842e7abbf0bd1f0f",
+   "asset:a7eeee538c3b5132a3cd9747e05f81ff",
+   "asset:48da6d7b4b4e51639c307842f8dd9b5c"
+  ],
+  "runners": [
+   "asset:be4a410850d85a3dac237598b8c7d100",
+   "asset:6fdf9cba3f9b583c873bb95195721b9b"
+  ],
+  "bloaters": [
+   "asset:fa1fbd44453057378f60fe45c1a0217f",
+   "asset:afa30475fe945bc2a815bae98477188e"
+  ],
+  "brutes": [
+   "asset:f6ebff6146025837a1dced6d06ab9b74"
+  ],
+  "runnersFrom": 1.0,
+  "bloatersFrom": 2.0,
+  "brutesFrom": 3.0,
+  "runnerShare": 0.2,
+  "bloaterShare": 0.08,
+  "bruteShare": 0.04,
+  "spawnRate": 1.2,
+  "spawnRateGrowth": 0.9,
+  "maxAlive": 40,
+  "maxAliveGrowth": 25,
+  "maxAliveCap": 220,
+  "speedGrowth": 0.04,
+  "surgeEvery": 65.0,
+  "surgeWarning": 3.0,
+  "surgeSize": 25,
+  "surgeGrowth": 15,
+  "surgeRate": 14.0,
+  "spawnNear": 17.0,
+  "spawnFar": 21.0,
+  "arenaHalf": 21.0,
+  "props": [
+   "asset:7d2cc732b5715afb96b20e6f2f93ad4e",
+   "asset:7d2cc732b5715afb96b20e6f2f93ad4e",
+   "asset:7d2cc732b5715afb96b20e6f2f93ad4e",
+   "asset:b7cb6ed6ce115bd29bf08d4effc4cb30"
+  ],
+  "mostProps": 10,
+  "propEvery": 6.0,
+  "propClearance": 7.0,
+  "firstLevelXp": 5,
+  "levelXpGrowth": 12,
+  "maxCompanions": 3,
+  "music": "assets/music/dread.wav",
+  "surgeSound": "assets/sounds/wave.wav"
+ }
+}

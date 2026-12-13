@@ -42,6 +42,15 @@ class Scene;
  * every update (a compare each); the scene is searched for new ones only when
  * an entity gains or loses a collider or rigid body.
  *
+ * Bodies collide unless the scene's PhysicsLayers3D has their colliders'
+ * layers pass through each other (each body on its colliders' lowest layer).
+ *
+ * A CharacterJoint3DComponent holds its entity's body to its target's with a
+ * limited swing-twist joint while both have bodies. A RagdollComponent's
+ * bones (the dynamic bodies below it) have no bodies until it simulates: then
+ * they're made where the animation left them, held by their joints, never
+ * colliding with each other, and written back parents first.
+ *
  * Contacts that begin or end (touching, or passing through a trigger) are
  * told to the game objects on both entities (GameObject::onCollisionEnter and
  * the rest) when it knows its scene, and kept as contactsBegun() and
@@ -117,15 +126,24 @@ public:
   std::optional<RaycastHit3D> raycast(const Ray& ray,
                                       float maxDistance = 1000.0f) const;
   /**
+   * Every body the ray hits within `maxDistance` (triggers are ignored), each
+   * once where the ray first meets it, nearest first, as of the last update.
+   * Nothing's allocated once a thread's first few casts have run.
+   * @param ray the ray
+   * @param out where the hits go: the nearest out.size() of them
+   * @param maxDistance how far along the ray to look
+   * @return how many hits were written
+   */
+  std::size_t raycastAll(const Ray& ray,
+                         std::span<RaycastHit3D> out,
+                         float maxDistance = 1000.0f) const;
+  /**
    * Goes up whenever a body is added, removed or rebuilt, or a static one is
    * moved: a snapshot of static bodies is current while this hasn't changed.
    */
   uint64_t revision() const;
-  void setAngularVelocity(const Entity& entity,
-                          const glm::vec3& radiansPerSecond);
   /** Gravity in world units per second squared; default (0, 0, -9.81). */
   void setGravity(const glm::vec3& gravity);
-  void setVelocity(const Entity& entity, const glm::vec3& velocity);
   /**
    * A frozen copy of the solid bodies that aren't dynamic (static ones, and
    * kinematic ones where they are now), as of the last update, for queries on

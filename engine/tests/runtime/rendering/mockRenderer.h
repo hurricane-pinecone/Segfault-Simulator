@@ -52,6 +52,12 @@ public:
     GrassHandle grass;
     glm::ivec2 size;
   };
+  struct StainBatch
+  {
+    uint32_t layer = 0;
+    std::vector<uint32_t> cleared;
+    std::vector<StainStamp> stamps;
+  };
   struct GroundUpdate
   {
     GrassHandle grass;
@@ -106,6 +112,12 @@ public:
     return handle;
   }
 
+  uint32_t createStainLayer(const StainLayerSettings& settings) override
+  {
+    stainLayers.push_back(settings);
+    return static_cast<uint32_t>(stainLayers.size());
+  }
+
   void destroyGrass(GrassHandle grass) override { liveGrass.erase(grass.id); }
 
   void destroyMaterial(MaterialHandle material) override
@@ -119,6 +131,8 @@ public:
   {
     live.erase(std::remove(live.begin(), live.end(), mesh.id), live.end());
   }
+
+  void destroyStainLayer(uint32_t) override { ++stainLayersDestroyed; }
 
   void drawGrass(const GrassBatch& batch) override
   {
@@ -153,6 +167,13 @@ public:
   void setMeshName(MeshHandle mesh, std::string_view name) override
   {
     names[mesh.id] = name;
+  }
+
+  void stampStains(uint32_t layer, const StainUpdate& update) override
+  {
+    stainBatches.push_back({layer,
+                            {update.cleared.begin(), update.cleared.end()},
+                            {update.stamps.begin(), update.stamps.end()}});
   }
 
   bool textureShown(uint32_t id) const override
@@ -208,13 +229,16 @@ public:
   std::vector<MeshInstance> drawn; // every lit instance this frame
   int frames = 0;
 
-  std::map<uint32_t, std::size_t> liveGrass; // ground texels, by handle
-  std::vector<GrassBatch> grassDrawn;        // this frame
-  std::vector<UiQuad> uiDrawn;               // this frame's UI
-  std::vector<DebugLineVertex> linesDrawn;   // this frame's debug lines
-  std::vector<MapUpdate> mapUpdates;         // all of them
-  std::vector<TrampleUpdate> trampleUpdates; // all of them
-  std::vector<GroundUpdate> groundUpdates;   // all of them
+  std::map<uint32_t, std::size_t> liveGrass;   // ground texels, by handle
+  std::vector<GrassBatch> grassDrawn;          // this frame
+  std::vector<UiQuad> uiDrawn;                 // this frame's UI
+  std::vector<DebugLineVertex> linesDrawn;     // this frame's debug lines
+  std::vector<MapUpdate> mapUpdates;           // all of them
+  std::vector<TrampleUpdate> trampleUpdates;   // all of them
+  std::vector<GroundUpdate> groundUpdates;     // all of them
+  std::vector<StainBatch> stainBatches;        // all of them
+  std::vector<StainLayerSettings> stainLayers; // created, by id - 1
+  int stainLayersDestroyed = 0;
 };
 
 } // namespace sfs::testing3d

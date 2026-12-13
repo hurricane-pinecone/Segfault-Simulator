@@ -82,16 +82,16 @@ endif()
 
 if(NOT ENGINE_CORE_ONLY AND ENGINE_BUILD_SAMPLE)
     if(EMSCRIPTEN)
-        # The site: the sample projects (made in the editor) as web pages, the
-        # 3D showcase at the root and the platformer under samplePlatformer/.
+        # The site: the sample projects (made in the editor) as web pages,
+        # Rotgut (3D) at the root and the platformer under samplePlatformer/.
         # They need a host sfs-codegen (SFS_CODEGEN_EXECUTABLE) for their scene
         # files.
         if(SFS_CODEGEN_EXECUTABLE)
-            if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/showcase3d/project.sfsproj")
-                sfs_add_web_game(showcase3d
-                    PROJECT "${CMAKE_CURRENT_SOURCE_DIR}/samples/showcase3d"
+            if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/rotgut/project.sfsproj")
+                sfs_add_web_game(rotgut
+                    PROJECT "${CMAKE_CURRENT_SOURCE_DIR}/samples/rotgut"
                     OUTPUT_DIR "${CMAKE_BINARY_DIR}/bin"
-                    HINT "W/S run · A/D turn · Space jump (twice) · Shift dash · drag to look · T hurries the day · click the canvas first")
+                    HINT "WASD, arrows or the left stick move · your gun aims and fires itself · 1-3 or the face buttons pick an upgrade · R goes again · click the game first")
             endif()
             if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/platformer2d/project.sfsproj")
                 sfs_add_web_game(platformer2d

@@ -3,6 +3,7 @@
 #include "engine/core/ecs/entity.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 
 namespace sfs
 {
@@ -15,6 +16,11 @@ struct Collision3D
 {
   /** The entity it touched. */
   Entity other;
+  /**
+   * How fast the other was moving against it where they first touched, in
+   * world units a second (zero for a trigger and for an exit).
+   */
+  glm::vec3 relativeVelocity{0.0f};
 };
 
 /**

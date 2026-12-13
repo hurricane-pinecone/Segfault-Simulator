@@ -115,6 +115,12 @@ struct RunOptions
    */
   std::filesystem::path profile;
   /**
+   * `--save-dir FOLDER`: where the game's saves (facility::Saves) go, so a
+   * test run starts from none and leaves the player's alone; empty: the
+   * host's usual folder.
+   */
+  std::filesystem::path saveDir;
+  /**
    * `--scene FILE`: the scene to start in, in the game's folder; empty: the
    * game's start scene (its game.json's, or a project's project file's).
    */

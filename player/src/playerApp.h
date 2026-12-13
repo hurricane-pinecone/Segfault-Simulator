@@ -104,10 +104,8 @@ private:
   // A Windows game has no console of its own; started from a terminal, its
   // log goes there as well.
   static void attachParentConsole();
-  // A game's name as a folder name: what a file system takes anywhere.
-  static std::string folderName(const std::string& name);
-  // The game's usual log file, in its folder for its own files (see
-  // SDL_GetPrefPath), the previous run's moved aside to log.prev.txt.
+  // The game's usual log file, in its folder for its user files
+  // (userFolder()), the previous run's moved aside to log.prev.txt.
   std::filesystem::path gameLogPath() const;
   // Starts the log file: --log's, or the game's usual one (gameLogPath());
   // `early` is what was logged before it opened.
@@ -117,6 +115,9 @@ private:
   // scene; then what the command line names instead (--module, --scene).
   // What's wrong, for the player (empty: nothing).
   std::string readManifest();
+  // The game's own folder for its user files (sfs::userFolder()), named after
+  // it; empty when the platform gives none.
+  std::filesystem::path userFolder() const;
 
   // Shown once: a failure while stopping after another says nothing new.
   bool m_failed = false;

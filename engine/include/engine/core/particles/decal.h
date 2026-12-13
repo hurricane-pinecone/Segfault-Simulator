@@ -50,6 +50,11 @@ struct DecalSpawn
   // Points at the effect's decal texture id; valid only for the addDecal() call
   // (the sink interns it). null falls back to the sink's default.
   const std::string* textureId = nullptr;
+  // Points at the effect's normal map ("asset:<id>"), as textureId; null or
+  // empty: flat.
+  const std::string* normalTextureId = nullptr;
+  // How rough its surface is: 1 matte, low wet and glossy.
+  float roughness = 1.0f;
 
   // Per-second alpha decay. 0 = permanent (ground); > 0 = fades (water, wall
   // drips).
@@ -58,6 +63,16 @@ struct DecalSpawn
   // Wall drips only: how fast (elevation levels/sec) the streak runs down the
   // face. `elevation` is the streak's top; the head descends toward wallBottom.
   float dripSpeed = 0.0f;
+
+  // Seconds the mark takes to spread out from its middle, from a fifth of
+  // `size` to all of it (a pool welling up under a body); 0: laid at its size.
+  float spreadTime = 0.0f;
+
+  // On the ground, merged into the stain layer (DecalModule::setStainLayer())
+  // with the marks it overlaps, rather than drawn on its own: its image gives
+  // its shape, the layer its surface (its normal map, roughness, fading and
+  // clipping are the layer's). Lasts until the layer reuses its tile.
+  bool merge = false;
 
   // Keep the mark on the surface it hit (clip to clipMin..clipMax,
   // world-space). Default clips; set None to let it extend past the rect. The

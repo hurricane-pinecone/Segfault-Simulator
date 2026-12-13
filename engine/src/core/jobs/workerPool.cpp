@@ -45,7 +45,7 @@ std::size_t WorkerPool::pending() const
   return m_queue.size() + m_running;
 }
 
-void WorkerPool::submit(std::move_only_function<void()> job)
+void WorkerPool::submit(UniqueFunction<void()> job)
 {
   {
     const std::lock_guard lock(m_mutex);
@@ -58,7 +58,7 @@ void WorkerPool::run()
 {
   for (;;)
   {
-    std::move_only_function<void()> job;
+    UniqueFunction<void()> job;
     {
       std::unique_lock lock(m_mutex);
       m_wake.wait(lock, [this] { return m_stopping || !m_queue.empty(); });

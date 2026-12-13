@@ -6,6 +6,7 @@
 #include "engine/core/rendering/grass.h"
 #include "engine/core/rendering/mesh.h"
 #include "engine/core/rendering/puddles.h"
+#include "engine/core/rendering/stains.h"
 #include "engine/core/util/debugFeatures.h"
 #include "engine/runtime/rendering/frame.h"
 #include "engine/runtime/rendering/uiDraw.h"
@@ -117,6 +118,20 @@ public:
     return {};
   }
 
+  /**
+   * Make a stain layer (see stains.h): its tiles, empty, for stampStains() to
+   * stain and a material with MeshMaterial::stainLayer to draw.
+   *
+   * @param settings how it looks, and the most tiles it keeps
+   * @return its id; 0 if the backend has no stain layers (marks are then
+   * drawn one by one)
+   */
+  inline virtual uint32_t createStainLayer(const StainLayerSettings& settings)
+  {
+    (void)settings;
+    return 0;
+  }
+
   /** Free a grass field. Unknown or invalid handles are ignored. */
   virtual void destroyGrass(GrassHandle grass) = 0;
 
@@ -125,6 +140,12 @@ public:
 
   /** Free a mesh. Unknown or invalid handles are ignored. */
   virtual void destroyMesh(MeshHandle mesh) = 0;
+
+  /**
+   * Free a stain layer; materials drawing it draw nothing. Unknown ids are
+   * ignored.
+   */
+  inline virtual void destroyStainLayer(uint32_t layer) { (void)layer; }
 
   /** Queue a grass field (its blades in view, thinning with distance). */
   virtual void drawGrass(const GrassBatch& batch) = 0;
@@ -175,6 +196,12 @@ public:
   }
 
   /**
+   * @return the share of the output's resolution the scene is drawn at (a
+   *         development override, SFS_RENDER_SCALE, over setRenderScale()'s)
+   */
+  inline virtual float renderScale() const { return 1.0f; }
+
+  /**
    * Name a mesh, for tools: what a GPU capture or a timing row shows it as,
    * and what debug switches pick meshes by (see the renderer's measuring
    * switches). A renderer may ignore it.
@@ -186,6 +213,16 @@ public:
     (void)mesh;
     (void)name;
   }
+
+  /**
+   * The share of the output's resolution the 3D scene is drawn at, each way
+   * (Unreal's screen percentage, Unity's render scale): below 1 it's drawn
+   * smaller and stretched to fill the output, fewer pixels shaded for a
+   * softer picture; above 1, drawn larger and shrunk (supersampled). The UI
+   * is drawn at the output's own. A backend that can't keeps 1.
+   * @param scale the share, kept between 0.25 and 2
+   */
+  inline virtual void setRenderScale(float scale) { static_cast<void>(scale); }
 
   /**
    * A skinned copy's pose: its palette (a matrix a joint of its skin, see
@@ -236,6 +273,17 @@ public:
 
   /** Edge length of the square sun shadow map, in texels. */
   virtual uint32_t shadowMapResolution() const = 0;
+
+  /**
+   * Stamp shapes into a stain layer's tiles, before the frame's drawn: its
+   * `cleared` tiles emptied, then its stamps, each over what's there. The
+   * update's spans are read during the call only. Unknown layers are ignored.
+   */
+  inline virtual void stampStains(uint32_t layer, const StainUpdate& update)
+  {
+    (void)layer;
+    (void)update;
+  }
 
   /**
    * Whether a UI drew from GPU-drawn texture `id` (UiTexture::gpu) in the

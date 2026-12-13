@@ -39,6 +39,9 @@ namespace sfs
 
 namespace
 {
+// The least and most share of the output's resolution the scene is drawn at.
+constexpr float LEAST_RENDER_SCALE = 0.25f;
+constexpr float MOST_RENDER_SCALE = 2.0f;
 
 constexpr WGPUTextureFormat DEPTH_FORMAT = WGPUTextureFormat_Depth32Float;
 // The lit scene and bloom: HDR, so light above 1 survives to bloom.
@@ -415,8 +418,13 @@ WebGpuRenderer::WebGpuRenderer(WebGpuContext& context,
 WebGpuRenderer::~WebGpuRenderer()
 {
   // A readback still mapping calls back into its timing later: left be.
-  if (m_timing && m_timing->state == GpuTiming::Readback::Mapping)
-    static_cast<void>(m_timing.release());
+  if (m_timing)
+    for (const GpuTiming::Slot& slot : m_timing->slots)
+      if (slot.state == GpuTiming::Readback::Mapping)
+      {
+        static_cast<void>(m_timing.release());
+        break;
+      }
 }
 
 bool WebGpuRenderer::initialize()
@@ -581,31 +589,20 @@ bool WebGpuRenderer::initialize()
 
   createSkinningPipeline();
 
-  // Timing the passes, if asked to (and the device can).
-  if (debugFeatures::flag("SFS_GPU_TIMING") && m_context.hasTimestamps())
+  // A development override of the render scale (SFS_RENDER_SCALE=0.5).
+  if (const char* scale = debugFeatures::environment("SFS_RENDER_SCALE"))
   {
-    auto timing = std::make_unique<GpuTiming>();
-    WGPUQuerySetDescriptor queries = {};
-    queries.type = WGPUQueryType_Timestamp;
-    queries.count = 2 * kTimedPasses;
-    timing->queries.reset(
-        wgpuDeviceCreateQuerySet(m_context.device(), &queries));
-    const uint64_t bytes = 2 * kTimedPasses * sizeof(uint64_t);
-    timing->resolved =
-        makeBuffer(m_context.device(),
-                   bytes,
-                   WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
-    timing->readback =
-        makeBuffer(m_context.device(),
-                   bytes,
-                   WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
-
-    if (timing->queries && timing->resolved && timing->readback)
-    {
-      m_timing = std::move(timing);
-      LOG_INFO("Timing the GPU's passes (SFS_GPU_TIMING)");
-    }
+    m_forcedRenderScale = std::clamp(static_cast<float>(std::atof(scale)),
+                                     LEAST_RENDER_SCALE,
+                                     MOST_RENDER_SCALE);
+    LOG_INFO("Drawing the scene at " + std::to_string(*m_forcedRenderScale) +
+             " of the output's resolution (SFS_RENDER_SCALE)");
   }
+
+  // Timing the passes, if asked to (and the device can); once the profiler's
+  // on, too (readTiming()).
+  if (debugFeatures::flag("SFS_GPU_TIMING"))
+    startTiming(true);
 
   return true;
 }
@@ -685,17 +682,32 @@ const WGPUPassTimestampWrites* WebGpuRenderer::timedComputePass()
 
 void WebGpuRenderer::readTiming()
 {
+  // The profiler switched on since: the GPU timed for it from now on.
   if (!m_timing)
+  {
+    if (!m_timingTried && profiling::active())
+      startTiming(false);
+
     return;
+  }
 
   GpuTiming& timing = *m_timing;
   timing.used = 0;
   using Readback = GpuTiming::Readback;
 
-  if (timing.state == Readback::Copied)
+  for (GpuTiming::Slot& slot : timing.slots)
   {
-    // Submitted with the last frame by now: read it back when it's done.
-    timing.state = Readback::Mapping;
+    if (slot.state == Readback::Mapped)
+    {
+      readTimingSlot(slot);
+      continue;
+    }
+
+    if (slot.state != Readback::Copied)
+      continue;
+
+    // Submitted with an earlier frame by now: read it back when it's done.
+    slot.state = Readback::Mapping;
     WGPUBufferMapCallbackInfo callback = {};
     callback.mode = WGPUCallbackMode_AllowProcessEvents;
     callback.callback =
@@ -705,26 +717,26 @@ void WebGpuRenderer::readTiming()
                                            ? Readback::Mapped
                                            : Readback::Idle;
     };
-    callback.userdata1 = &timing.state;
-    wgpuBufferMapAsync(timing.readback.get(),
+    callback.userdata1 = &slot.state;
+    wgpuBufferMapAsync(slot.readback.get(),
                        WGPUMapMode_Read,
                        0,
                        2 * kTimedPasses * sizeof(uint64_t),
                        callback);
-    return;
   }
+}
 
-  if (timing.state != Readback::Mapped)
-    return;
-
+void WebGpuRenderer::readTimingSlot(GpuTiming::Slot& slot)
+{
+  GpuTiming& timing = *m_timing;
   const auto* stamps =
       static_cast<const uint64_t*>(wgpuBufferGetConstMappedRange(
-          timing.readback.get(), 0, 2 * kTimedPasses * sizeof(uint64_t)));
+          slot.readback.get(), 0, 2 * kTimedPasses * sizeof(uint64_t)));
   uint64_t first = UINT64_MAX, last = 0;
   // Each label's passes add up; each label counts once a frame.
-  std::vector<bool> seen(timing.rows.size() + timing.copied, false);
+  std::vector<bool> seen(timing.rows.size() + slot.count, false);
 
-  for (uint32_t pass = 0; stamps && pass < timing.copied; ++pass)
+  for (uint32_t pass = 0; stamps && pass < slot.count; ++pass)
   {
     const uint64_t begin = stamps[2 * pass], end = stamps[2 * pass + 1];
 
@@ -733,7 +745,26 @@ void WebGpuRenderer::readTiming()
 
     first = std::min(first, begin);
     last = std::max(last, end);
-    const char* label = timing.copiedLabels[pass];
+    const char* label = slot.labels[pass];
+
+    // Its profiler name: "gpu time/<label>", made the first time.
+    auto name = std::find_if(timing.names.begin(),
+                             timing.names.end(),
+                             [&](const GpuTiming::Name& n)
+                             { return n.label == label; });
+
+    if (name == timing.names.end())
+    {
+      timing.names.push_back(
+          {label, profiling::marker(profiling::label("gpu time/", label)), 0});
+      name = timing.names.end() - 1;
+    }
+
+    name->nanos += static_cast<int64_t>(end - begin);
+
+    if (!timing.logs)
+      continue;
+
     auto row =
         std::find_if(timing.rows.begin(),
                      timing.rows.end(),
@@ -741,7 +772,7 @@ void WebGpuRenderer::readTiming()
 
     if (row == timing.rows.end())
     {
-      timing.rows.push_back({label, 0.0, 0, timing.copiedNested[pass]});
+      timing.rows.push_back({label, 0.0, 0, slot.nested[pass]});
       row = timing.rows.end() - 1;
     }
 
@@ -758,11 +789,29 @@ void WebGpuRenderer::readTiming()
     }
   }
 
-  if (last > first)
-    timing.span += double(last - first) * 1e-6;
+  wgpuBufferUnmap(slot.readback.get());
+  slot.state = GpuTiming::Readback::Idle;
 
-  wgpuBufferUnmap(timing.readback.get());
-  timing.state = Readback::Idle;
+  // The frame's into the profiler: each label's passes, and its span.
+  for (GpuTiming::Name& name : timing.names)
+  {
+    if (name.nanos > 0)
+      profiling::addTime(name.marker, name.nanos);
+
+    name.nanos = 0;
+  }
+
+  if (last > first)
+  {
+    if (!timing.frameMarker)
+      timing.frameMarker = profiling::marker("gpu time/frame");
+
+    profiling::addTime(timing.frameMarker, static_cast<int64_t>(last - first));
+    timing.span += double(last - first) * 1e-6;
+  }
+
+  if (!timing.logs)
+    return;
 
   // Every so often, the averages (milliseconds a frame read back, over all
   // of them: a pass that runs now and then counts as its share), and in how
@@ -817,8 +866,10 @@ void WebGpuRenderer::copyTiming()
     return;
 
   GpuTiming& timing = *m_timing;
+  GpuTiming::Slot& slot = timing.slots[timing.nextSlot];
 
-  if (timing.state != GpuTiming::Readback::Idle || timing.used == 0)
+  // (Every slot still on its way back: this frame goes unmeasured.)
+  if (slot.state != GpuTiming::Readback::Idle || timing.used == 0)
     return;
 
   // Only the passes that ran this frame (each wrote both its timestamps):
@@ -832,11 +883,49 @@ void WebGpuRenderer::copyTiming()
                                     timing.resolved.get(),
                                     0);
   wgpuCommandEncoderCopyBufferToBuffer(
-      m_encoder, timing.resolved.get(), 0, timing.readback.get(), 0, bytes);
-  timing.copiedLabels = timing.labels;
-  timing.copiedNested = timing.nested;
-  timing.copied = timing.used;
-  timing.state = GpuTiming::Readback::Copied;
+      m_encoder, timing.resolved.get(), 0, slot.readback.get(), 0, bytes);
+  slot.labels = timing.labels;
+  slot.nested = timing.nested;
+  slot.count = timing.used;
+  slot.state = GpuTiming::Readback::Copied;
+  timing.nextSlot = (timing.nextSlot + 1) % kTimingSlots;
+}
+
+void WebGpuRenderer::startTiming(bool logs)
+{
+  m_timingTried = true;
+
+  if (!m_context.hasTimestamps())
+    return;
+
+  auto timing = std::make_unique<GpuTiming>();
+  timing->logs = logs;
+  WGPUQuerySetDescriptor queries = {};
+  queries.type = WGPUQueryType_Timestamp;
+  queries.count = 2 * kTimedPasses;
+  timing->queries.reset(wgpuDeviceCreateQuerySet(m_context.device(), &queries));
+  const uint64_t bytes = 2 * kTimedPasses * sizeof(uint64_t);
+  timing->resolved =
+      makeBuffer(m_context.device(),
+                 bytes,
+                 WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
+  bool made = timing->queries && timing->resolved;
+
+  for (GpuTiming::Slot& slot : timing->slots)
+  {
+    slot.readback =
+        makeBuffer(m_context.device(),
+                   bytes,
+                   WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+    made = made && slot.readback;
+  }
+
+  if (!made)
+    return;
+
+  m_timing = std::move(timing);
+  LOG_INFO(logs ? "Timing the GPU's passes (SFS_GPU_TIMING)"
+                : "Timing the GPU's passes for the profiler");
 }
 
 void WebGpuRenderer::beginGrassStats()
@@ -848,13 +937,13 @@ void WebGpuRenderer::beginGrassStats()
 
   // A count for each of the lit pass's pixels (its draws' bindings made
   // again when it's resized), all from nothing this frame.
-  if (stats.size != m_viewport && stats.pixels)
+  if (stats.size != m_sceneSize && stats.pixels)
   {
-    stats.size = m_viewport;
+    stats.size = m_sceneSize;
     stats.fragments =
         makeBuffer(m_context.device(),
-                   uint64_t(std::max(m_viewport.x, 1)) *
-                       uint64_t(std::max(m_viewport.y, 1)) * sizeof(uint32_t),
+                   uint64_t(std::max(m_sceneSize.x, 1)) *
+                       uint64_t(std::max(m_sceneSize.y, 1)) * sizeof(uint32_t),
                    WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc |
                        WGPUBufferUsage_CopyDst);
 
@@ -1048,7 +1137,7 @@ void WebGpuRenderer::readGrassStats()
       stats.statistics[1] / frames,
       stats.statistics[2] / frames,
       stats.statistics[2] / frames /
-          std::max(double(m_viewport.x) * double(m_viewport.y), 1.0),
+          std::max(double(m_sceneSize.x) * double(m_sceneSize.y), 1.0),
       stats.fragmentsShaded / frames,
       stats.pixelsCovered / frames,
       100.0 * stats.pixelsCovered / std::max(stats.screenPixels, 1.0),
@@ -1096,6 +1185,18 @@ void WebGpuRenderer::readGrassStats()
   stats.overdraw = {};
 }
 
+float WebGpuRenderer::renderScale() const
+{
+  return m_forcedRenderScale.value_or(m_renderScale);
+}
+
+void WebGpuRenderer::setRenderScale(float scale)
+{
+  m_renderScale = std::isfinite(scale)
+                      ? std::clamp(scale, LEAST_RENDER_SCALE, MOST_RENDER_SCALE)
+                      : 1.0f;
+}
+
 void WebGpuRenderer::setTarget(WGPUCommandEncoder encoder,
                                WGPUTextureView target,
                                glm::ivec2 size)
@@ -1103,6 +1204,12 @@ void WebGpuRenderer::setTarget(WGPUCommandEncoder encoder,
   m_encoder = encoder;
   m_target = target;
   m_viewport = size;
+  // The scene's drawn at its share of that, at least a pixel each way.
+  const float scale = renderScale();
+  m_sceneSize = scale == 1.0f
+                    ? size
+                    : glm::max(glm::ivec2(glm::round(glm::vec2(size) * scale)),
+                               glm::ivec2(1));
   m_acquire = nullptr;
 }
 
@@ -1743,6 +1850,95 @@ void WebGpuRenderer::destroyMaterial(MaterialHandle material)
 
   m_patches.erase(material.id);
   m_freeMaterialSlots.push_back(material.id - 1);
+}
+
+uint32_t WebGpuRenderer::createStainLayer(const StainLayerSettings& settings)
+{
+  const uint32_t id = m_nextStainLayer++;
+  GpuStainLayer& layer = m_stainLayers[id];
+  layer.settings = settings;
+  layer.settings.maxTiles = std::clamp(settings.maxTiles, 1, STAIN_MOST_TILES);
+
+  if (!growStainLayer(
+          id,
+          layer,
+          static_cast<uint32_t>(std::min(16, layer.settings.maxTiles))))
+  {
+    m_stainLayers.erase(id);
+    return 0;
+  }
+
+  return id;
+}
+
+void WebGpuRenderer::destroyStainLayer(uint32_t id)
+{
+  if (m_stainLayers.erase(id) == 0)
+    return;
+
+  // Its materials draw nothing.
+  for (std::optional<GpuMaterial>& material : m_materials)
+    if (material && material->stainLayer == id)
+    {
+      MeshMaterial none;
+      none.stainLayer = id;
+
+      if (std::optional<GpuMaterial> gpu = makeStainMaterial(none))
+      {
+        gpu->version = nextVersion();
+        material = std::move(gpu);
+      }
+    }
+}
+
+void WebGpuRenderer::stampStains(uint32_t id, const StainUpdate& update)
+{
+  const auto it = m_stainLayers.find(id);
+
+  if (it == m_stainLayers.end() || !stainStampPipeline())
+    return;
+
+  GpuStainLayer& layer = it->second;
+  const auto firstShape = static_cast<uint32_t>(layer.shapes.size());
+
+  // Each shape's image on the GPU, and its bind group, made once.
+  for (const std::shared_ptr<const TextureData>& image : update.shapes)
+  {
+    layer.shapes.push_back(image.get());
+
+    if (!image || m_stainShapes.contains(image.get()))
+      continue;
+
+    GpuStainShape shape;
+    shape.image = uploadTexture(image);
+
+    if (!shape.image)
+      shape.image = m_white;
+
+    std::array<WGPUBindGroupEntry, 2> entries{};
+    entries[0].binding = 0;
+    entries[0].textureView = shape.image->view.get();
+    entries[1].binding = 1;
+    entries[1].sampler = m_clampSampler.get();
+    WGPUBindGroupDescriptor desc = {};
+    desc.layout = m_stainShapeLayout.get();
+    desc.entryCount = entries.size();
+    desc.entries = entries.data();
+    shape.bindings.reset(wgpuDeviceCreateBindGroup(m_context.device(), &desc));
+    m_stainShapes.emplace(image.get(), std::move(shape));
+  }
+
+  layer.cleared.insert(
+      layer.cleared.end(), update.cleared.begin(), update.cleared.end());
+
+  for (StainStamp stamp : update.stamps)
+  {
+    if (stamp.shape >= update.shapes.size())
+      continue;
+
+    stamp.shape += firstShape;
+    layer.stamps.push_back(stamp);
+  }
 }
 
 WebGpuRenderer::GpuImage WebGpuRenderer::makeImage(WGPUDevice device,
@@ -2811,6 +3007,334 @@ void WebGpuRenderer::growGrass()
   wgpuComputePassEncoderRelease(pass);
 }
 
+void WebGpuRenderer::encodeStains()
+{
+  // Every layer's stamps as instances, in order by tile (each tile's in the
+  // order given), written at once; then a pass a tile stamped or emptied.
+  m_stainInstances.clear();
+  m_stainInstanceShapes.clear();
+  m_stainRuns.clear();
+
+  for (auto& [id, layer] : m_stainLayers)
+  {
+    layer.retired.reset();
+
+    if (layer.cleared.empty() && layer.stamps.empty())
+      continue;
+
+    uint32_t highest = 0;
+
+    for (const uint32_t tile : layer.cleared)
+      highest = std::max(highest, tile);
+
+    for (const StainStamp& stamp : layer.stamps)
+      highest = std::max(highest, stamp.tile);
+
+    const auto most = static_cast<uint32_t>(layer.settings.maxTiles);
+
+    if (highest >= layer.capacity)
+    {
+      uint32_t tiles = std::max(layer.capacity, 1u);
+
+      while (tiles <= highest && tiles < most)
+        tiles = std::min(tiles * 2, most);
+
+      if (highest >= tiles || !growStainLayer(id, layer, tiles))
+      {
+        LOG_ERROR("A stain layer's tiles don't fit: its stamps are dropped");
+        layer.cleared.clear();
+        layer.stamps.clear();
+        layer.shapes.clear();
+        continue;
+      }
+    }
+
+    // Counted into place by tile: tile t's stamps end up in
+    // m_stainOrder[m_stainStarts[t + 1] .. m_stainStarts[t + 2]).
+    const uint32_t tiles = layer.capacity;
+    m_stainStarts.assign(tiles + 2, 0);
+    m_stainClearing.assign(tiles, 0);
+
+    for (const uint32_t tile : layer.cleared)
+      m_stainClearing[tile] = 1;
+
+    for (const StainStamp& stamp : layer.stamps)
+      ++m_stainStarts[stamp.tile + 2];
+
+    for (uint32_t t = 2; t < tiles + 2; ++t)
+      m_stainStarts[t] += m_stainStarts[t - 1];
+
+    m_stainOrder.resize(layer.stamps.size());
+
+    for (std::size_t i = 0; i < layer.stamps.size(); ++i)
+      m_stainOrder[m_stainStarts[layer.stamps[i].tile + 1]++] =
+          static_cast<uint32_t>(i);
+
+    for (uint32_t tile = 0; tile < tiles; ++tile)
+    {
+      const uint32_t from = tile == 0 ? 0 : m_stainStarts[tile];
+      const uint32_t to = m_stainStarts[tile + 1];
+
+      if (from == to && m_stainClearing[tile] == 0)
+        continue;
+
+      StainRun run;
+      run.layer = &layer;
+      run.tile = tile;
+      run.first = static_cast<uint32_t>(m_stainInstances.size());
+      run.count = to - from;
+      run.clear = m_stainClearing[tile] != 0;
+      m_stainRuns.push_back(run);
+
+      for (uint32_t i = from; i < to; ++i)
+      {
+        const StainStamp& stamp = layer.stamps[m_stainOrder[i]];
+        m_stainInstances.push_back({glm::vec4(stamp.centre, stamp.halfU),
+                                    glm::vec4(stamp.halfV, 0.0f, 0.0f),
+                                    stamp.color});
+        m_stainInstanceShapes.push_back(layer.shapes[stamp.shape]);
+      }
+    }
+
+    layer.cleared.clear();
+    layer.stamps.clear();
+    layer.shapes.clear();
+  }
+
+  if (m_stainRuns.empty())
+    return;
+
+  const uint64_t bytes = m_stainInstances.size() * sizeof(StainInstance);
+
+  if (bytes > m_stainStampsSize)
+  {
+    m_stainStampsSize =
+        std::max<uint64_t>(bytes * 2, 64 * sizeof(StainInstance));
+    m_stainStamps =
+        makeBuffer(m_context.device(),
+                   m_stainStampsSize,
+                   WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst);
+  }
+
+  if (!m_stainStamps)
+    return;
+
+  if (bytes > 0)
+    wgpuQueueWriteBuffer(m_context.queue(),
+                         m_stainStamps.get(),
+                         0,
+                         m_stainInstances.data(),
+                         bytes);
+
+  for (const StainRun& run : m_stainRuns)
+  {
+    WGPURenderPassColorAttachment color = {};
+    color.view = run.layer->tileViews[run.tile].get();
+    color.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+    color.loadOp = run.clear ? WGPULoadOp_Clear : WGPULoadOp_Load;
+    color.storeOp = WGPUStoreOp_Store;
+    color.clearValue = {0.0, 0.0, 0.0, 0.0};
+    WGPURenderPassDescriptor desc = {};
+    desc.colorAttachmentCount = 1;
+    desc.colorAttachments = &color;
+    WGPURenderPassEncoder pass =
+        wgpuCommandEncoderBeginRenderPass(m_encoder, &desc);
+
+    if (run.count > 0)
+    {
+      wgpuRenderPassEncoderSetPipeline(pass, m_stainStampPipeline.get());
+      wgpuRenderPassEncoderSetVertexBuffer(
+          pass, 0, m_stainStamps.get(), 0, WGPU_WHOLE_SIZE);
+    }
+
+    // A draw for each run of stamps of one shape.
+    for (uint32_t i = run.first; i < run.first + run.count;)
+    {
+      const TextureData* shape = m_stainInstanceShapes[i];
+      uint32_t end = i + 1;
+
+      while (end < run.first + run.count && m_stainInstanceShapes[end] == shape)
+        ++end;
+
+      const auto found = m_stainShapes.find(shape);
+
+      if (found != m_stainShapes.end() && found->second.bindings)
+      {
+        wgpuRenderPassEncoderSetBindGroup(
+            pass, 0, found->second.bindings.get(), 0, nullptr);
+        wgpuRenderPassEncoderDraw(pass, 6, end - i, 0, i);
+        ++m_drawsEncoded;
+      }
+
+      i = end;
+    }
+
+    endPass(pass);
+  }
+}
+
+bool WebGpuRenderer::growStainLayer(uint32_t id,
+                                    GpuStainLayer& layer,
+                                    uint32_t tiles)
+{
+  const WGPUDevice device = m_context.device();
+  WGPUTextureDescriptor desc = {};
+  desc.usage = WGPUTextureUsage_RenderAttachment |
+               WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc |
+               WGPUTextureUsage_CopyDst;
+  desc.dimension = WGPUTextureDimension_2D;
+  desc.size = {static_cast<uint32_t>(STAIN_TILE_TEXELS),
+               static_cast<uint32_t>(STAIN_TILE_TEXELS),
+               tiles};
+  desc.format = WGPUTextureFormat_RGBA8Unorm;
+  desc.mipLevelCount = 1;
+  desc.sampleCount = 1;
+  desc.label = wgpu::sv("stain tiles");
+  wgpu::Texture texture(wgpuDeviceCreateTexture(device, &desc));
+
+  if (!texture)
+  {
+    LOG_ERROR("A stain layer's tiles can't be made");
+    return false;
+  }
+
+  // What it held, copied over first.
+  if (layer.capacity > 0 && layer.texture && m_encoder)
+  {
+    WGPUTexelCopyTextureInfo from = {};
+    from.texture = layer.texture.get();
+    from.aspect = WGPUTextureAspect_All;
+    WGPUTexelCopyTextureInfo to = from;
+    to.texture = texture.get();
+    const WGPUExtent3D extent = {static_cast<uint32_t>(STAIN_TILE_TEXELS),
+                                 static_cast<uint32_t>(STAIN_TILE_TEXELS),
+                                 layer.capacity};
+    wgpuCommandEncoderCopyTextureToTexture(m_encoder, &from, &to, &extent);
+  }
+
+  WGPUTextureViewDescriptor view = {};
+  view.format = WGPUTextureFormat_RGBA8Unorm;
+  view.dimension = WGPUTextureViewDimension_2DArray;
+  view.mipLevelCount = 1;
+  view.arrayLayerCount = tiles;
+  view.aspect = WGPUTextureAspect_All;
+  layer.view.reset(wgpuTextureCreateView(texture.get(), &view));
+  layer.tileViews.resize(tiles);
+  view.dimension = WGPUTextureViewDimension_2D;
+  view.arrayLayerCount = 1;
+
+  for (uint32_t tile = 0; tile < tiles; ++tile)
+  {
+    view.baseArrayLayer = tile;
+    layer.tileViews[tile].reset(wgpuTextureCreateView(texture.get(), &view));
+  }
+
+  layer.retired = std::move(layer.texture);
+  layer.texture = std::move(texture);
+  layer.capacity = tiles;
+
+  // Its materials bind the new array.
+  for (std::optional<GpuMaterial>& material : m_materials)
+    if (material && material->stainLayer == id)
+    {
+      MeshMaterial drawn;
+      drawn.stainLayer = id;
+      drawn.roughness = material->roughness;
+
+      if (std::optional<GpuMaterial> gpu = makeStainMaterial(drawn))
+      {
+        gpu->version = nextVersion();
+        material = std::move(gpu);
+      }
+    }
+
+  return true;
+}
+
+WGPURenderPipeline WebGpuRenderer::stainStampPipeline()
+{
+  if (m_stainStampPipeline || m_stainStampBroken)
+    return m_stainStampPipeline.get();
+
+  const WGPUDevice device = m_context.device();
+  ValidationScope scope(m_context);
+  const wgpu::ShaderModule module(wgpu::makeShader(
+      device, std::string(shaders::stainStampWgsl).c_str(), "stain stamp"));
+
+  // Group 0: the shape's image and its sampler.
+  std::array<WGPUBindGroupLayoutEntry, 2> entries{};
+  entries[0].binding = 0;
+  entries[0].visibility = WGPUShaderStage_Fragment;
+  entries[0].texture.sampleType = WGPUTextureSampleType_Float;
+  entries[0].texture.viewDimension = WGPUTextureViewDimension_2D;
+  entries[1].binding = 1;
+  entries[1].visibility = WGPUShaderStage_Fragment;
+  entries[1].sampler.type = WGPUSamplerBindingType_Filtering;
+  WGPUBindGroupLayoutDescriptor layoutEntries = {};
+  layoutEntries.entryCount = entries.size();
+  layoutEntries.entries = entries.data();
+  m_stainShapeLayout.reset(
+      wgpuDeviceCreateBindGroupLayout(device, &layoutEntries));
+  const WGPUBindGroupLayout groups[] = {m_stainShapeLayout.get()};
+  WGPUPipelineLayoutDescriptor layoutDesc = {};
+  layoutDesc.bindGroupLayoutCount = 1;
+  layoutDesc.bindGroupLayouts = groups;
+  const wgpu::PipelineLayout layout(
+      wgpuDeviceCreatePipelineLayout(device, &layoutDesc));
+
+  const std::array<WGPUVertexAttribute, 3> attributes{
+      attribute(
+          WGPUVertexFormat_Float32x4, offsetof(StainInstance, centreHalfU), 0),
+      attribute(WGPUVertexFormat_Float32x4, offsetof(StainInstance, halfV), 1),
+      attribute(WGPUVertexFormat_Float32x4, offsetof(StainInstance, color), 2),
+  };
+  WGPUVertexBufferLayout instances = {};
+  instances.stepMode = WGPUVertexStepMode_Instance;
+  instances.arrayStride = sizeof(StainInstance);
+  instances.attributeCount = attributes.size();
+  instances.attributes = attributes.data();
+
+  // Over what's there, premultiplied: colour and coverage alike.
+  WGPUBlendState blending = {};
+  blending.color = {WGPUBlendOperation_Add,
+                    WGPUBlendFactor_One,
+                    WGPUBlendFactor_OneMinusSrcAlpha};
+  blending.alpha = blending.color;
+  WGPUColorTargetState color = {};
+  color.format = WGPUTextureFormat_RGBA8Unorm;
+  color.writeMask = WGPUColorWriteMask_All;
+  color.blend = &blending;
+  WGPUFragmentState fragment = {};
+  fragment.module = module.get();
+  fragment.entryPoint = wgpu::sv("fs_stamp");
+  fragment.targetCount = 1;
+  fragment.targets = &color;
+  WGPURenderPipelineDescriptor desc = {};
+  desc.layout = layout.get();
+  desc.vertex.module = module.get();
+  desc.vertex.entryPoint = wgpu::sv("vs_stamp");
+  desc.vertex.bufferCount = 1;
+  desc.vertex.buffers = &instances;
+  desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+  desc.primitive.cullMode = WGPUCullMode_None;
+  desc.multisample.count = 1;
+  desc.multisample.mask = 0xFFFFFFFFu;
+  desc.fragment = &fragment;
+  desc.label = wgpu::sv("stain stamp");
+  m_stainStampPipeline.reset(wgpuDeviceCreateRenderPipeline(device, &desc));
+  const std::optional<std::string> error = scope.end();
+
+  if (error || !m_stainStampPipeline || !m_stainShapeLayout)
+  {
+    LOG_ERROR("The \"stain stamp\" pipeline doesn't build" +
+              (error ? ": " + *error : std::string()));
+    m_stainStampPipeline.reset();
+    m_stainStampBroken = true;
+  }
+
+  return m_stainStampPipeline.get();
+}
+
 void WebGpuRenderer::findPuddles()
 {
   // Those whose deformation's window moved, too.
@@ -3170,7 +3694,7 @@ void WebGpuRenderer::endFrame()
   const uint32_t pointResolution = m_plan.frame().shadows.pointResolution;
   {
     SFS_PROFILE_SCOPE("renderer/plan");
-    m_plan.finish(m_viewport,
+    m_plan.finish(m_sceneSize,
                   m_shadowResolution,
                   pointResolution,
                   [this](uint32_t slot) -> const PlannedMesh*
@@ -3237,6 +3761,7 @@ void WebGpuRenderer::endFrame()
       ensureShadowAtlas(m_plan.shadowCascades());
   }
   step("gpu/sky", [&] { encodeSky(); });
+  step("gpu/stains", [&] { encodeStains(); });
   {
     SFS_PROFILE_SCOPE("gpu/uploads");
     m_occluded = prepareOcclusion();
@@ -3521,6 +4046,9 @@ WebGpuRenderer::solidTexture(const glm::vec4& value)
 std::optional<WebGpuRenderer::GpuMaterial>
 WebGpuRenderer::makeMaterial(const MeshMaterial& material)
 {
+  if (material.stainLayer != 0)
+    return makeStainMaterial(material);
+
   if (material.terrain)
   {
     if (std::optional<GpuMaterial> gpu = makeTerrainMaterial(material))
@@ -4061,6 +4589,101 @@ WebGpuRenderer::makeTerrainMaterial(const MeshMaterial& material, uint32_t id)
                   std::move(deformGround),
                   std::move(paint)};
   gpu.terrain = material.terrain;
+  return gpu;
+}
+
+std::optional<WebGpuRenderer::GpuMaterial>
+WebGpuRenderer::makeStainMaterial(const MeshMaterial& material)
+{
+  const WGPUDevice device = m_context.device();
+  const auto layerAt = m_stainLayers.find(material.stainLayer);
+
+  // No such layer: nothing to draw.
+  if (layerAt == m_stainLayers.end() || !layerAt->second.view)
+  {
+    MeshMaterial none;
+    none.baseColor = glm::vec4(0.0f);
+    none.alphaMode = AlphaMode::Blend;
+    std::optional<GpuMaterial> gpu = makeStandardMaterial(none);
+
+    if (gpu)
+      gpu->stainLayer = material.stainLayer;
+
+    return gpu;
+  }
+
+  // Its surface, the first time: group 1 its parameters, the tiles and
+  // their sampler.
+  if (!m_stainSurface && !m_stainSurfaceBroken)
+  {
+    std::array<WGPUBindGroupLayoutEntry, 3> entries{};
+    entries[0] = wgpu::storageEntry(
+        0, WGPUShaderStage_Fragment, WGPUBufferBindingType_Uniform);
+    entries[1].binding = 1;
+    entries[1].visibility = WGPUShaderStage_Fragment;
+    entries[1].texture.sampleType = WGPUTextureSampleType_Float;
+    entries[1].texture.viewDimension = WGPUTextureViewDimension_2DArray;
+    entries[2].binding = 2;
+    entries[2].visibility = WGPUShaderStage_Fragment;
+    entries[2].sampler.type = WGPUSamplerBindingType_Filtering;
+    WGPUBindGroupLayoutDescriptor layout = {};
+    layout.entryCount = entries.size();
+    layout.entries = entries.data();
+    m_stainSurface =
+        buildSurface("stain",
+                     std::string(shaders::meshStainSurfaceWgsl),
+                     wgpu::BindGroupLayout(
+                         wgpuDeviceCreateBindGroupLayout(device, &layout)));
+
+    if (!m_stainSurface)
+    {
+      LOG_ERROR("Stain layers don't build: they draw magenta");
+      m_stainSurfaceBroken = true;
+    }
+  }
+
+  if (!m_stainSurface)
+    return makeStandardMaterial(brokenMaterial());
+
+  const StainLayerSettings& settings = layerAt->second.settings;
+  // meshStainSurface.wgsl's Stain: the rim's width in a tile's texture space.
+  const glm::vec4 uniforms(
+      settings.rimWidth / (static_cast<float>(STAIN_TILE_TEXELS) *
+                           std::max(settings.texel, 1.0e-6f)),
+      settings.rimHeight,
+      std::clamp(settings.depthShade, 0.0f, 1.0f),
+      std::clamp(material.roughness, 0.0f, 1.0f));
+  GpuMaterial gpu;
+  gpu.alphaMode = AlphaMode::Blend;
+  gpu.surface = m_stainSurface;
+  gpu.stainLayer = material.stainLayer;
+  gpu.roughness = material.roughness;
+  gpu.uniforms = makeBuffer(device,
+                            sizeof(uniforms),
+                            WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+
+  if (!gpu.uniforms)
+    return std::nullopt;
+
+  wgpuQueueWriteBuffer(
+      m_context.queue(), gpu.uniforms.get(), 0, &uniforms, sizeof(uniforms));
+  std::array<WGPUBindGroupEntry, 3> entries{};
+  entries[0].binding = 0;
+  entries[0].buffer = gpu.uniforms.get();
+  entries[0].size = sizeof(uniforms);
+  entries[1].binding = 1;
+  entries[1].textureView = layerAt->second.view.get();
+  entries[2].binding = 2;
+  entries[2].sampler = m_clampSampler.get();
+  WGPUBindGroupDescriptor desc = {};
+  desc.layout = gpu.surface->materialLayout.get();
+  desc.entryCount = entries.size();
+  desc.entries = entries.data();
+  gpu.bindings.reset(wgpuDeviceCreateBindGroup(device, &desc));
+
+  if (!gpu.bindings)
+    return std::nullopt;
+
   return gpu;
 }
 
@@ -4950,7 +5573,7 @@ WebGpuRenderer::graphSurface(const materialGraph::MaterialShader& shader,
 
 void WebGpuRenderer::ensureTargets()
 {
-  if (m_depth && m_depthSize == m_viewport)
+  if (m_depth && m_depthSize == m_sceneSize)
     return;
 
   const WGPUDevice device = m_context.device();
@@ -4958,11 +5581,11 @@ void WebGpuRenderer::ensureTargets()
   // Multisampled, as the lit pass draws; depth of field reads it after.
   m_depthView = makeDepthTexture(
       device,
-      m_viewport,
+      m_sceneSize,
       WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding,
       m_depth,
       m_sampleCount);
-  m_depthSize = m_viewport;
+  m_depthSize = m_sceneSize;
 
   const auto colorTexture = [&](glm::ivec2 size, wgpu::Texture& texture)
   {
@@ -4980,8 +5603,8 @@ void WebGpuRenderer::ensureTargets()
     texture.reset(wgpuDeviceCreateTexture(device, &desc));
     return wgpu::TextureView(wgpuTextureCreateView(texture.get(), nullptr));
   };
-  m_sceneView = colorTexture(m_viewport, m_scene);
-  m_glowSourceView = m_glowTarget ? colorTexture(m_viewport, m_glowSource)
+  m_sceneView = colorTexture(m_sceneSize, m_scene);
+  m_glowSourceView = m_glowTarget ? colorTexture(m_sceneSize, m_glowSource)
                                   : wgpu::TextureView();
   // What the lit pass draws into, a few samples a pixel, resolved into those.
   const auto multisampled = [&](wgpu::Texture& texture)
@@ -4989,8 +5612,8 @@ void WebGpuRenderer::ensureTargets()
     WGPUTextureDescriptor desc = {};
     desc.usage = WGPUTextureUsage_RenderAttachment;
     desc.dimension = WGPUTextureDimension_2D;
-    desc.size = {static_cast<uint32_t>(m_viewport.x),
-                 static_cast<uint32_t>(m_viewport.y),
+    desc.size = {static_cast<uint32_t>(m_sceneSize.x),
+                 static_cast<uint32_t>(m_sceneSize.y),
                  1};
     desc.format = SCENE_FORMAT;
     desc.mipLevelCount = 1;
@@ -5004,7 +5627,7 @@ void WebGpuRenderer::ensureTargets()
 
   // Bloom's levels, each half the last.
   m_bloom.clear();
-  glm::ivec2 size = m_viewport;
+  glm::ivec2 size = m_sceneSize;
 
   while (static_cast<int>(m_bloom.size()) < BLOOM_LEVELS)
   {
@@ -5071,10 +5694,10 @@ void WebGpuRenderer::ensureTargets()
 
   // Depth of field: half-size targets, and the passes' bindings (a source,
   // the sampler, the parameters, the depth, and what fs_combine mixes in).
-  const glm::ivec2 half = glm::max(m_viewport / 2, glm::ivec2(1));
+  const glm::ivec2 half = glm::max(m_sceneSize / 2, glm::ivec2(1));
   m_focusHalf.view = colorTexture(half, m_focusHalf.texture);
   m_focusBlur.view = colorTexture(half, m_focusBlur.texture);
-  m_focusOut.view = colorTexture(m_viewport, m_focusOut.texture);
+  m_focusOut.view = colorTexture(m_sceneSize, m_focusOut.texture);
   m_focusParams = makeBuffer(device,
                              sizeof(FocusUniforms),
                              WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
@@ -5153,7 +5776,7 @@ void WebGpuRenderer::ensureTargets()
   if (m_taaPipeline)
     for (std::size_t i = 0; i < m_taa.size(); ++i)
     {
-      m_taaView[i] = colorTexture(m_viewport, m_taa[i]);
+      m_taaView[i] = colorTexture(m_sceneSize, m_taa[i]);
     }
 
   if (m_taaPipeline)
@@ -6064,7 +6687,7 @@ void WebGpuRenderer::encodeBloom()
   // level halved into the next.
   for (std::size_t i = 0; i < m_bloom.size(); ++i)
   {
-    write(m_bloom[i].downParams, i == 0 ? m_viewport : m_bloom[i - 1].size);
+    write(m_bloom[i].downParams, i == 0 ? m_sceneSize : m_bloom[i - 1].size);
     drawFullscreen(
         m_bloom[i].view.get(),
         i == 0 ? m_prefilterPipeline.get() : m_downsamplePipeline.get(),
@@ -6146,7 +6769,7 @@ void WebGpuRenderer::encodeTaa()
   uniforms.previousViewProjection =
       m_taaPrevious.value_or(frame.viewProjection);
   uniforms.params =
-      glm::vec4(1.0f / glm::vec2(glm::max(m_viewport, glm::ivec2(1))),
+      glm::vec4(1.0f / glm::vec2(glm::max(m_sceneSize, glm::ivec2(1))),
                 m_taaPrevious ? 1.0f : 0.0f,
                 0.1f);
   wgpuQueueWriteBuffer(
@@ -6159,8 +6782,8 @@ void WebGpuRenderer::encodeTaa()
   from.texture = m_taa[m_taaIndex].get();
   WGPUTexelCopyTextureInfo to = {};
   to.texture = m_scene.get();
-  const WGPUExtent3D size = {static_cast<uint32_t>(m_viewport.x),
-                             static_cast<uint32_t>(m_viewport.y),
+  const WGPUExtent3D size = {static_cast<uint32_t>(m_sceneSize.x),
+                             static_cast<uint32_t>(m_sceneSize.y),
                              1};
   wgpuCommandEncoderCopyTextureToTexture(m_encoder, &from, &to, &size);
   m_taaIndex = 1 - m_taaIndex;
@@ -6179,7 +6802,7 @@ void WebGpuRenderer::encodeExposure()
           : 1.0e3f;
   m_exposureTime = now;
   const ExposureUniforms uniforms =
-      m_plan.exposureUniforms(m_viewport, seconds);
+      m_plan.exposureUniforms(m_sceneSize, seconds);
   wgpuQueueWriteBuffer(m_context.queue(),
                        m_exposureParams.get(),
                        0,
@@ -6200,7 +6823,8 @@ void WebGpuRenderer::encodeExposure()
 void WebGpuRenderer::encodeComposite()
 {
   // The scene plus the glow (none when bloom is off), into the target.
-  const PostUniforms uniforms = m_plan.compositeUniforms(m_viewport);
+  const PostUniforms uniforms =
+      m_plan.compositeUniforms(m_sceneSize, m_viewport);
   wgpuQueueWriteBuffer(m_context.queue(),
                        m_compositeParams.get(),
                        0,
@@ -6903,7 +7527,7 @@ void WebGpuRenderer::encodeFeed()
 
   // Tone mapped and graded as the frame is (its exposure), into its
   // picture; no glow (bloom's off).
-  const PostUniforms post = m_feedPlan.compositeUniforms(size);
+  const PostUniforms post = m_feedPlan.compositeUniforms(size, size);
   wgpuQueueWriteBuffer(
       queue, m_feedCompositeParams.get(), 0, &post, sizeof(post));
   const std::shared_ptr<GpuTexture> black =
@@ -7506,7 +8130,7 @@ void WebGpuRenderer::encodeUi()
 bool WebGpuRenderer::encodeDepthOfField()
 {
   const std::optional<FocusUniforms> uniforms =
-      m_plan.focusUniforms(m_viewport);
+      m_plan.focusUniforms(m_sceneSize);
 
   if (!uniforms || !m_capabilities.depthOfField)
     return false;
@@ -7744,7 +8368,7 @@ void WebGpuRenderer::uploadFrame()
         halton(m_taaFrame, 2) - 0.5f, halton(m_taaFrame, 3) - 0.5f);
     glm::mat4 jitter(1.0f);
     jitter[3] = glm::vec4(
-        offset * 2.0f / glm::vec2(glm::max(m_viewport, glm::ivec2(1))),
+        offset * 2.0f / glm::vec2(glm::max(m_sceneSize, glm::ivec2(1))),
         0.0f,
         1.0f);
     m_jitteredViewProjection = jitter * uniforms.viewProjection;
@@ -8205,7 +8829,7 @@ bool WebGpuRenderer::uploadDebugLines()
                        m_debugLines.size() * sizeof(DebugLineVertex));
   // Undone by the composite's exposure (a graded frame's), so the lines
   // show about as coloured.
-  const PostUniforms post = m_plan.compositeUniforms(m_viewport);
+  const PostUniforms post = m_plan.compositeUniforms(m_sceneSize, m_viewport);
   const bool graded = post.grade.x > 0.5f;
   const glm::vec4 params(
       graded && post.tone.y > 0.0f ? 1.0f / post.tone.y : 1.0f,
@@ -8532,7 +9156,7 @@ bool WebGpuRenderer::prepareOcclusion()
   // Its targets at half the viewport's size (rounded up), and each pass's
   // bindings: the occlusion reads the normals, the blur across reads the
   // occlusion, the blur down what that blurred.
-  const glm::ivec2 size = glm::max((m_viewport + 1) / 2, glm::ivec2(1));
+  const glm::ivec2 size = glm::max((m_sceneSize + 1) / 2, glm::ivec2(1));
 
   if (m_occlusion.size == size && m_occlusion.occlusionView)
     return true;

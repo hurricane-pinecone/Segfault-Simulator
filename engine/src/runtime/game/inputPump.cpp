@@ -18,6 +18,7 @@ void InputPump::beginFrame(const SceneView& view, glm::vec2 scale, bool mouse)
   m_mouse = mouse;
   m_input.mouse().beginFrame();
   m_input.keyboard().beginFrame();
+  m_input.gamepads().beginFrame();
   m_input.mouse().setViewSize(
       static_cast<int>(std::lround(static_cast<float>(view.rect.w) * scale.x)),
       static_cast<int>(std::lround(static_cast<float>(view.rect.h) * scale.y)));
@@ -67,7 +68,18 @@ void InputPump::pump(const SDL_Event& event)
 
   // Seen as events too, so a tap shorter than a frame still registers.
   if (event.type == SDL_KEYDOWN && !event.key.repeat)
+  {
     m_input.keyboard().pressKey(event.key.keysym.scancode);
+    return;
+  }
+
+  if (event.type == SDL_CONTROLLERDEVICEADDED)
+    m_input.gamepads().add(event.cdevice.which);
+  else if (event.type == SDL_CONTROLLERDEVICEREMOVED)
+    m_input.gamepads().remove(event.cdevice.which);
+  else if (event.type == SDL_CONTROLLERBUTTONDOWN)
+    m_input.gamepads().pressButton(
+        event.cbutton.which, static_cast<GamepadButton>(event.cbutton.button));
 }
 
 void InputPump::setMouse(int x, int y)

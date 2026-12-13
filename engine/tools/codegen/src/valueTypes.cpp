@@ -71,6 +71,18 @@ public:
     return classify(field.type, m_scopes, 0);
   }
 
+  // A type named by `written` from the type's scopes, in full, as the
+  // generated code (outside them) must name it: the run's declaration of it,
+  // or `written` when the run doesn't declare it (an engine type).
+  std::string qualify(const std::string& written) const
+  {
+    for (const std::string& candidate : lookupCandidates(written, m_scopes))
+      if (!m_table.find(candidate).empty())
+        return candidate;
+
+    return written;
+  }
+
 private:
   Lookup classify(std::string_view written,
                   const std::vector<std::string>& scopes,
@@ -715,6 +727,9 @@ void resolveFields(TypeModel& type,
   {
     if (!field->pending)
     {
+      if (!field->assetType.empty())
+        field->assetType = resolver.qualify(field->assetType);
+
       ++field;
       continue;
     }
@@ -736,7 +751,9 @@ void resolveFields(TypeModel& type,
     setFieldKind(*field, found.kind);
     field->valueType = std::move(found.valueType);
     field->valueCppType = std::move(found.valueCppType);
-    field->assetType = std::move(found.assetType);
+    field->assetType = found.assetType.empty()
+                           ? std::string()
+                           : resolver.qualify(found.assetType);
     field->arraySize = std::move(found.arraySize);
     field->pending = false;
 

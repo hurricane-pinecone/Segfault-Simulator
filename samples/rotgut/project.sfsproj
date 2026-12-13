@@ -1,0 +1,6 @@
+{
+ "formatVersion": 1,
+ "name": "Rotgut",
+ "startScene": "scenes/arena.scene",
+ "renderScale": 0.75
+}

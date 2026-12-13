@@ -1176,7 +1176,8 @@ cost a draw of everything near the light six times over, so only some lights
 get them each frame. Of the lights with `castsShadow` whose reach is in view,
 up to `pointLights` of them get shadows, the ones nearest what the camera
 looks at (counting how far they reach). The rest light without shadows that
-frame. Under a physical sky by day, a light too dim to see against daylight
+frame. A light that's off (intensity 0: a muzzle flash between shots) takes no
+place, so a flash can cast shadows and cost nothing while it's dark. Under a physical sky by day, a light too dim to see against daylight
 (its intensity x what eyes adapted to the day see lamps by, under 0.2) gets
 none at all, and its shadow fades in as dusk falls (full by 0.4). On wgpu's OpenGL fallback there are no point-light shadows (see
 [Render backends](../backends/index.md#what-each-graphics-api-can-do)).
@@ -1523,10 +1524,10 @@ them. Engine code reads one with `sfs::debugFeatures::environment("SFS_...")`
 
 ### Timing
 
-Set `SFS_GPU_TIMING=1` (any value but `0`) to have the
-WebGPU renderer time its sun shadow, grass growth, puddle and lit passes with
-GPU timestamp queries, where the device has them, and log their averages in
-milliseconds every few seconds (the puddles' over the frames they ran in;
+The WebGPU renderer times its passes with GPU timestamp queries, where the
+device has them, while the [profiler](../../profiling/index.md#the-gpus-passes)
+is on (its `gpu time/...` rows). Set `SFS_GPU_TIMING=1` (any value but `0`)
+to have it also log their averages in milliseconds every few seconds (the puddles' over the frames they ran in;
 0 when they didn't). Inside the lit pass, each big draw (20,000 triangles or
 more, its instances counted) gets a row of its own, labelled by its mesh's
 name and the mesh's own triangles: `lit: props:crate (12k tris)`, or

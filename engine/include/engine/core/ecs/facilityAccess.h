@@ -17,6 +17,7 @@ namespace facility
 {
 class Animation;
 class Assets;
+class Audio;
 class Cameras;
 class DebugDraw;
 class Deformation;
@@ -26,6 +27,7 @@ class Meshes;
 class Navigation;
 class Physics3D;
 class Prefabs;
+class Saves;
 class Time;
 } // namespace facility
 

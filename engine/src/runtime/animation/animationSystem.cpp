@@ -5,6 +5,7 @@
 #include "engine/core/components/animatorComponent.h"
 #include "engine/core/components/meshRendererComponent.h"
 #include "engine/core/components/nameComponent.h"
+#include "engine/core/components/ragdollComponent.h"
 #include "engine/core/components/restPoseComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/ecs/entity.h"
@@ -19,6 +20,7 @@
 #include "engine/runtime/rendering/meshLibrary.h"
 
 #include <glm/glm/ext/matrix_float4x4.hpp>
+#include <glm/glm/matrix.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -128,10 +130,31 @@ void AnimationSystem::update(double deltaTime)
       continue;
     }
 
+    // A ragdoll gone limp: physics moves its joints; its skins follow them.
+    const RagdollComponent* ragdoll =
+        entity.getComponent<const RagdollComponent>();
+
+    // (Or come to rest and frozen where it lay.)
+    if (ragdoll && (ragdoll->simulating || ragdoll->keepPose) && m_live)
+    {
+      binding.limp = true;
+      follow(entity, binding);
+      continue;
+    }
+
+    // Let go: blended from where the joints lay.
+    if (binding.limp)
+    {
+      binding.limp = false;
+      binding.letGoTime = ragdoll ? ragdoll->blendTime : 0.0f;
+      binding.letGoLeft = binding.letGoTime;
+    }
+
     advance(animator, seconds, m_live || binding.preview);
 
-    // Off screen: posed now and then (its time ran anyway).
-    bool seen = binding.skins.empty() || !m_live;
+    // Off screen: posed now and then (its time ran anyway); always while
+    // getting up from a ragdoll.
+    bool seen = binding.skins.empty() || !m_live || binding.letGoLeft > 0.0f;
 
     for (const AnimatorSkin& skin : binding.skins)
     {
@@ -148,7 +171,7 @@ void AnimationSystem::update(double deltaTime)
       continue;
     }
 
-    pose(animator);
+    pose(entity, animator, seconds);
   }
 
   m_meshes.releaseUnusedSkins();
@@ -395,6 +418,40 @@ void AnimationSystem::bindSkins(AnimatorBinding& binding)
   }
 }
 
+void AnimationSystem::blendFromLetGo(const Entity& entity,
+                                     const AnimatorBinding& binding)
+{
+  const std::size_t count =
+      std::min(binding.nodes.size(), binding.letGo.size());
+
+  if (binding.letGoTime <= 0.0f || count == 0)
+    return;
+
+  // How much of the let-go pose is left, eased out.
+  const float left =
+      std::clamp(binding.letGoLeft / binding.letGoTime, 0.0f, 1.0f);
+  const float weights[2] = {1.0f - left * left * (3.0f - 2.0f * left),
+                            left * left * (3.0f - 2.0f * left)};
+  // Where the animator is now: the game may have moved it since.
+  const glm::mat4 animator = hierarchy::worldMatrix(entity);
+
+  for (std::size_t i = 1; i < count; ++i)
+  {
+    if (!binding.nodes[i].hasComponent<TransformComponent>())
+      continue;
+
+    const int parent = binding.parents[i];
+    const glm::mat4& above =
+        parent <= 0 ? animator
+                    : binding.letGo[static_cast<std::size_t>(parent)];
+    const TransformComponent lay =
+        TransformComponent::fromMatrix(glm::inverse(above) * binding.letGo[i]);
+    const JointPose poses[2] = {
+        m_pose[i], {lay.position, lay.rotation, lay.scale}};
+    m_pose[i] = blendPoses(poses, weights);
+  }
+}
+
 std::shared_ptr<const AnimationSet>
 AnimationSystem::clipsFor(const AnimatorComponent& animator,
                           bool& waiting) const
@@ -447,10 +504,36 @@ void AnimationSystem::composeModels(const AnimatorBinding& binding)
   }
 }
 
-void AnimationSystem::pose(AnimatorComponent& animator)
+void AnimationSystem::follow(const Entity& entity, AnimatorBinding& binding)
 {
-  const AnimatorBinding& binding = animator.binding;
+  const std::size_t count = binding.nodes.size();
+  m_pose.resize(count);
+
+  for (std::size_t i = 0; i < count; ++i)
+    m_pose[i] = poseOf(binding.nodes[i]);
+
+  composeModels(binding);
+  skin(binding);
+  const glm::mat4 world = hierarchy::worldMatrix(entity);
+  binding.letGo.resize(count);
+
+  for (std::size_t i = 0; i < count; ++i)
+    binding.letGo[i] = world * m_models[i];
+}
+
+void AnimationSystem::pose(const Entity& entity,
+                           AnimatorComponent& animator,
+                           float seconds)
+{
+  AnimatorBinding& binding = animator.binding;
   sample(animator);
+
+  if (m_live && binding.letGoLeft > 0.0f)
+  {
+    blendFromLetGo(entity, binding);
+    binding.letGoLeft = std::max(binding.letGoLeft - seconds, 0.0f);
+  }
+
   composeModels(binding);
 
   // Playing: the joints are moved (what's attached to them follows).

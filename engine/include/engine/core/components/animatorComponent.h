@@ -4,6 +4,8 @@
 #include "engine/core/ecs/entity.h"
 #include "engine/core/rendering/mesh.h"
 
+#include <glm/glm/ext/matrix_float4x4.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -69,6 +71,17 @@ struct AnimatorBinding
   const AnimationSet* targetsOf = nullptr;
   /** Its `time` as last written, to tell a seek from outside. */
   float timeWritten = -1.0f;
+  /** Whether a ragdoll on its entity simulated at its last update. */
+  bool limp = false;
+  /**
+   * Each node's world placement as its ragdoll last had it, blended from
+   * once the ragdoll lets go.
+   */
+  std::vector<glm::mat4> letGo;
+  /** Seconds left of blending from `letGo`. */
+  float letGoLeft = 0.0f;
+  /** How long blending from `letGo` takes, in seconds. */
+  float letGoTime = 0.0f;
 };
 
 /**

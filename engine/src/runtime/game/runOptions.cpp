@@ -124,6 +124,12 @@ const RunOptions::Flag RunOptions::FLAGS[] = {
        options.profile = value;
        return std::string();
      }},
+    {.name = "--save-dir",
+     .read = [](RunOptions& options, std::string_view, std::string_view value)
+     {
+       options.saveDir = value;
+       return std::string();
+     }},
     {.name = "--scene",
      .read = [](RunOptions& options, std::string_view, std::string_view value)
      {

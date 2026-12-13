@@ -1,0 +1,20 @@
+{
+ "formatVersion": 1,
+ "type": "ZombieSpec",
+ "fields": {
+  "speed": 0.95,
+  "crawlSpeed": 0.4,
+  "headHealth": 40.0,
+  "torsoHealth": 130.0,
+  "limbHealth": 45.0,
+  "overkill": 30.0,
+  "attackDamage": 14.0,
+  "attackInterval": 1.4,
+  "attackReach": 1.25,
+  "heft": 2.0,
+  "burstRadius": 3.6,
+  "burstDamage": 75.0,
+  "xp": 3,
+  "coins": 2
+ }
+}

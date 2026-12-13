@@ -17,6 +17,9 @@ const LuaSchema& particleEffectSchema()
       field(
           "gravityZ", &ParticleEffectDesc::gravityZ, "number: vertical accel"),
       field("drag", &ParticleEffectDesc::drag, "number: velocity damping"),
+      field("stretch",
+            &ParticleEffectDesc::stretch,
+            "seconds: streaks along its velocity (0: none)"),
       field("windInfluence",
             &ParticleEffectDesc::windInfluence,
             "number: share of the wind carried toward"),

@@ -1,0 +1,85 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Gib"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "BoxCollider3DComponent": {
+   "size": [
+    0.16,
+    0.13,
+    0.12
+   ],
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "trigger": false
+  },
+  "RigidBody3DComponent": {
+   "mass": 1.5,
+   "kinematic": false,
+   "friction": 0.9,
+   "bounciness": 0.15,
+   "linearDamping": 0.1,
+   "angularDamping": 0.2,
+   "gravityScale": 1.0,
+   "lockRotation": false,
+   "touchStatic": false
+  },
+  "Remains": {
+   "life": 25.0
+  },
+  "ParticleEmitterComponent": {
+   "effect": "rotgut.stump",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "rate": 0.5,
+   "turnWithEntity": false,
+   "inheritVelocity": 0.3,
+   "tint": [
+    1,
+    1,
+    1,
+    1
+   ],
+   "shapeScale": [
+    1,
+    1
+   ],
+   "maxParticles": 0
+  },
+  "Bleeding": {
+   "left": 2.0
+  },
+  "children": [
+   {
+    "$prefab": "asset:b2eaa73baaee54358737e64b8f24cc56",
+    "$id": "model"
+   }
+  ]
+ }
+}

@@ -25,6 +25,10 @@
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/trigonometric.hpp>
 
+#include <algorithm>
+#include <string>
+#include <vector>
+
 using namespace sfs;
 using sfs::testing3d::MockRenderer;
 
@@ -330,6 +334,333 @@ int main()
     CHECK(testing::approx(mark.model[1].y, 0.25f));
   }
 
+  TEST("a spot hit again and again should keep only its newest few lasting "
+       "marks, each size on its own")
+  {
+    Harness h;
+    h.system.clearSpace2D();
+    DecalModule& decals = h.system.withModule<DecalModule>(h.store);
+    DecalSpawn spawn;
+    spawn.size = {0.3f, 0.3f};
+    spawn.color = glm::vec4(1.0f);
+
+    // Ten on one spot, each a little further along it: the last four stay.
+    for (int i = 0; i < 10; ++i)
+    {
+      spawn.worldPos = {0.01f * static_cast<float>(i), 0.0f};
+      decals.addDecal(spawn);
+    }
+
+    CHECK(decals.count() == 4u);
+    h.frame();
+    CHECK(h.renderer.drawn.size() == 4u);
+
+    for (const MeshInstance& mark : h.renderer.drawn)
+      CHECK(mark.model[3].x > 0.055f);
+
+    // Elsewhere, a much bigger mark, and ones that fade, aren't counted with
+    // them.
+    spawn.worldPos = {20.0f, 20.0f};
+    decals.addDecal(spawn);
+    spawn.worldPos = {0.0f, 0.0f};
+    spawn.size = {4.0f, 4.0f};
+    decals.addDecal(spawn);
+    spawn.size = {0.3f, 0.3f};
+    spawn.fadeRate = 0.1f;
+    decals.addDecal(spawn);
+    decals.addDecal(spawn);
+    CHECK(decals.count() == 8u);
+
+    // With no limit, every one stays.
+    decals.setMaxDecals(100);
+    decals.setCoverage(0.0f, 0);
+    spawn.fadeRate = 0.0f;
+
+    for (int i = 0; i < 10; ++i)
+      decals.addDecal(spawn);
+
+    CHECK(decals.count() == 10u);
+  }
+
+  TEST("marks should be drawn with their surface: their own normal map and "
+       "roughness, one material for each look")
+  {
+    Harness h;
+    h.system.clearSpace2D();
+    DecalModule& decals = h.system.withModule<DecalModule>(h.store);
+    const std::string normal = "white_pixel";
+    DecalSpawn spawn;
+    spawn.color = glm::vec4(1.0f);
+    spawn.worldPos = {0.0f, 0.0f};
+    decals.addDecal(spawn);
+    spawn.worldPos = {5.0f, 0.0f};
+    spawn.normalTextureId = &normal;
+    spawn.roughness = 0.1f;
+    decals.addDecal(spawn);
+    spawn.worldPos = {10.0f, 0.0f};
+    decals.addDecal(spawn);
+    h.frame();
+
+    CHECK(h.renderer.batches.size() == 2u);
+    CHECK(h.renderer.drawn.size() == 3u);
+    float roughest = 0.0f, smoothest = 1.0f;
+
+    for (const auto& batch : h.renderer.batches)
+    {
+      const MeshMaterial* material =
+          batch.materials.empty()
+              ? nullptr
+              : h.system.meshes().materialData(batch.materials.front());
+      CHECK(material != nullptr);
+
+      if (!material)
+        continue;
+
+      roughest = std::max(roughest, material->roughness);
+      smoothest = std::min(smoothest, material->roughness);
+      CHECK((material->roughness < 0.5f) ==
+            (material->normalTexture != nullptr));
+    }
+
+    CHECK(testing::approx(roughest, 1.0f));
+    CHECK(testing::approx(smoothest, 0.1f));
+  }
+
+  TEST("a spreading mark should grow from a fifth of its size to all of it "
+       "over its spread time, about its middle")
+  {
+    Harness h;
+    h.system.clearSpace2D();
+    DecalModule& decals = h.system.withModule<DecalModule>(h.store);
+    DecalSpawn spawn;
+    spawn.worldPos = {3.0f, 4.0f};
+    spawn.size = {2.0f, 2.0f};
+    spawn.color = glm::vec4(1.0f);
+    spawn.spreadTime = 2.0f;
+    decals.addDecal(spawn);
+    h.frame();
+    CHECK(h.renderer.drawn.size() == 1u);
+
+    if (h.renderer.drawn.empty())
+      continue;
+
+    CHECK(testing::approx(h.renderer.drawn.front().model[0].x, 0.4f));
+    h.frame(1.0);
+    CHECK(testing::approx(h.renderer.drawn.front().model[0].x, 1.2f));
+    h.frame(1.5);
+    CHECK(testing::approx(h.renderer.drawn.front().model[0].x, 2.0f));
+    CHECK(testing::approx(h.renderer.drawn.front().model[3].x, 3.0f));
+    CHECK(testing::approx(h.renderer.drawn.front().model[3].y, 4.0f));
+  }
+
+  TEST("marks to merge should be stamped into a tile of the stain layer, "
+       "drawn as the tile")
+  {
+    Harness h;
+    h.system.clearSpace2D();
+    DecalModule& decals =
+        h.system.withModule<DecalModule>(h.store, &h.renderer);
+    StainLayerSettings settings;
+    settings.texel = 0.02f;
+    settings.maxTiles = 4;
+    decals.setStainLayer(settings);
+    DecalSpawn spawn;
+    spawn.worldPos = {1.0f, 1.0f};
+    spawn.size = {0.5f, 0.5f};
+    spawn.color = glm::vec4(0.5f, 0.0f, 0.0f, 1.0f);
+    spawn.merge = true;
+    decals.addDecal(spawn);
+    h.frame();
+    CHECK(h.renderer.stainLayers.size() == 1u);
+    CHECK(h.renderer.stainBatches.size() == 1u);
+    CHECK(decals.count() == 0u);
+    CHECK(decals.stainTiles() == 1u);
+
+    // Drawn where it stains (its rim round it): the cells of a tile, 0.6 m
+    // each, a quad a row (columns 1 and 2 of rows 5 and 6).
+    if (h.renderer.stainBatches.size() != 1u ||
+        h.renderer.stainBatches[0].stamps.size() != 1u ||
+        h.renderer.drawn.size() != 2u)
+    {
+      CHECK(false);
+      continue;
+    }
+
+    // A tile is 240 texels inside a gutter of 8: 4.8 m, 5.12 m with it.
+    const StainStamp& stamp = h.renderer.stainBatches[0].stamps[0];
+    CHECK(h.renderer.stainBatches[0].cleared == std::vector<uint32_t>{0u});
+    CHECK(testing::approx(stamp.centre.x, 1.16f / 5.12f));
+    CHECK(testing::approx(stamp.centre.y, 3.96f / 5.12f));
+    CHECK(testing::approx(stamp.halfU.x, 0.25f / 5.12f));
+    CHECK(testing::approx(stamp.halfV.y, 0.25f / 5.12f));
+    const float cellUv = 240.0f / 256.0f / 8.0f;
+    const MeshInstance& row = h.renderer.drawn[0];
+    CHECK(testing::approx(row.model[0].x, 1.2f));
+    CHECK(testing::approx(row.model[1].y, 0.6f));
+    CHECK(testing::approx(row.model[3].x, 1.2f));
+    CHECK(testing::approx(row.model[3].y, 4.8f - 5.5f * 0.6f));
+    CHECK(testing::approx(row.uvRect.x, 8.0f / 256.0f + cellUv));
+    CHECK(testing::approx(row.uvRect.y, 8.0f / 256.0f + 5.0f * cellUv));
+    CHECK(testing::approx(row.uvRect.z, 2.0f * cellUv));
+
+    // Stamped once: the next frame stamps nothing, its cells still drawn.
+    h.frame();
+    CHECK(h.renderer.stainBatches.size() == 1u);
+    CHECK(h.renderer.drawn.size() == 2u);
+  }
+
+  TEST("a mark to merge near a tile's edge should be stamped into the tile "
+       "beside it too")
+  {
+    Harness h;
+    h.system.clearSpace2D();
+    DecalModule& decals =
+        h.system.withModule<DecalModule>(h.store, &h.renderer);
+    DecalSpawn spawn;
+    spawn.worldPos = {4.75f, 1.0f};
+    spawn.size = {0.2f, 0.2f};
+    spawn.color = glm::vec4(1.0f);
+    spawn.merge = true;
+    decals.addDecal(spawn);
+    h.frame();
+    CHECK(decals.stainTiles() == 2u);
+    CHECK(h.renderer.drawn.size() == 2u);
+
+    if (h.renderer.stainBatches.size() != 1u ||
+        h.renderer.stainBatches[0].stamps.size() != 2u)
+    {
+      CHECK(false);
+      continue;
+    }
+
+    // In the second tile's space it lands left of its inside, in its gutter.
+    const std::vector<StainStamp>& stamps = h.renderer.stainBatches[0].stamps;
+    CHECK(stamps[0].tile != stamps[1].tile);
+    CHECK(testing::approx(stamps[1].centre.x, (4.75f - 4.64f) / 5.12f));
+  }
+
+  TEST("past its most tiles, the stain layer should empty the tile stained "
+       "longest ago for the next")
+  {
+    Harness h;
+    h.system.clearSpace2D();
+    DecalModule& decals =
+        h.system.withModule<DecalModule>(h.store, &h.renderer);
+    StainLayerSettings settings;
+    settings.maxTiles = 1;
+    decals.setStainLayer(settings);
+    DecalSpawn spawn;
+    spawn.worldPos = {1.0f, 1.0f};
+    spawn.size = {0.2f, 0.2f};
+    spawn.color = glm::vec4(1.0f);
+    spawn.merge = true;
+    decals.addDecal(spawn);
+    h.frame();
+    spawn.worldPos = {11.0f, 1.0f};
+    decals.addDecal(spawn);
+    h.frame();
+    CHECK(decals.stainTiles() == 1u);
+    CHECK(h.renderer.stainBatches.size() == 2u);
+
+    if (h.renderer.stainBatches.size() != 2u || h.renderer.drawn.size() != 1u)
+    {
+      CHECK(false);
+      continue;
+    }
+
+    CHECK(h.renderer.stainBatches[1].cleared == std::vector<uint32_t>{0u});
+    CHECK(testing::approx(h.renderer.drawn[0].model[3].x, 9.6f + 2.5f * 0.6f));
+  }
+
+  TEST("a spreading mark to merge should be stamped again as it grows, and "
+       "let go once grown")
+  {
+    Harness h;
+    h.system.clearSpace2D();
+    DecalModule& decals =
+        h.system.withModule<DecalModule>(h.store, &h.renderer);
+    DecalSpawn spawn;
+    spawn.worldPos = {1.0f, 1.0f};
+    spawn.size = {1.0f, 1.0f};
+    spawn.color = glm::vec4(1.0f);
+    spawn.spreadTime = 0.5f;
+    spawn.merge = true;
+    decals.addDecal(spawn);
+    h.frame();
+    h.frame(0.05);
+    h.frame(0.1);
+    h.frame(1.0);
+    const std::size_t stamped = h.renderer.stainBatches.size();
+    h.frame(0.2);
+    CHECK(stamped == 3u);
+    CHECK(h.renderer.stainBatches.size() == stamped);
+
+    if (stamped != 3u)
+      continue;
+
+    const float span = 256.0f * 0.02f;
+    CHECK(testing::approx(
+        h.renderer.stainBatches[0].stamps[0].halfU.x, 0.1f / span));
+    CHECK(testing::approx(
+        h.renderer.stainBatches[2].stamps[0].halfU.x, 0.5f / span));
+  }
+
+  TEST("without stain layers to merge into, marks to merge should be drawn "
+       "one by one")
+  {
+    Harness h;
+    h.system.clearSpace2D();
+    DecalModule& decals = h.system.withModule<DecalModule>(h.store);
+    DecalSpawn spawn;
+    spawn.worldPos = {1.0f, 1.0f};
+    spawn.size = {0.5f, 0.5f};
+    spawn.color = glm::vec4(1.0f);
+    spawn.merge = true;
+    decals.addDecal(spawn);
+    h.frame();
+    CHECK(decals.count() == 1u);
+    CHECK(h.renderer.drawn.size() == 1u);
+    CHECK(h.renderer.stainBatches.empty());
+  }
+
+  TEST("past the most marks, the oldest should make way, its spot freed")
+  {
+    Harness h;
+    h.system.clearSpace2D();
+    DecalModule& decals = h.system.withModule<DecalModule>(h.store);
+    decals.setMaxDecals(3);
+    decals.setCoverage(0.0f, 2);
+    DecalSpawn spawn;
+    spawn.size = {0.3f, 0.3f};
+    spawn.color = glm::vec4(1.0f);
+
+    for (int i = 0; i < 5; ++i)
+    {
+      spawn.worldPos = {10.0f * static_cast<float>(i), 0.0f};
+      decals.addDecal(spawn);
+    }
+
+    CHECK(decals.count() == 3u);
+    h.frame();
+    CHECK(h.renderer.drawn.size() == 3u);
+
+    for (const MeshInstance& mark : h.renderer.drawn)
+      CHECK(mark.model[3].x > 15.0f);
+
+    // The first spot's mark is gone, so it takes two again.
+    spawn.worldPos = {0.0f, 0.0f};
+    decals.addDecal(spawn);
+    decals.addDecal(spawn);
+    h.frame();
+    CHECK(decals.count() == 3u);
+    std::size_t first = 0;
+
+    for (const MeshInstance& mark : h.renderer.drawn)
+      first += mark.model[3].x < 1.0f ? 1u : 0u;
+
+    CHECK(first == 2u);
+  }
+
   TEST("particles should draw together, glowing ones additively")
   {
     Harness h;
@@ -349,6 +680,35 @@ int main()
     const MeshMaterial* look =
         h.system.meshes().materialData(batch.materials.front());
     CHECK(look && look->alphaMode == AlphaMode::Additive && look->unlit);
+  }
+
+  TEST("a stretched effect's particles should streak along their motion")
+  {
+    Harness h;
+    ParticleModule& particles = h.system.withModule<ParticleModule>(h.store);
+    ParticleEffectDesc tracer;
+    tracer.burstCount = 1;
+    tracer.lifetime = {1.0f, 1.0f};
+    tracer.speed = {0.0f, 0.0f};
+    tracer.size = {0.1f, 0.1f};
+    tracer.ground = GroundBehavior::None;
+    tracer.stretch = 0.5f;
+    particles.registerEffect("tracer", tracer);
+    ParticleSpawnParams shot;
+    shot.velocity = {0.0f, 4.0f};
+    particles.spawnBurst("tracer", {0.0f, 0.0f}, 0.0f, shot);
+    h.frame(0.01);
+
+    CHECK(h.renderer.drawn.size() == 1u);
+
+    if (h.renderer.drawn.size() == 1u)
+    {
+      // 0.1 across, and 0.1 + 4 * 0.5 long, along +y.
+      const MeshInstance& streak = h.renderer.drawn.front();
+      CHECK(std::abs(streak.model[0].y - 2.1f) < 1e-3f);
+      CHECK(std::abs(streak.model[0].x) < 1e-3f);
+      CHECK(std::abs(glm::length(glm::vec3(streak.model[1])) - 0.1f) < 1e-3f);
+    }
   }
 
   return testing::report("scene2DTests");

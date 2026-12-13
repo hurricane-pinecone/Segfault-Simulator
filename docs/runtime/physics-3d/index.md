@@ -112,12 +112,38 @@ copy keeps your size, like any other prefab change. To check them, turn on
 
 ## Moving bodies from code
 
-- **Dynamic bodies** move by physics. Push them with
-  `physics().addImpulse(entity, impulse)` (a sudden push, e.g. a jump),
-  `addForce` (a steady push; call it every frame) or `setVelocity`.
-  Setting the transform teleports the body.
+- **Dynamic bodies** move by physics. Set how fast one moves by writing its
+  `RigidBody3DComponent::velocity` (and `angularVelocity` for its spin), as
+  Unity's `Rigidbody.velocity` or Godot's `linear_velocity`; push it with
+  `physics().addImpulse(entity, impulse)` (a sudden push, e.g. a jump) or
+  `addForce` (a steady push; call it every frame). Setting the transform
+  teleports the body.
 - **Kinematic and static bodies** move by their transform. A kinematic body
   moved this way sweeps through the world, pushing what's in its way.
+
+### Velocity
+
+`velocity` and `angularVelocity` are what code asks the body to move at. A
+value written is given to the body at the next physics update, and physics
+moves it from there: gravity, collisions and damping change its speed. They
+aren't written back, so they keep what code last wrote; `physics().velocity(e)`
+and `angularVelocity(e)` read what the body is doing now.
+
+```cpp
+// A character: what it's asked to do, every update.
+body->velocity = glm::vec3(move * speed, physics().velocity(player).z);
+
+// Something thrown: given its speed as it's spawned, it flies from the start.
+sfs::Entity rock = prefabs().spawn(rockPrefab, at);
+rock.getComponent<sfs::RigidBody3DComponent>()->velocity = throwVelocity;
+```
+
+A new body takes its component's velocities as it's made, so a body spawned
+with a speed is already moving in its first update. After that, a value is
+given to the body when it differs from what was last given: writing the same
+value again doesn't set the body back to it after a collision has slowed it.
+Velocities are ignored on kinematic bodies, and angular velocity on one with
+`lockRotation`.
 
 A dynamic body can be a child. Physics works in world space and writes the
 result back relative to the parent.
@@ -201,6 +227,18 @@ for (const sfs::Contact3D& c : report.deepened)
     LOG_WARN("hit hard");
 ```
 
+A begun contact also has `relativeVelocity`: how fast `b` was moving against
+`a` where they first touched, in metres a second (Unity's
+`Collision.relativeVelocity`); zero for triggers and for ended or deepened
+contacts. Its length is how hard they hit, for impact damage or a crash
+sound. A game object's `Collision3D` carries it too, seen from its own side:
+
+```cpp
+for (const sfs::Contact3D& c : report.begun)
+  if (glm::length(c.relativeVelocity) > 6.0f)
+    LOG_INFO("a hard knock");
+```
+
 `PhysicsSystem3D::contactsBegun()`, `contactsEnded()` and `contactsDeepened()`
 list every contact in the scene, for tools and tests. A game system reads its
 own through a report.
@@ -216,6 +254,21 @@ if (const auto hit = physics().raycast(ray, 200.0f))
 `raycast` returns the nearest solid body the ray hits: its `entity`, the
 `point`, the surface `normal` and the `distance`. Triggers are skipped. Raycasts
 see the bodies as of the last physics update, so only while the scene plays.
+
+`raycastAll` returns every solid body along the ray instead, as Unity's
+`Physics.RaycastAll` or Unreal's multi-line trace would: each body once, where
+the ray first meets it, nearest first, into a buffer the caller owns (only the
+nearest that fit are written):
+
+```cpp
+// A bullet that goes through two bodies and stops in the third.
+std::array<sfs::RaycastHit3D, 3> hits;
+const std::size_t count = physics().raycastAll(ray, hits, range);
+for (std::size_t i = 0; i < count; ++i)
+  damage(hits[i].entity, i == 0 ? 1.0f : 0.5f);
+```
+
+It allocates nothing once a thread's first casts have run.
 
 ## Overlap queries
 
@@ -313,6 +366,108 @@ if (!world->overlaps(probe, position, sfs::yawRotation(heading)))
   but `overlapAll` defaults them to every layer and no ids; `overlapAll` takes
   both, before its list.
 
+## Layers
+
+Each collider has a `layer` (0 to 31), and a body is on its colliders'
+lowest. Queries filter by layer (`OverlapFilter3D::layers`). Which layers
+collide is the scene's `PhysicsLayers3D`, Unity's layer collision matrix: by
+default every layer meets every other; `ignoreLayerCollision` lets two pass
+through each other, both ways, and `layersCollide` asks.
+
+```cpp
+// Ragdoll bones (layer 1) pass through living characters (layer 2), but
+// still land on the ground (layer 0).
+auto& layers = scene.addSceneData<sfs::PhysicsLayers3D>();
+sfs::ignoreLayerCollision(layers, 1, 2);
+```
+
+The system reads it each update, so a change takes effect at the next step.
+
+## Joints and ragdolls
+
+A `CharacterJoint3DComponent` holds one body to another at a pivot and lets it
+turn there only so far, as a shoulder, a hip or a neck does (Unity's
+`CharacterJoint`). It's a [relationship](../../core/relationships/index.md):
+the bone is its source, the body it hangs from its target.
+
+```cpp
+sfs::CharacterJoint3DComponent shoulder;
+shoulder.twistAxis = {0.0f, 0.0f, -1.0f}; // the arm hangs down from its origin
+shoulder.bendLimit = 80.0f;               // swings forward and back
+shoulder.sideLimit = 40.0f;               // and out to the side
+arm.addRelation<sfs::CharacterJoint3DComponent>(torso, shoulder);
+```
+
+| Field | Means |
+| --- | --- |
+| `anchor` | The pivot, in the bone's own space (0: its origin, a model node's joint) |
+| `twistAxis` | The axis along the bone, in its own space: it turns about it between `twistMin` and `twistMax` degrees |
+| `bendAxis` | An axis across the bone: it swings about it up to `bendLimit` degrees either way |
+| `sideLimit` | How far it swings about the third axis, at right angles to both, either way |
+| `friction` | Torque it turns against, in newton metres: a stiffer, slower limb |
+
+Both entities need bodies; the target's may be static, to hang a body from the
+world. While either has none the joint waits, and it goes with its target: a
+bone whose parent is shot off falls free. The limits are measured from the
+bone at rest under its parent (its `RestPoseComponent`, which an animated
+model's nodes have) when the target is its parent, and from where it is when
+the joint is made otherwise.
+
+A `RagdollComponent` turns the bodies below its entity into a ragdoll: each
+descendant with a collider and a dynamic `RigidBody3DComponent` is a bone.
+Put it on a model's root, beside its `AnimatorComponent`, and give each node
+that should flop a collider, a rigid body and a joint to the node it hangs
+from (all authored in the prefab, like any collider).
+
+| `simulating` | Its bones |
+| --- | --- |
+| off (the default: alive) | Have no physics bodies at all. The animator poses them, and they cost physics nothing. |
+| on (killed, or knocked flat) | Get their bodies and joints at the next update, where the animation left them. The animator stops playing and posing them, and physics moves them from there. Turn it off again and they go back to the animator, which blends from where they lie into its clip over `blendTime` seconds (0.3 by default). |
+
+```cpp
+// The character dies: it goes limp, thrown back by the shot.
+model.getComponent<sfs::RagdollComponent>()->simulating = true;
+character.removeComponent<sfs::RigidBody3DComponent>();       // its capsule
+character.removeComponent<sfs::CapsuleCollider3DComponent>();
+hitBone.getComponent<sfs::RigidBody3DComponent>()->velocity = shot * 4.0f;
+```
+
+Each bone starts at the speed of the nearest moving body at or above the
+ragdoll (the character's own, as it falls) plus its own rigid body's
+`velocity`, so a running character tumbles on and a shot bone is thrown. The
+bones of one ragdoll never collide with each other, nor with a body on the
+ragdoll's own entity. A character's capsule above it is another body: take it
+away as the character goes limp, as above.
+
+A ragdoll needn't mean death. To knock a character down and have it get
+back up, as Unreal's get-up from ragdoll does: turn it on (its capsule set
+aside, a trigger and kinematic, so it neither blocks nor moves), and once it
+has come to rest turn it off again, move the character's root to where the
+body lies (under its hips, facing along it), and play a get-up clip. The
+animator blends from where the limbs lay, in the world, so moving the root
+first doesn't make the body jump:
+
+```cpp
+ragdoll->simulating = false;
+character.getComponent<sfs::TransformComponent>()->position = hipsOnGround;
+animator->clip = faceDown ? "getUpFront" : "getUpBack";
+```
+
+A body that has come to rest needn't stay in the simulation. Set `keepPose`
+and turn `simulating` off: the bones lose their bodies but stay where they
+lie, the animator leaving them be, so a field of corpses costs physics
+nothing. Turn `simulating` on again (with `keepPose` off) to throw one:
+
+```cpp
+// The corpse has settled: frozen as it fell.
+ragdoll->keepPose = true;
+ragdoll->simulating = false;
+```
+
+Bones hang from each other, so the system writes a parent's pose back before
+its children's. Sleeping ragdolls (lying still) cost nothing to step; a
+ragdoll that isn't simulating costs one compare an update.
+
 ## How it runs
 
 Each update, before the game objects update, the system:
@@ -336,7 +491,10 @@ Each update, before the game objects update, the system:
       its own width along the way, nor 1 m. So it can't pass anything
       unnoticed, however thin, and the cost doesn't grow with the game's
       speed.
-3. Writes dynamic bodies' new positions into their transforms.
+   Before that it gives the bones of ragdolls turned on their bodies (and
+   takes them from those turned off), and after it makes the constraints of
+   joints whose bodies have both come.
+3. Writes dynamic bodies' new positions into their transforms, parents first.
 
 The system runs each of the scene's game-time steps (see
 [Game time](../../core/ecs/index.md#game-time)), so a kinematic body moved by

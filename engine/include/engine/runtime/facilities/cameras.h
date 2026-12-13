@@ -73,6 +73,28 @@ public:
   Ray screenRay(const glm::vec2& pixel) const;
 
   /**
+   * Shakes a camera that follows something (CameraFollowComponent): a hit, a
+   * blast. A new shake replaces the one under way.
+   * @param camera the camera entity
+   * @param strength how hard, 0 to 1 (times its shakeMaxOffset)
+   * @param duration how long, in seconds
+   * @param decay how it fades: 1 evenly, above 1 a sharp drop then a tail
+   */
+  void shake(const Entity& camera,
+             float strength,
+             float duration = 0.5f,
+             float decay = 1.0f) const;
+
+  /**
+   * Shakes the scene's active camera, if it follows something: how a
+   * Service or anything without the camera's handle shakes the view.
+   * @param strength how hard, 0 to 1 (times its shakeMaxOffset)
+   * @param duration how long, in seconds
+   * @param decay how it fades: 1 evenly, above 1 a sharp drop then a tail
+   */
+  void shake(float strength, float duration = 0.5f, float decay = 1.0f) const;
+
+  /**
    * The pixel of the scene's view a world point shows at, from the camera as
    * last drawn: the inverse of screenRay(), for a label or marker over
    * something in the world. A point off the screen still gets its pixel,

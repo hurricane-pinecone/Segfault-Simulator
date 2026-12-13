@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -115,6 +116,32 @@ int main()
       CHECK((*spawned)["total"] == 6);
       CHECK((*spawned)["maxPerFrame"] == 2);
       CHECK(report["scopes"][0]["name"] == "tests/outer");
+    }
+  }
+
+  TEST("a span timed elsewhere should add to its name's times as a scope "
+       "would")
+  {
+    const fs::path file = folder / "added.json";
+    profiling::configure({.report = file});
+    const profiling::Marker* gpu = profiling::marker("tests/gpu pass");
+
+    for (int frame = 0; frame < 4; ++frame)
+    {
+      profiling::addTime(gpu, 3'000'000); // 3 ms
+      profiling::endFrame();
+    }
+
+    profiling::finish();
+    const nlohmann::json report = readReport(file);
+    const nlohmann::json* row = rowOf(report, "scopes", "tests/gpu pass");
+    CHECK(row != nullptr);
+
+    if (row)
+    {
+      CHECK((*row)["calls"] == 4);
+      CHECK(std::abs((*row)["totalMs"].get<double>() - 12.0) < 1e-6);
+      CHECK(std::abs((*row)["maxMsPerFrame"].get<double>() - 3.0) < 1e-6);
     }
   }
 

@@ -33,6 +33,7 @@ MyGame --headless --deterministic --seconds 600 --until "Wave 10 cleared" \
 | `--scene FILE` | The scene to start in, in the game's folder. Default: the game's start scene (its game.json's, or a project's `startScene`). |
 | `--headless` | No window, graphics, audio, input or dialogs ([below](#running-without-a-screen)). |
 | `--log FILE` | The log file, exactly there (folders made); nothing else rotates. Default: `log.txt` in the game's own folder for its files, the last run's kept as `log.prev.txt`. |
+| `--save-dir FOLDER` | Where the game's [saves](../saves/index.md) go, so a test run starts from none and leaves the player's alone. Default: `saves/` in the game's own folder for its files. |
 | `--fixed-fps N` | Each frame is 1/N seconds long ([fixed frames](#running-on-fixed-frames)). |
 | `--deterministic` | A [deterministic run](#deterministic-runs): fixed frames (60 a second unless `--fixed-fps`), lockstep, seeded. |
 | `--seed N` | Seeds the engine's random source (`sfs::random`); 0 under `--deterministic` unless given. |

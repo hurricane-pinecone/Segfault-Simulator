@@ -69,8 +69,12 @@ conan profile detect --force
 
 ## Debug Build
 
+Jolt (physics) is installed optimised even here: at -O0 it's ten times slower
+and swamps the frame, and the engine's Debug build expects its Release
+package (CMake stops if it finds the Debug one).
+
 ```bash
-conan install . --build=missing -s build_type=Debug
+conan install . --build=missing -s build_type=Debug -s "joltphysics/*:build_type=Release"
 cmake --preset debug
 cmake --build --preset debug
 ```
@@ -209,7 +213,7 @@ stricter about includes than the macOS toolchain. See
 ### TL;DR
 
 ```bash
-conan install . --build=missing -s build_type=Debug
+conan install . --build=missing -s build_type=Debug -s "joltphysics/*:build_type=Release"
 cmake --preset debug
 cmake --build --preset debug
 ```
@@ -223,7 +227,7 @@ cmake --build --preset debug
 ### If `conanfile.py` changes
 
 ```bash
-conan install . --build=missing -s build_type=Debug
+conan install . --build=missing -s build_type=Debug -s "joltphysics/*:build_type=Release"
 cmake --preset debug
 ```
 
@@ -245,7 +249,7 @@ conan profile detect --force
 rm -rf build
 rm -rf engine/build
 
-conan install . --build=missing -s build_type=Debug
+conan install . --build=missing -s build_type=Debug -s "joltphysics/*:build_type=Release"
 cmake --preset debug
 cmake --build --preset debug
 ```
@@ -301,7 +305,7 @@ to build modules: opening a project, Play, `--export` and `--fill-parts` need
 Add these to your shell config (`~/.zshrc`):
 
 ```bash
-alias crun='conan install . --build=missing -s build_type=Debug && cmake --preset debug && cmake --build --preset debug && (cd build/Debug/bin && ./SfsEditor)'
+alias crun='conan install . --build=missing -s build_type=Debug -s "joltphysics/*:build_type=Release" && cmake --preset debug && cmake --build --preset debug && (cd build/Debug/bin && ./SfsEditor)'
 alias crun-release='conan install . --build=missing -s build_type=Release && cmake --preset release && cmake --build --preset release && (cd build/Release/bin && ./SfsEditor)'
 alias crun-profile='conan install . --build=missing -s build_type=Release -s "&:build_type=RelWithDebInfo" && cmake --preset relwithdebinfo && cmake --build --preset relwithdebinfo'
 alias crun-tests='cmake -S . -B build-core -DENGINE_CORE_ONLY=ON -DCMAKE_BUILD_TYPE=Debug && cmake --build build-core && ctest --test-dir build-core --output-on-failure'

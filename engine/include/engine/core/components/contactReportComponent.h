@@ -28,6 +28,12 @@ struct Contact3D
    * the deepest since then (deepened, ended). 0 for triggers.
    */
   float depth = 0.0f;
+  /**
+   * How fast `b` was moving against `a` where they first touched, in world
+   * units a second (began contacts; zero otherwise): Unity's
+   * Collision.relativeVelocity, for how hard they hit.
+   */
+  glm::vec3 relativeVelocity{0.0f};
 };
 
 /**

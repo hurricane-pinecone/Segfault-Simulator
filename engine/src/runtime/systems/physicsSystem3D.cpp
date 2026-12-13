@@ -2,7 +2,10 @@
 
 #include "engine/core/components/boxCollider3DComponent.h"
 #include "engine/core/components/capsuleCollider3DComponent.h"
+#include "engine/core/components/characterJoint3DComponent.h"
 #include "engine/core/components/contactReportComponent.h"
+#include "engine/core/components/ragdollComponent.h"
+#include "engine/core/components/restPoseComponent.h"
 #include "engine/core/components/rigidBody3DComponent.h"
 #include "engine/core/components/sphereCollider3DComponent.h"
 #include "engine/core/components/transformComponent.h"
@@ -11,6 +14,7 @@
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/rendering/camera.h"
+#include "engine/core/sceneData/physicsLayers3D.h"
 #include "engine/core/util/profiling.h"
 #include "engine/runtime/facilities/time.h"
 #include "engine/runtime/sceneManager/scene.h"
@@ -18,12 +22,14 @@
 
 #include <Jolt/Jolt.h>
 #include <glm/glm/common.hpp>
+#include <glm/glm/ext/matrix_float3x3.hpp>
 #include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/quaternion_common.hpp>
 #include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/quaternion_geometric.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
+#include <glm/glm/trigonometric.hpp>
 #include <glm/glm/vector_relational.hpp>
 #include <Jolt/Core/Core.h>
 #include <Jolt/Core/Factory.h>
@@ -47,12 +53,12 @@
 #include <Jolt/Physics/Body/MotionType.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
-#include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionGroup.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
-#include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
@@ -62,6 +68,8 @@
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/SubShapeID.h>
 #include <Jolt/Physics/Collision/Shape/SubShapeIDPair.h>
+#include <Jolt/Physics/Constraints/Constraint.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/EActivation.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
@@ -73,6 +81,7 @@
 #include "engine/runtime/systems/collisionWorld3D.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdarg>
 #include <cstddef>
@@ -144,15 +153,55 @@ void reportContacts(const std::vector<Contact3D>& contacts,
     {
       Contact3D swapped = contact;
       std::swap(swapped.a, swapped.b);
+      swapped.relativeVelocity = -contact.relativeVelocity;
       (second->*list).push_back(swapped);
     }
   }
 }
 
-// Static bodies only need testing against moving ones.
-constexpr JPH::ObjectLayer STATIC_LAYER = 0;
-constexpr JPH::ObjectLayer MOVING_LAYER = 1;
+// The broad phase's layers: static bodies only need testing against moving
+// ones.
+constexpr JPH::BroadPhaseLayer::Type STATIC_LAYER = 0;
+constexpr JPH::BroadPhaseLayer::Type MOVING_LAYER = 1;
 constexpr JPH::uint LAYER_COUNT = 2;
+// A body's object layer: its collider layer (0 to 31) and whether it moves,
+// the low bit.
+constexpr JPH::uint OBJECT_LAYERS = 64;
+
+JPH::ObjectLayer objectLayerOf(int layer, bool moving)
+{
+  return static_cast<JPH::ObjectLayer>(std::clamp(layer, 0, 31) * 2 +
+                                       (moving ? 1 : 0));
+}
+
+// Which bodies' layers meet: never two still ones, nor two whose collider
+// layers the scene's PhysicsLayers3D has pass through each other.
+class LayerPairs final : public JPH::ObjectLayerPairFilter
+{
+public:
+  bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override
+  {
+    if ((a & 1) == 0 && (b & 1) == 0)
+      return false;
+
+    const unsigned left = a >> 1, right = b >> 1;
+    return !((ignores[left] >> right) & 1u) && !((ignores[right] >> left) & 1u);
+  }
+
+  // The scene's PhysicsLayers3D::ignores, as of this update.
+  std::array<uint32_t, 32> ignores{};
+};
+
+// A still body is tested against the moving ones' broad phase layer alone.
+class LayerVsBroadPhase final : public JPH::ObjectVsBroadPhaseLayerFilter
+{
+public:
+  bool ShouldCollide(JPH::ObjectLayer layer,
+                     JPH::BroadPhaseLayer broadPhase) const override
+  {
+    return (layer & 1) != 0 || broadPhase == JPH::BroadPhaseLayer(MOVING_LAYER);
+  }
+};
 
 // --- Jolt setup, once per process --------------------------------------------
 
@@ -248,6 +297,17 @@ struct BodyDesc
            a.lockRotation == b.lockRotation && a.touchStatic == b.touchStatic;
   }
 };
+
+// The layer a body is on: its colliders' lowest.
+int lowestLayer(const BodyDesc& desc)
+{
+  int lowest = 31;
+
+  for (const ColliderDesc& collider : desc.colliders)
+    lowest = std::min(lowest, std::clamp(collider.layer, 0, 31));
+
+  return desc.colliders.empty() ? 0 : lowest;
+}
 
 glm::vec3 worldScale(const glm::mat4& world)
 {
@@ -398,6 +458,7 @@ bool sameWords(const std::byte* a, const std::byte* b, std::uint32_t size)
   return true;
 }
 static_assert(sizeof(TransformComponent) % 4 == 0 &&
+              sizeof(CharacterJoint3DComponent) % 4 == 0 &&
               sizeof(BoxCollider3DComponent) % 4 == 0 &&
               sizeof(SphereCollider3DComponent) % 4 == 0 &&
               sizeof(CapsuleCollider3DComponent) % 4 == 0 &&
@@ -572,6 +633,8 @@ public:
     glm::vec3 point{0.0f};
     float depth = 0.0f;
     bool deeper = false; // (not added: went deeper rather than ended)
+    // (Added: how fast the pair's second body moved against its first.)
+    glm::vec3 relativeVelocity{0.0f};
   };
   // (Deeper by less than this isn't told: Jolt's depths wobble that much.)
   static constexpr float DEEPER_STEP = 0.001f;
@@ -660,13 +723,63 @@ private:
     }
 
     const JPH::RVec3 at = manifold.GetWorldSpaceContactPointOn1(0);
+    // b against a; the pair puts the lower id first.
+    glm::vec3 against = toGlm(b.GetPointVelocity(at) - a.GetPointVelocity(at));
+
+    if (a.GetID().GetIndexAndSequenceNumber() >
+        b.GetID().GetIndexAndSequenceNumber())
+      against = -against;
+
     changes.push_back({makePair(a.GetID(), b.GetID()),
                        trigger,
                        true,
                        glm::vec3(at.GetX(), at.GetY(), at.GetZ()),
-                       depth});
+                       depth,
+                       false,
+                       trigger ? glm::vec3(0.0f) : against});
   }
 };
+
+// The ragdoll a body belongs to: the RagdollComponent on its own entity, or
+// else on its nearest ancestor (null: none).
+const RagdollComponent* ragdollOf(const Entity& entity, Entity& owner)
+{
+  for (Entity at = entity; at.isValid(); at = hierarchy::parentOf(at))
+  {
+    if (const RagdollComponent* ragdoll = at.getComponent<RagdollComponent>())
+    {
+      owner = at;
+      return ragdoll;
+    }
+  }
+
+  return nullptr;
+}
+
+// Whether an entity is a bone of a ragdoll whose bones have no bodies now: a
+// dynamic body below a RagdollComponent that isn't simulating.
+bool dormant(const Entity& entity, const Parts& parts)
+{
+  if (!parts.rigid || parts.rigid->kinematic)
+    return false;
+
+  Entity owner;
+  const RagdollComponent* ragdoll = ragdollOf(entity, owner);
+  return ragdoll && owner != entity && !ragdoll->built;
+}
+
+// An axis at right angles to `axis` (unit), as near `wanted` as can be.
+glm::vec3 across(const glm::vec3& axis, const glm::vec3& wanted)
+{
+  glm::vec3 side = wanted - axis * glm::dot(wanted, axis);
+
+  if (glm::length(side) < 1e-4f)
+    side = glm::cross(axis,
+                      std::abs(axis.x) < 0.9f ? glm::vec3(1.0f, 0.0f, 0.0f)
+                                              : glm::vec3(0.0f, 1.0f, 0.0f));
+
+  return glm::normalize(side);
+}
 
 } // namespace
 
@@ -694,6 +807,17 @@ struct PhysicsSystem3D::Impl
     glm::vec3 halfExtent{0.0f};
     float reach = 0.0f;
     uint32_t layers = 0; // its colliders' layers, a bit each
+    // Dynamic: the component's velocities as last given to the body, so
+    // others there have been written by code since.
+    glm::vec3 velocity{0.0f};
+    glm::vec3 angularVelocity{0.0f};
+    // The ragdoll it's a bone of, or whose own body it is (none: invalid).
+    Entity ragdoll;
+    // Its CharacterJoint3DComponent's constraint, the body it holds it to and
+    // the component as it was made from.
+    JPH::Ref<JPH::Constraint> joint;
+    JPH::BodyID jointTo;
+    CharacterJoint3DComponent jointDesc;
   };
 
   class OverlapBodies;
@@ -713,13 +837,18 @@ struct PhysicsSystem3D::Impl
     JoltReady() { initJolt(); }
   } joltReady;
 
-  JPH::BroadPhaseLayerInterfaceTable broadPhaseLayers{LAYER_COUNT, LAYER_COUNT};
-  JPH::ObjectLayerPairFilterTable layerPairs{LAYER_COUNT};
-  std::unique_ptr<JPH::ObjectVsBroadPhaseLayerFilterTable> layerVsBroadPhase;
+  JPH::BroadPhaseLayerInterfaceTable broadPhaseLayers{OBJECT_LAYERS,
+                                                      LAYER_COUNT};
+  LayerPairs layerPairs;
+  LayerVsBroadPhase layerVsBroadPhase;
   std::unique_ptr<JPH::TempAllocatorImpl> tempAllocator;
   std::unique_ptr<JPH::JobSystemSingleThreaded> jobs;
   JPH::PhysicsSystem physics;
   ContactCollector contacts;
+  // The bodies of one ragdoll (one group: its entity's id, every body in sub
+  // group 0) never collide with each other; a body in no group collides with
+  // everything.
+  JPH::Ref<JPH::GroupFilterTable> ragdollGroups = new JPH::GroupFilterTable(1);
 
   // The bodies, packed, and where each entity's is (by id; -1: none).
   std::vector<Record> records;
@@ -766,22 +895,28 @@ struct PhysicsSystem3D::Impl
   std::vector<int> dirtySlots;
 
   int dynamicCount = 0;
-  int pendingCount = 0;   // kinematic bodies moved since the last step
-  bool changed = false;   // bodies added, removed or teleported since then
-  double sinceStep = 0.0; // game time since the last step (no dynamics)
+  int jointCount = 0; // bodies with a constraint
+  // Ragdoll changes as of the last look at the ragdolls.
+  uint64_t ragdollsSeen = ~0ull;
+  // Joint and body changes as of the last look at the joints.
+  struct JointsSeen
+  {
+    uint64_t components = ~0ull, links = ~0ull, revision = ~0ull;
+    bool operator==(const JointsSeen&) const = default;
+  } jointsSeen;
+  std::vector<int> writeOrder; // active dynamic bodies' slots, parents first
+  int pendingCount = 0;        // kinematic bodies moved since the last step
+  bool changed = false;        // bodies added, removed or teleported since then
+  double sinceStep = 0.0;      // game time since the last step (no dynamics)
   UpdateStats stats;
 
   Impl()
   {
-    broadPhaseLayers.MapObjectToBroadPhaseLayer(
-        STATIC_LAYER, JPH::BroadPhaseLayer(STATIC_LAYER));
-    broadPhaseLayers.MapObjectToBroadPhaseLayer(
-        MOVING_LAYER, JPH::BroadPhaseLayer(MOVING_LAYER));
-    layerPairs.EnableCollision(MOVING_LAYER, STATIC_LAYER);
-    layerPairs.EnableCollision(MOVING_LAYER, MOVING_LAYER);
-    layerVsBroadPhase =
-        std::make_unique<JPH::ObjectVsBroadPhaseLayerFilterTable>(
-            broadPhaseLayers, LAYER_COUNT, layerPairs, LAYER_COUNT);
+    for (JPH::uint layer = 0; layer < OBJECT_LAYERS; ++layer)
+      broadPhaseLayers.MapObjectToBroadPhaseLayer(
+          static_cast<JPH::ObjectLayer>(layer),
+          JPH::BroadPhaseLayer((layer & 1) != 0 ? MOVING_LAYER : STATIC_LAYER));
+
     tempAllocator = std::make_unique<JPH::TempAllocatorImpl>(16 * 1024 * 1024);
     jobs = std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
 
@@ -790,7 +925,7 @@ struct PhysicsSystem3D::Impl
                  /*maxBodyPairs*/ 65536,
                  /*maxContactConstraints*/ 16384,
                  broadPhaseLayers,
-                 *layerVsBroadPhase,
+                 layerVsBroadPhase,
                  layerPairs);
     physics.SetGravity(JPH::Vec3(0.0f, 0.0f, -9.81f));
     physics.SetContactListener(&contacts);
@@ -798,6 +933,10 @@ struct PhysicsSystem3D::Impl
 
   ~Impl()
   {
+    for (Record& record : records)
+      if (record.joint)
+        dropJoint(record);
+
     for (const Record& record : records)
       destroyBody(record.body);
   }
@@ -861,11 +1000,12 @@ struct PhysicsSystem3D::Impl
 
     const TransformComponent pose = TransformComponent::fromMatrix(world);
     const bool moving = desc.motion != JPH::EMotionType::Static;
-    JPH::BodyCreationSettings settings(shape,
-                                       toJolt(pose.position),
-                                       toJolt(pose.rotation),
-                                       desc.motion,
-                                       moving ? MOVING_LAYER : STATIC_LAYER);
+    JPH::BodyCreationSettings settings(
+        shape,
+        toJolt(pose.position),
+        toJolt(pose.rotation),
+        desc.motion,
+        objectLayerOf(lowestLayer(desc), moving));
     const RigidBody3DComponent& body = desc.body;
     settings.mIsSensor = desc.sensor;
     settings.mFriction = body.friction;
@@ -891,6 +1031,24 @@ struct PhysicsSystem3D::Impl
     settings.mCollideKinematicVsNonDynamic = desc.sensor || body.touchStatic;
     // (How a query's hit finds its record.)
     settings.mUserData = entity.getId();
+    // A ragdoll's bones, and a body on its own entity, keep out of each
+    // other's way; its bones start at the speed it had as it went limp.
+    Entity ragdoll;
+    glm::vec3 inherited(0.0f);
+
+    if (const RagdollComponent* limp = ragdollOf(entity, ragdoll))
+    {
+      settings.mCollisionGroup = JPH::CollisionGroup(
+          ragdollGroups,
+          static_cast<JPH::CollisionGroup::GroupID>(ragdoll.getId()),
+          0);
+
+      if (ragdoll != entity && limp->built &&
+          desc.motion == JPH::EMotionType::Dynamic)
+        inherited = limp->inherited;
+      else if (ragdoll != entity)
+        ragdoll = Entity();
+    }
 
     const JPH::BodyID id = bodies().CreateAndAddBody(
         settings,
@@ -910,6 +1068,7 @@ struct PhysicsSystem3D::Impl
     record.lastWorld = world;
     record.joltWorld = world;
     record.parts = parts;
+    record.ragdoll = ragdoll;
     record.chain.cache(entity);
     const JPH::AABox bounds = shape->GetLocalBounds();
     record.halfExtent = toGlm(bounds.GetExtent());
@@ -920,7 +1079,18 @@ struct PhysicsSystem3D::Impl
       record.layers |= 1u << std::clamp(collider.layer, 0, 31);
 
     if (record.desc.motion == JPH::EMotionType::Dynamic)
+    {
       ++dynamicCount;
+      // The speed it's made with (one spawned flying).
+      record.velocity = body.velocity;
+      record.angularVelocity = body.angularVelocity;
+
+      if (body.velocity + inherited != glm::vec3(0.0f))
+        bodies().SetLinearVelocity(id, toJolt(body.velocity + inherited));
+
+      if (body.angularVelocity != glm::vec3(0.0f) && !body.lockRotation)
+        bodies().SetAngularVelocity(id, toJolt(body.angularVelocity));
+    }
 
     const Entity::EntityId key = entity.getId();
 
@@ -936,11 +1106,195 @@ struct PhysicsSystem3D::Impl
     return true;
   }
 
+  // Takes away the body's constraint.
+  void dropJoint(Record& record)
+  {
+    physics.RemoveConstraint(record.joint);
+    record.joint = nullptr;
+    record.jointTo = JPH::BodyID();
+    --jointCount;
+  }
+
+  // Holds the body to `to`'s by a swing-twist constraint at the joint's
+  // pivot. The limits are about the joint's axes as they'd be with the bone
+  // at rest under its parent (its RestPoseComponent, when it hangs from its
+  // target), so they don't hang on the pose it went limp in.
+  void makeJoint(Record& record,
+                 const Record& to,
+                 const CharacterJoint3DComponent& joint)
+  {
+    const glm::mat4& world = record.lastWorld;
+    glm::mat4 rest = world;
+    const RestPoseComponent* restPose =
+        record.entity.getComponent<RestPoseComponent>();
+
+    if (restPose && hierarchy::parentOf(record.entity) == to.entity)
+      rest = to.lastWorld * TransformComponent(restPose->position,
+                                               restPose->rotation,
+                                               restPose->scale)
+                                .matrix();
+
+    const auto frame = [&](const glm::mat4& m,
+                           JPH::RVec3& pivot,
+                           JPH::Vec3& twist,
+                           JPH::Vec3& plane)
+    {
+      const glm::mat3 turn(m);
+      const glm::vec3 along = turn * joint.twistAxis;
+      const glm::vec3 twistAxis = glm::length(along) > 1e-6f
+                                      ? glm::normalize(along)
+                                      : glm::vec3(0.0f, 0.0f, 1.0f);
+      const glm::vec3 point = glm::vec3(m * glm::vec4(joint.anchor, 1.0f));
+      pivot = JPH::RVec3(point.x, point.y, point.z);
+      twist = toJolt(twistAxis);
+      plane = toJolt(across(twistAxis, turn * joint.bendAxis));
+    };
+
+    JPH::SwingTwistConstraintSettings settings;
+    settings.mSpace = JPH::EConstraintSpace::WorldSpace;
+    frame(
+        rest, settings.mPosition1, settings.mTwistAxis1, settings.mPlaneAxis1);
+    frame(
+        world, settings.mPosition2, settings.mTwistAxis2, settings.mPlaneAxis2);
+    // Jolt's plane cone is the swing within the plane of the twist and plane
+    // axes, a turn about the third axis; its normal cone is the turn about
+    // the plane axis, the bend axis here.
+    settings.mNormalHalfConeAngle =
+        glm::radians(std::clamp(joint.bendLimit, 0.0f, 180.0f));
+    settings.mPlaneHalfConeAngle =
+        glm::radians(std::clamp(joint.sideLimit, 0.0f, 180.0f));
+    settings.mTwistMinAngle =
+        glm::radians(std::clamp(joint.twistMin, -180.0f, 0.0f));
+    settings.mTwistMaxAngle =
+        glm::radians(std::clamp(joint.twistMax, 0.0f, 180.0f));
+    settings.mMaxFrictionTorque = std::max(joint.friction, 0.0f);
+    JPH::TwoBodyConstraint* made =
+        bodies().CreateConstraint(&settings, to.body, record.body);
+
+    if (!made)
+    {
+      LOG_ERROR("PhysicsSystem3D: can't make a joint");
+      return;
+    }
+
+    physics.AddConstraint(made);
+    bodies().ActivateConstraint(made);
+    record.joint = made;
+    record.jointTo = to.body;
+    record.jointDesc = joint;
+    ++jointCount;
+  }
+
+  // Ragdolls turned on or off since the last update: on, their bones get
+  // bodies (when it looks for bodies, below) starting at the speed of the
+  // nearest moving body at or above them; off, their bones lose them. A
+  // ragdoll added over bodies already made (its bones loaded before it)
+  // takes theirs away too.
+  void syncRagdolls(Registry& registry)
+  {
+    for (const Entity& entity : registry.query<RagdollComponent>())
+    {
+      RagdollComponent& ragdoll = *entity.getComponent<RagdollComponent>();
+
+      if (ragdoll.simulating == ragdoll.built)
+        continue;
+
+      ragdoll.built = ragdoll.simulating;
+
+      if (ragdoll.built)
+      {
+        ragdoll.inherited = glm::vec3(0.0f);
+
+        for (Entity at = entity; at.isValid(); at = hierarchy::parentOf(at))
+        {
+          const Record* moving = find(at);
+
+          if (moving && moving->desc.motion != JPH::EMotionType::Static)
+          {
+            ragdoll.inherited = toGlm(bodies().GetLinearVelocity(moving->body));
+            break;
+          }
+        }
+
+        lookAgain = true;
+        continue;
+      }
+
+      for (int slot = static_cast<int>(records.size()) - 1; slot >= 0; --slot)
+        if (records[slot].ragdoll == entity && records[slot].entity != entity)
+          removeAt(slot);
+    }
+
+    const uint64_t changes = registry.componentChanges<RagdollComponent>();
+
+    if (changes == ragdollsSeen)
+      return;
+
+    ragdollsSeen = changes;
+
+    for (int slot = static_cast<int>(records.size()) - 1; slot >= 0; --slot)
+      if (dormant(records[slot].entity, records[slot].parts))
+        removeAt(slot);
+  }
+
+  // Makes the constraints of joints whose bodies both exist, and takes away
+  // those whose bodies or targets changed: only when a joint, a joint's
+  // target or a body has come or gone since the last look.
+  void syncJoints(Registry& registry)
+  {
+    const JointsSeen now{registry.componentChanges<CharacterJoint3DComponent>(),
+                         registry.relationChanges<CharacterJoint3DComponent>(),
+                         revision};
+
+    if (now == jointsSeen)
+      return;
+
+    jointsSeen = now;
+
+    for (const Entity& entity : registry.query<CharacterJoint3DComponent>())
+    {
+      const int slot = slotOf(entity.getId());
+
+      if (slot < 0 || records[slot].entity != entity)
+        continue;
+
+      Record& record = records[slot];
+      const CharacterJoint3DComponent& joint =
+          *entity.getComponent<CharacterJoint3DComponent>();
+      const EntityView target = entity.target<CharacterJoint3DComponent>();
+      const Record* to =
+          target.isValid() ? find(registry.getEntity(target)) : nullptr;
+
+      if (to == &record)
+        to = nullptr;
+
+      if (record.joint && to && record.jointTo == to->body &&
+          sameWords(reinterpret_cast<const std::byte*>(&joint),
+                    reinterpret_cast<const std::byte*>(&record.jointDesc),
+                    sizeof(CharacterJoint3DComponent)))
+        continue;
+
+      if (record.joint)
+        dropJoint(record);
+
+      if (to)
+        makeJoint(record, *to, joint);
+    }
+  }
+
   // Removes the body at `slot`; the last record takes its place.
   void removeAt(int slot)
   {
     Record& record = records[slot];
     const JPH::uint32 key = record.body.GetIndexAndSequenceNumber();
+
+    // Its joint goes with it, and so do those held to it (made again if it
+    // comes back).
+    if (jointCount > 0)
+      for (Record& other : records)
+        if (other.joint && (&other == &record || other.jointTo == record.body))
+          dropJoint(other);
+
     // Its contacts end with it.
     contacts.forget(key);
 
@@ -1144,7 +1498,8 @@ struct PhysicsSystem3D::Impl
 
       const Parts parts = Parts::of(entity);
 
-      if (!parts.anyCollider())
+      // (Or moved under a ragdoll that isn't simulating: a bone, no body.)
+      if (!parts.anyCollider() || dormant(entity, parts))
       {
         removeAt(slot);
         return;
@@ -1172,6 +1527,13 @@ struct PhysicsSystem3D::Impl
       world = hierarchy::worldMatrix(entity);
       break;
     case Chain::State::Relinked:
+      // (Moved under a ragdoll that isn't simulating: a bone with no body.)
+      if (dormant(entity, record.parts))
+      {
+        removeAt(slot);
+        return;
+      }
+
       record.chain.cache(entity);
       world = hierarchy::worldMatrix(entity);
       watchesStale = true;
@@ -1201,6 +1563,28 @@ struct PhysicsSystem3D::Impl
 
     if (moved || (fixedSteps && record.pendingMove))
       move(record, world, frameTime, fixedSteps);
+
+    if (record.desc.motion == JPH::EMotionType::Dynamic && record.parts.rigid)
+      takeVelocity(record, *record.parts.rigid);
+  }
+
+  // Gives a dynamic body the velocities game code wrote on its component
+  // since they were last given.
+  void takeVelocity(Record& record, const RigidBody3DComponent& rigid)
+  {
+    if (rigid.velocity != record.velocity)
+    {
+      record.velocity = rigid.velocity;
+      bodies().SetLinearVelocity(record.body, toJolt(rigid.velocity));
+    }
+
+    if (rigid.angularVelocity != record.angularVelocity)
+    {
+      record.angularVelocity = rigid.angularVelocity;
+
+      if (!record.desc.body.lockRotation)
+        bodies().SetAngularVelocity(record.body, toJolt(rigid.angularVelocity));
+    }
   }
 
   // Moved by code since the last update.
@@ -1274,8 +1658,13 @@ struct PhysicsSystem3D::Impl
         return;
       }
 
-      const glm::mat4 world = hierarchy::worldMatrix(entity);
       const Parts parts = Parts::of(entity);
+
+      // (A ragdoll's bone gets its body when the ragdoll goes limp.)
+      if (dormant(entity, parts))
+        return;
+
+      const glm::mat4 world = hierarchy::worldMatrix(entity);
 
       if (std::optional<BodyDesc> desc = describe(parts, world))
         created = addRecord(entity, parts, std::move(*desc), world) || created;
@@ -1433,15 +1822,28 @@ struct PhysicsSystem3D::Impl
       step(seconds / static_cast<float>(steps));
   }
 
-  // Dynamic bodies' new poses into their transforms.
+  // Dynamic bodies' new poses into their transforms, a parent's before its
+  // children's (a ragdoll's bones hang from each other): a child's is worked
+  // out from where its parent is now.
   void writeBack()
   {
-    for (Record& record : records)
-    {
-      if (record.desc.motion != JPH::EMotionType::Dynamic ||
-          !bodies().IsActive(record.body))
-        continue;
+    writeOrder.clear();
 
+    for (int slot = 0; slot < static_cast<int>(records.size()); ++slot)
+      if (records[slot].desc.motion == JPH::EMotionType::Dynamic &&
+          bodies().IsActive(records[slot].body))
+        writeOrder.push_back(slot);
+
+    std::stable_sort(writeOrder.begin(),
+                     writeOrder.end(),
+                     [&](int a, int b) {
+                       return records[a].chain.links.size() <
+                              records[b].chain.links.size();
+                     });
+
+    for (const int slot : writeOrder)
+    {
+      Record& record = records[slot];
       JPH::RVec3 position;
       JPH::Quat rotation;
       bodies().GetPositionAndRotation(record.body, position, rotation);
@@ -1494,7 +1896,8 @@ struct PhysicsSystem3D::Impl
                            entityOf(change.pair.second),
                            change.trigger,
                            change.point,
-                           change.depth});
+                           change.depth,
+                           change.relativeVelocity});
         }
         else
           deepen(change.pair, active, change.depth);
@@ -1685,7 +2088,14 @@ void PhysicsSystem3D::update(double deltaTime)
 
   {
     SFS_PROFILE_SCOPE("physics3D/sync");
+    // (The scene's layer matrix, as of this update: none, every layer meets.)
+    const PhysicsLayers3D* layers =
+        registry->sceneData<const PhysicsLayers3D>();
+    m->layerPairs.ignores =
+        layers ? layers->ignores : std::array<uint32_t, 32>{};
+    m->syncRagdolls(*registry);
     m->sync(*registry, static_cast<float>(deltaTime));
+    m->syncJoints(*registry);
   }
 
   if (m->dynamicCount > 0)
@@ -1758,6 +2168,81 @@ std::optional<RaycastHit3D> PhysicsSystem3D::raycast(const Ray& ray,
   return result;
 }
 
+std::size_t PhysicsSystem3D::raycastAll(const Ray& ray,
+                                        std::span<RaycastHit3D> out,
+                                        float maxDistance) const
+{
+  if (out.empty())
+    return 0;
+
+  class SolidOnly : public JPH::BodyFilter
+  {
+  public:
+    bool ShouldCollideLocked(const JPH::Body& body) const override
+    {
+      return !body.IsSensor();
+    }
+  };
+
+  // Each body's nearest hit (a body of several shapes is met more than once),
+  // in a buffer each thread reuses.
+  class EachBody : public JPH::CastRayCollector
+  {
+  public:
+    explicit EachBody(std::vector<JPH::RayCastResult>& found) : m_found(found)
+    {
+    }
+
+    void AddHit(const JPH::RayCastResult& hit) override
+    {
+      for (JPH::RayCastResult& seen : m_found)
+        if (seen.mBodyID == hit.mBodyID)
+        {
+          if (hit.mFraction < seen.mFraction)
+            seen = hit;
+
+          return;
+        }
+
+      m_found.push_back(hit);
+    }
+
+  private:
+    std::vector<JPH::RayCastResult>& m_found;
+  };
+
+  thread_local std::vector<JPH::RayCastResult> found;
+  found.clear();
+  const JPH::RRayCast cast{
+      toJolt(ray.origin), toJolt(ray.direction * maxDistance)};
+  EachBody collector(found);
+  m->physics.GetNarrowPhaseQuery().CastRay(
+      cast, JPH::RayCastSettings(), collector, {}, {}, SolidOnly());
+  std::sort(found.begin(),
+            found.end(),
+            [](const JPH::RayCastResult& a, const JPH::RayCastResult& b)
+            { return a.mFraction < b.mFraction; });
+  const std::size_t count = std::min(found.size(), out.size());
+
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    const JPH::RayCastResult& hit = found[i];
+    const JPH::RVec3 point = cast.GetPointOnRay(hit.mFraction);
+    RaycastHit3D& result = out[i];
+    result = RaycastHit3D{};
+    result.entity = m->entityOf(hit.mBodyID.GetIndexAndSequenceNumber());
+    result.point = toGlm(point);
+    result.distance = hit.mFraction * maxDistance;
+    JPH::BodyLockRead lock(m->physics.GetBodyLockInterface(), hit.mBodyID);
+
+    if (lock.Succeeded())
+      result.normal = toGlm(
+          lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point));
+  }
+
+  return count;
+}
+
 std::size_t PhysicsSystem3D::overlap(const CollisionShape3D& shape,
                                      const glm::vec3& position,
                                      const glm::quat& rotation,
@@ -1791,24 +2276,10 @@ glm::vec3 PhysicsSystem3D::velocity(const Entity& entity) const
   return body ? toGlm(m->bodies().GetLinearVelocity(*body)) : glm::vec3(0.0f);
 }
 
-void PhysicsSystem3D::setVelocity(const Entity& entity,
-                                  const glm::vec3& velocity)
-{
-  if (const auto body = m->dynamicBody(entity))
-    m->bodies().SetLinearVelocity(*body, toJolt(velocity));
-}
-
 glm::vec3 PhysicsSystem3D::angularVelocity(const Entity& entity) const
 {
   const auto body = m->dynamicBody(entity);
   return body ? toGlm(m->bodies().GetAngularVelocity(*body)) : glm::vec3(0.0f);
-}
-
-void PhysicsSystem3D::setAngularVelocity(const Entity& entity,
-                                         const glm::vec3& radiansPerSecond)
-{
-  if (const auto body = m->dynamicBody(entity))
-    m->bodies().SetAngularVelocity(*body, toJolt(radiansPerSecond));
 }
 
 void PhysicsSystem3D::addImpulse(const Entity& entity, const glm::vec3& impulse)

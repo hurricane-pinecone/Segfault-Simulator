@@ -1810,6 +1810,73 @@ int main()
     CHECK(reportErrors());
   }
 
+  TEST("a render scale should draw the scene smaller and fill the output "
+       "with it, the UI still at the output's resolution, kept between 0.25 "
+       "and 2")
+  {
+    harness.renderer.setRenderScale(10.0f);
+    CHECK(harness.renderer.renderScale() == 2.0f);
+    harness.renderer.setRenderScale(0.0f);
+    CHECK(harness.renderer.renderScale() == 0.25f);
+
+    const MeshHandle plane =
+        harness.renderer.createMesh(meshes::plane({2.0f, 2.0f}));
+    MeshMaterial white;
+    white.baseColor = {0.9f, 0.9f, 0.9f, 1.0f};
+    const MaterialHandle material = harness.renderer.createMaterial(white);
+    UiQuad box;
+    box.rect = {4.0f, 4.0f, 24.0f, 24.0f};
+    box.color = {1.0f, 0.0f, 0.0f, 1.0f};
+    const UiQuad quads[] = {box};
+    const auto draw = [&](float scale)
+    {
+      harness.renderer.setRenderScale(scale);
+      return drawPlane(
+          harness,
+          plane,
+          material,
+          0.0f,
+          [](FrameParams& frame)
+          {
+            frame.lighting.skyColor = glm::vec3(0.2f, 0.4f, 0.8f);
+            frame.bloom.enabled = false;
+          },
+          {},
+          {},
+          {},
+          quads);
+    };
+    const std::vector<uint8_t> full = draw(1.0f);
+    const std::vector<uint8_t> half = draw(0.5f);
+    harness.renderer.setRenderScale(1.0f);
+    CHECK(!full.empty() && full.size() == half.size());
+
+    if (!full.empty() && full.size() == half.size())
+    {
+      const auto at = [&](const std::vector<uint8_t>& pixels, int x, int y)
+      { return &pixels[(std::size_t(y) * SIZE.x + x) * 4]; };
+      const auto near = [&](int x, int y)
+      {
+        for (int c = 0; c < 3; ++c)
+          if (std::abs(int(at(full, x, y)[c]) - int(at(half, x, y)[c])) > 12)
+            return false;
+
+        return true;
+      };
+      // Drawn at half the size each way, it still fills the output: the
+      // middle (the plane) and the far corner (the sky) as at full size.
+      CHECK(near(SIZE.x / 2, SIZE.y / 2));
+      CHECK(near(SIZE.x - 1, SIZE.y - 1));
+      CHECK(near(SIZE.x - 1, 0));
+      // The UI isn't scaled: its box's edge as sharp as ever.
+      CHECK(at(half, 16, 16)[0] > 240 && at(half, 16, 16)[1] < 15);
+      CHECK(at(half, 29, 16)[0] == at(full, 29, 16)[0]);
+    }
+
+    harness.renderer.destroyMaterial(material);
+    CHECK(reportErrors());
+  }
+
   TEST("haze should fade far things into the sky")
   {
     const MeshHandle plane =

@@ -1,0 +1,67 @@
+#include "systems/BloodTrailSystem.h"
+
+#include "data/Random.h"
+#include "data/Stains.h"
+
+#include <glm/glm/geometric.hpp>
+
+#include <algorithm>
+#include <cmath>
+
+namespace rotgut
+{
+
+void BloodTrailSystem::create()
+{
+  m_random = runRandom();
+  registerComponent<BloodTrail>();
+  registerComponent<sfs::TransformComponent>();
+}
+
+void BloodTrailSystem::update(double deltaTime)
+{
+  const float dt = static_cast<float>(deltaTime);
+  static const GoreSpec fallback;
+  const GoreSpec* found = assets().find<GoreSpec>("gore");
+  const GoreSpec& gore = found ? *found : fallback;
+  auto* decals = graphics().module<sfs::DecalModule>();
+
+  for (auto [entity, trail, transform] :
+       getEntities<BloodTrail, const sfs::TransformComponent>())
+  {
+    if (trail.left <= 0.0f)
+      continue;
+
+    trail.left -= dt;
+    const glm::vec2 here(transform.position);
+
+    if (!trail.started)
+    {
+      trail.lastMark = here;
+      trail.started = true;
+      continue;
+    }
+
+    const glm::vec2 way = here - trail.lastMark;
+    const float length = glm::length(way);
+
+    if (length < gore.trailSpacing)
+      continue;
+
+    // Long enough to overlap the last, from where that one ended.
+    if (decals)
+      layStain(*decals,
+               gore,
+               gore.smears,
+               (here + trail.lastMark) * 0.5f,
+               std::atan2(way.y, way.x),
+               glm::vec2(length * 1.6f, gore.trailWidth),
+               0.0f,
+               m_random,
+               std::clamp(trail.left / 8.0f, 0.25f, 1.0f));
+
+    trail.lastMark = here;
+  }
+}
+
+} // namespace rotgut

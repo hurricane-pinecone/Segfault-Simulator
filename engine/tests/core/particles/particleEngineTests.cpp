@@ -4,6 +4,8 @@
 #include "engine/core/components/windZoneComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/registry.h"
+#include "engine/core/particles/decal.h"
+#include "engine/core/particles/iParticleCollisionSource.h"
 #include "engine/core/particles/particleEffect.h"
 #include "engine/core/particles/particleEngine.h"
 #include "engine/core/sceneData/wind.h"
@@ -21,6 +23,24 @@ using namespace sfs;
 
 namespace
 {
+// Keeps the marks it's given.
+struct MarkSink : IDecalSink
+{
+  void addDecal(const DecalSpawn& spawn) override { marks.push_back(spawn); }
+  std::vector<DecalSpawn> marks;
+};
+
+// A collision source that counts its sweeps and is never hit.
+struct EmptyGround : IParticleCollisionSource
+{
+  ParticleHit sweep(const ParticleSweep&) const override
+  {
+    ++sweeps;
+    return {};
+  }
+  mutable int sweeps = 0;
+};
+
 ParticleEffectDesc burstEffect(int count, float lifetime)
 {
   ParticleEffectDesc d;
@@ -122,6 +142,106 @@ int main()
     CHECK(engine.liveParticleCount() == 0);
     engine.simulate(0.1);
     CHECK(engine.liveParticleCount() == 5);
+  }
+
+  TEST("a burst's spawn height should lift its particles above its ground")
+  {
+    ParticleEngine engine;
+    ParticleEffectDesc lifted = burstEffect(3, 10.0f);
+    lifted.startHeight = FloatRange::of(0.25f);
+    engine.registerEffect("spray", lifted);
+    ParticleSpawnParams spawn;
+    spawn.height = 1.5f;
+    engine.spawnBurst("spray", {0.0f, 0.0f}, 0.0f, spawn);
+    engine.simulate(0.01);
+
+    std::vector<ParticleSpriteBatch> batches;
+    engine.sprites(batches);
+    CHECK(batches.size() == 1u);
+    CHECK(batches.size() == 1u && batches[0].sprites.size() == 3u);
+
+    for (const ParticleSprite& sprite : batches[0].sprites)
+      CHECK(std::abs(sprite.height - 1.75f) < 1e-3f);
+  }
+
+  TEST("many bursts of one effect should draw as one batch, another effect "
+       "as another, and the batches should be reused from call to call")
+  {
+    ParticleEngine engine;
+    engine.registerEffect("flame", burstEffect(2, 10.0f));
+    ParticleEffectDesc glow = burstEffect(1, 10.0f);
+    glow.blend = BlendMode::Additive;
+    engine.registerEffect("glow", glow);
+
+    for (int i = 0; i < 100; ++i)
+      engine.spawnBurst("flame", {static_cast<float>(i), 0.0f});
+
+    engine.spawnBurst("glow", {0.0f, 5.0f});
+    engine.simulate(0.01);
+
+    std::vector<ParticleSpriteBatch> batches;
+    engine.sprites(batches);
+    CHECK(batches.size() == 2u);
+    std::size_t flames = 0;
+
+    for (const ParticleSpriteBatch& batch : batches)
+      if (batch.blend == BlendMode::Alpha)
+        flames = batch.sprites.size();
+
+    CHECK(flames == 200u);
+    const ParticleSprite* first = batches.empty() || batches[0].sprites.empty()
+                                      ? nullptr
+                                      : batches[0].sprites.data();
+    engine.sprites(batches);
+    CHECK(batches.size() == 2u);
+    CHECK(!batches.empty() && batches[0].sprites.data() == first);
+  }
+
+  TEST("a staining effect that lands on its plane should mark where it lands")
+  {
+    ParticleEngine engine;
+    MarkSink sink;
+    EmptyGround ground;
+    engine.setDecalSink(&sink);
+    engine.setCollisionSource(&ground);
+    ParticleEffectDesc drops = burstEffect(4, 10.0f);
+    drops.startHeight = FloatRange::of(0.5f);
+    drops.gravityZ = -10.0f;
+    drops.ground = GroundBehavior::Die;
+    drops.landsOnPlane = true;
+    drops.leavesDecal = true;
+    drops.decal.normalTexture = "asset:wet";
+    drops.decal.roughness = 0.2f;
+    engine.registerEffect("drops", drops);
+    engine.spawnBurst("drops", {2.0f, 3.0f}, 0.0f);
+
+    for (int step = 0; step < 100; ++step)
+      engine.simulate(0.01);
+
+    // One mark a drop (a pool, and streaks for a fast one), all on the
+    // ground where they fell, and the collider sweep skipped.
+    CHECK(sink.marks.size() >= 4u);
+    CHECK(ground.sweeps == 0);
+    CHECK(engine.liveParticleCount() == 0);
+
+    for (const DecalSpawn& mark : sink.marks)
+      CHECK(mark.surface == DecalSurface::Ground &&
+            glm::distance(mark.worldPos, glm::vec2(2.0f, 3.0f)) < 0.5f &&
+            mark.roughness == 0.2f);
+
+    // A particle that sticks marks once, as it lands, not each step after.
+    sink.marks.clear();
+    drops.ground = GroundBehavior::Stick;
+    drops.stickDuration = 5.0f;
+    drops.burstCount = 1;
+    drops.decal.streaks.maxCount = 0;
+    engine.registerEffect("drops", drops);
+    engine.spawnBurst("drops", {0.0f, 0.0f}, 0.0f);
+
+    for (int step = 0; step < 100; ++step)
+      engine.simulate(0.01);
+
+    CHECK(sink.marks.size() == 1u);
   }
 
   TEST("particles should age out and drain the burst")

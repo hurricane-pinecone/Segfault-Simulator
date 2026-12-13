@@ -1,0 +1,87 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Propane"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "BoxCollider3DComponent": {
+   "size": [
+    0.4,
+    0.4,
+    0.98
+   ],
+   "offset": [
+    0,
+    0,
+    0.49
+   ],
+   "trigger": false
+  },
+  "RigidBody3DComponent": {
+   "mass": 18.0,
+   "kinematic": false,
+   "friction": 0.6,
+   "bounciness": 0.2,
+   "linearDamping": 0.1,
+   "angularDamping": 0.2,
+   "gravityScale": 1.0,
+   "lockRotation": false,
+   "touchStatic": false
+  },
+  "Explosive": {
+   "health": 35.0,
+   "radius": 4.2,
+   "damage": 120.0,
+   "fuse": 0.8,
+   "leavesWreck": false
+  },
+  "Scattered": {},
+  "ParticleEmitterComponent": {
+   "effect": "rotgut.fire",
+   "offset": [
+    0,
+    0,
+    0.98
+   ],
+   "enabled": false,
+   "rate": 1.0,
+   "turnWithEntity": false,
+   "inheritVelocity": 0.0,
+   "tint": [
+    1,
+    1,
+    1,
+    1
+   ],
+   "shapeScale": [
+    1.6,
+    1.6
+   ],
+   "maxParticles": 0
+  },
+  "children": [
+   {
+    "$prefab": "asset:a4192ed1fc1a57eba464eb183cfdcdca",
+    "$id": "model"
+   }
+  ]
+ }
+}

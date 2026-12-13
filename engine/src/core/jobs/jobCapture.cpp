@@ -17,7 +17,7 @@ void JobCapture::commit()
 {
   // An action may hold nothing more (this thread has no capture), so the list
   // doesn't change under the loop.
-  for (std::move_only_function<void()>& action : m_held)
+  for (UniqueFunction<void()>& action : m_held)
     action();
 
   m_held.clear();
@@ -25,7 +25,7 @@ void JobCapture::commit()
 
 JobCapture* JobCapture::current() { return t_current; }
 
-void JobCapture::hold(std::move_only_function<void()> action)
+void JobCapture::hold(UniqueFunction<void()> action)
 {
   m_held.push_back(std::move(action));
 }

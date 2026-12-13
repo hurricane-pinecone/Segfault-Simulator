@@ -15,6 +15,7 @@
 #include "engine/core/sceneData/ambientLighting.h"
 #include "engine/core/util/atomicFile.h"
 #include "engine/runtime/assetStore/assetStore.h"
+#include "engine/runtime/game/userFolder.h"
 #include "engine/runtime/rendering/meshLibrary.h"
 #include "engine/runtime/rendering/renderSystem.h"
 #include "engine/runtime/rendering/standardScene.h"
@@ -1701,6 +1702,12 @@ void EditorApp::openProject(const std::filesystem::path& folder)
 
   m_materialPanels.clear();
   project->ensureBuildFiles();
+
+  // The game played here keeps its saves where the exported game does.
+  if (const std::filesystem::path folder = sfs::userFolder(project->name());
+      !folder.empty())
+    setSaveFolder(folder / "saves");
+
   std::error_code error;
   std::filesystem::create_directories(project->assetsFolder(), error);
   std::filesystem::create_directories(project->prefabsFolder(), error);

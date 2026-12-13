@@ -154,6 +154,7 @@ void ParticleEngine::simulate(double deltaTime)
 
     if (inst.pendingBurst == 0 && inst.particles.empty())
     {
+      m_spareBursts.push_back(std::move(inst));
       m_bursts[i] = std::move(m_bursts.back());
       m_bursts.pop_back();
     }
@@ -176,7 +177,19 @@ bool ParticleEngine::spawnBurst(const std::string& effect,
 
   const ParticleEffectDesc& desc = m_effects[fx];
 
+  // A spare one (its particles' room kept), else a new one.
   EmitterInstance inst;
+
+  if (!m_spareBursts.empty())
+  {
+    inst = std::move(m_spareBursts.back());
+    m_spareBursts.pop_back();
+    std::vector<Particle> room = std::move(inst.particles);
+    room.clear();
+    inst = EmitterInstance{};
+    inst.particles = std::move(room);
+  }
+
   inst.effect = fx;
   inst.origin = worldPos;
   inst.groundLevel = elevation;
@@ -191,20 +204,37 @@ bool ParticleEngine::spawnBurst(const std::string& effect,
 
 void ParticleEngine::sprites(std::vector<ParticleSpriteBatch>& out) const
 {
+  m_batchOf.assign(m_effects.size(), -1);
+  std::size_t used = 0;
+
   const auto append = [&](const EmitterInstance& inst)
   {
     if (inst.particles.empty())
       return;
 
     const ParticleEffectDesc& desc = m_effects[inst.effect];
-    ParticleSpriteBatch batch;
-    batch.textureId = &desc.texture;
-    batch.blend = desc.blend;
-    batch.lit = desc.lit;
+    int& slot = m_batchOf[static_cast<std::size_t>(inst.effect)];
+
+    // The effect's first occurrence: its batch (one from last time reused,
+    // its room kept).
+    if (slot < 0)
+    {
+      if (used == out.size())
+        out.emplace_back();
+
+      ParticleSpriteBatch& made = out[used];
+      made.textureId = &desc.texture;
+      made.blend = desc.blend;
+      made.lit = desc.lit;
+      made.stretch = desc.stretch;
+      made.sprites.clear();
+      slot = static_cast<int>(used++);
+    }
+
+    ParticleSpriteBatch& batch = out[static_cast<std::size_t>(slot)];
     const int cols = glm::max(1, desc.frameCols);
     const int rows = glm::max(1, desc.frameRows);
     const int frames = cols * rows;
-    batch.sprites.reserve(inst.particles.size());
 
     for (const Particle& p : inst.particles)
     {
@@ -222,6 +252,7 @@ void ParticleEngine::sprites(std::vector<ParticleSpriteBatch>& out) const
       sprite.position = p.pos;
       sprite.height = inst.groundLevel + p.height;
       sprite.rotation = p.rotation;
+      sprite.velocity = glm::vec3(p.vel, p.velZ);
 
       if (frames > 1)
       {
@@ -240,9 +271,6 @@ void ParticleEngine::sprites(std::vector<ParticleSpriteBatch>& out) const
 
       batch.sprites.push_back(sprite);
     }
-
-    if (!batch.sprites.empty())
-      out.push_back(std::move(batch));
   };
 
   for (const auto& [id, inst] : m_entityEmitters)
@@ -250,6 +278,13 @@ void ParticleEngine::sprites(std::vector<ParticleSpriteBatch>& out) const
 
   for (const auto& inst : m_bursts)
     append(inst);
+
+  // (Effects with none live this time: their batches go; and any whose
+  // particles all faded to nothing.)
+  out.resize(used);
+  std::erase_if(out,
+                [](const ParticleSpriteBatch& batch)
+                { return batch.sprites.empty(); });
 }
 
 void ParticleEngine::applySpawnParams(EmitterInstance& inst,
@@ -257,6 +292,7 @@ void ParticleEngine::applySpawnParams(EmitterInstance& inst,
 {
   inst.baseVelocity = spawn.velocity;
   inst.baseVelocityZ = spawn.velocityZ;
+  inst.spawnHeightBias = spawn.height;
 
   const float vlen2 =
       spawn.velocity.x * spawn.velocity.x + spawn.velocity.y * spawn.velocity.y;
@@ -359,6 +395,8 @@ void ParticleEngine::emitDecal(EmitterInstance& inst,
       spawn.rotation = rotation;
       spawn.color = color;
       spawn.textureId = &desc.decal.texture;
+      spawn.normalTextureId = &desc.decal.normalTexture;
+      spawn.roughness = desc.decal.roughness;
       spawn.crisp = crisp;
       spawn.dripSpeed = dripSpeed;
       m_decalSink->addDecal(spawn);
@@ -420,6 +458,8 @@ void ParticleEngine::emitDecal(EmitterInstance& inst,
     spawn.rotation = pattern.shapes[s].rotation;
     spawn.color = color;
     spawn.textureId = &desc.decal.texture;
+    spawn.normalTextureId = &desc.decal.normalTexture;
+    spawn.roughness = desc.decal.roughness;
     spawn.fadeRate = hit.fadeRate;
     spawn.crisp = pattern.shapes[s].crisp;
     spawn.clipMin = hit.boundsMin; // flat clips to the collider; iso ignores
@@ -437,6 +477,8 @@ void ParticleEngine::emitDecal(EmitterInstance& inst,
     drip.size = glm::vec2{desc.decal.streaks.width, baseSize * 0.5f};
     drip.color = color;
     drip.textureId = &desc.decal.texture;
+    drip.normalTextureId = &desc.decal.normalTexture;
+    drip.roughness = desc.decal.roughness;
     drip.crisp = desc.decal.streaks.crisp;
     drip.dripSpeed = baseSize * 6.0f; // grow units/sec; flat-sink interpreted
     drip.clipMin = hit.boundsMin;
@@ -687,10 +729,21 @@ void ParticleEngine::stepInstance(EmitterInstance& inst,
       continue;
     }
 
-    // No collision source: fall back to the spawn-plane ground test.
+    // No collision source, or an effect landing on its plane: the spawn-plane
+    // ground test, marking where it lands as a sweep's hit would.
     if (p.height <= 0.0f)
     {
       p.height = 0.0f;
+
+      if (!p.grounded)
+      {
+        ParticleHit landed;
+        landed.hit = true;
+        landed.pos = p.pos;
+        landed.surface = DecalSurface::Ground;
+        landed.elevation = inst.groundLevel;
+        emitDecal(inst, desc, p, landed);
+      }
 
       if (desc.ground == GroundBehavior::Die)
       {

@@ -1,12 +1,11 @@
 #include "editorSettings.h"
 
 #include "engine/core/logger/logger.h"
+#include "engine/runtime/game/userFolder.h"
 #include "panels/panel.h"
 
 #include <imgui.h>
 #include <imgui_internal.h> // settings handlers
-#include <SDL_error.h>
-#include <SDL_filesystem.h>
 #include <SDL_rect.h>
 #include <SDL_stdinc.h>
 #include <SDL_video.h>
@@ -23,20 +22,11 @@
 
 namespace
 {
-// The folder every Segfault Simulator program keeps its files under (a
-// game's log too).
-constexpr const char* ORGANIZATION = "SegfaultSimulator";
-
 // The smallest a restored window is made.
 constexpr int MIN_WIDTH = 640;
 constexpr int MIN_HEIGHT = 400;
 
-// SDL's paths are UTF-8, as ImGui's file names are.
-std::filesystem::path fromUtf8(const std::string& text)
-{
-  return std::filesystem::path(std::u8string(text.begin(), text.end()));
-}
-
+// ImGui's file names are UTF-8.
 std::string toUtf8(const std::filesystem::path& path)
 {
   const std::u8string text = path.u8string();
@@ -57,18 +47,12 @@ std::filesystem::path settingsFile()
     return std::filesystem::path(folder) / "imgui.ini";
   }
 
-  char* pref = SDL_GetPrefPath(ORGANIZATION, "SfsEditor");
+  const std::filesystem::path folder = sfs::userFolder("SfsEditor");
 
-  if (!pref)
-  {
-    LOG_WARN(std::string("No folder for the editor's settings, keeping them "
-                         "in the working directory: ") +
-             SDL_GetError());
-    return "imgui.ini";
-  }
+  if (folder.empty())
+    return "imgui.ini"; // the working directory's
 
-  const std::filesystem::path file = fromUtf8(pref) / "imgui.ini";
-  SDL_free(pref);
+  const std::filesystem::path file = folder / "imgui.ini";
 
   if (!std::filesystem::exists(file, error))
   {

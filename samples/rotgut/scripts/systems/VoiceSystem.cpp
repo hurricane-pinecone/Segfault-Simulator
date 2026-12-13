@@ -1,0 +1,46 @@
+#include "systems/VoiceSystem.h"
+
+#include "data/Random.h"
+
+#include <algorithm>
+
+namespace rotgut
+{
+
+void VoiceSystem::create()
+{
+  m_random = runRandom();
+  registerComponent<Voice>();
+  registerComponent<sfs::TransformComponent>();
+}
+
+void VoiceSystem::update(double deltaTime)
+{
+  const float dt = static_cast<float>(deltaTime);
+  m_budget = std::min(m_budget + dt * NOISES_PER_SECOND, 2.0f);
+
+  for (auto [entity, voice, transform] :
+       getEntities<Voice, const sfs::TransformComponent>())
+  {
+    voice.nextIn -= dt;
+
+    if (voice.nextIn > 0.0f || voice.sounds.empty())
+      continue;
+
+    voice.nextIn = std::uniform_real_distribution<float>(
+        voice.minGap, std::max(voice.minGap, voice.maxGap))(m_random);
+
+    // Over the budget it keeps quiet this time.
+    if (m_budget < 1.0f)
+      continue;
+
+    m_budget -= 1.0f;
+    audio().playAt(voice.sounds[m_random() % voice.sounds.size()],
+                   transform.position,
+                   voice.volume,
+                   voice.nearDistance,
+                   voice.farDistance);
+  }
+}
+
+} // namespace rotgut

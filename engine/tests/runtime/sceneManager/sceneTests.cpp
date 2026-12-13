@@ -5,6 +5,7 @@
 #include "engine/core/components/inputContextComponent.h"
 #include "engine/core/components/meshRendererComponent.h"
 #include "engine/core/components/nameComponent.h"
+#include "engine/core/components/ragdollComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/registry.h"
@@ -35,6 +36,7 @@
 #include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
+#include <glm/glm/geometric.hpp>
 #include <SDL_scancode.h>
 
 #include <cmath>
@@ -850,6 +852,84 @@ int main()
     scene.update(0.1);
     CHECK(rig.getComponent<const AnimatorComponent>()->time > playedTo);
     CHECK(particlePlaces(*particles) != flown);
+  }
+
+  TEST("an animator whose ragdoll simulates should leave its joints and its "
+       "time alone, and pose them again once it stops, blending from where "
+       "they lay even when the rig is moved as it lets go, or leave them "
+       "where they lie if it keeps its pose")
+  {
+    const std::filesystem::path project =
+        std::filesystem::temp_directory_path() / "sfsSceneTests" / "ragdoll";
+    std::filesystem::create_directories(project / "assets");
+    writeMovingModel(project / "assets" / "box.gltf");
+    std::ofstream(project / "assets" / "box.gltf.meta")
+        << R"({"formatVersion": 1, "id": "0123456789abcdef0123456789abcd03"})";
+    const AssetDatabase database(project,
+                                 AssetDatabase::Mode::ReadOnly,
+                                 AssetDatabase::projectFolders());
+    const AssetRecord* record = database.findByPath("assets/box.gltf");
+    CHECK(record != nullptr);
+
+    if (!record)
+      continue;
+
+    AssetStore store;
+    store.setDatabase(&database);
+    testing3d::MockRenderer renderer;
+    SceneBackends backends{.assetStore = store, .renderer = &renderer};
+    SceneManager manager;
+    manager.setSceneBackends(&backends);
+    StandardScene& scene = *manager.createScene<StandardScene>();
+
+    Entity rig = scene.createEntity();
+    rig.addComponent<NameComponent>("Rig");
+    rig.addComponent<TransformComponent>();
+    rig.addComponent<AnimatorComponent>();
+    rig.getComponent<AnimatorComponent>()->clip = "Move";
+    rig.getComponent<AnimatorComponent>()->source =
+        "asset:" + record->id.toString();
+    rig.addComponent<RagdollComponent>();
+    Entity box = scene.createEntity();
+    box.addComponent<NameComponent>("Box");
+    box.addComponent<TransformComponent>();
+    hierarchy::setParent(box, rig);
+
+    scene.update(0.1);
+    const float playedTo = rig.getComponent<const AnimatorComponent>()->time;
+    CHECK(playedTo > 0.0f);
+
+    // Limp: physics would move the box; the animator neither moves it back
+    // nor plays on.
+    rig.getComponent<RagdollComponent>()->simulating = true;
+    const glm::vec3 placed(5.0f, 6.0f, 7.0f);
+    box.getComponent<TransformComponent>()->position = placed;
+    scene.update(0.1);
+    scene.update(0.1);
+    CHECK(box.getComponent<const TransformComponent>()->position == placed);
+    CHECK(rig.getComponent<const AnimatorComponent>()->time == playedTo);
+
+    // Let go, the rig moved to where the body lies: the box starts where it
+    // lay in the world, then the clip has it once the blend's done.
+    rig.getComponent<RagdollComponent>()->simulating = false;
+    rig.getComponent<TransformComponent>()->position = {1.0f, 0.0f, 0.0f};
+    scene.update(0.1);
+    CHECK(glm::distance(hierarchy::worldPosition(box), placed) < 1e-3f);
+    CHECK(rig.getComponent<const AnimatorComponent>()->time > playedTo);
+    scene.update(0.2);
+    scene.update(0.1);
+    CHECK(glm::distance(hierarchy::worldPosition(box), placed) > 1.0f);
+
+    // Come to rest and frozen: stopped with keepPose, it stays where it lay.
+    rig.getComponent<RagdollComponent>()->simulating = true;
+    scene.update(0.1);
+    const glm::vec3 lying(2.0f, 3.0f, 0.5f);
+    box.getComponent<TransformComponent>()->position = lying;
+    rig.getComponent<RagdollComponent>()->keepPose = true;
+    rig.getComponent<RagdollComponent>()->simulating = false;
+    scene.update(0.1);
+    scene.update(0.1);
+    CHECK(box.getComponent<const TransformComponent>()->position == lying);
   }
 
   TEST("an animator off screen should be posed on the same updates whatever "

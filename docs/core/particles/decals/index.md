@@ -32,6 +32,14 @@ d.decal.streaks.maxCount = 2;              // crisp streaks flung along the impa
 d.decal.streaks.width = 1.5f;
 ```
 
+A mark is lit as its surface says: `decal.normalTexture` (a normal map,
+`"asset:<id>"` of a texture, turned with the mark) and `decal.roughness` (1
+matte, like dust or paint; low, like blood or oil, glossy, so a light or a
+bright sky glints off it). A normal map whose edge rises like a pool's
+meniscus is what reads as wet: the rim tilts toward the lights and catches
+them where a flat mark wouldn't. Each look (texture, normal map, roughness)
+is one material, drawn in one batch.
+
 `impactRef` is in the effect's velocity units (a few tiles/sec in an isometric
 game, a few hundred px/sec in a flat game in pixels), so set it to roughly the
 speed at which you want a hit to read as a full directional splash.
@@ -55,10 +63,86 @@ and the mark adapts to it:
 
 Each mark is a tinted image lying on the game's plane, drawn by the
 `DecalModule` the game gave as the sink. Lasting marks stay until there are
-too many: the module keeps at most `setMaxDecals(n)` (the oldest go first),
-and `setCoverage(cellSize, perCell)` caps the marks in each small square of
-the plane, so a spot hit again and again loses its oldest marks rather than
-piling up more. Fading marks (water, drips) go when they've faded.
+too many: the module keeps at most `setMaxDecals(n)` (20000 by default, the
+oldest going first), and `setCoverage(cellSize, perCell)` caps the lasting
+marks on each spot of the plane (4 by default), so a spot hit again and again
+loses its oldest marks rather than piling up more. Every mark is drawn every
+frame, so this bound is what keeps a long fight's blood cheap: marks drawn
+over one another cost the GPU for each layer. With no `cellSize` (the
+default) a mark's spot is a square twice its own size, so marks of any size,
+in any game's units, are kept about four deep; a big pool and the small
+drops on it are counted apart. Fading marks (water, drips) aren't counted,
+and go when they've faded.
+
+Marks live in one ring of plain records and their spots in one
+open-addressed table, each allocated as it first fills; laying or losing a
+mark costs the same however many there are.
+
+## Laying marks directly
+
+A game can lay authored marks itself rather than from particles, as most
+shooters do (a splash on the ground behind each hit, a pool under a body):
+`addDecal()` on the scene's `DecalModule` (`graphics().module<DecalModule>()`)
+with a `DecalSpawn`. Its `textureId` and `normalTextureId` point at the look's
+names, `rotation` turns it (the image's +x along it), and `spreadTime` makes
+it well up from a fifth of its size to all of it over that many seconds:
+
+```cpp
+sfs::DecalSpawn pool;
+pool.worldPos = glm::vec2(body.position);
+pool.size = glm::vec2(1.8f);
+pool.color = glm::vec4(0.2f, 0.008f, 0.006f, 1.0f);
+pool.textureId = &spec.poolTexture;
+pool.normalTextureId = &spec.poolNormal;
+pool.roughness = 0.08f;
+pool.spreadTime = 5.0f;
+pool.clipping = sfs::Clipping::None;
+decals->addDecal(pool);
+```
+
+## Merging marks
+
+Marks drawn one by one stack: where two overlap, both edges show and their
+colours double up. A mark spawned with `merge = true` (on the ground) is
+instead stamped on the GPU into the module's **stain layer**, one surface on
+the ground: overlapping marks become one shape, their colours blend, and the
+wet rim the layer works out from their coverage runs round the outline of
+the whole, never through it. Its image gives only its shape (its alpha); the
+layer gives the surface:
+
+```cpp
+sfs::StainLayerSettings stains;
+stains.texel = 0.02f;      // world units a texel (detail)
+stains.maxTiles = 256;     // tiles kept (256 KB of GPU memory each)
+stains.roughness = 0.08f;  // wet
+stains.rimWidth = 0.05f;   // the raised edge round a stain
+stains.depthShade = 0.35f; // a deep middle, darker
+decals->setStainLayer(stains);
+
+spawn.merge = true;
+decals->addDecal(spawn);
+```
+
+How it works (`stains.h`):
+
+- The layer is a texture array of tiles, 256 texels square, made only where
+  something's stained. A mark is stamped (a quad, its image's alpha tinted
+  by its colour, premultiplied "over" what's there) into each tile it
+  reaches, gutter included, so the rim carries on across tile edges.
+- A spreading mark (`spreadTime`) is stamped again ten times a second as it
+  grows.
+- Each tile is drawn only where it's stained: a quad for each run of
+  stained cells (an eighth of a tile), lit with the layer's roughness, its
+  normal tilted by the coverage around each point.
+- Marks last until the layer runs out of tiles, when the tile stained
+  longest ago is emptied for the next. They don't fade or clip, and they
+  lie on the plane at elevation 0.
+- Stamping costs a render pass for each tile stamped that frame (nothing
+  otherwise). Drawing costs one see-through quad per run of stained cells,
+  however many marks lie there.
+
+Where the renderer has no stain layers, or in a flat 2D game whose plane is
+the screen, marks to merge are drawn one by one, as other marks are.
 
 ## Custom splatter topology
 

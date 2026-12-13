@@ -130,6 +130,19 @@ public:
                                       float maxDistance = 1000.0f) const;
 
   /**
+   * Every body a ray hits, triggers ignored, each once where the ray first
+   * meets it, nearest first, as of the last physics update (a shot that goes
+   * through what it hits).
+   * @param ray the ray
+   * @param out where the hits go, read-only: the nearest out.size() of them
+   * @param maxDistance how far along the ray to look
+   * @return how many hits were written; 0 without physics
+   */
+  std::size_t raycastAll(const Ray& ray,
+                         std::span<RaycastHit3D> out,
+                         float maxDistance = 1000.0f) const;
+
+  /**
    * Goes up whenever a body is added, removed or rebuilt, or a static one is
    * moved: a snapshot() is current while it hasn't changed.
    * @return the revision; 0 without physics
@@ -137,25 +150,10 @@ public:
   uint64_t revision() const;
 
   /**
-   * Sets a dynamic body's spin.
-   * @param entity the body's entity
-   * @param radiansPerSecond its spin about each axis
-   */
-  void setAngularVelocity(const Entity& entity,
-                          const glm::vec3& radiansPerSecond) const;
-
-  /**
    * Sets the scene's gravity (default (0, 0, -9.81)).
    * @param gravity world units a second squared
    */
   void setGravity(const glm::vec3& gravity) const;
-
-  /**
-   * Sets a dynamic body's motion.
-   * @param entity the body's entity
-   * @param velocity world units a second
-   */
-  void setVelocity(const Entity& entity, const glm::vec3& velocity) const;
 
   /**
    * A frozen copy of the solid bodies that aren't dynamic, as of the last

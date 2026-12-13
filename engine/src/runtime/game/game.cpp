@@ -9,6 +9,7 @@
 #include "engine/core/util/profiling.h"
 #include "engine/core/util/random.h"
 #include "engine/runtime/assetStore/assetStore.h"
+#include "engine/runtime/audio/audioDevice.h"
 #include "engine/runtime/facilities/time.h"
 #include "engine/runtime/game/inputPump.h"
 #include "engine/runtime/game/runOptions.h"
@@ -16,6 +17,7 @@
 #include "engine/runtime/rendering/backend/renderBackends.h"
 #include "engine/runtime/rendering/debug/ui.h"
 #include "engine/runtime/rendering/standardScene.h"
+#include "engine/runtime/saves/saveStore.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/scriptableObjects/scriptableObjects.h"
 
@@ -116,6 +118,7 @@ void Game::destroy()
     Logger::setClock({});
 
   setErrorDialog({});
+  detail::audioDevice().close();
   SDL_Quit();
 }
 
@@ -162,6 +165,13 @@ bool Game::init(const std::string& title, int width, int height)
   if (!m_headless && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
     LOG_WARN(std::string("No audio, the game runs without sound: ") +
              SDL_GetError());
+  else if (!m_headless)
+    detail::audioDevice().open();
+
+  // Gamepads plugged in already are announced as "added" events once this
+  // starts. Without it the game plays on the keyboard and mouse.
+  if (!m_headless && SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0)
+    LOG_WARN(std::string("No gamepads: ") + SDL_GetError());
 
 #ifndef __EMSCRIPTEN__
   // Errors shown to the person playing (a fatal one, a failed sfs::expect in
@@ -290,6 +300,12 @@ bool Game::setRunOptions(const RunOptions& options)
 
   m_profiling.report = options.profile;
 
+  if (!options.saveDir.empty())
+  {
+    std::error_code error;
+    setSaveFolder(std::filesystem::absolute(options.saveDir, error));
+  }
+
   // Fixed frames log the profiler's times at the same frames every run.
   if (frameRate > 0.0)
   {
@@ -315,6 +331,14 @@ bool Game::setRunOptions(const RunOptions& options)
   return m_runLimits.start(options) && m_stateTrace.start(options);
 }
 
+void Game::setSaveFolder(const std::filesystem::path& folder)
+{
+  detail::setSaveFolder(folder);
+
+  if (!folder.empty())
+    LOG_INFO("Saves: " + folder.string());
+}
+
 void Game::setup()
 {
   sfs::ScopedMemoryTracking tracking{sfs::MemoryTrackingPhase::Setup};
@@ -333,6 +357,16 @@ void Game::setup()
   m_sceneManager.setGame(this);
 
   onSetup();
+}
+
+void Game::setRenderScale(float scale)
+{
+  if (!m_backend)
+    return;
+
+  if (const SceneBackends* backends = m_backend->sceneBackends();
+      backends && backends->renderer)
+    backends->renderer->setRenderScale(scale);
 }
 
 void Game::setVsync(bool vsync)

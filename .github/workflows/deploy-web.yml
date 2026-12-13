@@ -183,9 +183,11 @@ jobs:
 
       # Conan installs the deps' own system requirements (X11/GL dev packages the
       # SDL build needs) via apt, so the runner needs nothing pre-installed.
+      # Jolt is its Release package even here: the engine's Debug build expects
+      # it (engine/CMakeLists.txt stops on the Debug one; engine/README.md).
       - name: Install dependencies
         run: |
-          conan install . --build=missing -s build_type=Debug \
+          conan install . --build=missing -s build_type=Debug -s "joltphysics/*:build_type=Release" \
             -c tools.build:jobs="$(nproc)" \
             -c tools.system.package_manager:mode=install \
             -c tools.system.package_manager:sudo=True
@@ -251,7 +253,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          conan install . --build=missing -s build_type=Debug \
+          conan install . --build=missing -s build_type=Debug -s "joltphysics/*:build_type=Release" \
             -c tools.build:jobs="$(nproc)" \
             -c tools.system.package_manager:mode=install \
             -c tools.system.package_manager:sudo=True
@@ -407,7 +409,7 @@ jobs:
 
       - name: Build the host sfs-codegen
         run: |
-          conan install . --build=missing -s build_type=Debug \
+          conan install . --build=missing -s build_type=Debug -s "joltphysics/*:build_type=Release" \
             -c tools.build:jobs="$(nproc)" \
             -c tools.system.package_manager:mode=install \
             -c tools.system.package_manager:sudo=True

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/core/util/uniqueFunction.h"
+
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
@@ -43,7 +45,7 @@ public:
    * Queues a job, to run on the first free thread. Any thread.
    * @param job what to run; it may be move-only
    */
-  void submit(std::move_only_function<void()> job);
+  void submit(UniqueFunction<void()> job);
 
 private:
   // A thread's loop: the oldest job, until the pool stops.
@@ -51,7 +53,7 @@ private:
 
   // Guards the queue, the running count and stopping.
   mutable std::mutex m_mutex;
-  std::deque<std::move_only_function<void()>> m_queue;
+  std::deque<UniqueFunction<void()>> m_queue;
   std::size_t m_running = 0;
   bool m_stopping = false;
   std::vector<std::thread> m_threads;

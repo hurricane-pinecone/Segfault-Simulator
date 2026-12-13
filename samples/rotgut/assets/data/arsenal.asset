@@ -1,0 +1,13 @@
+{
+ "formatVersion": 1,
+ "type": "ArsenalSpec",
+ "fields": {
+  "weapons": [
+   "asset:73a7f26b7ea753b5b55ec1a2d0775afb",
+   "asset:890f55e218525a92ac4bde80a4cfed49",
+   "asset:1ea922a06d1d5bc3b0cc128aa4270104",
+   "asset:829ce44d23cf573c98fc8900fa2d05fb",
+   "asset:0a5cba263f6753ca924ad1fb6d4a5ea8"
+  ]
+ }
+}

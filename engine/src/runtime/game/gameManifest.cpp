@@ -14,6 +14,15 @@
 namespace sfs
 {
 
+float GameManifest::projectRenderScale(const std::filesystem::path& folder)
+{
+  const std::optional<nlohmann::json> json =
+      SceneSerializer::readJsonFile(folder / PROJECT_FILE_NAME);
+
+  return json && json->is_object() ? jsonValueOr(*json, "renderScale", 1.0f)
+                                   : 1.0f;
+}
+
 std::filesystem::path
 GameManifest::projectStartScene(const std::filesystem::path& folder)
 {
@@ -65,6 +74,8 @@ GameManifest::read(const std::filesystem::path& folder)
       jsonValueOr(*json, "windowHeight", manifest.windowHeight);
   manifest.backend = jsonValueOr(*json, "backend", std::string());
   manifest.vsync = jsonValueOr(*json, "vsync", manifest.vsync);
+  manifest.renderScale =
+      jsonValueOr(*json, "renderScale", manifest.renderScale);
   manifest.development =
       jsonValueOr(*json, "development", manifest.development);
   manifest.maxFrameRate =
@@ -96,6 +107,9 @@ bool GameManifest::write(const std::filesystem::path& folder) const
 
   if (maxFrameRate > 0.0)
     json["maxFrameRate"] = maxFrameRate;
+
+  if (renderScale != 1.0f)
+    json["renderScale"] = renderScale;
 
   if (development)
     json["development"] = true;

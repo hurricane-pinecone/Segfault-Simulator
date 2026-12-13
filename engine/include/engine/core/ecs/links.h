@@ -80,9 +80,9 @@ public:
    */
   const LinkNode* find(Entity::EntityId id) const
   {
-    const std::size_t page = id / PAGE_SIZE;
+    const std::size_t page = id / NODES_A_PAGE;
     return page < m_pages.size() && m_pages[page]
-               ? &(*m_pages[page])[id % PAGE_SIZE]
+               ? &(*m_pages[page])[id % NODES_A_PAGE]
                : nullptr;
   }
 
@@ -96,17 +96,17 @@ public:
   void step(Entity::EntityId& id, const LinkNode*& node) const
   {
     const Entity::EntityId next = node->next;
-    node = next != NO_LINK && next / PAGE_SIZE == id / PAGE_SIZE
+    node = next != NO_LINK && next / NODES_A_PAGE == id / NODES_A_PAGE
                ? node + (next - id)
                : find(next);
     id = next;
   }
 
   /** How many nodes a page holds. */
-  static constexpr std::size_t PAGE_SIZE = 64;
+  static constexpr std::size_t NODES_A_PAGE = 64;
 
 private:
-  using Page = std::array<LinkNode, PAGE_SIZE>;
+  using Page = std::array<LinkNode, NODES_A_PAGE>;
 
   std::vector<std::unique_ptr<Page>> m_pages;
 };

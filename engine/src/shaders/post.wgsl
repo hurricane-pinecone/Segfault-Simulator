@@ -24,6 +24,7 @@ struct Post {
   lift: vec4f,     // rgb
   gamma: vec4f,    // rgb 1 / gamma
   gain: vec4f,     // rgb
+  scale: vec4f,    // the composite's: xy the output's pixels per source pixel (1: read as it is)
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -243,7 +244,15 @@ fn grade(light: vec3f, uv: vec2f) -> vec3f {
 
 @fragment
 fn fs_composite(in: Varyings) -> @location(0) vec4f {
-  let scene = textureLoad(source, vec2i(in.position.xy), 0).rgb;
+  // Drawn at the output's resolution, read pixel for pixel; at a render
+  // scale, sampled where this pixel falls on it, stretched to fill.
+  let scaled = post.scale.x != 1.0 || post.scale.y != 1.0;
+  let pixel = select(vec2i(in.position.xy),
+                     vec2i(in.uv * vec2f(textureDimensions(source))),
+                     scaled);
+  let scene = select(textureLoad(source, pixel, 0).rgb,
+                     textureSampleLevel(source, linearClamp, in.uv, 0.0).rgb,
+                     scaled);
   // (SFS_FIREFLIES: a pixel far brighter than those around it, magenta;
   // one not a number or infinite, cyan.)
   if (post.texel.z > 0.5) {
@@ -256,7 +265,7 @@ fn fs_composite(in: Varyings) -> @location(0) vec4f {
     for (var y = -1; y <= 1; y++) {
       for (var x = -1; x <= 1; x++) {
         if (x != 0 || y != 0) {
-          around += luminance(textureLoad(source, vec2i(in.position.xy) + vec2i(x, y), 0).rgb);
+          around += luminance(textureLoad(source, pixel + vec2i(x, y), 0).rgb);
         }
       }
     }

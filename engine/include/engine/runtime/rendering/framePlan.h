@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace sfs
@@ -353,8 +354,12 @@ struct PostUniforms
   glm::vec4 lift;
   glm::vec4 gamma; // 1 / gamma
   glm::vec4 gain;
+  // The composite's: the output's pixels per source pixel, each way (1: the
+  // scene drawn at the output's resolution, read pixel for pixel; else
+  // sampled, stretched or shrunk to fill it).
+  glm::vec4 scale;
 };
-static_assert(sizeof(PostUniforms) == 16 * 10,
+static_assert(sizeof(PostUniforms) == 16 * 11,
               "PostUniforms must match the WGSL Post layout");
 
 /** `Material` in meshCommon.wgsl: the standard surface's parameters. */
@@ -512,9 +517,10 @@ public:
   const ClusterLights& clusters() const { return m_clusters; }
   /**
    * The composite's: the glow added in (none when bloom is off), and the
-   * frame's grading, for a target `viewport` big.
+   * frame's grading, from a scene `source` big into a target `output` big
+   * (stretched or shrunk to fill it: a render scale).
    */
-  PostUniforms compositeUniforms(glm::ivec2 viewport) const;
+  PostUniforms compositeUniforms(glm::ivec2 source, glm::ivec2 output) const;
   /**
    * Whether the frame has contact shadows: on, and lit by a physical sky
    * (they shade only its light).
@@ -621,6 +627,9 @@ private:
   std::vector<Draw> m_litDraws;
   std::vector<BlendDraw> m_blendDraws;
   std::vector<Draw> m_blendOrder;
+  // Scratch for a batch drawn together: its instances' distances from the
+  // camera and their places in it, sorted back to front.
+  std::vector<std::pair<float, uint32_t>> m_blendSort;
   std::vector<Draw> m_shadowDraws;
   std::vector<Draw> m_unshadowedDraws;
   std::array<std::vector<Draw>, kMaxShadowCascades> m_cascadeDraws;

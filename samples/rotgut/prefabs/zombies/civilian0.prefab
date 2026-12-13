@@ -1,0 +1,473 @@
+{
+ "formatVersion": 2,
+ "root": {
+  "NameComponent": {
+   "name": "Zombie"
+  },
+  "TransformComponent": {
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  "CapsuleCollider3DComponent": {
+   "radius": 0.32,
+   "height": 1.8,
+   "offset": [
+    0,
+    0,
+    0.9
+   ],
+   "trigger": false,
+   "layer": 2
+  },
+  "RigidBody3DComponent": {
+   "mass": 70.0,
+   "kinematic": false,
+   "friction": 0.0,
+   "bounciness": 0.0,
+   "linearDamping": 0.3,
+   "angularDamping": 0.2,
+   "gravityScale": 1.0,
+   "lockRotation": true,
+   "touchStatic": false
+  },
+  "Zombie": {
+   "spec": "asset:6a1751120c415908b74137cd25df8701"
+  },
+  "Tracker": {
+   "speed": 1.4,
+   "reach": 1.0
+  },
+  "Mover": {
+   "turnRate": 5.0
+  },
+  "BodyAnimation": {
+   "walkClip": "walk",
+   "idleClip": "",
+   "crawlClip": "crawl",
+   "attackClip": "attack",
+   "dieClip": "die",
+   "getUpBackClip": "getUpBack",
+   "getUpFrontClip": "getUpFront",
+   "walkStride": 1.4,
+   "crawlStride": 0.55
+  },
+  "Voice": {
+   "sounds": [
+    "assets/sounds/groan1.wav",
+    "assets/sounds/groan2.wav",
+    "assets/sounds/groan3.wav"
+   ],
+   "volume": 0.55,
+   "nearDistance": 3.0,
+   "farDistance": 26.0,
+   "minGap": 4.0,
+   "maxGap": 11.0
+  },
+  "children": [
+   {
+    "NameComponent": {
+     "name": "Facing"
+    },
+    "TransformComponent": {
+     "position": [
+      0,
+      0,
+      0
+     ],
+     "rotation": [
+      1.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      1,
+      1,
+      1
+     ]
+    },
+    "$id": "facing",
+    "children": [
+     {
+      "$prefab": "asset:fefc140894aa5a9b949f2df30d458132",
+      "$overrides": {
+       "": {
+        "AnimatorComponent": {
+         "clip": "walk",
+         "loop": true,
+         "playing": true,
+         "speed": 1.0,
+         "fade": 0.2,
+         "source": "asset:fefc140894aa5a9b949f2df30d458132"
+        },
+        "TransformComponent": {
+         "position": [
+          0,
+          0,
+          0
+         ],
+         "rotation": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+         ],
+         "scale": [
+          1.0,
+          1.0,
+          1.0
+         ]
+        },
+        "RagdollComponent": {
+         "simulating": false
+        }
+       },
+       "4271278881": {
+        "BoxCollider3DComponent": {
+         "size": [
+          0.256,
+          0.37,
+          0.2
+         ],
+         "offset": [
+          0.003,
+          0.0,
+          -0.01
+         ],
+         "trigger": false,
+         "layer": 1
+        },
+        "RigidBody3DComponent": {
+         "mass": 12.0,
+         "kinematic": false,
+         "friction": 0.8,
+         "bounciness": 0.0,
+         "linearDamping": 0.1,
+         "angularDamping": 0.6,
+         "gravityScale": 1.0,
+         "lockRotation": false,
+         "touchStatic": false
+        }
+       },
+       "3666194959": {
+        "BoxCollider3DComponent": {
+         "size": [
+          0.306,
+          0.5,
+          0.59
+         ],
+         "offset": [
+          0.027,
+          0.0,
+          0.315
+         ],
+         "trigger": false,
+         "layer": 1
+        },
+        "RigidBody3DComponent": {
+         "mass": 22.0,
+         "kinematic": false,
+         "friction": 0.8,
+         "bounciness": 0.0,
+         "linearDamping": 0.1,
+         "angularDamping": 0.6,
+         "gravityScale": 1.0,
+         "lockRotation": false,
+         "touchStatic": false
+        },
+        "CharacterJoint3DComponent": {
+         "$target": "4271278881",
+         "anchor": [
+          0,
+          0,
+          0
+         ],
+         "twistAxis": [
+          0,
+          0,
+          1
+         ],
+         "bendAxis": [
+          0,
+          1,
+          0
+         ],
+         "twistMin": -20,
+         "twistMax": 20,
+         "bendLimit": 35,
+         "sideLimit": 20,
+         "friction": 1.0
+        }
+       },
+       "3282466349": {
+        "BoxCollider3DComponent": {
+         "size": [
+          0.35,
+          0.315,
+          0.34
+         ],
+         "offset": [
+          0.02,
+          0.0,
+          0.155
+         ],
+         "trigger": false,
+         "layer": 1
+        },
+        "RigidBody3DComponent": {
+         "mass": 5.0,
+         "kinematic": false,
+         "friction": 0.8,
+         "bounciness": 0.0,
+         "linearDamping": 0.1,
+         "angularDamping": 0.6,
+         "gravityScale": 1.0,
+         "lockRotation": false,
+         "touchStatic": false
+        },
+        "CharacterJoint3DComponent": {
+         "$target": "3666194959",
+         "anchor": [
+          0,
+          0,
+          0
+         ],
+         "twistAxis": [
+          0,
+          0,
+          1
+         ],
+         "bendAxis": [
+          0,
+          1,
+          0
+         ],
+         "twistMin": -45,
+         "twistMax": 45,
+         "bendLimit": 40,
+         "sideLimit": 30,
+         "friction": 1.0
+        }
+       },
+       "3182271374": {
+        "BoxCollider3DComponent": {
+         "size": [
+          0.136,
+          0.13,
+          0.815
+         ],
+         "offset": [
+          0.003,
+          0.0,
+          -0.3925
+         ],
+         "trigger": false,
+         "layer": 1
+        },
+        "RigidBody3DComponent": {
+         "mass": 4.0,
+         "kinematic": false,
+         "friction": 0.8,
+         "bounciness": 0.0,
+         "linearDamping": 0.1,
+         "angularDamping": 0.6,
+         "gravityScale": 1.0,
+         "lockRotation": false,
+         "touchStatic": false
+        },
+        "CharacterJoint3DComponent": {
+         "$target": "3666194959",
+         "anchor": [
+          0,
+          0,
+          0
+         ],
+         "twistAxis": [
+          0,
+          0,
+          -1
+         ],
+         "bendAxis": [
+          0,
+          1,
+          0
+         ],
+         "twistMin": -45,
+         "twistMax": 45,
+         "bendLimit": 85,
+         "sideLimit": 50,
+         "friction": 1.0
+        }
+       },
+       "3264680308": {
+        "BoxCollider3DComponent": {
+         "size": [
+          0.136,
+          0.13,
+          0.815
+         ],
+         "offset": [
+          0.003,
+          0.0,
+          -0.3925
+         ],
+         "trigger": false,
+         "layer": 1
+        },
+        "RigidBody3DComponent": {
+         "mass": 4.0,
+         "kinematic": false,
+         "friction": 0.8,
+         "bounciness": 0.0,
+         "linearDamping": 0.1,
+         "angularDamping": 0.6,
+         "gravityScale": 1.0,
+         "lockRotation": false,
+         "touchStatic": false
+        },
+        "CharacterJoint3DComponent": {
+         "$target": "3666194959",
+         "anchor": [
+          0,
+          0,
+          0
+         ],
+         "twistAxis": [
+          0,
+          0,
+          -1
+         ],
+         "bendAxis": [
+          0,
+          1,
+          0
+         ],
+         "twistMin": -45,
+         "twistMax": 45,
+         "bendLimit": 85,
+         "sideLimit": 50,
+         "friction": 1.0
+        }
+       },
+       "3306474660": {
+        "BoxCollider3DComponent": {
+         "size": [
+          0.2625,
+          0.17,
+          0.895
+         ],
+         "offset": [
+          0.0487,
+          0.0,
+          -0.4325
+         ],
+         "trigger": false,
+         "layer": 1
+        },
+        "RigidBody3DComponent": {
+         "mass": 11.0,
+         "kinematic": false,
+         "friction": 0.8,
+         "bounciness": 0.0,
+         "linearDamping": 0.1,
+         "angularDamping": 0.6,
+         "gravityScale": 1.0,
+         "lockRotation": false,
+         "touchStatic": false
+        },
+        "CharacterJoint3DComponent": {
+         "$target": "4271278881",
+         "anchor": [
+          0,
+          0,
+          0
+         ],
+         "twistAxis": [
+          0,
+          0,
+          -1
+         ],
+         "bendAxis": [
+          0,
+          1,
+          0
+         ],
+         "twistMin": -15,
+         "twistMax": 15,
+         "bendLimit": 60,
+         "sideLimit": 20,
+         "friction": 1.0
+        }
+       },
+       "2904897031": {
+        "BoxCollider3DComponent": {
+         "size": [
+          0.2625,
+          0.17,
+          0.895
+         ],
+         "offset": [
+          0.0487,
+          0.0,
+          -0.4325
+         ],
+         "trigger": false,
+         "layer": 1
+        },
+        "RigidBody3DComponent": {
+         "mass": 11.0,
+         "kinematic": false,
+         "friction": 0.8,
+         "bounciness": 0.0,
+         "linearDamping": 0.1,
+         "angularDamping": 0.6,
+         "gravityScale": 1.0,
+         "lockRotation": false,
+         "touchStatic": false
+        },
+        "CharacterJoint3DComponent": {
+         "$target": "4271278881",
+         "anchor": [
+          0,
+          0,
+          0
+         ],
+         "twistAxis": [
+          0,
+          0,
+          -1
+         ],
+         "bendAxis": [
+          0,
+          1,
+          0
+         ],
+         "twistMin": -15,
+         "twistMax": 15,
+         "bendLimit": 60,
+         "sideLimit": 20,
+         "friction": 1.0
+        }
+       }
+      },
+      "$id": "model"
+     }
+    ]
+   }
+  ]
+ }
+}

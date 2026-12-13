@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/core/util/uniqueFunction.h"
+
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -58,7 +60,7 @@ public:
    * on holds.
    * @param action what the side effect does, when it's committed
    */
-  void hold(std::move_only_function<void()> action);
+  void hold(UniqueFunction<void()> action);
 
   /**
    * A number for the next thing its holder names as it runs (an id it hands
@@ -99,7 +101,7 @@ public:
   inline void setReadsLive(bool readsLive) { m_readsLive = readsLive; }
 
 private:
-  std::vector<std::move_only_function<void()>> m_held;
+  std::vector<UniqueFunction<void()>> m_held;
   uint32_t m_numbers = 0;
   uint64_t m_ordinal = 0;
   bool m_readsLive = false;

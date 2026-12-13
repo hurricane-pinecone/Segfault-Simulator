@@ -147,6 +147,16 @@ private:
 bool active();
 
 /**
+ * Adds a span timed elsewhere to a name's times this frame, as a scope of
+ * that long would: the GPU's passes, read back a few frames after they ran
+ * (the renderer's "gpu time/..." names). Plotted in Tracy, in milliseconds,
+ * while it's connected.
+ * @param marker the name's (marker())
+ * @param nanos how long, in nanoseconds
+ */
+void addTime(const Marker* marker, int64_t nanos);
+
+/**
  * Tells Tracy of an allocation (its memory view) while it's connected.
  * Called by the engine's allocation tracking.
  * @param memory what was allocated

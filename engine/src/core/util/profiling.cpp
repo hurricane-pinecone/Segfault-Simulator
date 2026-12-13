@@ -676,6 +676,19 @@ bool active()
   return s_timing.load(std::memory_order_relaxed) || tracyConnected();
 }
 
+void addTime(const Marker* marker, int64_t nanos)
+{
+  if (!marker || nanos < 0 || !active())
+    return;
+
+  marker->frameNanos.fetch_add(nanos, std::memory_order_relaxed);
+  marker->frameCalls.fetch_add(1, std::memory_order_relaxed);
+#ifdef TRACY_ENABLE
+  if (tracyConnected())
+    ___tracy_emit_plot(marker->name.c_str(), static_cast<double>(nanos) * 1e-6);
+#endif
+}
+
 void allocated(const void* memory, std::size_t size)
 {
 #ifdef TRACY_ENABLE

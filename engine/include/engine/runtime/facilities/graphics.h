@@ -93,6 +93,22 @@ public:
   }
 
   /**
+   * @return the share of the window's resolution the 3D scene is drawn at
+   *         (setRenderScale()'s, or the game's renderScale); 1 when the
+   *         scene doesn't render
+   */
+  float renderScale() const;
+
+  /**
+   * Draws the 3D scene at a share of the window's resolution, each way, the
+   * UI at the window's own (Unreal's screen percentage): below 1 fewer pixels
+   * are shaded, stretched to fill the window; a graphics setting. For every
+   * scene, from the next frame.
+   * @param scale the share, kept between 0.25 and 2
+   */
+  void setRenderScale(float scale) const;
+
+  /**
    * Turns temporal anti-aliasing on or off over what the scene and its visual
    * style say (a graphics setting, a development key), or back to theirs.
    * Takes effect from the next frame.
