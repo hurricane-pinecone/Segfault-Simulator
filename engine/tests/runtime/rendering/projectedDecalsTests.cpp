@@ -3,6 +3,7 @@
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/particles/decal.h"
+#include "engine/core/rendering/decalAtlas.h"
 #include "engine/core/rendering/projectedDecal.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/rendering/frame.h"
@@ -17,6 +18,8 @@
 #include <glm/glm/ext/vector_float4.hpp>
 #include <glm/glm/geometric.hpp>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -73,7 +76,20 @@ int main()
     CHECK(h.renderer.drawn.empty()); // not drawn flat
     CHECK(h.renderer.decals.size() == 1u);
     CHECK(h.renderer.decalAtlasSizes == std::vector<uint32_t>{2048u});
-    CHECK(h.renderer.decalAtlasWrites.size() == 1u);
+    // Its image at each of the atlas's sizes, each half the last.
+    CHECK(h.renderer.decalAtlasWrites.size() == DECAL_ATLAS_LEVELS);
+    bool halving = true;
+
+    for (std::size_t i = 0; i < h.renderer.decalAtlasWrites.size(); ++i)
+    {
+      const auto& level = h.renderer.decalAtlasWrites[i];
+      const auto& full = h.renderer.decalAtlasWrites.front();
+      halving = halving && level.level == i &&
+                level.width == std::max(full.width >> i, 1u) &&
+                level.at.x == full.at.x >> i && level.at.y == full.at.y >> i;
+    }
+
+    CHECK(halving);
 
     if (h.renderer.decals.empty() || h.renderer.decalAtlasWrites.empty())
       continue;
@@ -153,7 +169,7 @@ int main()
     h.frame();
 
     CHECK(h.renderer.decals.size() == 1u);
-    CHECK(h.renderer.decalAtlasWrites.size() == 1u);
+    CHECK(h.renderer.decalAtlasWrites.size() == DECAL_ATLAS_LEVELS);
 
     if (!h.renderer.decals.empty())
     {
@@ -178,7 +194,7 @@ int main()
     h.decals.setAtlasSize(1024);
     h.frame();
     CHECK(h.renderer.decalAtlasSizes == (std::vector<uint32_t>{2048u, 1024u}));
-    CHECK(h.renderer.decalAtlasWrites.size() == 2u);
+    CHECK(h.renderer.decalAtlasWrites.size() == 2u * DECAL_ATLAS_LEVELS);
     CHECK(h.renderer.decals.size() == 1u);
   }
 

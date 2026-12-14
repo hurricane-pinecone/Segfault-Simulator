@@ -127,9 +127,10 @@ public:
                       const MeshMaterial& material) override;
   void destroyMaterial(MaterialHandle material) override;
   // The decal atlas: its images' page sRGB, its normal maps' linear, both
-  // read at full size (no mip levels).
+  // with mip levels (read by how far off a mark is, see meshLit.wgsl).
   bool createDecalAtlas(uint32_t size) override;
   void writeDecalAtlas(uint32_t page,
+                       uint32_t level,
                        glm::uvec4 at,
                        const TextureData& image) override;
   uint32_t createStainLayer(const StainLayerSettings& settings) override;
@@ -1211,6 +1212,7 @@ private:
   // images, then the normal maps.
   wgpu::Buffer m_decalBuffer;
   std::size_t m_decalCapacity = 0;
+  uint32_t m_decalAtlasLevels = 1; // its mip levels
   GpuImage m_decalImages;
   GpuImage m_decalNormals;
 

@@ -83,7 +83,8 @@ public:
    * Make the decal atlas, empty (or make it again, emptied, at a new size):
    * the square texture projected decals' images share (FrameParams::decals,
    * ProjectedDecal::rect), in two pages alike: their images (sRGB colour)
-   * and their normal maps (linear data), for writeDecalAtlas() to fill.
+   * and their normal maps (linear data), each DECAL_ATLAS_LEVELS mip levels
+   * deep (fewer if it's too small for them), for writeDecalAtlas() to fill.
    *
    * @param size its width and height, in texels
    * @return false if the backend has no decal atlas (it draws no projected
@@ -367,19 +368,24 @@ public:
   virtual glm::ivec2 viewportSize() const = 0;
 
   /**
-   * Write an image into the decal atlas (createDecalAtlas() first), as it's
-   * next drawn: its RGBA (an image's sRGB colour and alpha; a normal map's
-   * normal, as a normal-map texture holds it).
+   * Write an image into one of the decal atlas's mip levels
+   * (createDecalAtlas() first), as it's next drawn: its RGBA (an image's sRGB
+   * colour and alpha; a normal map's normal, as a normal-map texture holds
+   * it).
    *
    * @param page 0 the images', 1 the normal maps'
-   * @param at where in the atlas, in texels: xy its corner, zw its size
+   * @param level the mip level (0 full size, each next half the last)
+   * @param at where in that level, in its texels: xy its corner, zw its size
    *        (the image's)
    * @param image the image, `at`'s size
    */
-  inline virtual void
-  writeDecalAtlas(uint32_t page, glm::uvec4 at, const TextureData& image)
+  inline virtual void writeDecalAtlas(uint32_t page,
+                                      uint32_t level,
+                                      glm::uvec4 at,
+                                      const TextureData& image)
   {
     (void)page;
+    (void)level;
     (void)at;
     (void)image;
   }

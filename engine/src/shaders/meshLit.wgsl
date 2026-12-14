@@ -416,12 +416,17 @@ struct Marked {
 // Lays the projected decals reaching a point over its surface, oldest first:
 // each the image where the point falls in its box, faded toward the box's
 // front and back and on surfaces turned from it. Only those listed in the
-// pixel's cluster are looked at. (Its samples are at full size: the point's
-// control flow needn't be uniform.)
-fn markDecals(pixel: vec2f, worldPosition: vec3f, geometryNormal: vec3f, surface: Marked) -> Marked {
+// pixel's cluster are looked at. Each is read at the atlas's mip level whose
+// texels are about the pixel's size there (`footprint`: how far apart, in
+// the world, the pixel's neighbours' points are), so a mark far off doesn't
+// shimmer; the level is picked here, as the point's control flow needn't be
+// uniform.
+fn markDecals(pixel: vec2f, worldPosition: vec3f, geometryNormal: vec3f, footprint: f32,
+              surface: Marked) -> Marked {
   var marked = surface;
   let range = clusterRanges[clusterOf(pixel, worldPosition)];
-  let texel = 0.5 / vec2f(textureDimensions(decalImages));
+  let atlas = vec2f(textureDimensions(decalImages));
+  let deepest = f32(textureNumLevels(decalImages) - 1u);
   for (var k = 0u; k < range.w; k++) {
     let decal = decals[clusterLights[range.z + k]];
     let at = vec4f(worldPosition, 1.0);
@@ -437,15 +442,21 @@ fn markDecals(pixel: vec2f, worldPosition: vec3f, geometryNormal: vec3f, surface
     if (fade <= 0.0) {
       continue;
     }
+    // Its image's texels a metre, across and down its box (a row's length is
+    // 1 / the box's size along it).
+    let perMetre = atlas * decal.rect.zw * vec2f(length(decal.toBox0.xyz), length(decal.toBox1.xyz));
+    let level = clamp(log2(max(footprint * max(perMetre.x, perMetre.y), 1e-6)), 0.0, deepest);
+    // Kept half a texel of the coarser level it reads inside its image.
+    let texel = 0.5 * exp2(ceil(level)) / atlas;
     let uv = clamp(decal.rect.xy + vec2f(local.x + 0.5, 0.5 - local.y) * decal.rect.zw,
                    decal.rect.xy + texel, decal.rect.xy + decal.rect.zw - texel);
-    let image = textureSampleLevel(decalImages, skySampler, uv, 0.0) * decal.color;
+    let image = textureSampleLevel(decalImages, skySampler, uv, level) * decal.color;
     let shown = clamp(image.a * fade, 0.0, 1.0);
     marked.baseColor = mix(marked.baseColor, image.rgb, shown);
     marked.roughness = mix(marked.roughness, decal.params.x, shown);
     marked.metallic = mix(marked.metallic, 0.0, shown);
     if (decal.params.z > 0.5) {
-      let n = textureSampleLevel(decalNormals, skySampler, uv, 0.0).xyz * 2.0 - 1.0;
+      let n = textureSampleLevel(decalNormals, skySampler, uv, level).xyz * 2.0 - 1.0;
       let across = normalize(decal.toBox0.xyz);
       let up = normalize(decal.toBox1.xyz);
       let bent = normalize(across * n.x + up * n.y + geometryNormal * max(n.z, 1e-3));
@@ -892,9 +903,11 @@ fn shadeSeen(in: VertexOut, found: Found) -> LitOut {
   let geometryNormal = here.normal;
   // The surface's (tangent-space) normal, along the point's tangent frame.
   var bumped = normalize(here.tangent * s.normal.x + here.bitangent * s.normal.y + geometryNormal * s.normal.z);
-  // Projected decals laid over it, before it's wetted and lit.
+  // Projected decals laid over it, before it's wetted and lit (how big the
+  // pixel is on the surface found here, while control flow is uniform).
+  let footprint = max(length(dpdx(in.worldPosition)), length(dpdy(in.worldPosition)));
   if (found.decals && surfaceReceivesDecals()) {
-    let marked = markDecals(in.clip.xy, in.worldPosition, geometryNormal,
+    let marked = markDecals(in.clip.xy, in.worldPosition, geometryNormal, footprint,
                             Marked(s.baseColor, s.roughness, s.metallic, bumped));
     s.baseColor = marked.baseColor;
     s.roughness = marked.roughness;

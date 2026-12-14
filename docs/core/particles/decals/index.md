@@ -199,12 +199,17 @@ How it's drawn:
   each in the clusters its box reaches, so a pixel looks only at the few
   near it. A cluster lists at most 32; a frame draws at most 4096.
 - Their images share the decal atlas, one texture of `decals().setAtlasSize()`
-  texels square (2048 by default), a colour page and a normal-map page: 32 MB
-  of GPU memory at 2048, 128 MB at 4096. Each image is placed
-  once, the first time it's drawn, shrunk to a quarter of the atlas if it's
-  bigger. A full atlas logs a warning and its newest images go undrawn. A new
-  size makes the atlas again and lays the images in again as they're next
-  drawn. The atlas has no mip levels: a mark far off can shimmer.
+  texels square (2048 by default), a colour page and a normal-map page, each
+  with mip levels (5: full size down to a sixteenth): about 43 MB of GPU
+  memory at 2048, 171 MB at 4096. Each image is placed once, the first time
+  it's drawn, shrunk to a quarter of the atlas if it's bigger, and its smaller
+  sizes made then (colour averaged as light, weighted by how solid each texel
+  is, so edges don't darken). A pixel reads the size whose texels are about
+  as big as it is on the surface, so a mark far off doesn't shimmer. Images
+  sit in cells of whole 16-texel blocks, so they don't bleed into each other
+  at any size. A full atlas logs a warning and its newest images go undrawn. A
+  new size (rounded down to 16 texels) makes the atlas again and lays the
+  images in again as they're next drawn.
 - Kept marks are a ring of plain records (`setMaxProjected()`, 2048 by
   default, the oldest overwritten first), aged and handed to the frame in one
   pass; nothing is allocated a frame once they're laid.

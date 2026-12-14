@@ -39,6 +39,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace sfs
 {
@@ -435,7 +436,9 @@ void DecalModule::init(const ModuleInit& init) { m_registry = init.registry; }
 
 void DecalModule::setAtlasSize(uint32_t size)
 {
-  size = std::clamp(size, 64u, 8192u);
+  // A whole number of the atlas's cells across (DecalAtlasLayout::ALIGN).
+  size = std::clamp(size, 64u, 8192u) / DecalAtlasLayout::ALIGN *
+         DecalAtlasLayout::ALIGN;
 
   if (size == m_atlasSize)
     return;
@@ -869,7 +872,7 @@ bool DecalModule::placeImage(AtlasImage& image)
   }
 
   const TextureData fitted =
-      fitDecalImage(*source, std::max(m_atlasSize / 4, 1u));
+      fitDecalImage(*source, std::max(m_atlasSize / 4, 1u), true);
   const std::optional<glm::uvec4> at =
       m_atlas.place(glm::uvec2(fitted.width, fitted.height));
 
@@ -880,7 +883,24 @@ bool DecalModule::placeImage(AtlasImage& image)
     return false;
   }
 
-  m_renderer->writeDecalAtlas(0, *at, fitted);
+  // Each page's image at each of the atlas's sizes.
+  const auto write = [&](uint32_t page, const TextureData& full, bool colour)
+  {
+    m_renderer->writeDecalAtlas(page, 0, *at, full);
+    const std::vector<TextureData> mips =
+        decalImageMips(full, DECAL_ATLAS_LEVELS, colour);
+
+    for (uint32_t level = 1; level <= mips.size(); ++level)
+    {
+      const TextureData& mip = mips[level - 1];
+      m_renderer->writeDecalAtlas(
+          page,
+          level,
+          glm::uvec4(at->x >> level, at->y >> level, mip.width, mip.height),
+          mip);
+    }
+  };
+  write(0, fitted, true);
   image.normalMap = false;
 
   if (!image.normalImage.empty())
@@ -889,13 +909,14 @@ bool DecalModule::placeImage(AtlasImage& image)
         m_assets.imageTexture(image.normalImage);
     const TextureData fittedNormal =
         normal && !normal->rgba.empty()
-            ? fitDecalImage(*normal, std::max(fitted.width, fitted.height))
+            ? fitDecalImage(
+                  *normal, std::max(fitted.width, fitted.height), false)
             : TextureData{};
 
     if (fittedNormal.width == fitted.width &&
         fittedNormal.height == fitted.height)
     {
-      m_renderer->writeDecalAtlas(1, *at, fittedNormal);
+      write(1, fittedNormal, false);
       image.normalMap = true;
     }
     else

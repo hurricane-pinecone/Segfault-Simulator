@@ -1,6 +1,7 @@
 #include "engine/webgpu/webGpuRenderer.h"
 
 #include "engine/core/logger/logger.h"
+#include "engine/core/rendering/decalAtlas.h"
 #include "engine/core/rendering/materialGraphCompiler.h"
 #include "engine/core/util/debugFeatures.h"
 #include "engine/core/util/profiling.h"
@@ -1862,16 +1863,18 @@ bool WebGpuRenderer::createDecalAtlas(uint32_t size)
 }
 
 void WebGpuRenderer::writeDecalAtlas(uint32_t page,
+                                     uint32_t level,
                                      glm::uvec4 at,
                                      const TextureData& image)
 {
   const GpuImage& into = page == 0 ? m_decalImages : m_decalNormals;
+  const uint32_t across =
+      std::max(static_cast<uint32_t>(into.size.x) >> level, 1u);
 
-  if (!into.texture || page > 1 || image.width != at.z ||
-      image.height != at.w ||
+  if (!into.texture || page > 1 || level >= m_decalAtlasLevels ||
+      image.width != at.z || image.height != at.w ||
       image.rgba.size() < std::size_t(image.width) * image.height * 4 ||
-      at.x + at.z > static_cast<uint32_t>(into.size.x) ||
-      at.y + at.w > static_cast<uint32_t>(into.size.y))
+      at.x + at.z > across || at.y + at.w > across)
   {
     LOG_WARN("An image written to the decal atlas doesn't fit where it's "
              "put: skipped");
@@ -1880,6 +1883,7 @@ void WebGpuRenderer::writeDecalAtlas(uint32_t page,
 
   WGPUTexelCopyTextureInfo destination = {};
   destination.texture = into.texture.get();
+  destination.mipLevel = level;
   destination.origin = {at.x, at.y, 0};
   destination.aspect = WGPUTextureAspect_All;
   WGPUTexelCopyBufferLayout layout = {};
@@ -5894,11 +5898,33 @@ void WebGpuRenderer::ensureLightBuffers(std::size_t lights,
 bool WebGpuRenderer::makeDecalAtlas(uint32_t size)
 {
   const uint32_t most = std::min(8192u, m_context.maxTextureSize());
-  const glm::ivec2 square(static_cast<int>(std::clamp(size, 1u, most)));
-  GpuImage images =
-      makeImage(m_context.device(), square, WGPUTextureFormat_RGBA8UnormSrgb);
-  GpuImage normals =
-      makeImage(m_context.device(), square, WGPUTextureFormat_RGBA8Unorm);
+  const uint32_t across = std::clamp(size, 1u, most);
+  // As many mip levels as it has room for, at most the atlas's.
+  uint32_t levels = 1;
+
+  while (levels < DECAL_ATLAS_LEVELS && (across >> levels) > 0)
+    ++levels;
+
+  const auto make = [&](WGPUTextureFormat format)
+  {
+    WGPUTextureDescriptor desc = {};
+    desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    desc.dimension = WGPUTextureDimension_2D;
+    desc.size = {across, across, 1};
+    desc.format = format;
+    desc.mipLevelCount = levels;
+    desc.sampleCount = 1;
+    GpuImage image;
+    image.texture.reset(wgpuDeviceCreateTexture(m_context.device(), &desc));
+
+    if (image.texture)
+      image.view.reset(wgpuTextureCreateView(image.texture.get(), nullptr));
+
+    image.size = glm::ivec2(static_cast<int>(across));
+    return image;
+  };
+  GpuImage images = make(WGPUTextureFormat_RGBA8UnormSrgb);
+  GpuImage normals = make(WGPUTextureFormat_RGBA8Unorm);
 
   if (!images.view || !normals.view)
   {
@@ -5909,6 +5935,7 @@ bool WebGpuRenderer::makeDecalAtlas(uint32_t size)
 
   m_decalImages = std::move(images);
   m_decalNormals = std::move(normals);
+  m_decalAtlasLevels = levels;
   return true;
 }
 

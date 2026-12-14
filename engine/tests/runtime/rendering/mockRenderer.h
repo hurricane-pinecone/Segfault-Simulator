@@ -71,6 +71,7 @@ public:
   struct AtlasWrite
   {
     uint32_t page = 0;
+    uint32_t level = 0;
     glm::uvec4 at{0};
     uint32_t width = 0;
     uint32_t height = 0;
@@ -236,10 +237,11 @@ public:
   }
 
   void writeDecalAtlas(uint32_t page,
+                       uint32_t level,
                        glm::uvec4 at,
                        const TextureData& image) override
   {
-    decalAtlasWrites.push_back({page, at, image.width, image.height});
+    decalAtlasWrites.push_back({page, level, at, image.width, image.height});
   }
 
   std::vector<uint32_t> shown;
