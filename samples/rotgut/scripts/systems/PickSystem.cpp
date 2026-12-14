@@ -125,22 +125,16 @@ void PickSystem::offer(Picks& picks)
   // Three different ones, each as likely as its weight.
   for (Offer& choice : picks.choices)
   {
-    float total = 0.0f;
+    const std::size_t drawn = sfs::math::randomWeighted(
+        m_random,
+        m_candidates.size(),
+        [this](std::size_t i) { return m_candidates[i].weight; });
 
-    for (const Candidate& candidate : m_candidates)
-      total += candidate.weight;
-
-    if (total <= 0.0f)
+    if (drawn == m_candidates.size())
     {
       choice = Offer{Upgrade::Bandages, {}, {}, {}};
       continue;
     }
-
-    float roll = sfs::math::randomRange(m_random, 0.0f, total);
-    std::size_t drawn = 0;
-
-    while (drawn + 1 < m_candidates.size() && roll > m_candidates[drawn].weight)
-      roll -= m_candidates[drawn++].weight;
 
     choice = m_candidates[drawn].offer;
     m_candidates.erase(m_candidates.begin() +

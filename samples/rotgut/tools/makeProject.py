@@ -155,7 +155,9 @@ def ragdoll(look, root):
                 'RigidBody3DComponent': {
                     'mass': mass, 'kinematic': False, 'friction': 0.8, 'bounciness': 0.0,
                     'linearDamping': 0.1, 'angularDamping': 0.6, 'gravityScale': 1.0,
-                    'lockRotation': False, 'touchStatic': False}}
+                    'lockRotation': False, 'touchStatic': False,
+                    # No thrown limb flies faster.
+                    'maxSpeed': 14.0}}
         if joint:
             to, twist, bend, (twist_min, twist_max), bend_limit, side_limit = joint
             bone['CharacterJoint3DComponent'] = {
@@ -591,7 +593,8 @@ def prefabs():
         prefab('prefabs/gibs/%s.prefab' % name, entity(
             'Gib', transform(), box(size, (0, 0, 0)),
             body(mass, friction=0.9, damping=0.1, bounce=0.15),
-            {'Remains': {'life': 25.0}},
+            {'Remains': {'kind': 'Gib'}},
+            {'LifespanComponent': {'seconds': 25.0}},
             {'ParticleEmitterComponent': {'asset': ref(EFFECT % 'stump'), 'offset': [0, 0, 0],
                                           'enabled': True, 'rate': 0.5,
                                           'turnWithEntity': False, 'inheritVelocity': 0.3,

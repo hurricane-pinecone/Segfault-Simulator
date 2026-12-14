@@ -9,6 +9,7 @@
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <random>
@@ -168,6 +169,34 @@ int main()
     CHECK(math::randomIndex(generator, 0) == 0);
     CHECK(!math::randomChance(generator, 0.0f));
     CHECK(math::randomChance(generator, 1.0f));
+  }
+
+  TEST("a weighted pick should land on each item as often as its weight")
+  {
+    const std::array<float, 4> weights{1.0f, 0.0f, 3.0f, -2.0f};
+    const auto weightOf = [&weights](std::size_t i) { return weights[i]; };
+
+    // The weighted items split [0, 1): a quarter, then three quarters; the
+    // weightless ones never land.
+    CHECK(math::weightedIndex(weights.size(), weightOf, 0.0f) == 0u);
+    CHECK(math::weightedIndex(weights.size(), weightOf, 0.24f) == 0u);
+    CHECK(math::weightedIndex(weights.size(), weightOf, 0.26f) == 2u);
+    CHECK(math::weightedIndex(weights.size(), weightOf, 0.9999f) == 2u);
+    CHECK(math::weightedIndex(weights.size(), weightOf, 1.0f) == 2u);
+
+    const auto none = [](std::size_t) { return 0.0f; };
+    CHECK(math::weightedIndex(3, none, 0.5f) == 3u);
+    CHECK(math::weightedIndex(0, none, 0.5f) == 0u);
+
+    std::minstd_rand generator(11);
+    std::array<int, 4> counts{};
+
+    for (int i = 0; i < 4000; ++i)
+      ++counts[math::randomWeighted(generator, weights.size(), weightOf)];
+
+    CHECK(counts[1] == 0 && counts[3] == 0);
+    CHECK(counts[0] > 900 && counts[0] < 1100);
+    CHECK(counts[2] > 2900 && counts[2] < 3100);
   }
 
   TEST("random points should land in their shapes, spread over the area")

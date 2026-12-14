@@ -7,6 +7,8 @@
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
 #include <engine/core/logger/logger.h>
+#include <engine/core/math/randomDraws.h>
+#include <engine/core/util/hash.h>
 #include <engine/core/util/random.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/prefabs.h>
@@ -27,7 +29,6 @@
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/trigonometric.hpp>
 
-#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -49,15 +50,6 @@ enum Draw : uint64_t
   SLOT = 16,
 };
 
-// A well-mixed 64-bit hash of `value` (splitmix64's finish).
-uint64_t mix(uint64_t value)
-{
-  value += 0x9e3779b97f4a7c15ull;
-  value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ull;
-  value = (value ^ (value >> 27)) * 0x94d049bb133111ebull;
-  return value ^ (value >> 31);
-}
-
 // A tile's key: its grid place, as one number.
 uint64_t keyOf(int x, int y)
 {
@@ -68,7 +60,7 @@ uint64_t keyOf(int x, int y)
 // A draw for a tile, the same each time: `what` tells its draws apart.
 uint64_t draw(uint32_t seed, int x, int y, uint64_t what)
 {
-  return mix(mix(mix(seed ^ keyOf(x, y)) + what));
+  return sfs::mix64(sfs::hashCombine(sfs::mix64(seed ^ keyOf(x, y)), what));
 }
 
 // A draw as a number from 0 to 1.
@@ -99,18 +91,14 @@ void TownSystem::update(double)
   if (!spec || spec->blocks.empty() || spec->tileSize <= 0.0f)
     return;
 
-  bool found = false;
-  glm::vec2 player{0.0f};
+  const auto leaders =
+      registry->query<sfs::With<Leader>, const sfs::TransformComponent>();
 
-  for (const sfs::TransformComponent& transform :
-       registry->query<sfs::With<Leader>, const sfs::TransformComponent>())
-  {
-    player = glm::vec2(transform.position);
-    found = true;
-  }
-
-  if (!found)
+  if (leaders.empty())
     return;
+
+  const glm::vec2 player(
+      leaders.front().getComponent<const sfs::TransformComponent>()->position);
 
   const float size = spec->tileSize;
   m_leaving.clear();
@@ -190,23 +178,15 @@ void TownSystem::make(int x, int y, const TownSpec& spec)
     return;
 
   // Its block, by weight.
-  float total = 0.0f;
-
-  for (std::size_t i = 0; i < spec.blocks.size(); ++i)
-    if (const BlockSpec* block = spec.blocks.get(i))
-      total += std::max(block->weight, 0.0f);
-
-  const BlockSpec* block = nullptr;
-  float pick = unit(draw(town->seed, x, y, BLOCK)) * total;
-
-  for (std::size_t i = 0; i < spec.blocks.size() && !block; ++i)
-    if (const BlockSpec* candidate = spec.blocks.get(i))
-    {
-      pick -= std::max(candidate->weight, 0.0f);
-
-      if (pick <= 0.0f)
-        block = candidate;
-    }
+  const std::size_t picked = sfs::math::weightedIndex(
+      spec.blocks.size(),
+      [&spec](std::size_t i)
+      {
+        const BlockSpec* candidate = spec.blocks.get(i);
+        return candidate ? candidate->weight : 0.0f;
+      },
+      unit(draw(town->seed, x, y, BLOCK)));
+  const BlockSpec* block = spec.blocks.get(picked);
 
   if (!block)
   {
@@ -261,9 +241,9 @@ void TownSystem::place(const sfs::Entity& tile,
   if (unit(drawn) >= spec.chance)
     return;
 
-  const uint64_t again = mix(drawn);
+  const uint64_t again = sfs::mix64(drawn);
   const sfs::PrefabRef& prefab = spec.choices[again % spec.choices.size()];
-  const float jitter = (unit(mix(again)) * 2.0f - 1.0f) * spec.yawJitter;
+  const float jitter = (unit(sfs::mix64(again)) * 2.0f - 1.0f) * spec.yawJitter;
   const glm::quat frame =
       glm::angleAxis(glm::radians(turn), glm::vec3(0.0f, 0.0f, 1.0f));
   sfs::TransformComponent placed;

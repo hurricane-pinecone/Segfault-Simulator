@@ -209,6 +209,7 @@ if(SFS_CODEGEN_AVAILABLE)
             "${ENGINE_COMPONENT_DIR}/boxCollider2D.h"
             "${ENGINE_COMPONENT_DIR}/particleEmitterComponent.h"
             "${ENGINE_COMPONENT_DIR}/decalProjectorComponent.h"
+            "${ENGINE_COMPONENT_DIR}/lifespanComponent.h"
             "${ENGINE_COMPONENT_DIR}/renderLayerComponent.h"
             "${ENGINE_COMPONENT_DIR}/spriteComponent.h"
             "${ENGINE_COMPONENT_DIR}/tags/solidObject.h"

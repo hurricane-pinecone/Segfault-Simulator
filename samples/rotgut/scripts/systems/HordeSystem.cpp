@@ -90,11 +90,14 @@ void HordeSystem::update(double deltaTime)
     ++horde->surges;
   }
 
-  glm::vec2 player{0.0f};
-
-  for (const sfs::TransformComponent& transform :
-       registry->query<sfs::With<Leader>, const sfs::TransformComponent>())
-    player = glm::vec2(transform.position);
+  const auto leaders =
+      registry->query<sfs::With<Leader>, const sfs::TransformComponent>();
+  const glm::vec2 player =
+      leaders.empty()
+          ? glm::vec2(0.0f)
+          : glm::vec2(leaders.front()
+                          .getComponent<const sfs::TransformComponent>()
+                          ->position);
 
   // A surge comes on top of the most alive at once, up to the cap.
   const int most = std::min(

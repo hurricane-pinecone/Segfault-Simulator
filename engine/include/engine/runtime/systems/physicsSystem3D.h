@@ -81,10 +81,24 @@ public:
   PhysicsSystem3D(const PhysicsSystem3D&) = delete;
   ~PhysicsSystem3D() override;
   PhysicsSystem3D& operator=(const PhysicsSystem3D&) = delete;
+  /**
+   * A blast's push on a dynamic body: out from `centre` (lowered by
+   * `upwards`, so it lifts), `strength` at the middle falling to none at
+   * `radius`, through its centre of mass (Unity's AddExplosionForce).
+   */
+  void addExplosionImpulse(const Entity& entity,
+                           float strength,
+                           const glm::vec3& centre,
+                           float radius,
+                           float upwards = 0.0f);
   /** A steady push, for the next step (call it every frame to keep pushing). */
   void addForce(const Entity& entity, const glm::vec3& force);
   /** A sudden push (mass * velocity change), e.g. a jump or a hit. */
   void addImpulse(const Entity& entity, const glm::vec3& impulse);
+  /** A sudden push at a point in the world: it spins the body too. */
+  void addImpulseAt(const Entity& entity,
+                    const glm::vec3& impulse,
+                    const glm::vec3& point);
   glm::vec3 angularVelocity(const Entity& entity) const;
   /**
    * Contacts that began and ended during the last update, scene-wide. Games
@@ -144,6 +158,9 @@ public:
   uint64_t revision() const;
   /** Gravity in world units per second squared; default (0, 0, -9.81). */
   void setGravity(const glm::vec3& gravity);
+  /** Whether a dynamic body is asleep: it's been still a while, so physics
+   *  stopped moving it until something wakes it. False for anything else. */
+  bool sleeping(const Entity& entity) const;
   /**
    * A frozen copy of the solid bodies that aren't dynamic (static ones, and
    * kinematic ones where they are now), as of the last update, for queries on

@@ -17,18 +17,14 @@ enum class [[sfs::reflect]] RemainsKind : uint8_t
 };
 
 /**
- * Something left lying about: RemainsSystem clears it away once it has lain
- * long enough, or when too many of its kind lie about.
+ * Something left lying about: RemainsSystem clears away the ones due to go
+ * soonest when too many of its kind lie about. How long it lies is its
+ * sfs::LifespanComponent's (none: until it's cleared or its tile goes).
  */
 struct [[sfs::component]] Remains
 {
   /** What it is: each kind has its own most that may lie about. */
   RemainsKind kind = RemainsKind::Gib;
-  /** Seconds it lies about. */
-  [[sfs::range(0, 300)]] float life = 20.0f;
-
-  /** Seconds it's been lying about. */
-  [[sfs::hide]] float age = 0.0f;
 };
 
 } // namespace rotgut

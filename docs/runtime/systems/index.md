@@ -13,6 +13,8 @@ the update phase.
 - **[Prefab system](./prefab-system/index.md)**: `PrefabSystem`, copies of
   prefabs made while the game runs (`spawn`, `despawn`), from systems and
   scripts. Every `StandardScene` has one.
+- **Lifespan system** (below): `LifespanSystem`, which destroys what's given
+  a lifespan once it runs out. Every playing scene has one.
 - **2D physics** (below): `PhysicsSystem2D`, bodies and boxes on a 2D game's
   plane, with contacts told to game objects.
 - **[3D physics](../physics-3d/index.md)**: `PhysicsSystem3D`, rigid bodies
@@ -25,6 +27,27 @@ suffix (`RigidBody3DComponent`, `BoxCollider3DComponent`, `PhysicsSystem3D`).
 For how systems fit into the scene lifecycle, see
 [Game & scenes](../game-and-scenes/index.md). For drawing, see
 [Rendering](../rendering/index.md).
+
+## Lifespans
+
+An `sfs::LifespanComponent` destroys its entity, with everything below it,
+once its `seconds` run out, as Unreal's `SetLifeSpan` and Unity's
+`Destroy(object, delay)`: a spent shell, a gib, a corpse left lying. Add it as
+the entity is spawned, or put it on the prefab; set `seconds` again to give
+it longer. Its `seconds` are what's left, so other code can read how soon
+it goes (to clear the ones due soonest when too many lie about).
+
+```cpp
+const sfs::Entity shell = prefabs().spawn(shellPrefab, at);
+shell.addComponent<sfs::LifespanComponent>(sfs::LifespanComponent{8.0f});
+```
+
+`LifespanSystem` counts lifespans down once a frame on game time, so they
+pause, slow and speed up with the game. `startScripts()` adds it as a scene
+starts playing, so an edited scene's entities never run out; a test scene
+that doesn't play adds its own (`scene.addSystem<sfs::LifespanSystem>(scene)`).
+Memory: nothing of its own; per frame, a subtraction for each entity with a
+lifespan.
 
 ## 2D physics
 

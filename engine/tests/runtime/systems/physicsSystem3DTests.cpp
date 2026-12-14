@@ -22,6 +22,7 @@
 #include "engine/runtime/systems/physicsSystem3D.h"
 
 #include <glm/glm/ext/vector_float3.hpp>
+#include <glm/glm/geometric.hpp>
 
 #include <algorithm>
 #include <array>
@@ -504,6 +505,87 @@ int main()
     world.physics.addImpulse(puck, {0.0f, 3.0f, 0.0f}); // mass 1: +3 m/s
     world.run(FRAME);
     CHECK(testing::approx(world.physics.velocity(puck).y, 3.0f, 1e-2f));
+  }
+
+  TEST("an impulse off a body's middle should spin it as well as push it")
+  {
+    World world;
+    world.physics.setGravity(glm::vec3(0.0f));
+    Entity puck = world.box({0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, true);
+    world.run(FRAME);
+    // At its +x face, pushed along +y: it turns about +z.
+    world.physics.addImpulseAt(puck, {0.0f, 1.0f, 0.0f}, {0.5f, 0.0f, 0.0f});
+    world.run(FRAME);
+    CHECK(testing::approx(world.physics.velocity(puck).y, 1.0f, 0.02f));
+    CHECK(world.physics.angularVelocity(puck).z > 1.0f);
+
+    // Through its middle, it only moves.
+    Entity other = world.box({5.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, true);
+    world.run(FRAME);
+    world.physics.addImpulseAt(other, {0.0f, 1.0f, 0.0f}, {5.0f, 0.0f, 0.0f});
+    world.run(FRAME);
+    CHECK(testing::approx(world.physics.angularVelocity(other).z, 0.0f, 1e-3f));
+  }
+
+  TEST("a blast should push bodies out, less towards its edge, none past it")
+  {
+    World world;
+    world.physics.setGravity(glm::vec3(0.0f));
+    Entity near = world.box({1.0f, 0.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, true);
+    Entity far = world.box({0.0f, -3.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, true);
+    Entity out = world.box({6.0f, 0.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, true);
+    world.run(FRAME);
+
+    for (const Entity& body : {near, far, out})
+      world.physics.addExplosionImpulse(body, 10.0f, glm::vec3(0.0f), 5.0f);
+
+    world.run(FRAME);
+    // Mass 1: 10 m/s at the middle, falling evenly to none at 5 m.
+    CHECK(testing::approx(world.physics.velocity(near).x, 8.0f, 0.05f));
+    CHECK(testing::approx(world.physics.velocity(far).y, -4.0f, 0.05f));
+    CHECK(testing::approx(world.physics.velocity(far).x, 0.0f, 1e-3f));
+    CHECK(world.physics.velocity(out) == glm::vec3(0.0f));
+
+    // From below its middle, it lifts what it throws.
+    Entity lifted = world.box({-2.0f, 0.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, true);
+    world.run(FRAME);
+    world.physics.addExplosionImpulse(
+        lifted, 10.0f, glm::vec3(0.0f), 5.0f, 1.0f);
+    world.run(FRAME);
+    CHECK(world.physics.velocity(lifted).x < -1.0f);
+    CHECK(world.physics.velocity(lifted).z > 1.0f);
+  }
+
+  TEST("a body come to rest should fall asleep, and wake when it's pushed")
+  {
+    World world;
+    Entity floor = world.ground();
+    Entity crate = world.box({0.0f, 0.0f, 3.0f}, {1.0f, 1.0f, 1.0f}, true);
+    world.run(0.3);
+    CHECK(!world.physics.sleeping(crate)); // falling
+    world.run(4.0);
+    CHECK(world.physics.sleeping(crate));
+    CHECK(!world.physics.sleeping(floor)); // static: never a sleeper
+
+    world.physics.addImpulse(crate, {0.0f, 0.0f, 5.0f});
+    world.run(FRAME);
+    CHECK(!world.physics.sleeping(crate));
+  }
+
+  TEST("a body should go no faster than its max speed")
+  {
+    World world;
+    Entity thrown = world.box({0.0f, 0.0f, 50.0f}, {1.0f, 1.0f, 1.0f}, true);
+    RigidBody3DComponent* body = thrown.getComponent<RigidBody3DComponent>();
+    body->maxSpeed = 5.0f;
+    body->velocity = {40.0f, 0.0f, 0.0f};
+    world.run(FRAME);
+    CHECK(glm::length(world.physics.velocity(thrown)) <= 5.01f);
+
+    // Falling a long way, it never passes it either.
+    world.run(2.0);
+    CHECK(glm::length(world.physics.velocity(thrown)) <= 5.01f);
+    CHECK(glm::length(world.physics.velocity(thrown)) > 4.0f);
   }
 
   TEST("a body made with a velocity should move at it from its first update")

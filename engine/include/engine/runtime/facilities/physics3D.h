@@ -43,6 +43,34 @@ class Physics3D
 {
 public:
   /**
+   * A blast's push on a dynamic body (Unity's AddExplosionForce, as an
+   * impulse): out from the blast's middle, through the body's centre of
+   * mass, `strength` at the middle falling evenly to none at `radius`. Find
+   * the bodies in reach with overlap().
+   *
+   *   // In a System (a Service changes only what its events hand it):
+   *   const std::size_t near =
+   *       physics().overlap(blast, at, glm::quat(1, 0, 0, 0), m_near);
+   *
+   *   for (std::size_t i = 0; i < near; ++i)
+   *     physics().addExplosionImpulse(
+   *         registry->getEntity(m_near[i]), 40.0f, at, 6.0f, 1.0f);
+   *
+   * @param entity the body's entity
+   * @param strength the push at the blast's middle (mass * velocity change)
+   * @param centre the blast's middle, in the world
+   * @param radius how far it reaches; a body's centre of mass past it isn't
+   *        pushed
+   * @param upwards how far below the middle the push comes from, so it
+   *        lifts what it throws (0: straight out)
+   */
+  void addExplosionImpulse(const Entity& entity,
+                           float strength,
+                           const glm::vec3& centre,
+                           float radius,
+                           float upwards = 0.0f) const;
+
+  /**
    * A steady push on a dynamic body, for the next step (push every frame to
    * keep pushing).
    * @param entity the body's entity
@@ -56,6 +84,18 @@ public:
    * @param impulse the push, in world units
    */
   void addImpulse(const Entity& entity, const glm::vec3& impulse) const;
+
+  /**
+   * A sudden push on a dynamic body at a point (Unity's AddForceAtPosition
+   * with an impulse): off its centre of mass, it spins the body as well (a
+   * shot to a crate's corner).
+   * @param entity the body's entity
+   * @param impulse the push, in world units
+   * @param point where it's pushed, in the world
+   */
+  void addImpulseAt(const Entity& entity,
+                    const glm::vec3& impulse,
+                    const glm::vec3& point) const;
 
   /**
    * A dynamic body's spin.
@@ -163,6 +203,17 @@ public:
    *        read-only
    * @return the copy; null without physics
    */
+  /**
+   * Whether a dynamic body is asleep (Unity's IsSleeping): it's been still
+   * for a moment, so physics stopped moving it until something touches or
+   * pushes it. What's come to rest: a body that's fallen, a crate that's
+   * landed.
+   * @param entity the body's entity
+   * @return true while it sleeps; false while it moves, and for no dynamic
+   *         body
+   */
+  bool sleeping(const EntityView& entity) const;
+
   std::shared_ptr<const CollisionWorld3D>
   snapshot(const std::function<bool(const EntityView&)>& include = {}) const;
 

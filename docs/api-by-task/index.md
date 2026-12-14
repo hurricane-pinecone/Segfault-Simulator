@@ -15,6 +15,7 @@ than an umbrella header.
 | Data about the scene, not any one entity (a clock, the weather, a run's score) | Scene data: a struct marked `[[sfs::scene_data]]`, added with `registry->addSceneData<T>()`, written by one owner with `sceneData<T>()`, read by everyone else with `sceneData<const T>()`. [ECS](../core/ecs/index.md) | `<engine/core/ecs/sceneData.h>` |
 | Data shared by many entities (a model's specs, a weapon type) | A ScriptableObject asset (`struct WeaponSpec : sfs::ScriptableObject`), held with `sfs::AssetRef<T>`, lists with `sfs::AssetRefList<T>`; found by name with `assets().find<T>("name")`, all of a type with `assets().all<T>()`. [Game scripts](../editor/scripting/index.md) | `<engine/core/assets/scriptableObject.h>` |
 | Something to spawn later (a bullet, a car, a gib) | An `sfs::PrefabRef` field, spawned with `prefabs().spawn(ref, transform, parent)` and removed with `prefabs().despawn(root)`. [Prefab system](../runtime/systems/prefab-system/index.md) | `<engine/core/assets/prefabRef.h>`, `<engine/runtime/facilities/prefabs.h>` |
+| Something gone after a while (a shell, a gib, a corpse) | An `sfs::LifespanComponent` (`seconds`), added as it's spawned or put on its prefab: it's destroyed with everything below it when its time runs out. Never an age field and a countdown of your own. [Lifespans](../runtime/systems/index.md#lifespans) | `<engine/core/components/lifespanComponent.h>` |
 
 ## Linking entities
 
@@ -64,7 +65,9 @@ All through the engine's facilities, called directly
 | --- | --- | --- |
 | What a line hits | `physics().raycast(ray, max)`; everything along it, `raycastAll`. | `<engine/runtime/facilities/physics3D.h>` |
 | What's in a space | `physics().overlap(shape, position, rotation, out, filter)`, or just whether anything is: `overlaps(...)`. | `<engine/runtime/facilities/physics3D.h>` |
-| A body's velocity, or to push it | `physics().velocity(e)`; `addForce`, `addImpulse`; or set the rigid body's `velocity`. [3D physics](../runtime/physics-3d/index.md) | `<engine/runtime/facilities/physics3D.h>` |
+| A body's velocity, or to push it | `physics().velocity(e)`; `addForce`, `addImpulse`, `addImpulseAt` (at a point: it spins too); or set the rigid body's `velocity`. Cap its speed with the rigid body's `maxSpeed`, never by clamping its velocity yourself. [3D physics](../runtime/physics-3d/index.md) | `<engine/runtime/facilities/physics3D.h>` |
+| A blast's push | `physics().addExplosionImpulse(e, strength, centre, radius, upwards)` on each body an `overlap` finds. Never a falloff and direction of your own. [Pushes at a point, and blasts](../runtime/physics-3d/index.md#pushes-at-a-point-and-blasts) | `<engine/runtime/facilities/physics3D.h>` |
+| Whether a body has come to rest | `physics().sleeping(e)` (fully at rest, with all it touches); for "slow enough to look settled", its `velocity(e)` against a threshold of your own. [Sleeping](../runtime/physics-3d/index.md#sleeping) | `<engine/runtime/facilities/physics3D.h>` |
 | What's under the mouse | `cameras().screenRay(pixel)`, then a raycast; or `meshes().pickEntity(ray)`. | `<engine/runtime/facilities/cameras.h>` |
 | Time | `update(deltaTime)`'s step; `time().gameTime()`, `realTime()`, `paused()`. | `<engine/runtime/facilities/time.h>` |
 
@@ -84,7 +87,7 @@ All through the engine's facilities, called directly
 | Angles and headings | `sfs::math::deltaAngle`, `moveTowardsAngle`, `headingOf(dir)`, `directionOf(heading)`, `yawRotation`, `yawOf`, `wrapAngle`. Never `atan2`/`cos`/`sin` by hand. [Game math](../core/math/index.md) | `<engine/core/math/angles.h>` |
 | Easing a value over time | `sfs::math::moveTowards` (steady rate), `damp(current, target, rate, dt)` (smooth, frame-rate independent: drag, cameras), `inverseLerp`, `remap`. | `<engine/core/math/approach.h>` |
 | A direction that may be zero | `sfs::math::normalizeOr(v, fallback)`; `leftOf(v)`. | `<engine/core/math/vectors.h>` |
-| Random numbers and points | An `sfs::random::Stream` the system keeps, made in `create()` with `Stream::named("spawns")`, and `sfs::math::randomRange`, `randomChance`, `randomIndex`, `randomAngle`, `randomInCircle`, `randomInRing`, `randomOnSphere`. Never `std::uniform_real_distribution`, `g() % n` or a generator seeded from `sfs::random::next()`. | `<engine/core/math/randomDraws.h>`, `<engine/core/util/random.h>` |
+| Random numbers and points | An `sfs::random::Stream` the system keeps, made in `create()` with `Stream::named("spawns")`, and `sfs::math::randomRange`, `randomChance`, `randomIndex`, `randomWeighted` (each item as likely as its weight; `weightedIndex` for a draw from a hash), `randomAngle`, `randomInCircle`, `randomInRing`, `randomOnSphere`. Never `std::uniform_real_distribution`, `g() % n` or a generator seeded from `sfs::random::next()`. | `<engine/core/math/randomDraws.h>`, `<engine/core/util/random.h>` |
 | To report bad data | `LOG_ERROR` / `LOG_WARN`, then carry on with a safe fallback. Never throw or abort. | `<engine/core/logger/logger.h>` |
 
 ## Before you finish

@@ -1,6 +1,7 @@
 #include "services/DeathService.h"
 
 #include <engine/core/components/capsuleCollider3DComponent.h>
+#include <engine/core/components/lifespanComponent.h>
 #include <engine/core/components/ragdollComponent.h>
 #include <engine/core/components/rigidBody3DComponent.h>
 #include <engine/core/ecs/entity.h>
@@ -35,8 +36,6 @@ constexpr float BODY_PUSH = 0.035f;
 constexpr float PART_PUSH = 0.06f;
 // How much it lifts a body for each m/s it throws it along.
 constexpr float LIFT = 0.5f;
-// The fastest a part is thrown, m/s.
-constexpr float FASTEST = 14.0f;
 } // namespace
 
 void DeathService::create()
@@ -104,8 +103,9 @@ void DeathService::onZombieKilled(const ZombieKilledEvent& killed)
   if (!settings)
     return;
 
-  killed.zombie.addComponent<Remains>(Remains{
-      RemainsKind::Corpse, settings->gore.getOrDefault().corpseTime, 0.0f});
+  killed.zombie.addComponent<Remains>(Remains{RemainsKind::Corpse});
+  killed.zombie.addComponent<sfs::LifespanComponent>(
+      sfs::LifespanComponent{settings->gore.getOrDefault().corpseTime});
 }
 
 void DeathService::push(const sfs::Entity& body,
@@ -120,11 +120,8 @@ void DeathService::push(const sfs::Entity& body,
 
   // Along the ground the shot went, and a little up.
   const glm::vec3 along(glm::normalize(flat), LIFT);
-  throwRagdoll(body,
-               point,
-               along * (damage * BODY_PUSH),
-               along * (damage * PART_PUSH),
-               FASTEST);
+  throwRagdoll(
+      body, point, along * (damage * BODY_PUSH), along * (damage * PART_PUSH));
 }
 
 } // namespace rotgut

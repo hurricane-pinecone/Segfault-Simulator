@@ -9,7 +9,9 @@
 #include <engine/core/hierarchy/hierarchy.h>
 #include <engine/core/math/angles.h>
 #include <engine/core/math/approach.h>
+#include <engine/runtime/facilities/animation.h>
 #include <engine/runtime/facilities/physics3D.h>
+#include "components/BodyAnimation.h"
 #include "components/Knockback.h"
 #include "components/Mover.h"
 #include "components/Zombie.h"
@@ -40,18 +42,15 @@ constexpr float STAGGER_DRAG = 7.0f;
 constexpr float STAGGER_PER_SPEED = 0.08f;
 constexpr float LONGEST_STAGGER = 0.6f;
 // A fall: how much of the shove throws the whole body and the part struck,
-// how much it lifts, and the fastest a bone may fly.
+// and how much it lifts.
 constexpr float BODY_SHARE = 0.8f;
 constexpr float PART_SHARE = 0.5f;
 constexpr float LIFT = 0.35f;
-constexpr float FASTEST = 14.0f;
 // How long it lies at least and at most, and how slow its middle must be to
 // count as come to rest.
 constexpr float LIE_LEAST = 1.2f;
 constexpr float LIE_MOST = 4.0f;
 constexpr float AT_REST = 0.4f;
-// How long its get-up clip takes (makeArt.py's getUpBack and getUpFront).
-constexpr float GET_UP = 1.4f;
 // How hard a fall is felt, for each m/s of the shove.
 constexpr float FELT_PER_SPEED = 0.04f;
 } // namespace
@@ -79,8 +78,7 @@ void KnockdownSystem::update(double deltaTime)
         throwRagdoll(entity,
                      shove.point,
                      shove.velocity * BODY_SHARE,
-                     shove.velocity * PART_SHARE,
-                     FASTEST);
+                     shove.velocity * PART_SHARE);
 
       continue;
     }
@@ -153,7 +151,7 @@ void KnockdownSystem::update(double deltaTime)
 
     if (fallen.stage == FallStage::GettingUp)
     {
-      if (fallen.time >= GET_UP)
+      if (fallen.time >= gettingUp(entity, fallen))
         m_done.push_back(entity);
 
       continue;
@@ -171,6 +169,19 @@ void KnockdownSystem::update(double deltaTime)
 
   for (const sfs::Entity& entity : m_done)
     entity.removeComponent<KnockedDown>();
+}
+
+float KnockdownSystem::gettingUp(const sfs::Entity& entity,
+                                 const KnockedDown& fallen) const
+{
+  const BodyAnimation* clips = entity.getComponent<const BodyAnimation>();
+
+  if (!clips)
+    return 0.0f;
+
+  return animation().length(
+      clips->rig,
+      fallen.faceDown ? clips->getUpFrontClip : clips->getUpBackClip);
 }
 
 void KnockdownSystem::knockDown(const sfs::Entity& zombie, const Shove& shove)
@@ -198,8 +209,7 @@ void KnockdownSystem::knockDown(const sfs::Entity& zombie, const Shove& shove)
   const glm::vec3 thrown =
       shove.velocity +
       glm::vec3(0.0f, 0.0f, LIFT * glm::length(glm::vec2(shove.velocity)));
-  throwRagdoll(
-      zombie, shove.point, thrown * BODY_SHARE, thrown * PART_SHARE, FASTEST);
+  throwRagdoll(zombie, shove.point, thrown * BODY_SHARE, thrown * PART_SHARE);
   send(HeavyImpactEvent{std::clamp(speed * FELT_PER_SPEED, 0.2f, 0.6f)});
 }
 

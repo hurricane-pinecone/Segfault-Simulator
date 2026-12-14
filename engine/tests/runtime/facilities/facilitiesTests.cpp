@@ -234,6 +234,9 @@ int main()
       CHECK(!physics.hasBody(entity));
       CHECK(physics.revision() == 0u);
       physics.addImpulse(entity, {1.0f, 0.0f, 0.0f});
+      physics.addImpulseAt(entity, {1.0f, 0.0f, 0.0f}, {});
+      physics.addExplosionImpulse(entity, 10.0f, {}, 5.0f);
+      CHECK(!physics.sleeping(entity));
 
       const facility::Navigation navigation = scene.navigation();
       CHECK(!navigation.available());

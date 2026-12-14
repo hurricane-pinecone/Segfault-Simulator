@@ -158,4 +158,70 @@ glm::vec3 randomInSphere(Generator& generator, float radius = 1.0f)
   return randomOnSphere(generator, radius * std::cbrt(random01(generator)));
 }
 
+/**
+ * Which of `count` items a number in [0, 1) lands on when each item takes a
+ * share as big as its weight (Godot's rand_weighted): for a pick whose draw
+ * comes from somewhere other than a generator, such as a hash of a place.
+ * Walks the weights twice; allocates nothing.
+ * @param count how many items
+ * @param weightOf gives item i's weight (a float); none, zero or less never
+ *        lands
+ * @param unit the number, in [0, 1)
+ * @return the index; `count` if no item has any weight
+ */
+template <typename WeightOf>
+std::size_t weightedIndex(std::size_t count, WeightOf&& weightOf, float unit)
+{
+  float total = 0.0f;
+
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    const float weight = static_cast<float>(weightOf(i));
+    total += weight > 0.0f ? weight : 0.0f;
+  }
+
+  if (total <= 0.0f)
+    return count;
+
+  float left = unit * total;
+  std::size_t last = count;
+
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    const float weight = static_cast<float>(weightOf(i));
+
+    if (weight <= 0.0f)
+      continue;
+
+    last = i;
+
+    if (left < weight)
+      return i;
+
+    left -= weight;
+  }
+
+  // Rounding can leave a sliver past the last weight: it's the last item's.
+  return last;
+}
+
+/**
+ * A random one of `count` items, each as likely as its weight (Godot's
+ * rand_weighted): weightedIndex() with a draw of the generator.
+ *
+ *   const std::size_t loot = randomWeighted(m_random, drops.size(),
+ *       [&](std::size_t i) { return drops[i].weight; });
+ *
+ * @param generator a uniform random bit generator
+ * @param count how many items
+ * @param weightOf gives item i's weight; none, zero or less is never picked
+ * @return the index; `count` if no item has any weight
+ */
+template <typename Generator, typename WeightOf>
+std::size_t
+randomWeighted(Generator& generator, std::size_t count, WeightOf&& weightOf)
+{
+  return weightedIndex(count, weightOf, random01(generator));
+}
+
 } // namespace sfs::math

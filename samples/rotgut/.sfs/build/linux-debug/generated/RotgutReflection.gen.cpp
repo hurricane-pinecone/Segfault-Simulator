@@ -899,21 +899,6 @@ void sfsRegisterModule(sfs::reflect::TypeRegistry& registry)
       };
       type.fields.push_back(std::move(field));
     }
-    {
-      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::Remains&>().life)>, float>,
-                    "Remains::life must be float");
-      FieldInfo field;
-      field.name = "life";
-      field.displayName = "Life";
-      field.kind = FieldKind::Float;
-      field.attributes.hasRange = true;
-      field.attributes.min = static_cast<float>(0);
-      field.attributes.max = static_cast<float>(300);
-      field.address = [](void* object) -> void* {
-        return &objectAs<rotgut::Remains>(object)->life;
-      };
-      type.fields.push_back(std::move(field));
-    }
     registry.add(std::move(type));
   }
   { // rotgut::Survivor (Survivor.h)

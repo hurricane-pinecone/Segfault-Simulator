@@ -115,8 +115,9 @@ copy keeps your size, like any other prefab change. To check them, turn on
 - **Dynamic bodies** move by physics. Set how fast one moves by writing its
   `RigidBody3DComponent::velocity` (and `angularVelocity` for its spin), as
   Unity's `Rigidbody.velocity` or Godot's `linear_velocity`; push it with
-  `physics().addImpulse(entity, impulse)` (a sudden push, e.g. a jump) or
-  `addForce` (a steady push; call it every frame). Setting the transform
+  `physics().addImpulse(entity, impulse)` (a sudden push, e.g. a jump),
+  `addImpulseAt` (a push at a point, which spins it), `addExplosionImpulse`
+  (a blast's) or `addForce` (a steady push; call it every frame). Setting the transform
   teleports the body.
 - **Kinematic and static bodies** move by their transform. A kinematic body
   moved this way sweeps through the world, pushing what's in its way.
@@ -147,6 +148,57 @@ Velocities are ignored on kinematic bodies, and angular velocity on one with
 
 A dynamic body can be a child. Physics works in world space and writes the
 result back relative to the parent.
+
+### Pushes at a point, and blasts
+
+`physics().addImpulseAt(entity, impulse, point)` pushes a body at a point in
+the world, as Unity's `AddForceAtPosition` (with an impulse) and Godot's
+`apply_impulse(impulse, offset)`: off its centre of mass it spins as well as
+moves, so a shot to a crate's corner turns it.
+
+`physics().addExplosionImpulse(entity, strength, centre, radius, upwards)` is
+a blast's push, as Unity's `AddExplosionForce`: out from `centre` through the
+body's centre of mass, `strength` (mass times velocity change) at the middle
+falling evenly to none at `radius`. `upwards` moves the push's origin that far
+below the centre, so the blast lifts what it throws. It pushes one body: find
+the bodies in reach with an [overlap query](#overlap-queries).
+
+```cpp
+const sfs::CollisionShape3D ball{
+    sfs::CollisionShape3D::Kind::Sphere, glm::vec3(radius), glm::vec3(0.0f)};
+const std::size_t near = physics().overlap(
+    ball, at, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), m_near,
+    {.staticBodies = false, .kinematicBodies = false});
+
+for (std::size_t i = 0; i < near; ++i)
+{
+  const sfs::Entity body = registry->getEntity(m_near[i]);
+  physics().addExplosionImpulse(body, 40.0f, at, radius, 1.0f);
+}
+```
+
+### Speed limit
+
+`RigidBody3DComponent::maxSpeed` (m/s, default 500) is the fastest physics
+lets a dynamic body go, as Unity's `maxLinearVelocity`: a limb thrown hard,
+or something falling a long way, never goes faster. A speed written to
+`velocity` past it is cut to it at the next step.
+
+### Sleeping
+
+A dynamic body that's been still for half a second falls asleep: physics
+stops moving it until something touches or pushes it (a collision, an
+impulse, a new velocity, a move of its transform). `physics().sleeping(e)`
+tells, as Unity's `Rigidbody.IsSleeping()`: whether something has come fully
+to rest (a crate that's landed, a body that's stopped tumbling). It's false
+while the body moves, and for anything that isn't a dynamic body.
+
+Bodies sleep together: a body falls asleep only once everything touching it
+(and everything touching those) is still too, so a ragdoll's bones sleep
+together, and a body in a pile that's still settling stays awake. For a
+game's own "nearly still" (freezing a ragdoll once it's slow enough to look
+settled), check its speed, `physics().velocity(e)`, against your own
+threshold: that's a choice of feel, and it comes sooner than sleep.
 
 ## Collisions and triggers
 

@@ -47,7 +47,10 @@
    "touchStatic": false
   },
   "Remains": {
-   "life": 25.0
+   "kind": "Gib"
+  },
+  "LifespanComponent": {
+   "seconds": 25.0
   },
   "ParticleEmitterComponent": {
    "asset": "asset:53c5914aae2c55a69ab4b6279f05c391",

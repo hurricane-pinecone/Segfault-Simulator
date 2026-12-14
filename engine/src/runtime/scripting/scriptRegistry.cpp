@@ -10,6 +10,7 @@
 #include "engine/runtime/scripting/sceneScripts.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
 #include "engine/runtime/systems/cameraSystem.h"
+#include "engine/runtime/systems/lifespanSystem.h"
 #include "engine/runtime/systems/navigationSystem.h"
 #include "engine/runtime/systems/physicsSystem2D.h"
 #include "engine/runtime/systems/physicsSystem3D.h"
@@ -110,6 +111,11 @@ void startScripts(Scene& scene,
   // Playing now: animators move their joints, their time running.
   if (AnimationSystem* animation = scene.tryGetSystem<AnimationSystem>())
     animation->setLive(true);
+
+  // What's given a lifespan goes when it runs out, in play only: an edited
+  // scene's entities stay.
+  if (!scene.tryGetSystem<LifespanSystem>())
+    scene.addSystem<LifespanSystem>(scene);
 
   for (const std::string& name : scripts.systems)
   {

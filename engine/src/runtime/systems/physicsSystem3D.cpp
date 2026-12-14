@@ -285,7 +285,7 @@ struct BodyDesc
            a.friction == b.friction && a.bounciness == b.bounciness &&
            a.linearDamping == b.linearDamping &&
            a.angularDamping == b.angularDamping &&
-           a.gravityScale == b.gravityScale &&
+           a.gravityScale == b.gravityScale && a.maxSpeed == b.maxSpeed &&
            a.lockRotation == b.lockRotation && a.touchStatic == b.touchStatic;
   }
 };
@@ -423,8 +423,8 @@ bool matches(const Parts& parts, const BodyDesc& desc)
          a.friction == b.friction && a.bounciness == b.bounciness &&
          a.linearDamping == b.linearDamping &&
          a.angularDamping == b.angularDamping &&
-         a.gravityScale == b.gravityScale && a.lockRotation == b.lockRotation &&
-         a.touchStatic == b.touchStatic;
+         a.gravityScale == b.gravityScale && a.maxSpeed == b.maxSpeed &&
+         a.lockRotation == b.lockRotation && a.touchStatic == b.touchStatic;
 }
 
 bool sameTransform(const TransformComponent& a, const TransformComponent& b)
@@ -997,6 +997,7 @@ struct PhysicsSystem3D::Impl
     settings.mLinearDamping = body.linearDamping;
     settings.mAngularDamping = body.angularDamping;
     settings.mGravityFactor = body.gravityScale;
+    settings.mMaxLinearVelocity = std::max(body.maxSpeed, 0.01f);
 
     if (desc.motion == JPH::EMotionType::Dynamic)
     {
@@ -2288,6 +2289,45 @@ void PhysicsSystem3D::addImpulse(const Entity& entity, const glm::vec3& impulse)
     m->bodies().AddImpulse(*body, toJolt(impulse));
 }
 
+void PhysicsSystem3D::addImpulseAt(const Entity& entity,
+                                   const glm::vec3& impulse,
+                                   const glm::vec3& point)
+{
+  if (const auto body = m->dynamicBody(entity))
+    m->bodies().AddImpulse(
+        *body, toJolt(impulse), JPH::RVec3(point.x, point.y, point.z));
+}
+
+void PhysicsSystem3D::addExplosionImpulse(const Entity& entity,
+                                          float strength,
+                                          const glm::vec3& centre,
+                                          float radius,
+                                          float upwards)
+{
+  const auto body = m->dynamicBody(entity);
+
+  if (!body || radius <= 0.0f)
+    return;
+
+  // Out from the blast's middle (lowered by `upwards`, so it lifts), its
+  // strength falling to none at its edge, through the body's centre of mass.
+  const JPH::RVec3 centreOfMass = m->bodies().GetCenterOfMassPosition(*body);
+  const glm::vec3 middle(
+      centreOfMass.GetX(), centreOfMass.GetY(), centreOfMass.GetZ());
+  const glm::vec3 from = centre - glm::vec3(0.0f, 0.0f, upwards);
+  const float away = glm::distance(middle, centre);
+
+  if (away >= radius)
+    return;
+
+  const glm::vec3 out = middle - from;
+  const float length = glm::length(out);
+  const glm::vec3 direction =
+      length > 1e-5f ? out / length : glm::vec3(0.0f, 0.0f, 1.0f);
+  m->bodies().AddImpulse(
+      *body, toJolt(direction * strength * (1.0f - away / radius)));
+}
+
 void PhysicsSystem3D::addForce(const Entity& entity, const glm::vec3& force)
 {
   if (const auto body = m->dynamicBody(entity))
@@ -2297,6 +2337,12 @@ void PhysicsSystem3D::addForce(const Entity& entity, const glm::vec3& force)
 const PhysicsSystem3D::UpdateStats& PhysicsSystem3D::lastUpdateStats() const
 {
   return m->stats;
+}
+
+bool PhysicsSystem3D::sleeping(const Entity& entity) const
+{
+  const auto body = m->dynamicBody(entity);
+  return body && !m->bodies().IsActive(*body);
 }
 
 bool PhysicsSystem3D::hasBody(const Entity& entity) const

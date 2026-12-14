@@ -28,6 +28,16 @@ namespace
 std::atomic<bool> s_warned{false};
 } // namespace
 
+void Physics3D::addExplosionImpulse(const Entity& entity,
+                                    float strength,
+                                    const glm::vec3& centre,
+                                    float radius,
+                                    float upwards) const
+{
+  if (PhysicsSystem3D* physics = backend())
+    physics->addExplosionImpulse(entity, strength, centre, radius, upwards);
+}
+
 void Physics3D::addForce(const Entity& entity, const glm::vec3& force) const
 {
   if (PhysicsSystem3D* physics = backend())
@@ -38,6 +48,14 @@ void Physics3D::addImpulse(const Entity& entity, const glm::vec3& impulse) const
 {
   if (PhysicsSystem3D* physics = backend())
     physics->addImpulse(entity, impulse);
+}
+
+void Physics3D::addImpulseAt(const Entity& entity,
+                             const glm::vec3& impulse,
+                             const glm::vec3& point) const
+{
+  if (PhysicsSystem3D* physics = backend())
+    physics->addImpulseAt(entity, impulse, point);
 }
 
 glm::vec3 Physics3D::angularVelocity(const EntityView& entity) const
@@ -110,6 +128,12 @@ void Physics3D::setGravity(const glm::vec3& gravity) const
 {
   if (PhysicsSystem3D* physics = backend())
     physics->setGravity(gravity);
+}
+
+bool Physics3D::sleeping(const EntityView& entity) const
+{
+  const PhysicsSystem3D* physics = backend();
+  return physics && physics->sleeping(detail::EntityAccess::entity(entity));
 }
 
 std::shared_ptr<const CollisionWorld3D>

@@ -133,7 +133,8 @@
          "angularDamping": 0.6,
          "gravityScale": 1.0,
          "lockRotation": false,
-         "touchStatic": false
+         "touchStatic": false,
+         "maxSpeed": 14.0
         },
         "BodyPart": {
          "part": "Torso"
@@ -163,7 +164,8 @@
          "angularDamping": 0.6,
          "gravityScale": 1.0,
          "lockRotation": false,
-         "touchStatic": false
+         "touchStatic": false,
+         "maxSpeed": 14.0
         },
         "CharacterJoint3DComponent": {
          "$target": "4271278881",
@@ -216,7 +218,8 @@
          "angularDamping": 0.6,
          "gravityScale": 1.0,
          "lockRotation": false,
-         "touchStatic": false
+         "touchStatic": false,
+         "maxSpeed": 14.0
         },
         "CharacterJoint3DComponent": {
          "$target": "3666194959",
@@ -269,7 +272,8 @@
          "angularDamping": 0.6,
          "gravityScale": 1.0,
          "lockRotation": false,
-         "touchStatic": false
+         "touchStatic": false,
+         "maxSpeed": 14.0
         },
         "CharacterJoint3DComponent": {
          "$target": "3666194959",
@@ -322,7 +326,8 @@
          "angularDamping": 0.6,
          "gravityScale": 1.0,
          "lockRotation": false,
-         "touchStatic": false
+         "touchStatic": false,
+         "maxSpeed": 14.0
         },
         "CharacterJoint3DComponent": {
          "$target": "3666194959",
@@ -375,7 +380,8 @@
          "angularDamping": 0.6,
          "gravityScale": 1.0,
          "lockRotation": false,
-         "touchStatic": false
+         "touchStatic": false,
+         "maxSpeed": 14.0
         },
         "CharacterJoint3DComponent": {
          "$target": "4271278881",
@@ -428,7 +434,8 @@
          "angularDamping": 0.6,
          "gravityScale": 1.0,
          "lockRotation": false,
-         "touchStatic": false
+         "touchStatic": false,
+         "maxSpeed": 14.0
         },
         "CharacterJoint3DComponent": {
          "$target": "4271278881",

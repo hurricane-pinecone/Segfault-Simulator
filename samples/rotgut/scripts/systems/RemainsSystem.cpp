@@ -1,5 +1,6 @@
 #include "systems/RemainsSystem.h"
 
+#include <engine/core/components/lifespanComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/query.h>
 #include <engine/core/ecs/queryView.h>
@@ -24,8 +25,8 @@ namespace rotgut
 
 namespace
 {
-// The age a remains past its life sorts at: the oldest of all.
-constexpr float SPENT = std::numeric_limits<float>::max();
+// The time left of remains with no lifespan: they go last.
+constexpr float LASTING = std::numeric_limits<float>::max();
 } // namespace
 
 void RemainsSystem::create()
@@ -34,9 +35,8 @@ void RemainsSystem::create()
   events().on<TileClearedEvent>(this, &RemainsSystem::onTileCleared);
 }
 
-void RemainsSystem::update(double deltaTime)
+void RemainsSystem::update(double)
 {
-  const float dt = static_cast<float>(deltaTime);
   const Settings* settings = registry->sceneData<const Settings>();
 
   if (!settings)
@@ -47,12 +47,12 @@ void RemainsSystem::update(double deltaTime)
   m_corpses.clear();
   m_wrecks.clear();
 
-  for (auto [entity, remains] : getEntities<Remains>())
+  for (auto [entity, remains] : getEntities<const Remains>())
   {
-    remains.age += dt;
     auto& loose = remains.kind == RemainsKind::Wreck ? m_wrecks : m_gibs;
-    auto& aged = remains.kind == RemainsKind::Corpse ? m_corpses : loose;
-    aged.emplace_back(remains.age > remains.life ? SPENT : remains.age, entity);
+    auto& kind = remains.kind == RemainsKind::Corpse ? m_corpses : loose;
+    const auto* lifespan = entity.getComponent<const sfs::LifespanComponent>();
+    kind.emplace_back(lifespan ? lifespan->seconds : LASTING, entity);
   }
 
   clear(m_gibs, gore.maxGibs);
@@ -60,21 +60,23 @@ void RemainsSystem::update(double deltaTime)
   clear(m_wrecks, gore.maxWrecks);
 }
 
-void RemainsSystem::clear(std::vector<std::pair<float, sfs::Entity>>& aged,
+void RemainsSystem::clear(std::vector<std::pair<float, sfs::Entity>>& left,
                           int most)
 {
   const std::size_t keep = static_cast<std::size_t>(std::max(most, 0));
 
-  if (aged.size() > keep)
-    std::nth_element(aged.begin(),
-                     aged.begin() + static_cast<std::ptrdiff_t>(keep),
-                     aged.end(),
-                     [](const auto& a, const auto& b)
-                     { return a.first < b.first; });
+  if (left.size() <= keep)
+    return;
 
-  for (std::size_t i = 0; i < aged.size(); ++i)
-    if (i >= keep || aged[i].first == SPENT)
-      prefabs().despawn(aged[i].second);
+  // The longest left first: those past `keep` are due soonest.
+  std::nth_element(left.begin(),
+                   left.begin() + static_cast<std::ptrdiff_t>(keep),
+                   left.end(),
+                   [](const auto& a, const auto& b)
+                   { return a.first > b.first; });
+
+  for (std::size_t i = keep; i < left.size(); ++i)
+    prefabs().despawn(left[i].second);
 }
 
 void RemainsSystem::onTileCleared(const TileClearedEvent& cleared)

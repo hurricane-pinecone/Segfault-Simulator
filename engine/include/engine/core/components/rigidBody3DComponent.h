@@ -31,6 +31,9 @@ namespace sfs
  * @param glm::vec3 velocity - dynamic: how fast code asks it to move, m/s
  * @param glm::vec3 angularVelocity - dynamic: how fast code asks it to spin,
  *                                    radians/s
+ * @param float maxSpeed - dynamic: the fastest physics lets it go, m/s
+ *                         (Unity's maxLinearVelocity): a body thrown hard
+ *                         isn't flung off the map
  *
  * velocity and angularVelocity are what game code asks a dynamic body to
  * move at: a value written is given to the body at the next physics update
@@ -54,6 +57,8 @@ struct [[sfs::component]] RigidBody3DComponent
   glm::vec3 velocity{0.0f};
   /** Dynamic: how fast code asks it to spin, radians a second an axis. */
   glm::vec3 angularVelocity{0.0f};
+  /** Dynamic: the fastest physics lets it go, in m/s. */
+  [[sfs::range(0.1, 500)]] float maxSpeed = 500.0f;
 };
 
 } // namespace sfs

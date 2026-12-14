@@ -17,20 +17,18 @@ namespace rotgut
 
 /**
  * Throws a body's ragdoll: every bone below `body` (each descendant with a
- * rigid body) is sped up by `whole`, the one nearest `point` by `part` more,
- * and none faster than `fastest`. Before the ragdoll simulates, the speeds
- * are what its bones start with.
+ * rigid body) is sped up by `whole`, the one nearest `point` by `part` more.
+ * Before the ragdoll simulates, the speeds are what its bones start with;
+ * none goes faster than its bone's maxSpeed.
  * @param body the body (the ragdoll's bones are below it)
  * @param point where it was struck, in the world
  * @param whole what every bone is sped up by, m/s
  * @param part what the bone struck is sped up by besides, m/s
- * @param fastest the fastest a bone may go, m/s
  */
 inline void throwRagdoll(const sfs::Entity& body,
                          const glm::vec3& point,
                          const glm::vec3& whole,
-                         const glm::vec3& part,
-                         float fastest)
+                         const glm::vec3& part)
 {
   sfs::RigidBody3DComponent* struck = nullptr;
   float nearest = std::numeric_limits<float>::max();
@@ -51,11 +49,6 @@ inline void throwRagdoll(const sfs::Entity& body,
 
   if (struck)
     struck->velocity += part;
-
-  for (sfs::RigidBody3DComponent& bone :
-       sfs::hierarchy::descendants<sfs::RigidBody3DComponent>(body))
-    if (glm::length(bone.velocity) > fastest)
-      bone.velocity = glm::normalize(bone.velocity) * fastest;
 }
 
 /**

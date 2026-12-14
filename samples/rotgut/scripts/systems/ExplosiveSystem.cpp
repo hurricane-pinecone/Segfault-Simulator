@@ -1,6 +1,7 @@
 #include "systems/ExplosiveSystem.h"
 
 #include <engine/core/components/contactReportComponent.h>
+#include <engine/core/components/lifespanComponent.h>
 #include <engine/core/components/meshRendererComponent.h>
 #include <engine/core/components/particleEmitterComponent.h>
 #include <engine/core/components/ragdollComponent.h>
@@ -49,9 +50,12 @@ constexpr float BLAST_PUSH = 2.0f;
 // How much of a blast survivors take, and how hard it throws them, m/s.
 constexpr float SURVIVOR_SHARE = 0.35f;
 constexpr float SURVIVOR_KNOCK = 7.0f;
-// How hard it throws what lies loose at its middle, m/s, and how much up.
+// How hard it throws what lies loose at its middle, m/s, and how much up: a
+// corpse's lift along the ground, and how far below the blast the rest are
+// thrown from, metres.
 constexpr float LOOSE_THROW = 10.0f;
 constexpr float LOOSE_LIFT = 0.6f;
+constexpr float LOOSE_UPWARDS = 1.0f;
 // How far a corpse's body may lie from where it fell, metres.
 constexpr float BODY_REACH = 1.5f;
 // The shortest and longest fuse a blast lights in another explosive.
@@ -152,7 +156,9 @@ void ExplosiveSystem::detonate(const sfs::Entity& entity,
     body->angularVelocity = sfs::math::randomInSphere(m_random, PART_SPIN);
     part.getComponent<Debris>()->flying = true;
     part.addComponent<sfs::ContactReportComponent>();
-    part.addComponent<Remains>(Remains{RemainsKind::Wreck, PART_LIFE, 0.0f});
+    part.addComponent<Remains>(Remains{RemainsKind::Wreck});
+    part.addComponent<sfs::LifespanComponent>(
+        sfs::LifespanComponent{PART_LIFE});
   }
 
   if (auto* flames = entity.getComponent<sfs::ParticleEmitterComponent>())
@@ -293,8 +299,7 @@ void ExplosiveSystem::onExplosion(const ExplosionEvent& explosion)
         explosion.position,
         glm::normalize(glm::vec3(awayFrom(transform.position), LOOSE_LIFT)) *
             (LOOSE_THROW * share),
-        glm::vec3(0.0f),
-        LOOSE_THROW);
+        glm::vec3(0.0f));
   }
 
   // What lies loose is thrown: bodies, gibs, wreckage, cans.
@@ -318,11 +323,11 @@ void ExplosiveSystem::onExplosion(const ExplosionEvent& explosion)
         (owner.isValid() && !owner.hasComponent<Dead>()))
       continue;
 
-    const glm::vec3 where = sfs::hierarchy::worldPosition(loose);
-    const float share = reach(glm::distance(where, explosion.position));
-    const glm::vec3 out =
-        glm::normalize(glm::vec3(awayFrom(where), LOOSE_LIFT));
-    physics().addImpulse(loose, out * (LOOSE_THROW * share * body->mass));
+    physics().addExplosionImpulse(loose,
+                                  LOOSE_THROW * body->mass,
+                                  explosion.position,
+                                  radius,
+                                  LOOSE_UPWARDS);
   }
 
   send(HeavyImpactEvent{
