@@ -1,6 +1,6 @@
 #include "systems/CompanionSystem.h"
 
-#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/components/characterController3DComponent.h>
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/query.h>
@@ -71,7 +71,7 @@ void CompanionSystem::create()
   registerComponent<Companion>();
   registerComponent<Survivor>();
   registerComponent<sfs::TransformComponent>();
-  registerComponent<sfs::RigidBody3DComponent>();
+  registerComponent<sfs::CharacterController3DComponent>();
   events().on<UpgradeChosenEvent>(this, &CompanionSystem::onUpgradeChosen);
 }
 
@@ -85,17 +85,16 @@ void CompanionSystem::update(double)
        getEntities<const Companion,
                    const Survivor,
                    const sfs::TransformComponent,
-                   sfs::RigidBody3DComponent>())
+                   sfs::CharacterController3DComponent>())
   {
-    // Reeling from a blow, their legs don't carry them (KnockdownSystem).
-    if (entity.hasComponent<Staggered>())
+    // Reeling from a blow or knocked flat, their legs don't carry them
+    // (KnockdownSystem).
+    if (entity.hasComponent<Staggered>() || entity.hasComponent<KnockedDown>())
       continue;
-
-    const float fall = physics().velocity(entity).z;
 
     if (!leader || !survivor.alive || survivor.bleeding > 0.0f)
     {
-      body.velocity = glm::vec3(0.0f, 0.0f, fall);
+      body.velocity = glm::vec2(0.0f);
       continue;
     }
 
@@ -128,7 +127,7 @@ void CompanionSystem::update(double)
     if (speed > most)
       move *= most / speed;
 
-    body.velocity = glm::vec3(move, fall);
+    body.velocity = move;
   }
 }
 

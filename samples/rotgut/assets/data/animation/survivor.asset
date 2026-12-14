@@ -76,6 +76,24 @@
     "speedParameter": "",
     "blend": [],
     "blendParameter": ""
+   },
+   {
+    "name": "GetUpBack",
+    "clip": "getUpBack",
+    "loop": false,
+    "speed": 1.0,
+    "speedParameter": "",
+    "blend": [],
+    "blendParameter": ""
+   },
+   {
+    "name": "GetUpFront",
+    "clip": "getUpFront",
+    "loop": false,
+    "speed": 1.0,
+    "speedParameter": "",
+    "blend": [],
+    "blendParameter": ""
    }
   ],
   "transitions": [
@@ -92,6 +110,34 @@
     "fade": 0.2,
     "exitTime": -1.0,
     "canInterrupt": false
+   },
+   {
+    "from": "",
+    "to": "GetUpBack",
+    "conditions": [
+     {
+      "parameter": "getUpBack",
+      "test": "Triggered",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.0,
+    "exitTime": -1.0,
+    "canInterrupt": true
+   },
+   {
+    "from": "",
+    "to": "GetUpFront",
+    "conditions": [
+     {
+      "parameter": "getUpFront",
+      "test": "Triggered",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.0,
+    "exitTime": -1.0,
+    "canInterrupt": true
    },
    {
     "from": "Walk",
@@ -133,6 +179,22 @@
     ],
     "fade": 0.2,
     "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "GetUpBack",
+    "to": "Idle",
+    "conditions": [],
+    "fade": 0.2,
+    "exitTime": 1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "GetUpFront",
+    "to": "Idle",
+    "conditions": [],
+    "fade": 0.2,
+    "exitTime": 1.0,
     "canInterrupt": false
    }
   ],

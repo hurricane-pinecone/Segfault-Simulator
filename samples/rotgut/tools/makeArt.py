@@ -930,6 +930,7 @@ def die_clip(m):
 
 def player_clips(m):
     die_clip(m)
+    get_up_clips(m)
     standing = (0, 0, HIPS_HEIGHT)
     aim = [(-86, 0, 10), (-86, 0, 10)]
     m.clip('idle', 2.0, {

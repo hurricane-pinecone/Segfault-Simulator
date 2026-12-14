@@ -33,16 +33,19 @@
    "trigger": false,
    "layer": 2
   },
-  "RigidBody3DComponent": {
-   "mass": 67.7,
-   "kinematic": false,
-   "friction": 0.0,
-   "bounciness": 0.0,
-   "linearDamping": 0.3,
-   "angularDamping": 0.2,
+  "CharacterController3DComponent": {
+   "velocity": [
+    0.0,
+    0.0
+   ],
    "gravityScale": 1.0,
-   "lockRotation": true,
-   "touchStatic": false
+   "maxSlope": 45.0,
+   "stepHeight": 0.35,
+   "stickDown": 0.5,
+   "mass": 67.7,
+   "pushStrength": 200.0,
+   "enabled": true,
+   "sendsContacts": false
   },
   "Zombie": {
    "spec": "asset:6a1751120c415908b74137cd25df8701",
@@ -68,7 +71,8 @@
    "crawlStride": 0.55
   },
   "Ragdolled": {
-   "ragdoll": "1"
+   "ragdoll": "1",
+   "middle": "1/3666194959"
   },
   "Voice": {
    "sounds": [

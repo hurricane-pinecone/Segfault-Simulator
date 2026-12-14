@@ -41,8 +41,9 @@ enum class [[sfs::reflect]] FallStage : uint8_t
 };
 
 /**
- * A zombie knocked flat by a blast or a heavy shove (KnockdownSystem): it
- * lies limp, then gets back up where it fell and hunts again.
+ * A body knocked flat by a blast or a heavy shove, a zombie or a survivor
+ * (KnockdownSystem): it lies limp, its ragdoll thrown, then gets back up
+ * where it fell and goes on.
  */
 struct [[sfs::component]] KnockedDown
 {

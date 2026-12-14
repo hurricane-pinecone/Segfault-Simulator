@@ -1,10 +1,10 @@
 #pragma once
 
-#include "engine/core/components/contactReportComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/system.h"
 #include "engine/core/rendering/camera.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
+#include "engine/runtime/systems/contactEvents3D.h"
 #include "engine/runtime/systems/overlapFilter3D.h"
 #include "engine/runtime/systems/raycastHit3D.h"
 
@@ -54,10 +54,11 @@ class Scene;
  * Contacts that begin or end (touching, or passing through a trigger) are
  * told to the game objects on both entities (GameObject::onCollisionEnter and
  * the rest) when it knows its scene, and kept as contactsBegun() and
- * contactsEnded(); contacts that go deeper as contactsDeepened(). Each update
- * also fills every ContactReportComponent with the contacts of the colliders
- * it reports (its entity's and its descendants'), after clearing it: that is
- * how a game system reads contacts. The getters are for tools and tests.
+ * contactsEnded(); contacts that go deeper as contactsDeepened(). Each is also
+ * sent as entity news (ContactBegunEvent, ContactDeepenedEvent,
+ * ContactEndedEvent) about each of its bodies that sends contacts
+ * (RigidBody3DComponent::sendsContacts) or is a trigger: that is how a game
+ * system reads contacts. The getters are for tools and tests.
  *
  * Game code uses it through its physics() facility (facility::Physics3D:
  * raycasts, overlaps, forces, velocities, snapshots), never by looking it
@@ -102,7 +103,7 @@ public:
   glm::vec3 angularVelocity(const Entity& entity) const;
   /**
    * Contacts that began and ended during the last update, scene-wide. Games
-   * read their own through a ContactReportComponent instead.
+   * read theirs as contact events instead.
    */
   const std::vector<Contact3D>& contactsBegun() const;
   /**
@@ -116,6 +117,12 @@ public:
   /** Whether the entity currently has a physics body. */
   bool hasBody(const Entity& entity) const;
   const UpdateStats& lastUpdateStats() const;
+  /**
+   * Adds a one-off speed to a character (CharacterController3DComponent): a
+   * jump, a throw. It takes it at its next move, then gravity and what it
+   * hits have it; nothing for an entity that isn't a character.
+   */
+  void launch(const Entity& entity, const glm::vec3& velocity);
   /**
    * The entities whose bodies overlap a shape at a pose, as of the last
    * update, each once (Physics3D::overlap()). Touching counts. Allocates
@@ -178,6 +185,9 @@ protected:
 
 private:
   struct Impl;
+
+  // Sends the update's contacts as news about the bodies that send them.
+  void sendContacts();
 
   std::unique_ptr<Impl> m;
   Scene* m_scene = nullptr;

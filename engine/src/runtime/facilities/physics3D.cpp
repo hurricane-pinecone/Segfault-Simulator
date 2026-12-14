@@ -84,6 +84,12 @@ Physics3D Physics3D::in(Registry* registry)
                             : nullptr);
 }
 
+void Physics3D::launch(const Entity& entity, const glm::vec3& velocity) const
+{
+  if (PhysicsSystem3D* physics = backend())
+    physics->launch(entity, velocity);
+}
+
 std::size_t Physics3D::overlap(const CollisionShape3D& shape,
                                const glm::vec3& position,
                                const glm::quat& rotation,

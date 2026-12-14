@@ -1,17 +1,20 @@
 #include "systems/KnockdownSystem.h"
 
-#include <engine/core/components/capsuleCollider3DComponent.h>
+#include <engine/core/animation/animationName.h>
+#include <engine/core/components/characterController3DComponent.h>
 #include <engine/core/components/ragdollComponent.h>
-#include <engine/core/components/rigidBody3DComponent.h>
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
 #include <engine/core/math/angles.h>
 #include <engine/core/math/approach.h>
+#include <engine/runtime/animation/animationMarkerEvent.h>
 #include <engine/runtime/facilities/physics3D.h>
 #include "components/Knockback.h"
 #include "components/Mover.h"
+#include "components/Ragdolled.h"
+#include "components/Survivor.h"
 #include "components/Zombie.h"
 #include "data/Body.h"
 #include "data/Events.h"
@@ -31,7 +34,7 @@ namespace rotgut
 
 namespace
 {
-// Shoved this hard, m/s, a zombie goes down.
+// Shoved this hard, m/s, a body goes down.
 constexpr float KNOCKDOWN = 5.0f;
 // A stagger: the fastest it throws a body back, how quickly that dies away
 // (a second's share), and how long it lasts for each m/s, at most.
@@ -90,15 +93,19 @@ void KnockdownSystem::update(double deltaTime)
     }
 
     const float speed = glm::length(shove.velocity);
+    const Survivor* survivor = entity.getComponent<const Survivor>();
+    // (A survivor bleeding out is down already.)
+    const bool standing =
+        zombie ? zombie->ready
+               : survivor && survivor->alive && survivor->bleeding <= 0.0f;
 
-    if (zombie && zombie->ready && speed >= KNOCKDOWN &&
-        ragdollOf(entity).isValid())
+    if (standing && speed >= KNOCKDOWN && ragdollOf(entity).isValid())
     {
       knockDown(entity, shove);
       continue;
     }
 
-    auto* body = entity.getComponent<sfs::RigidBody3DComponent>();
+    auto* body = entity.getComponent<sfs::CharacterController3DComponent>();
 
     if (!body)
       continue;
@@ -118,9 +125,7 @@ void KnockdownSystem::update(double deltaTime)
 
     Staggered& staggered = *entity.getComponent<Staggered>();
     staggered.left = std::max(staggered.left, left);
-    const glm::vec2 already =
-        reeling ? glm::vec2(body->velocity) : glm::vec2(0.0f);
-    body->velocity = glm::vec3(already + back, body->velocity.z);
+    body->velocity = (reeling ? body->velocity : glm::vec2(0.0f)) + back;
   }
 
   for (const sfs::Entity& entity : m_done)
@@ -130,16 +135,15 @@ void KnockdownSystem::update(double deltaTime)
   m_done.clear();
 
   for (auto [entity, staggered, body] :
-       registry->query<Staggered, sfs::RigidBody3DComponent>())
+       registry->query<Staggered, sfs::CharacterController3DComponent>())
   {
     staggered.left -= dt;
-    const glm::vec2 sliding = sfs::math::damp(
-        glm::vec2(body.velocity), glm::vec2(0.0f), STAGGER_DRAG, dt);
-    body.velocity = glm::vec3(sliding, body.velocity.z);
+    body.velocity =
+        sfs::math::damp(body.velocity, glm::vec2(0.0f), STAGGER_DRAG, dt);
 
     if (staggered.left <= 0.0f)
     {
-      body.velocity = glm::vec3(0.0f, 0.0f, body.velocity.z);
+      body.velocity = glm::vec2(0.0f);
       m_done.push_back(entity);
     }
   }
@@ -150,8 +154,8 @@ void KnockdownSystem::update(double deltaTime)
   // The fallen lie, then get up.
   m_done.clear();
 
-  for (auto [entity, fallen, zombie] :
-       registry->query<KnockedDown, const Zombie>())
+  for (auto [entity, fallen, ragdolled] :
+       registry->query<KnockedDown, const Ragdolled>())
   {
     fallen.time += dt;
 
@@ -163,13 +167,12 @@ void KnockdownSystem::update(double deltaTime)
       continue;
     }
 
-    const sfs::Entity& torso =
-        zombie.parts[static_cast<std::size_t>(Part::Torso)];
     const bool still =
-        torso.isValid() && glm::length(physics().velocity(torso)) < AT_REST;
+        ragdolled.middle.isValid() &&
+        glm::length(physics().velocity(ragdolled.middle)) < AT_REST;
 
     if ((fallen.time >= LIE_LEAST && still) || fallen.time >= LIE_MOST)
-      if (!standUp(entity, zombie, fallen))
+      if (!standUp(entity, fallen))
         m_done.push_back(entity);
   }
 
@@ -190,55 +193,48 @@ void KnockdownSystem::update(double deltaTime)
     entity.removeComponent<KnockedDown>();
 }
 
-void KnockdownSystem::knockDown(const sfs::Entity& zombie, const Shove& shove)
+void KnockdownSystem::knockDown(const sfs::Entity& body, const Shove& shove)
 {
-  zombie.addComponent<KnockedDown>();
-  zombie.removeComponent<Staggered>();
+  body.addComponent<KnockedDown>();
+  body.removeComponent<Staggered>();
 
   // It looks nowhere while it's down: its facing stays as it fell.
-  if (auto* mover = zombie.getComponent<Mover>())
+  if (auto* mover = body.getComponent<Mover>())
     mover->look = glm::vec2(0.0f);
 
-  // Its capsule stands aside while it lies: no longer in anyone's way, nor
-  // moving.
-  if (auto* capsule = zombie.getComponent<sfs::CapsuleCollider3DComponent>())
-    capsule->trigger = true;
-
-  if (auto* body = zombie.getComponent<sfs::RigidBody3DComponent>())
+  // Its capsule leaves the world while it lies: in no one's way, its ragdoll
+  // has it.
+  if (auto* walker = body.getComponent<sfs::CharacterController3DComponent>())
   {
-    body->kinematic = true;
-    body->velocity = glm::vec3(0.0f);
+    walker->enabled = false;
+    walker->velocity = glm::vec2(0.0f);
   }
 
-  ragdollOf(zombie).getComponent<sfs::RagdollComponent>()->simulating = true;
+  ragdollOf(body).getComponent<sfs::RagdollComponent>()->simulating = true;
   const float speed = glm::length(shove.velocity);
   const glm::vec3 thrown =
       shove.velocity +
       glm::vec3(0.0f, 0.0f, LIFT * glm::length(glm::vec2(shove.velocity)));
-  throwRagdoll(zombie, shove.point, thrown * BODY_SHARE, thrown * PART_SHARE);
+  throwRagdoll(body, shove.point, thrown * BODY_SHARE, thrown * PART_SHARE);
   send(HeavyImpactEvent{std::clamp(speed * FELT_PER_SPEED, 0.2f, 0.6f)});
 }
 
-bool KnockdownSystem::standUp(const sfs::Entity& entity,
-                              const Zombie& zombie,
-                              KnockedDown& fallen)
+bool KnockdownSystem::standUp(const sfs::Entity& entity, KnockedDown& fallen)
 {
   const sfs::Entity ragdoll = ragdollOf(entity);
-  const sfs::Entity& torso =
-      zombie.parts[static_cast<std::size_t>(Part::Torso)];
+  const Ragdolled* ragdolled = entity.getComponent<const Ragdolled>();
+  const sfs::Entity torso = ragdolled ? ragdolled->middle : sfs::Entity();
 
   if (ragdoll.isValid())
     ragdoll.getComponent<sfs::RagdollComponent>()->simulating = false;
 
   stillRagdoll(entity);
 
-  if (auto* capsule = entity.getComponent<sfs::CapsuleCollider3DComponent>())
-    capsule->trigger = false;
-
-  if (auto* body = entity.getComponent<sfs::RigidBody3DComponent>())
+  // (Turned back on, it stands where its transform is set below.)
+  if (auto* walker = entity.getComponent<sfs::CharacterController3DComponent>())
   {
-    body->kinematic = false;
-    body->velocity = glm::vec3(0.0f);
+    walker->enabled = true;
+    walker->velocity = glm::vec2(0.0f);
   }
 
   if (!torso.isValid())
@@ -264,9 +260,10 @@ bool KnockdownSystem::standUp(const sfs::Entity& entity,
     if (auto* facing = mover->facing.getComponent<sfs::TransformComponent>())
       facing->rotation = sfs::math::yawRotation(sfs::math::headingOf(ahead));
 
-  // Legless, it drags itself on from where it lies.
-  if (!has(zombie, Part::LegL) || !has(zombie, Part::LegR))
-    return false;
+  // Legless, a zombie drags itself on from where it lies.
+  if (const Zombie* zombie = entity.getComponent<const Zombie>())
+    if (!has(*zombie, Part::LegL) || !has(*zombie, Part::LegR))
+      return false;
 
   fallen.stage = FallStage::GettingUp;
   fallen.time = 0.0f;

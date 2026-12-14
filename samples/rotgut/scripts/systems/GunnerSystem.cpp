@@ -173,7 +173,9 @@ void GunnerSystem::update(double deltaTime)
   {
     Mover* mover = entity.getComponent<Mover>();
 
-    if (!survivor.alive || survivor.bleeding > 0.0f)
+    // Down or knocked flat, they can't shoot.
+    if (!survivor.alive || survivor.bleeding > 0.0f ||
+        entity.hasComponent<KnockedDown>())
     {
       if (mover)
         mover->look = glm::vec2(0.0f);

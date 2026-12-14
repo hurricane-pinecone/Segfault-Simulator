@@ -131,8 +131,8 @@ aren't written back, so they keep what code last wrote; `physics().velocity(e)`
 and `angularVelocity(e)` read what the body is doing now.
 
 ```cpp
-// A character: what it's asked to do, every update.
-body->velocity = glm::vec3(move * speed, physics().velocity(player).z);
+// A rolling ball, steered: what it's asked to do, every update.
+body->velocity = glm::vec3(move * speed, physics().velocity(ball).z);
 
 // Something thrown: given its speed as it's spawned, it flies from the start.
 sfs::Entity rock = prefabs().spawn(rockPrefab, at);
@@ -200,6 +200,75 @@ game's own "nearly still" (freezing a ragdoll once it's slow enough to look
 settled), check its speed, `physics().velocity(e)`, against your own
 threshold: that's a choice of feel, and it comes sooner than sleep.
 
+## Characters
+
+Something that walks (a player, a companion, an enemy) is a character, not a
+rigid body: give it a `CharacterController3DComponent` and a
+`CapsuleCollider3DComponent` standing with its bottom at the entity's origin.
+This is Unity's CharacterController, Unreal's CharacterMovementComponent and
+Godot's CharacterBody3D, built on Jolt's `CharacterVirtual`.
+
+A rigid capsule is pushed by whatever touches it: shoved by a crowd into
+anything lower than its middle (a car's wheel, a step), its round bottom
+rides up and the solver throws it into the air. A character isn't simulated.
+Physics sweeps its capsule along the way it's asked to walk, so it:
+
+- slides along walls and round other characters;
+- steps up onto ledges up to `stepHeight` (0.35 m), and no higher;
+- won't walk up ground steeper than `maxSlope` (45°), and slides off it;
+- follows the ground down steps and slopes up to `stickDown` (0.5 m) rather
+  than flying off them, and falls under gravity (times `gravityScale`) off
+  higher edges;
+- pushes loose dynamic bodies out of its way, as hard as its `mass` and
+  `pushStrength` allow;
+- is never pushed up or about by what touches it.
+
+```cpp
+// Every update: the way it walks, m/s along the ground. Gravity is physics'.
+walker->velocity = move * speed;
+
+// A jump, or a blow that throws it: a one-off speed (Unreal's LaunchCharacter).
+physics().launch(player, glm::vec3(0.0f, 0.0f, 5.0f));
+```
+
+`velocity` is what code asks for, like a rigid body's; `physics().velocity(e)`
+reads how fast it moved (on the ground, without the push into it). After each
+update the component holds where it stands: `ground` (on walkable ground, on
+steep ground, falling, or in the air), `groundNormal` and `groundEntity`, the
+body it stands on (a moving platform carries it). Its position is written into
+the entity's transform; its rotation is left as code sets it, so turn the
+entity, or a child, to face the way it goes. Writing the transform teleports
+it.
+
+Raycasts, overlaps, triggers, contact events (tick `sendsContacts`) and other
+characters see it as a solid capsule: physics keeps a kinematic stand-in body
+for it, 3 cm larger than the capsule it moves with, so that what it walks
+against counts as touching. Its layer is its capsule's. Physics impulses
+(`addImpulse` and the rest) don't move a character: code moves it, through
+its `velocity` or `launch`.
+
+Turning `enabled` off takes it out of the world: nothing sees it and it
+doesn't move. That's how a ragdoll takes over a knocked-down body: turn the
+controller off and the ragdoll on, and, to get up, set the transform where
+the body lies and turn it back on.
+
+An entity is a rigid body or a character, not both. Given both, it's a
+character, with one warning in the log; a controller without a capsule is
+nothing, with one warning.
+
+**Cost.** A character asks the world more questions each update than a rigid
+body does, since it has no solver batching them: it gathers what it touches,
+sweeps along its move (up to 5 times, as it slides off things), then sweeps
+down to stick to the floor and, when blocked, up, along and down to try a
+step. In a crowd squeezed into one ball, the worst case, a character costs
+about twice a rigid capsule (in an optimised build, 220 people: 1.1 ms an
+update against 0.49 ms; 1,100: 4.1 ms against 1.75 ms), and turning stairs and
+sticking off (`stepHeight` and `stickDown` 0) saves about 40%. A spread-out
+crowd costs less, as only those blocked try a step. Each character holds one
+Jolt `CharacterVirtual` and one stand-in body; nothing is allocated per
+update. A game that would rather have the cheaper, pushable bodies uses rigid
+capsules (`RigidBody3DComponent` with `lockRotation`) instead.
+
 ## Collisions and triggers
 
 A game object hears about its entity's contacts:
@@ -240,42 +309,46 @@ other kinematic ones. Tick **Touch Static** on its `RigidBody3DComponent` for
 one that must know what it touches regardless, such as a machine driven by
 script.
 
-### Contact reports
+### Contact events
 
-A system reads contacts through a **`ContactReportComponent`** (Unity sends a
-rigidbody the collisions of its child colliders the same way). Put one on an
-entity and it hears the contacts of the colliders on itself and on its
-descendants, except those under a nearer `ContactReportComponent`, which
-reports its own part of the tree. On a machine's root it hears every part of
-the machine touch something:
+A system reads contacts as entity news (`<engine/runtime/systems/contactEvents3D.h>`),
+sent by `PhysicsSystem3D` during its update: `ContactBegunEvent`,
+`ContactEndedEvent` and `ContactDeepenedEvent`, each carrying a `Contact3D`.
+Only bodies that ask send them, as Unreal's hit events come only from bodies
+that generate them: tick **Sends Contacts** on a `RigidBody3DComponent` (or
+set `sendsContacts` from code), and each of its contacts is sent as news
+about it. A trigger always sends its own. A body that doesn't, and a static
+body with no rigid body, sends nothing, so a pile of hundreds of touching
+bodies costs no events unless a system wants them.
+
+The news is about the body (its entity); a system finds what that body
+belongs to itself, as for any hit:
 
 ```cpp
-// The system registered Machine and ContactReportComponent.
-for (const sfs::ContactReportComponent& report :
-     getEntities<sfs::ContactReportComponent>())
+// In create(): m_contacts = consumer<sfs::ContactBegunEvent>();
+for (const auto& [body, news] : m_contacts.read())
 {
-  for (const sfs::Contact3D& c : report.begun)
-    LOG_INFO("%s touched %s", name(c.a).c_str(), name(c.b).c_str());
+  const sfs::Contact3D& c = news.contact;
+  if (const sfs::Entity machine = sfs::hierarchy::findAncestor<Machine>(c.a);
+      machine.isValid())
+    LOG_INFO("a machine touched %s", name(c.b).c_str());
 }
 ```
 
-`PhysicsSystem3D` clears every report at the start of its update and fills it
-with that update's contacts: `begun`, `ended` and `deepened`. In each
-`Contact3D`, `a` is the report's own collider (the entity it is on, or a
-descendant) and `b` the other body. A contact between two of its own colliders
-is reported once; when both sides have reports, each hears it from its own
-side. A system that runs before the physics in the scene's list reads the
-previous update's contacts.
+In each `Contact3D`, `a` is the body the news is about and `b` the other.
+When both bodies send, each is told from its own side. An ended contact
+isn't sent about a body that's gone. As for any event, a system earlier in the
+scene's list than the physics hears it on its next update.
 
 Each `Contact3D` has a `depth`: how far the shapes overlap, in metres. A begun
 contact gives the depth when it began, and an ended one gives the deepest it
-reached. `deepened` lists the contacts that went deeper during the last update,
-once each, with their deepest depth so far. Use it to tell a graze from a real
-hit while the contact lasts:
+reached. `ContactDeepenedEvent` says a contact went deeper during the last
+update, once each, with its deepest depth so far. Use it to tell a graze from
+a real hit while the contact lasts:
 
 ```cpp
-for (const sfs::Contact3D& c : report.deepened)
-  if (c.depth > 0.05f)
+for (const auto& [body, news] : m_deepened.read())
+  if (news.contact.depth > 0.05f)
     LOG_WARN("hit hard");
 ```
 
@@ -286,14 +359,19 @@ contacts. Its length is how hard they hit, for impact damage or a crash
 sound. A game object's `Collision3D` carries it too, seen from its own side:
 
 ```cpp
-for (const sfs::Contact3D& c : report.begun)
-  if (glm::length(c.relativeVelocity) > 6.0f)
+for (const auto& [body, news] : m_contacts.read())
+  if (glm::length(news.contact.relativeVelocity) > 6.0f)
     LOG_INFO("a hard knock");
 ```
 
+**Cost.** Physics finds every contact anyway (game objects hear theirs). A
+contact costs one lookup per side to see whether that body sends; one that
+does adds an event to the step's queue. Nothing is kept per body beyond the
+setting.
+
 `PhysicsSystem3D::contactsBegun()`, `contactsEnded()` and `contactsDeepened()`
 list every contact in the scene, for tools and tests. A game system reads its
-own through a report.
+own as events.
 
 ## Raycasts
 
@@ -545,7 +623,9 @@ Each update, before the game objects update, the system:
       speed.
    Before that it gives the bones of ragdolls turned on their bodies (and
    takes them from those turned off), and after it makes the constraints of
-   joints whose bodies have both come.
+   joints whose bodies have both come. Characters move before the step,
+   once an update, each swept through the world as it stands, and their
+   stand-in bodies are put where they end, so the step finds their contacts.
 3. Writes dynamic bodies' new positions into their transforms, parents first.
 
 The system runs each of the scene's game-time steps (see
@@ -553,7 +633,8 @@ The system runs each of the scene's game-time steps (see
 a system that steps too is tracked along its way. `lastUpdateStats()` tells
 how many steps the last update took and whether it searched the scene. With
 the [profiler](../profiling/index.md) on, it shows `physics3D/sync`,
-`physics3D/step` and `physics3D/contacts` separately.
+`physics3D/step`, `physics3D/characters` and `physics3D/contacts`
+separately.
 
 The engine's prebuilt Jolt package targets AVX2 CPUs, so a desktop game needs
 an x86-64 CPU from about 2013 or later. The web build compiles Jolt itself

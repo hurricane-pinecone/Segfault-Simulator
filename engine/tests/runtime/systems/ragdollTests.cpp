@@ -1,7 +1,6 @@
 #include "../../testHarness.h"
 #include "engine/core/components/boxCollider3DComponent.h"
 #include "engine/core/components/characterJoint3DComponent.h"
-#include "engine/core/components/contactReportComponent.h"
 #include "engine/core/components/ragdollComponent.h"
 #include "engine/core/components/rigidBody3DComponent.h"
 #include "engine/core/components/transformComponent.h"
@@ -9,6 +8,7 @@
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/sceneManager/scene.h"
+#include "engine/runtime/systems/contactEvents3D.h"
 #include "engine/runtime/systems/physicsSystem3D.h"
 
 #include <glm/glm/ext/quaternion_float.hpp>

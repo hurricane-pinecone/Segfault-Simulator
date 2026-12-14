@@ -1,7 +1,6 @@
 #include "objects/Player.h"
 
-#include <engine/core/components/rigidBody3DComponent.h>
-#include <engine/runtime/facilities/physics3D.h>
+#include <engine/core/components/characterController3DComponent.h>
 #include <engine/runtime/input/input.h>
 #include <engine/runtime/input/keyboardInput.h>
 #include "components/Knockback.h"
@@ -17,11 +16,13 @@ namespace rotgut
 void Player::onProcessInput(const sfs::Input& input)
 {
   const Survivor* survivor = entity().getComponent<const Survivor>();
-  auto* body = entity().getComponent<sfs::RigidBody3DComponent>();
+  auto* body = entity().getComponent<sfs::CharacterController3DComponent>();
 
-  // Reeling from a blow, their legs don't carry them (KnockdownSystem).
+  // Reeling from a blow or knocked flat, their legs don't carry them
+  // (KnockdownSystem).
   if (!survivor || !body || !survivor->alive ||
-      entity().hasComponent<Staggered>())
+      entity().hasComponent<Staggered>() ||
+      entity().hasComponent<KnockedDown>())
     return;
 
   const sfs::KeyboardInput& keys = input.keyboard();
@@ -41,8 +42,7 @@ void Player::onProcessInput(const sfs::Input& input)
   const glm::vec2 stick = input.gamepad().leftStick();
   move += glm::vec2(-stick.y, -stick.x);
   move = glm::length(move) > 1.0f ? glm::normalize(move) : move;
-  body->velocity =
-      glm::vec3(move * survivor->speed, physics().velocity(entity()).z);
+  body->velocity = move * survivor->speed;
 }
 
 } // namespace rotgut

@@ -1,9 +1,11 @@
 #include "systems/ZombieSystem.h"
 
+#include <engine/core/animation/animationName.h>
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
+#include <engine/runtime/animation/animationMarkerEvent.h>
 #include "components/Knockback.h"
 #include "components/Tracker.h"
 #include "components/Zombie.h"

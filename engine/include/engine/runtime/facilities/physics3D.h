@@ -125,6 +125,16 @@ public:
   static Physics3D in(Registry* registry);
 
   /**
+   * A one-off speed for a character (CharacterController3DComponent): a
+   * jump, a throw (Unreal's LaunchCharacter). It's taken at its next move;
+   * then gravity brings it down and what it hits stops it. A rigid body is
+   * pushed with addImpulse() instead.
+   * @param entity the character's entity
+   * @param velocity the speed added, m/s (up, for a jump)
+   */
+  void launch(const Entity& entity, const glm::vec3& velocity) const;
+
+  /**
    * The entities whose bodies overlap a shape at a pose, each once: what's
    * in the way of placing something there. Asks the live bodies (dynamic
    * ones too) as of the last physics update, on the main thread; touching

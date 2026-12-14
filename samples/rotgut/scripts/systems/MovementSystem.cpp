@@ -1,6 +1,6 @@
 #include "systems/MovementSystem.h"
 
-#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/components/characterController3DComponent.h>
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
@@ -28,7 +28,7 @@ constexpr float STILL = 0.15f;
 void MovementSystem::create()
 {
   registerComponent<Mover>();
-  registerComponent<sfs::RigidBody3DComponent>();
+  registerComponent<sfs::CharacterController3DComponent>();
 }
 
 void MovementSystem::update(double deltaTime)
@@ -36,9 +36,10 @@ void MovementSystem::update(double deltaTime)
   const float dt = static_cast<float>(deltaTime);
 
   for (auto [mover, body] :
-       getEntities<Mover, const sfs::RigidBody3DComponent>().components())
+       getEntities<Mover, const sfs::CharacterController3DComponent>()
+           .components())
   {
-    const glm::vec2 going(body.velocity);
+    const glm::vec2 going = body.velocity;
     const glm::vec2 drift =
         glm::length(going) > STILL ? going : glm::vec2(0.0f);
     const glm::vec2 way = glm::length(mover.look) > 1e-3f ? mover.look : drift;

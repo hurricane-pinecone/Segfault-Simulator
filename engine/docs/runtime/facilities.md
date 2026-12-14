@@ -128,5 +128,5 @@ pointer without warning. `DebugDraw` never warns.
 A new need on an existing facility adds one forward, not a lookup. Not
 exposed, on purpose: engine and editor knobs (visual styles, the sky, the
 editor's animation preview, `setLive`), test getters (`lastUpdateStats`,
-scene-wide contact lists: games read `ContactReportComponent`) and
+scene-wide contact lists: games read contact events) and
 `cameraFeed()` (a UI reads `CameraFeedComponent::picture`).

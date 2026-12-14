@@ -35,9 +35,18 @@ void AutoPick::onUpdate(double deltaTime)
   { return offer.upgrade == Upgrade::Recruit; };
   const auto joining =
       std::find_if(picks->choices.begin(), picks->choices.end(), isRecruit);
-  const bool takeRecruit = recruit && joining != picks->choices.end();
-  scene().events().send(
-      UpgradeChosenEvent{takeRecruit ? *joining : picks->choices[0]});
+  const auto preferred = [this](const Offer& offer)
+  {
+    return std::find(prefer.begin(), prefer.end(), offer.upgrade) !=
+           prefer.end();
+  };
+  const auto liked =
+      std::find_if(picks->choices.begin(), picks->choices.end(), preferred);
+  const Offer& wanted =
+      liked != picks->choices.end() ? *liked : picks->choices[0];
+  const Offer& taken =
+      recruit && joining != picks->choices.end() ? *joining : wanted;
+  scene().events().send(UpgradeChosenEvent{taken});
 }
 
 } // namespace rotgut

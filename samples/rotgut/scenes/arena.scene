@@ -158,16 +158,19 @@
     "trigger": false,
     "layer": 2
    },
-   "RigidBody3DComponent": {
-    "mass": 80.0,
-    "kinematic": false,
-    "friction": 0.0,
-    "bounciness": 0.0,
-    "linearDamping": 0.0,
-    "angularDamping": 0.2,
+   "CharacterController3DComponent": {
+    "velocity": [
+     0.0,
+     0.0
+    ],
     "gravityScale": 1.0,
-    "lockRotation": true,
-    "touchStatic": false
+    "maxSlope": 45.0,
+    "stepHeight": 0.35,
+    "stickDown": 0.5,
+    "mass": 80.0,
+    "pushStrength": 200.0,
+    "enabled": true,
+    "sendsContacts": false
    },
    "Survivor": {
     "spec": "asset:ceb412df25d658eaa61027d6fb18fe40"
@@ -190,7 +193,8 @@
     "fields": {}
    },
    "Ragdolled": {
-    "ragdoll": "/2"
+    "ragdoll": "/2",
+    "middle": "/2/3666194959"
    },
    "$sceneId": 1,
    "children": [

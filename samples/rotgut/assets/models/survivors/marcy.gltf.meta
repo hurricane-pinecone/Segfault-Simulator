@@ -1,5 +1,26 @@
 {
  "formatVersion": 1,
  "id": "e314466fee015aeda26153732aeadf37",
- "settings": {}
+ "settings": {
+  "markers": {
+   "attack": [
+    {
+     "time": 0.47,
+     "name": "hit"
+    }
+   ],
+   "getUpBack": [
+    {
+     "time": 1.4,
+     "name": "up"
+    }
+   ],
+   "getUpFront": [
+    {
+     "time": 1.4,
+     "name": "up"
+    }
+   ]
+  }
+ }
 }

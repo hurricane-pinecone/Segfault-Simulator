@@ -798,6 +798,18 @@ void sfsRegisterModule(sfs::reflect::TypeRegistry& registry)
       };
       type.fields.push_back(std::move(field));
     }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::Ragdolled&>().middle)>, sfs::Entity>,
+                    "Ragdolled::middle must be sfs::Entity");
+      FieldInfo field;
+      field.name = "middle";
+      field.displayName = "Middle";
+      field.kind = FieldKind::Entity;
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::Ragdolled>(object)->middle;
+      };
+      type.fields.push_back(std::move(field));
+    }
     registry.add(std::move(type));
   }
   { // rotgut::Remains (Remains.h)
@@ -3569,6 +3581,31 @@ void sfsRegisterModule(sfs::reflect::TypeRegistry& registry)
       field.address = [](void* object) -> void* {
         return &objectAs<rotgut::AutoPick>(object)->delay;
       };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::AutoPick&>().prefer)>, std::vector<rotgut::Upgrade>>,
+                    "AutoPick::prefer must be std::vector<rotgut::Upgrade>");
+      FieldInfo field;
+      field.name = "prefer";
+      field.displayName = "Prefer";
+      field.kind = FieldKind::List;
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::AutoPick>(object)->prefer;
+      };
+      static const FieldInfo element = [&field]
+      {
+        FieldInfo item;
+        item.name = field.name;
+        item.displayName = field.displayName;
+        item.kind = FieldKind::Enum;
+        item.attributes = field.attributes;
+        item.enumType = &enum_rotgut_Upgrade();
+        item.address = [](void* object) -> void* { return object; };
+        return item;
+      }();
+      field.list = &listOps<std::vector<rotgut::Upgrade>>();
+      field.element = &element;
       type.fields.push_back(std::move(field));
     }
     {

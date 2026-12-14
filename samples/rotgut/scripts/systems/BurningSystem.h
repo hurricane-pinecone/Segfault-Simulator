@@ -1,10 +1,12 @@
 #pragma once
 
 #include <engine/core/ecs/entity.h>
+#include <engine/core/ecs/entityView.h>
 #include <engine/core/ecs/system.h>
 #include <engine/core/util/random.h>
 #include "data/Events.h"
 
+#include <array>
 #include <vector>
 
 namespace rotgut
@@ -18,10 +20,10 @@ namespace rotgut
  * (Settings::effects) and embers off it, and now and then catches the zombies
  * pressed against it. The dead burn out.
  *
- * Its own data: the step's zombies catching fire, a buffer reused, its random
- * draws and whether its flames are registered. Per step: one pass over the
- * burning, and over the zombies for each that flares; nothing allocated once
- * the buffer's grown.
+ * Its own data: the step's zombies catching fire and the bodies near one
+ * burning (buffers reused), and its random draws. Per step: one pass over the
+ * burning, and for each that flares an overlap of the bodies pressed against
+ * it; nothing allocated once the buffers have grown.
  */
 class BurningSystem : public sfs::System
 {
@@ -44,6 +46,7 @@ private:
   void onZombieShot(const ZombieShotEvent& shot);
 
   std::vector<Catch> m_caught;
+  std::array<sfs::EntityView, 32> m_near{};
   sfs::random::Stream m_random;
 };
 

@@ -34,17 +34,18 @@ def write(relative, data):
         out.write('\n')
 
 
-# The markers in a zombie model's clips, in seconds: its swing connects as its
-# arms come down; it's back on its feet at a get-up's end.
-ZOMBIE_MARKERS = {'attack': [{'time': 0.47, 'name': 'hit'}],
+# The markers in a body model's clips, in seconds: a zombie's swing connects
+# as its arms come down; anyone is back on their feet at a get-up's end.
+BODY_MARKERS = {'attack': [{'time': 0.47, 'name': 'hit'}],
                   'getUpBack': [{'time': 1.4, 'name': 'up'}],
                   'getUpFront': [{'time': 1.4, 'name': 'up'}]}
 
 
 def meta(relative):
     settings = {}
-    if relative.startswith('assets/models/zombies/') and relative.endswith('.gltf'):
-        settings = {'markers': ZOMBIE_MARKERS}
+    bodies = ('assets/models/zombies/', 'assets/models/survivors/', 'assets/models/player.gltf')
+    if relative.startswith(bodies) and relative.endswith('.gltf'):
+        settings = {'markers': BODY_MARKERS}
     write(relative + '.meta', {'formatVersion': 1, 'id': asset_id(relative), 'settings': settings})
 
 
@@ -174,6 +175,15 @@ def box(size, at, trigger=False):
     return {'BoxCollider3DComponent': {'size': list(size), 'offset': list(at), 'trigger': trigger}}
 
 
+def character(mass):
+    """A body that walks (the living): it steps up kerbs, won't climb what's
+    too steep or too high, and nothing shoved into it lifts it."""
+    return {'CharacterController3DComponent': {
+        'velocity': [0.0, 0.0], 'gravityScale': 1.0, 'maxSlope': 45.0, 'stepHeight': 0.35,
+        'stickDown': 0.5, 'mass': mass, 'pushStrength': 200.0, 'enabled': True,
+        'sendsContacts': False}}
+
+
 def body(mass, friction=0.5, lock=False, damping=0.05, bounce=0.0):
     return {'RigidBody3DComponent': {'mass': mass, 'kinematic': False, 'friction': friction,
                                      'bounciness': bounce, 'linearDamping': damping,
@@ -267,6 +277,8 @@ BODY_MODEL_ID = 1
 PART_BONES = ['Rig/Hips/Torso/Head', 'Rig/Hips/Torso', 'Rig/Hips/Torso/ArmL',
               'Rig/Hips/Torso/ArmR', 'Rig/Hips/LegL', 'Rig/Hips/LegR']
 HAND_NODE = 'Rig/Hips/Torso/ArmR/Hand'
+# A body's middle: where it lies when it's down.
+MIDDLE_BONE = 'Rig/Hips/Torso'
 
 
 def in_model(model, path):
@@ -635,8 +647,7 @@ def prefabs():
                                                 'height': round(1.8 * tall, 3),
                                                 'offset': [0, 0, round(0.9 * tall, 3)],
                                                 'trigger': False, 'layer': CHARACTER_LAYER}},
-                body(round(70.0 * wide * wide * tall, 1), friction=0.0, lock=True,
-                     damping=0.3),
+                character(round(70.0 * wide * wide * tall, 1)),
                 {'Zombie': {'spec': ref('assets/data/zombies/%s.asset' % name),
                             'parts': [in_model(str(BODY_MODEL_ID), bone)
                                       for bone in PART_BONES]}},
@@ -644,7 +655,8 @@ def prefabs():
                 {'Mover': {'turnRate': 5.0, 'facing': str(FACING_ID)}},
                 {'BodyAnimation': {'walkStride': spec['speed'],
                                    'crawlStride': spec['crawlSpeed']}},
-                {'Ragdolled': {'ragdoll': str(BODY_MODEL_ID)}},
+                {'Ragdolled': {'ragdoll': str(BODY_MODEL_ID),
+                               'middle': in_model(str(BODY_MODEL_ID), MIDDLE_BONE)}},
                 {'Voice': {'sounds': groans, 'volume': 0.55, 'nearDistance': 3.0,
                            'farDistance': 26.0, 'minGap': 4.0, 'maxGap': 11.0}},
                 children=[entity('Facing', transform(), **{'$id': FACING_ID},
@@ -653,7 +665,7 @@ def prefabs():
 
     # Survivors who join the party: the player's body, run by the party's
     # systems rather than a player's hands.
-    survivor_controller = body_controller('survivor', 'run', idle='idle')
+    survivor_controller = body_controller('survivor', 'run', idle='idle', falls=True)
     for name in RECRUITS:
         art_path = 'assets/models/survivors/%s.gltf' % name
         prefab('prefabs/survivors/%s.prefab' % name, entity(
@@ -661,14 +673,15 @@ def prefabs():
             {'CapsuleCollider3DComponent': {'radius': 0.32, 'height': 1.8,
                                             'offset': [0, 0, 0.9], 'trigger': False,
                                             'layer': CHARACTER_LAYER}},
-            body(70.0, friction=0.0, lock=True, damping=0.0),
+            character(70.0),
             {'Survivor': {'spec': ref('assets/data/companion.asset')}},
             {'Gunner': {'hand': in_model(str(BODY_MODEL_ID), HAND_NODE)}},
             {'Companion': {}},
             {'Mover': {'turnRate': 12.0, 'facing': str(FACING_ID)}},
             {'BodyAnimation': {'walkStride': 5.5, 'crawlStride': 1.0}},
             {'Prey': {}},
-            {'Ragdolled': {'ragdoll': str(BODY_MODEL_ID)}},
+            {'Ragdolled': {'ragdoll': str(BODY_MODEL_ID),
+                               'middle': in_model(str(BODY_MODEL_ID), MIDDLE_BONE)}},
             children=[entity('Facing', transform(), **{'$id': FACING_ID},
                              children=[body_model(art_path, RECRUIT_LOOKS[name],
                                                   animated(art_path, survivor_controller),
@@ -884,7 +897,7 @@ def scene():
         'Player', transform((0, 0, 0)),
         {'CapsuleCollider3DComponent': {'radius': 0.35, 'height': 1.8, 'offset': [0, 0, 0.9],
                                         'trigger': False, 'layer': CHARACTER_LAYER}},
-        body(80.0, friction=0.0, lock=True, damping=0.0),
+        character(80.0),
         {'Survivor': {'spec': survivor}},
         {'Gunner': {'hand': in_model('/2', HAND_NODE)}},
         {'Mover': {'turnRate': 14.0, 'facing': '/3'}},
@@ -892,7 +905,7 @@ def scene():
         {'Prey': {}},
         {'Leader': {}},
         {'ScriptComponent': {'script': 'Player', 'fields': {}}},
-        {'Ragdolled': {'ragdoll': '/2'}},
+        {'Ragdolled': {'ragdoll': '/2', 'middle': in_model('/2', MIDDLE_BONE)}},
         children=[entity('Facing', transform(), **{'$sceneId': 3}, children=[
             dict(body_model(player_art, PLAYER_LOOK,
                             animated(player_art, CONTROLLER % 'survivor')),

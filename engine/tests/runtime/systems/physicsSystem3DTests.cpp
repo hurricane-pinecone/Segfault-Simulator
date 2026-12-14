@@ -1,7 +1,6 @@
 #include "../../testHarness.h"
 #include "../rendering/mockRenderer.h"
 #include "engine/core/components/boxCollider3DComponent.h"
-#include "engine/core/components/contactReportComponent.h"
 #include "engine/core/components/rigidBody3DComponent.h"
 #include "engine/core/components/sphereCollider3DComponent.h"
 #include "engine/core/components/transformComponent.h"
@@ -18,6 +17,7 @@
 #include "engine/runtime/sceneManager/sceneManager.h"
 #include "engine/runtime/scripting/scriptRegistry.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
+#include "engine/runtime/systems/contactEvents3D.h"
 #include "engine/runtime/systems/overlapFilter3D.h"
 #include "engine/runtime/systems/physicsSystem3D.h"
 
@@ -40,11 +40,40 @@ namespace
 {
 constexpr double FRAME = 1.0 / 60.0;
 
+// Reads the contact news of each update, as a game system would.
+class ContactReader : public System
+{
+public:
+  void create() override
+  {
+    begunNews = consumer<ContactBegunEvent>();
+    endedNews = consumer<ContactEndedEvent>();
+  }
+
+  void update(double) override
+  {
+    begun.clear();
+    ended.clear();
+
+    for (auto [about, news] : begunNews.read())
+      begun.emplace_back(about, news.contact);
+
+    for (auto [about, news] : endedNews.read())
+      ended.emplace_back(about, news.contact);
+  }
+
+  std::vector<std::pair<Entity, Contact3D>> begun;
+  EventConsumer<ContactBegunEvent> begunNews;
+  std::vector<std::pair<Entity, Contact3D>> ended;
+  EventConsumer<ContactEndedEvent> endedNews;
+};
+
 struct World
 {
   AssetStore store;
   Scene scene{0, SceneBackends{.assetStore = store}};
   PhysicsSystem3D& physics = scene.addSystem<PhysicsSystem3D>();
+  ContactReader& reader = scene.addSystem<ContactReader>();
 
   Entity box(const glm::vec3& position,
              const glm::vec3& size,
@@ -97,62 +126,52 @@ struct World
 
   float z(const Entity& entity) { return hierarchy::worldPosition(entity).z; }
 
-  // A kinematic box that reports touching static ones, under `parent`.
-  Entity cart(const glm::vec3& position, const Entity& parent = {})
+  // A kinematic box that reports touching static ones, sending its contacts
+  // or not.
+  Entity cart(const glm::vec3& position, bool sends = true)
   {
     Entity entity = box(position, {1.0f, 1.0f, 1.0f}, false);
     RigidBody3DComponent body;
     body.kinematic = true;
     body.touchStatic = true;
+    body.sendsContacts = sends;
     entity.addComponent<RigidBody3DComponent>(body);
-
-    if (parent)
-      hierarchy::setParentKeepWorld(entity, parent);
-
     return entity;
   }
 
-  // An entity with a ContactReportComponent and nothing to collide with.
-  Entity reporter(const Entity& parent = {})
-  {
-    Entity entity = scene.createEntity();
-    entity.addComponent<TransformComponent>();
-    entity.addComponent<ContactReportComponent>();
-
-    if (parent)
-      hierarchy::setParent(entity, parent);
-
-    return entity;
-  }
-
-  // Runs one frame, adding what `report` heard to the lists.
-  void step(const Entity& report,
+  // Runs one frame, adding the contact news about `about` to the lists (each
+  // with `a` checked to be `about`).
+  void step(const Entity& about,
             std::vector<Contact3D>* begun,
             std::vector<Contact3D>* ended = nullptr)
   {
     scene.update(FRAME);
-    const auto* heard = report.getComponent<ContactReportComponent>();
-
-    if (begun)
-      begun->insert(begun->end(), heard->begun.begin(), heard->begun.end());
-
-    if (ended)
-      ended->insert(ended->end(), heard->ended.begin(), heard->ended.end());
+    const auto collect = [&about](const auto& news, std::vector<Contact3D>* to)
+    {
+      for (const auto& [entity, contact] : news)
+        if (to && entity == about)
+        {
+          CHECK(contact.a == about);
+          to->push_back(contact);
+        }
+    };
+    collect(reader.begun, begun);
+    collect(reader.ended, ended);
   }
 
-  // Moves a body from `from` to `to` in 60 frames, adding what `report`
-  // heard to the lists.
+  // Moves a body from `from` to `to` in 60 frames, adding the contact news
+  // about `about` to the lists.
   void slide(const Entity& entity,
              const glm::vec3& from,
              const glm::vec3& to,
-             const Entity& report,
+             const Entity& about,
              std::vector<Contact3D>* begun,
              std::vector<Contact3D>* ended = nullptr)
   {
     for (int i = 1; i <= 60; ++i)
     {
       place(entity, from + (to - from) * (static_cast<float>(i) / 60.0f));
-      step(report, begun, ended);
+      step(about, begun, ended);
     }
   }
 
@@ -1247,112 +1266,94 @@ int main()
     CHECK(ended.empty());
   }
 
-  TEST("a contact report on a parent should hear its child collider begin and "
-       "end a contact, with `a` set to the child")
+  TEST("a body that sends contacts should be told of a contact beginning and "
+       "ending, as news about it")
   {
     World world;
     Entity post = world.box({3.0f, 0.0f, 0.5f}, {0.2f, 0.2f, 1.0f}, false);
-    Entity root = world.reporter();
-    Entity cart = world.cart({0.0f, 0.0f, 0.5f}, root);
-    std::vector<Contact3D> begun, ended;
-    world.step(root, &begun, &ended);
-    world.slide(cart, {0.0f, 0.0f, 0.5f}, {3.0f, 0.0f, 0.5f}, root, &begun);
-    CHECK(begun.size() == 1);
-    CHECK(!begun.empty() && begun[0].a == cart && begun[0].b == post &&
-          !begun[0].trigger);
-    world.slide(
-        cart, {3.0f, 0.0f, 0.5f}, {0.0f, 0.0f, 0.5f}, root, nullptr, &ended);
-    CHECK(ended.size() == 1);
-    CHECK(!ended.empty() && ended[0].a == cart && ended[0].b == post);
-  }
-
-  TEST("a nested contact report should take its own subtree from the one "
-       "above it")
-  {
-    World world;
-    world.box({3.0f, 0.0f, 0.5f}, {0.2f, 0.2f, 1.0f}, false);
-    world.box({3.0f, 5.0f, 0.5f}, {0.2f, 0.2f, 1.0f}, false);
-    Entity root = world.reporter();
-    Entity inner = world.reporter(root);
-    Entity outerCart = world.cart({0.0f, 0.0f, 0.5f}, root);
-    Entity innerCart = world.cart({0.0f, 5.0f, 0.5f}, inner);
-    std::vector<Contact3D> rootHeard, innerHeard;
-    world.step(root, &rootHeard);
-    world.slide(
-        outerCart, {0.0f, 0.0f, 0.5f}, {3.0f, 0.0f, 0.5f}, root, &rootHeard);
-    world.slide(
-        innerCart, {0.0f, 5.0f, 0.5f}, {3.0f, 5.0f, 0.5f}, inner, &innerHeard);
-    CHECK(rootHeard.size() == 1 && rootHeard[0].a == outerCart);
-    CHECK(innerHeard.size() == 1 && innerHeard[0].a == innerCart);
-  }
-
-  TEST("a contact report should be cleared by an update with no contacts")
-  {
-    World world;
-    world.box({3.0f, 0.0f, 0.5f}, {0.2f, 0.2f, 1.0f}, false);
-    Entity root = world.reporter();
-    Entity cart = world.cart({0.0f, 0.0f, 0.5f}, root);
-    const auto* report = root.getComponent<ContactReportComponent>();
-    bool heard = false;
-
-    for (int i = 1; i <= 60 && !heard; ++i)
-    {
-      World::place(cart, {0.05f * i, 0.0f, 0.5f});
-      world.scene.update(FRAME);
-      heard = !report->begun.empty();
-    }
-
-    CHECK(heard);
-    world.scene.update(FRAME);
-    CHECK(report->begun.empty() && report->ended.empty() &&
-          report->deepened.empty());
-  }
-
-  TEST("two reported bodies should each hear the one contact, from their own "
-       "side")
-  {
-    World world;
-    Entity post = world.box({3.0f, 0.0f, 0.5f}, {0.2f, 0.2f, 1.0f}, false);
-    post.addComponent<ContactReportComponent>();
     Entity cart = world.cart({0.0f, 0.0f, 0.5f});
-    cart.addComponent<ContactReportComponent>();
-    std::vector<Contact3D> postHeard, cartHeard;
-    world.step(post, &postHeard);
+    std::vector<Contact3D> begun, ended;
+    world.step(cart, &begun, &ended);
+    world.slide(cart, {0.0f, 0.0f, 0.5f}, {3.0f, 0.0f, 0.5f}, cart, &begun);
+    CHECK(begun.size() == 1);
+    CHECK(!begun.empty() && begun[0].b == post && !begun[0].trigger);
+    world.slide(
+        cart, {3.0f, 0.0f, 0.5f}, {0.0f, 0.0f, 0.5f}, cart, nullptr, &ended);
+    CHECK(ended.size() == 1);
+    CHECK(!ended.empty() && ended[0].b == post);
+  }
+
+  TEST("a body that doesn't send contacts, nor the static one it hits, should "
+       "have no contact news")
+  {
+    World world;
+    world.box({3.0f, 0.0f, 0.5f}, {0.2f, 0.2f, 1.0f}, false);
+    Entity cart = world.cart({0.0f, 0.0f, 0.5f}, false);
+    bool heard = false;
+    bool touched = false;
 
     for (int i = 1; i <= 60; ++i)
     {
       World::place(cart, {0.05f * i, 0.0f, 0.5f});
-      world.step(post, &postHeard);
-      const auto& own = cart.getComponent<ContactReportComponent>()->begun;
-      cartHeard.insert(cartHeard.end(), own.begin(), own.end());
+      world.scene.update(FRAME);
+      heard = heard || !world.reader.begun.empty();
+      touched = touched || !world.physics.contactsBegun().empty();
+    }
+
+    CHECK(touched && !heard);
+  }
+
+  TEST("two bodies that send contacts should each be told of the one contact, "
+       "from their own side")
+  {
+    World world;
+    Entity post = world.cart({3.0f, 0.0f, 0.5f});
+    Entity cart = world.cart({0.0f, 0.0f, 0.5f});
+    std::vector<Contact3D> postHeard, cartHeard;
+
+    for (int i = 1; i <= 60; ++i)
+    {
+      World::place(cart, {0.05f * i, 0.0f, 0.5f});
+      world.scene.update(FRAME);
+
+      for (const auto& [about, contact] : world.reader.begun)
+        (about == post ? postHeard : cartHeard).push_back(contact);
     }
 
     CHECK(postHeard.size() == 1 && postHeard[0].a == post &&
           postHeard[0].b == cart);
     CHECK(cartHeard.size() == 1 && cartHeard[0].a == cart &&
           cartHeard[0].b == post);
+    CHECK(!postHeard.empty() && !cartHeard.empty() &&
+          postHeard[0].relativeVelocity == -cartHeard[0].relativeVelocity);
   }
 
-  TEST("a contact report should flag a trigger contact")
+  TEST("a trigger should be told of what enters it, and a body that doesn't "
+       "send contacts not")
   {
     World world;
     world.ground();
     Entity zone =
         world.box({0.0f, 0.0f, 3.0f}, {4.0f, 4.0f, 1.0f}, false, true);
-    zone.addComponent<ContactReportComponent>();
     Entity ball = world.scene.createEntity();
     ball.addComponent<TransformComponent>(
         TransformComponent{{0.0f, 0.0f, 6.0f}});
     ball.addComponent<SphereCollider3DComponent>();
     ball.addComponent<RigidBody3DComponent>();
     std::vector<Contact3D> begun;
+    bool ballHeard = false;
 
     for (double t = 0.0; t < 3.0; t += FRAME)
+    {
       world.step(zone, &begun);
 
+      for (const auto& [about, contact] : world.reader.begun)
+        ballHeard = ballHeard || about == ball;
+    }
+
     CHECK(begun.size() == 1);
-    CHECK(!begun.empty() && begun[0].trigger && begun[0].a == zone &&
-          begun[0].b == ball);
+    CHECK(!begun.empty() && begun[0].trigger && begun[0].b == ball);
+    CHECK(!ballHeard);
   }
 
   return testing::report("physicsSystem3DTests");

@@ -1,9 +1,9 @@
 #include "services/DeathService.h"
 
 #include <engine/core/components/capsuleCollider3DComponent.h>
+#include <engine/core/components/characterController3DComponent.h>
 #include <engine/core/components/lifespanComponent.h>
 #include <engine/core/components/ragdollComponent.h>
-#include <engine/core/components/rigidBody3DComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/prefabs.h>
@@ -61,7 +61,7 @@ void DeathService::fall(const sfs::Entity& body)
     body.addComponent<Settling>();
 
   body.removeComponent<sfs::CapsuleCollider3DComponent>();
-  body.removeComponent<sfs::RigidBody3DComponent>();
+  body.removeComponent<sfs::CharacterController3DComponent>();
 
   if (const sfs::Entity ragdoll = ragdollOf(body); ragdoll.isValid())
     ragdoll.getComponent<sfs::RagdollComponent>()->simulating = true;

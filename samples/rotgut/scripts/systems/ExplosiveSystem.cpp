@@ -1,6 +1,5 @@
 #include "systems/ExplosiveSystem.h"
 
-#include <engine/core/components/contactReportComponent.h>
 #include <engine/core/components/lifespanComponent.h>
 #include <engine/core/components/meshRendererComponent.h>
 #include <engine/core/components/particleEmitterComponent.h>
@@ -155,7 +154,7 @@ void ExplosiveSystem::detonate(const sfs::Entity& entity,
         sfs::math::randomRange(m_random, PART_SLOWEST, PART_FASTEST);
     body->angularVelocity = sfs::math::randomInSphere(m_random, PART_SPIN);
     part.getComponent<Debris>()->flying = true;
-    part.addComponent<sfs::ContactReportComponent>();
+    body->sendsContacts = true;
     part.addComponent<Remains>(Remains{RemainsKind::Wreck});
     part.addComponent<sfs::LifespanComponent>(
         sfs::LifespanComponent{PART_LIFE});

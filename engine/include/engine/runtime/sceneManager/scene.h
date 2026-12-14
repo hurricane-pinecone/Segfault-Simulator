@@ -1,6 +1,5 @@
 #pragma once
 
-#include "engine/core/components/contactReportComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/facilityAccess.h"
 #include "engine/core/ecs/hierarchyLinks.h"
@@ -13,6 +12,7 @@
 #include "engine/runtime/input/input.h"
 #include "engine/runtime/input/keyboardInput.h"
 #include "engine/runtime/systems/collision2D.h"
+#include "engine/runtime/systems/contactEvents3D.h"
 #include "engine/runtime/systems/transformSystem.h"
 
 #include <cstddef>

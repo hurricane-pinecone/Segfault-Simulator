@@ -2,7 +2,7 @@
 
 #include <engine/core/animation/animationName.h>
 #include <engine/core/components/animatorComponent.h>
-#include <engine/core/components/rigidBody3DComponent.h>
+#include <engine/core/components/characterController3DComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
@@ -93,8 +93,9 @@ void BodyAnimationSystem::update(double)
                            ATTACK_PACE,
                            swing / zombie->spec.getOrDefault().attackInterval);
 
-    const auto* rigid = entity.getComponent<const sfs::RigidBody3DComponent>();
-    const float speed = rigid ? glm::length(glm::vec2(rigid->velocity)) : 0.0f;
+    const auto* walker =
+        entity.getComponent<const sfs::CharacterController3DComponent>();
+    const float speed = walker ? glm::length(walker->velocity) : 0.0f;
     const bool moving = speed > STILL;
     animation.setBool(rig, MOVING, moving);
 

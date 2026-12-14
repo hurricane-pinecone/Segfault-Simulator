@@ -1,9 +1,9 @@
 #include "systems/DebrisSystem.h"
 
-#include <engine/core/components/contactReportComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
+#include <engine/runtime/systems/contactEvents3D.h>
 #include "components/BodyPart.h"
 #include "components/Explosive.h"
 #include "components/Survivor.h"
@@ -34,57 +34,57 @@ constexpr float PUSH = 1.5f;
 void DebrisSystem::create()
 {
   registerComponent<Debris>();
-  registerComponent<sfs::ContactReportComponent>();
+  m_contacts = consumer<sfs::ContactBegunEvent>();
 }
 
 void DebrisSystem::update(double deltaTime)
 {
   const float dt = static_cast<float>(deltaTime);
 
-  for (auto [debris, report] :
-       getEntities<Debris, const sfs::ContactReportComponent>().components())
-  {
+  for (auto [debris] : getEntities<Debris>().components())
     debris.cooldown = std::max(debris.cooldown - dt, 0.0f);
 
-    if (!debris.flying)
+  for (const auto& [part, news] : m_contacts.read())
+  {
+    auto* debris = part.getComponent<Debris>();
+    const sfs::Contact3D& contact = news.contact;
+
+    if (!debris || !debris->flying)
       continue;
 
-    for (const sfs::Contact3D& contact : report.begun)
+    // b against the part (a): the part's way into it is the other way.
+    const float speed = glm::length(contact.relativeVelocity);
+
+    if (debris->cooldown > 0.0f || speed < debris->minSpeed || contact.trigger)
+      continue;
+
+    const glm::vec3 into = -contact.relativeVelocity / speed;
+    const float damage = speed * debris->damagePerSpeed;
+
+    if (const sfs::Entity zombie =
+            sfs::hierarchy::findAncestor<Zombie>(contact.b);
+        zombie.isValid())
     {
-      // b against the part (a): the part's way into it is the other way.
-      const float speed = glm::length(contact.relativeVelocity);
-
-      if (debris.cooldown > 0.0f || speed < debris.minSpeed || contact.trigger)
-        continue;
-
-      const glm::vec3 into = -contact.relativeVelocity / speed;
-      const float damage = speed * debris.damagePerSpeed;
-
-      if (const sfs::Entity zombie =
-              sfs::hierarchy::findAncestor<Zombie>(contact.b);
-          zombie.isValid())
-      {
-        debris.cooldown = COOLDOWN;
-        send(ZombieShotEvent{zombie,
-                             contact.point,
-                             into,
-                             damage,
-                             speed >= TEARING,
-                             true,
-                             0.0f,
-                             0.0f,
-                             false,
-                             PUSH,
-                             partOf(contact.b)});
-      }
-      else if (contact.b.hasComponent<Survivor>())
-      {
-        debris.cooldown = COOLDOWN;
-        send(SurvivorBlastedEvent{contact.b,
-                                  damage * SURVIVOR_SHARE,
-                                  contact.point - into,
-                                  speed * SURVIVOR_KNOCK});
-      }
+      debris->cooldown = COOLDOWN;
+      send(ZombieShotEvent{zombie,
+                           contact.point,
+                           into,
+                           damage,
+                           speed >= TEARING,
+                           true,
+                           0.0f,
+                           0.0f,
+                           false,
+                           PUSH,
+                           partOf(contact.b)});
+    }
+    else if (contact.b.hasComponent<Survivor>())
+    {
+      debris->cooldown = COOLDOWN;
+      send(SurvivorBlastedEvent{contact.b,
+                                damage * SURVIVOR_SHARE,
+                                contact.point - into,
+                                speed * SURVIVOR_KNOCK});
     }
   }
 }

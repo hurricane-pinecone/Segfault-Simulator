@@ -1,5 +1,6 @@
 #include "systems/TrackingSystem.h"
 
+#include <engine/core/components/characterController3DComponent.h>
 #include <engine/core/components/rigidBody3DComponent.h>
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
@@ -45,7 +46,7 @@ void TrackingSystem::create()
 {
   registerComponent<Tracker>();
   registerComponent<sfs::TransformComponent>();
-  registerComponent<sfs::RigidBody3DComponent>();
+  registerComponent<sfs::CharacterController3DComponent>();
   m_heads.assign(GRID * GRID, NONE);
 }
 
@@ -56,7 +57,7 @@ void TrackingSystem::update(double deltaTime)
   m_cells.clear();
 
   for (const sfs::TransformComponent& transform :
-       getEntities<sfs::With<Tracker, sfs::RigidBody3DComponent>,
+       getEntities<sfs::With<Tracker, sfs::CharacterController3DComponent>,
                    const sfs::TransformComponent>())
   {
     const glm::vec2 at(transform.position);
@@ -74,7 +75,7 @@ void TrackingSystem::update(double deltaTime)
   for (auto [entity, tracker, transform, body] :
        getEntities<Tracker,
                    const sfs::TransformComponent,
-                   sfs::RigidBody3DComponent>())
+                   sfs::CharacterController3DComponent>())
   {
     const uint32_t self = index++;
     const glm::vec2 at(transform.position);
@@ -117,7 +118,7 @@ void TrackingSystem::update(double deltaTime)
         tracker.inReach || length < 1e-3f
             ? glm::vec2(0.0f)
             : heading / std::max(length, 1.0f) * tracker.speed;
-    body.velocity = glm::vec3(move, physics().velocity(entity).z);
+    body.velocity = move;
 
     // Standing at its prey, it faces it.
     if (Mover* mover = entity.getComponent<Mover>())
@@ -183,8 +184,11 @@ void TrackingSystem::steerAround(const sfs::Entity& entity,
     // Only what stands still is gone round: the pack keeps apart by
     // separation, its prey is what it's after, and loose bits get trodden
     // over.
-    if (hit && !registry->getEntity(hit->entity)
-                    .hasComponent<sfs::RigidBody3DComponent>())
+    const sfs::Entity felt =
+        hit ? registry->getEntity(hit->entity) : sfs::Entity();
+
+    if (hit && !felt.hasComponent<sfs::RigidBody3DComponent>() &&
+        !felt.hasComponent<sfs::CharacterController3DComponent>())
     {
       const glm::vec2 normal =
           sfs::math::normalizeOr(glm::vec2(hit->normal), -glm::vec2(ahead));

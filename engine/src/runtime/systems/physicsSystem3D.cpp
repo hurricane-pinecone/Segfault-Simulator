@@ -2,8 +2,8 @@
 
 #include "engine/core/components/boxCollider3DComponent.h"
 #include "engine/core/components/capsuleCollider3DComponent.h"
+#include "engine/core/components/characterController3DComponent.h"
 #include "engine/core/components/characterJoint3DComponent.h"
-#include "engine/core/components/contactReportComponent.h"
 #include "engine/core/components/ragdollComponent.h"
 #include "engine/core/components/restPoseComponent.h"
 #include "engine/core/components/rigidBody3DComponent.h"
@@ -38,6 +38,7 @@
 #include <Jolt/Core/Reference.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Geometry/AABox.h>
+#include <Jolt/Geometry/Plane.h>
 #include <Jolt/Math/Math.h>
 #include <Jolt/Math/MathTypes.h>
 #include <Jolt/Math/Quat.h>
@@ -51,6 +52,8 @@
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Body/MotionType.h>
+#include <Jolt/Physics/Character/CharacterBase.h>
+#include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -68,6 +71,7 @@
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/SubShapeID.h>
 #include <Jolt/Physics/Collision/Shape/SubShapeIDPair.h>
+#include <Jolt/Physics/Collision/ShapeFilter.h>
 #include <Jolt/Physics/Constraints/Constraint.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/EActivation.h>
@@ -122,34 +126,10 @@ constexpr float MAX_TRAVEL = 1.0f;
 constexpr float MIN_TRAVEL = 0.01f;
 constexpr int MOST_SUBSTEPS = 16;
 
-// The nearest ContactReportComponent at or above a body's entity; null when
-// there is none.
-ContactReportComponent* reportOf(const Entity& entity)
-{
-  return hierarchy::findAncestor<ContactReportComponent>(entity)
-      .getComponent<ContactReportComponent>();
-}
-
-// Hands each contact to the reports of both sides, `a` being the report's own
-// collider. Contacts are few, so the parents are walked for each one.
-void reportContacts(const std::vector<Contact3D>& contacts,
-                    std::vector<Contact3D> ContactReportComponent::*list)
-{
-  for (const Contact3D& contact : contacts)
-  {
-    ContactReportComponent* first = reportOf(contact.a);
-    ContactReportComponent* second = reportOf(contact.b);
-    if (first)
-      (first->*list).push_back(contact);
-    if (second && second != first)
-    {
-      Contact3D swapped = contact;
-      std::swap(swapped.a, swapped.b);
-      swapped.relativeVelocity = -contact.relativeVelocity;
-      (second->*list).push_back(swapped);
-    }
-  }
-}
+// How much bigger a character's proxy body is than the shape it moves with:
+// a character keeps Jolt's padding (2 cm) clear of what it walks against, and
+// its proxy must reach that far to touch it (contacts, triggers).
+constexpr float PROXY_MARGIN = 0.03f;
 
 // The broad phase's layers: static bodies only need testing against moving
 // ones.
@@ -274,6 +254,9 @@ struct BodyDesc
   JPH::EMotionType motion = JPH::EMotionType::Static;
   RigidBody3DComponent body;
   bool sensor = false;
+  // A character (CharacterController3DComponent): its body is the proxy that
+  // stands in for it in the world, moved by its CharacterVirtual.
+  bool character = false;
 
   bool operator==(const BodyDesc& other) const
   {
@@ -281,9 +264,9 @@ struct BodyDesc
     const RigidBody3DComponent& b = other.body;
     return colliders == other.colliders && scale == other.scale &&
            motion == other.motion && sensor == other.sensor &&
-           a.mass == b.mass && a.kinematic == b.kinematic &&
-           a.friction == b.friction && a.bounciness == b.bounciness &&
-           a.linearDamping == b.linearDamping &&
+           character == other.character && a.mass == b.mass &&
+           a.kinematic == b.kinematic && a.friction == b.friction &&
+           a.bounciness == b.bounciness && a.linearDamping == b.linearDamping &&
            a.angularDamping == b.angularDamping &&
            a.gravityScale == b.gravityScale && a.maxSpeed == b.maxSpeed &&
            a.lockRotation == b.lockRotation && a.touchStatic == b.touchStatic;
@@ -316,6 +299,7 @@ struct Parts
   const SphereCollider3DComponent* sphere = nullptr;
   const CapsuleCollider3DComponent* capsule = nullptr;
   const RigidBody3DComponent* rigid = nullptr;
+  const CharacterController3DComponent* controller = nullptr;
 
   static Parts of(const Entity& entity)
   {
@@ -324,10 +308,13 @@ struct Parts
     parts.sphere = entity.getComponent<SphereCollider3DComponent>();
     parts.capsule = entity.getComponent<CapsuleCollider3DComponent>();
     parts.rigid = entity.getComponent<RigidBody3DComponent>();
+    parts.controller = entity.getComponent<CharacterController3DComponent>();
     return parts;
   }
 
   bool anyCollider() const { return box || sphere || capsule; }
+  // A character: a controller, and the capsule it moves as.
+  bool character() const { return controller && capsule; }
   bool operator==(const Parts&) const = default;
 };
 
@@ -384,6 +371,38 @@ std::optional<BodyDesc> describe(const Parts& parts, const glm::mat4& world)
                             desc.colliders.end(),
                             [](const ColliderDesc& c) { return c.trigger; });
 
+  if (parts.controller && !parts.capsule)
+  {
+    static bool warned = false;
+
+    if (!warned)
+      LOG_WARN("PhysicsSystem3D: a CharacterController3DComponent needs a "
+               "CapsuleCollider3DComponent for its shape: it isn't a "
+               "character");
+
+    warned = true;
+  }
+
+  if (parts.character())
+  {
+    if (parts.rigid)
+    {
+      static bool warned = false;
+
+      if (!warned)
+        LOG_WARN("PhysicsSystem3D: an entity has both a rigid body and a "
+                 "character controller: it's a character");
+
+      warned = true;
+    }
+
+    // (Its proxy is solid, whatever its colliders say.)
+    desc.character = true;
+    desc.sensor = false;
+    desc.motion = JPH::EMotionType::Kinematic;
+    return desc;
+  }
+
   if (parts.rigid)
   {
     desc.body = *parts.rigid;
@@ -411,6 +430,9 @@ bool matches(const Parts& parts, const BodyDesc& desc)
 
   if (!same || count != desc.colliders.size())
     return false;
+
+  if (parts.character() || desc.character)
+    return parts.character() && desc.character;
 
   if (!parts.rigid)
     return desc.motion == JPH::EMotionType::Static;
@@ -792,7 +814,8 @@ struct PhysicsSystem3D::Impl
     float reach = 0.0f;
     uint32_t layers = 0; // its colliders' layers, a bit each
     // Dynamic: the component's velocities as last given to the body, so
-    // others there have been written by code since.
+    // others there have been written by code since. A character: how fast it
+    // moved at its last move, as velocity() reads it.
     glm::vec3 velocity{0.0f};
     glm::vec3 angularVelocity{0.0f};
     // The ragdoll it's a bone of, or whose own body it is (none: invalid).
@@ -802,6 +825,11 @@ struct PhysicsSystem3D::Impl
     JPH::Ref<JPH::Constraint> joint;
     JPH::BodyID jointTo;
     CharacterJoint3DComponent jointDesc;
+    // A character: what moves it, whether it's in the world (its controller
+    // enabled) and the launches given it since it last moved.
+    JPH::Ref<JPH::CharacterVirtual> character;
+    bool characterOn = true;
+    glm::vec3 launch{0.0f};
   };
 
   class OverlapBodies;
@@ -852,7 +880,7 @@ struct PhysicsSystem3D::Impl
   struct Seen
   {
     uint64_t box = ~0ull, sphere = ~0ull, capsule = ~0ull, rigid = ~0ull,
-             transform = ~0ull, links = ~0ull;
+             controller = ~0ull, transform = ~0ull, links = ~0ull;
     bool operator==(const Seen&) const = default;
   } seen;
   bool orphans = false;
@@ -933,7 +961,10 @@ struct PhysicsSystem3D::Impl
 
   void destroyBody(const JPH::BodyID& body)
   {
-    bodies().RemoveBody(body);
+    // (A character's proxy is out of the world while it's off.)
+    if (bodies().IsAdded(body))
+      bodies().RemoveBody(body);
+
     bodies().DestroyBody(body);
   }
 
@@ -975,8 +1006,22 @@ struct PhysicsSystem3D::Impl
                  const glm::mat4& world)
   {
     JPH::RefConst<JPH::Shape> shape = createShape(desc);
+    // A character's proxy reaches a little past the shape it moves as.
+    JPH::RefConst<JPH::Shape> proxy = shape;
 
-    if (!shape)
+    if (desc.character && shape)
+    {
+      BodyDesc grown = desc;
+
+      for (ColliderDesc& collider : grown.colliders)
+        collider.size += collider.kind == ColliderDesc::Kind::Capsule
+                             ? glm::vec3(PROXY_MARGIN, 2.0f * PROXY_MARGIN, 0)
+                             : glm::vec3(2.0f * PROXY_MARGIN);
+
+      proxy = createShape(grown);
+    }
+
+    if (!shape || !proxy)
     {
       lookAgain = true;
       return false;
@@ -985,7 +1030,7 @@ struct PhysicsSystem3D::Impl
     const TransformComponent pose = TransformComponent::fromMatrix(world);
     const bool moving = desc.motion != JPH::EMotionType::Static;
     JPH::BodyCreationSettings settings(
-        shape,
+        proxy,
         toJolt(pose.position),
         toJolt(pose.rotation),
         desc.motion,
@@ -1013,7 +1058,8 @@ struct PhysicsSystem3D::Impl
 
     // A kinematic trigger (e.g. a moving pickup zone) should notice static
     // bodies too; so should a kinematic body that asks to (touchStatic).
-    settings.mCollideKinematicVsNonDynamic = desc.sensor || body.touchStatic;
+    settings.mCollideKinematicVsNonDynamic =
+        desc.sensor || body.touchStatic || desc.character;
     // (How a query's hit finds its record.)
     settings.mUserData = entity.getId();
     // A ragdoll's bones, and a body on its own entity, keep out of each
@@ -1063,6 +1109,9 @@ struct PhysicsSystem3D::Impl
     for (const ColliderDesc& collider : record.desc.colliders)
       record.layers |= 1u << std::clamp(collider.layer, 0, 31);
 
+    if (record.desc.character)
+      makeCharacter(record, shape, *parts.controller, pose);
+
     if (record.desc.motion == JPH::EMotionType::Dynamic)
     {
       ++dynamicCount;
@@ -1089,6 +1138,220 @@ struct PhysicsSystem3D::Impl
     ++revision;
     changed = true;
     return true;
+  }
+
+  // Ends the contacts of the body with id `key`, as it leaves the world.
+  void endContacts(JPH::uint32 key)
+  {
+    contacts.forget(key);
+
+    for (auto pair = activePairs.begin(); pair != activePairs.end();)
+      if (pair->first.first == key || pair->first.second == key)
+      {
+        reportEnded(pair->first, pair->second);
+        pair = activePairs.erase(pair);
+      }
+      else
+        ++pair;
+  }
+
+  // The filters a character moves with: its proxy's layer's, never its own
+  // proxy.
+  struct CharacterFilters
+  {
+    JPH::DefaultBroadPhaseLayerFilter broadPhase;
+    JPH::DefaultObjectLayerFilter layers;
+    JPH::IgnoreSingleBodyFilter self;
+    JPH::ShapeFilter shapes;
+  };
+
+  CharacterFilters filtersOf(const Record& record) const
+  {
+    const JPH::ObjectLayer layer =
+        objectLayerOf(lowestLayer(record.desc), true);
+    return {physics.GetDefaultBroadPhaseLayerFilter(layer),
+            physics.GetDefaultLayerFilter(layer),
+            JPH::IgnoreSingleBodyFilter(record.body),
+            {}};
+  }
+
+  // Gives a character's record the CharacterVirtual that moves it, as
+  // `shape` (standing upright, Z up) at `pose`.
+  void makeCharacter(Record& record,
+                     const JPH::RefConst<JPH::Shape>& shape,
+                     const CharacterController3DComponent& controller,
+                     const TransformComponent& pose)
+  {
+    JPH::Ref<JPH::CharacterVirtualSettings> settings =
+        new JPH::CharacterVirtualSettings();
+    settings->mShape = shape;
+    settings->mUp = JPH::Vec3::sAxisZ();
+    settings->mMaxSlopeAngle = glm::radians(controller.maxSlope);
+    settings->mMass = std::max(controller.mass, 0.001f);
+    settings->mMaxStrength = std::max(controller.pushStrength, 0.0f);
+
+    // Only what touches the bottom of its capsule holds it up: a wall it
+    // brushes doesn't. (In the shape's frame: its lower sphere's middle.)
+    for (const ColliderDesc& collider : record.desc.colliders)
+      if (collider.kind == ColliderDesc::Kind::Capsule)
+      {
+        const float bottom = collider.offset.z - 0.5f * collider.size.y;
+        settings->mSupportingVolume =
+            JPH::Plane(JPH::Vec3::sAxisZ(), -(bottom + collider.size.x));
+      }
+
+    record.character = new JPH::CharacterVirtual(settings,
+                                                 toJolt(pose.position),
+                                                 toJolt(pose.rotation),
+                                                 record.entity.getId(),
+                                                 &physics);
+    record.characterOn = true;
+
+    if (!controller.enabled)
+      setCharacterOn(record, false);
+  }
+
+  // Puts a character in the world, where its entity is, or takes it out.
+  void setCharacterOn(Record& record, bool on)
+  {
+    if (record.characterOn == on)
+      return;
+
+    record.characterOn = on;
+    changed = true;
+
+    if (!on)
+    {
+      endContacts(record.body.GetIndexAndSequenceNumber());
+      bodies().RemoveBody(record.body);
+      return;
+    }
+
+    const TransformComponent pose =
+        TransformComponent::fromMatrix(record.lastWorld);
+    record.character->SetPosition(toJolt(pose.position));
+    record.character->SetRotation(toJolt(pose.rotation));
+    record.character->SetLinearVelocity(JPH::Vec3::sZero());
+    record.launch = glm::vec3(0.0f);
+    record.velocity = glm::vec3(0.0f);
+    bodies().AddBody(record.body, JPH::EActivation::DontActivate);
+    bodies().SetPositionAndRotation(record.body,
+                                    toJolt(pose.position),
+                                    toJolt(pose.rotation),
+                                    JPH::EActivation::DontActivate);
+    CharacterFilters filters = filtersOf(record);
+    record.character->RefreshContacts(filters.broadPhase,
+                                      filters.layers,
+                                      filters.self,
+                                      filters.shapes,
+                                      *tempAllocator);
+  }
+
+  // Moves every character in the world `seconds` along: each asked
+  // velocity, gravity and launch swept through the world (sliding, stepping
+  // up and down, pushing loose bodies), its proxy put where it ends, and its
+  // entity's transform and ground state written.
+  void moveCharacters(float seconds)
+  {
+    SFS_PROFILE_SCOPE("physics3D/characters");
+    const glm::vec3 gravity = toGlm(physics.GetGravity());
+
+    for (Record& record : records)
+    {
+      if (!record.character)
+        continue;
+
+      auto* controller =
+          record.entity.getComponent<CharacterController3DComponent>();
+
+      if (!controller)
+        continue; // (gone: the next sync drops it)
+
+      setCharacterOn(record, controller->enabled);
+
+      if (!record.characterOn || seconds <= 0.0f)
+        continue;
+
+      JPH::CharacterVirtual& character = *record.character;
+      character.SetMaxSlopeAngle(glm::radians(controller->maxSlope));
+      character.SetMass(std::max(controller->mass, 0.001f));
+      character.SetMaxStrength(std::max(controller->pushStrength, 0.0f));
+      const glm::vec3 fall = gravity * controller->gravityScale;
+      const bool grounded = character.GetGroundState() ==
+                            JPH::CharacterBase::EGroundState::OnGround;
+      const glm::vec3 before = toGlm(character.GetLinearVelocity());
+      // On the ground it moves with what it stands on; off it, it keeps its
+      // vertical speed. Gravity pulls either way (on the ground it presses
+      // down, so it stays there).
+      glm::vec3 velocity = grounded ? toGlm(character.GetGroundVelocity())
+                                    : glm::vec3(0.0f, 0.0f, before.z);
+
+      velocity += fall * seconds + record.launch;
+      velocity += glm::vec3(controller->velocity, 0.0f);
+      record.launch = glm::vec3(0.0f);
+      character.SetLinearVelocity(toJolt(velocity));
+
+      JPH::CharacterVirtual::ExtendedUpdateSettings update;
+      update.mStickToFloorStepDown =
+          JPH::Vec3(0.0f, 0.0f, -controller->stickDown);
+      update.mWalkStairsStepUp = JPH::Vec3(0.0f, 0.0f, controller->stepHeight);
+      CharacterFilters filters = filtersOf(record);
+      character.ExtendedUpdate(seconds,
+                               toJolt(fall),
+                               update,
+                               filters.broadPhase,
+                               filters.layers,
+                               filters.self,
+                               filters.shapes,
+                               *tempAllocator);
+
+      // (On the ground, the push into it that held it there isn't speed.)
+      record.velocity = toGlm(character.GetLinearVelocity());
+
+      if (character.GetGroundState() ==
+          JPH::CharacterBase::EGroundState::OnGround)
+        record.velocity.z = character.GetGroundVelocity().GetZ();
+
+      const JPH::RVec3 at = character.GetPosition();
+      bodies().SetPositionAndRotation(record.body,
+                                      at,
+                                      character.GetRotation(),
+                                      JPH::EActivation::DontActivate);
+
+      switch (character.GetGroundState())
+      {
+      case JPH::CharacterBase::EGroundState::OnGround:
+        controller->ground = CharacterGround::OnGround;
+        break;
+      case JPH::CharacterBase::EGroundState::OnSteepGround:
+        controller->ground = CharacterGround::OnSteepGround;
+        break;
+      case JPH::CharacterBase::EGroundState::NotSupported:
+        controller->ground = CharacterGround::Falling;
+        break;
+      case JPH::CharacterBase::EGroundState::InAir:
+        controller->ground = CharacterGround::InAir;
+        break;
+      }
+
+      const bool touching = controller->ground != CharacterGround::InAir;
+      controller->groundNormal = touching ? toGlm(character.GetGroundNormal())
+                                          : glm::vec3(0.0f, 0.0f, 1.0f);
+      controller->groundEntity =
+          touching
+              ? entityOf(
+                    character.GetGroundBodyID().GetIndexAndSequenceNumber())
+              : Entity();
+
+      // Its position into its transform; its turn is code's.
+      TransformComponent pose =
+          TransformComponent::fromMatrix(record.lastWorld);
+      pose.position = glm::vec3(at.GetX(), at.GetY(), at.GetZ());
+      hierarchy::setWorldMatrix(record.entity, pose.matrix());
+      record.lastWorld = hierarchy::worldMatrix(record.entity);
+      record.chain.refresh();
+      changed = true;
+    }
   }
 
   // Takes away the body's constraint.
@@ -1297,17 +1560,7 @@ struct PhysicsSystem3D::Impl
           dropJoint(other);
 
     // Its contacts end with it.
-    contacts.forget(key);
-
-    for (auto pair = activePairs.begin(); pair != activePairs.end();)
-      if (pair->first.first == key || pair->first.second == key)
-      {
-        reportEnded(pair->first, pair->second);
-        pair = activePairs.erase(pair);
-      }
-      else
-        ++pair;
-
+    endContacts(key);
     destroyBody(record.body);
     entityByBody.erase(key);
 
@@ -1360,6 +1613,7 @@ struct PhysicsSystem3D::Impl
                    registry.componentChanges<SphereCollider3DComponent>(),
                    registry.componentChanges<CapsuleCollider3DComponent>(),
                    registry.componentChanges<RigidBody3DComponent>(),
+                   registry.componentChanges<CharacterController3DComponent>(),
                    registry.componentChanges<TransformComponent>(),
                    registry.links().linkVersion};
     const bool settled = now == seen;
@@ -1593,6 +1847,23 @@ struct PhysicsSystem3D::Impl
   move(Record& record, const glm::mat4& world, float frameTime, bool fixedSteps)
   {
     const TransformComponent pose = TransformComponent::fromMatrix(world);
+
+    // A character moved by code is put there.
+    if (record.character)
+    {
+      record.character->SetPosition(toJolt(pose.position));
+      record.character->SetRotation(toJolt(pose.rotation));
+
+      if (record.characterOn)
+        bodies().SetPositionAndRotation(record.body,
+                                        toJolt(pose.position),
+                                        toJolt(pose.rotation),
+                                        JPH::EActivation::DontActivate);
+
+      record.lastWorld = world;
+      changed = true;
+      return;
+    }
 
     switch (record.desc.motion)
     {
@@ -2077,16 +2348,6 @@ void PhysicsSystem3D::update(double deltaTime)
   if (!registry)
     return;
 
-  const QueryView<ContactReportComponent> reports =
-      registry->query<ContactReportComponent>();
-
-  for (ContactReportComponent& report : reports)
-  {
-    report.begun.clear();
-    report.ended.clear();
-    report.deepened.clear();
-  }
-
   {
     SFS_PROFILE_SCOPE("physics3D/sync");
     // (The scene's layer matrix, as of this update: none, every layer meets.)
@@ -2098,6 +2359,10 @@ void PhysicsSystem3D::update(double deltaTime)
     m->sync(*registry, static_cast<float>(deltaTime));
     m->syncJoints(*registry);
   }
+
+  // Characters walk before the bodies step, so their proxies are where they
+  // went when contacts are found.
+  m->moveCharacters(static_cast<float>(deltaTime));
 
   if (m->dynamicCount > 0)
   {
@@ -2115,12 +2380,7 @@ void PhysicsSystem3D::update(double deltaTime)
   else
     m->stepKinematic(deltaTime, time().timeScale());
 
-  if (!reports.empty())
-  {
-    reportContacts(m->begun, &ContactReportComponent::begun);
-    reportContacts(m->ended, &ContactReportComponent::ended);
-    reportContacts(m->deepened, &ContactReportComponent::deepened);
-  }
+  sendContacts();
 
   if (!m_scene)
     return;
@@ -2273,6 +2533,9 @@ std::size_t PhysicsSystem3D::overlap(const CollisionShape3D& shape,
 
 glm::vec3 PhysicsSystem3D::velocity(const Entity& entity) const
 {
+  if (const Impl::Record* record = m->find(entity); record && record->character)
+    return record->characterOn ? record->velocity : glm::vec3(0.0f);
+
   const auto body = m->dynamicBody(entity);
   return body ? toGlm(m->bodies().GetLinearVelocity(*body)) : glm::vec3(0.0f);
 }
@@ -2287,6 +2550,15 @@ void PhysicsSystem3D::addImpulse(const Entity& entity, const glm::vec3& impulse)
 {
   if (const auto body = m->dynamicBody(entity))
     m->bodies().AddImpulse(*body, toJolt(impulse));
+}
+
+void PhysicsSystem3D::launch(const Entity& entity, const glm::vec3& velocity)
+{
+  const int slot = m->slotOf(entity.getId());
+
+  if (slot >= 0 && m->records[slot].entity == entity &&
+      m->records[slot].character)
+    m->records[slot].launch += velocity;
 }
 
 void PhysicsSystem3D::addImpulseAt(const Entity& entity,
@@ -2419,6 +2691,49 @@ const std::vector<Contact3D>& PhysicsSystem3D::contactsEnded() const
 const std::vector<Contact3D>& PhysicsSystem3D::contactsDeepened() const
 {
   return m->deepened;
+}
+
+void PhysicsSystem3D::sendContacts()
+{
+  // A body sends its contacts when its rigid body says so, or it's a trigger.
+  // A body gone since (an ended contact's) has no record and sends nothing.
+  const auto sends = [this](const Entity& entity)
+  {
+    const int slot = entity.isValid() ? m->slotOf(entity.getId()) : -1;
+
+    if (slot < 0)
+      return false;
+
+    const Impl::Record& record = m->records[static_cast<std::size_t>(slot)];
+    return record.desc.sensor ||
+           (record.character
+                ? record.parts.controller &&
+                      record.parts.controller->sendsContacts
+                : record.parts.rigid && record.parts.rigid->sendsContacts);
+  };
+
+  // Each contact about each side that sends it, `a` being that side.
+  const auto sendAll =
+      [&]<typename Event>(const std::vector<Contact3D>& contacts)
+  {
+    for (const Contact3D& contact : contacts)
+    {
+      if (sends(contact.a))
+        send(contact.a, Event{contact});
+
+      if (!(contact.b == contact.a) && sends(contact.b))
+      {
+        Contact3D swapped = contact;
+        std::swap(swapped.a, swapped.b);
+        swapped.relativeVelocity = -contact.relativeVelocity;
+        send(swapped.a, Event{swapped});
+      }
+    }
+  };
+
+  sendAll.template operator()<ContactBegunEvent>(m->begun);
+  sendAll.template operator()<ContactDeepenedEvent>(m->deepened);
+  sendAll.template operator()<ContactEndedEvent>(m->ended);
 }
 
 } // namespace sfs

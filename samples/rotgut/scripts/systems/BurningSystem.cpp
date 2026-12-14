@@ -1,5 +1,6 @@
 #include "systems/BurningSystem.h"
 
+#include <engine/core/components/capsuleCollider3DComponent.h>
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
@@ -9,6 +10,8 @@
 #include <engine/core/util/random.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/particles.h>
+#include <engine/runtime/facilities/physics3D.h>
+#include <engine/runtime/systems/collisionWorld3D.h>
 #include "components/Burning.h"
 #include "components/Knockback.h"
 #include "components/Zombie.h"
@@ -17,9 +20,9 @@
 #include "data/Events.h"
 #include "data/Settings.h"
 
+#include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
-#include <glm/glm/geometric.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -32,9 +35,9 @@ namespace
 // Seconds between a fire's bites, and between its flares.
 constexpr float TICK = 0.25f;
 constexpr float FLARE = 0.06f;
-// How near another zombie must press to catch, metres, and how likely it is
-// to at each flare.
-constexpr float CATCH_REACH = 0.9f;
+// How near another zombie's body must press to catch, metres from the
+// burning one's body, and how likely it is to at each flare.
+constexpr float CATCH_GAP = 0.26f;
 constexpr float CATCH_CHANCE = 0.06f;
 // What a fire caught from another is: shorter, as hot.
 constexpr float CAUGHT_SHARE = 0.7f;
@@ -64,8 +67,6 @@ void BurningSystem::update(double deltaTime)
   const Settings* settings = registry->sceneData<const Settings>();
   const EffectsSpec* effects =
       settings ? &settings->effects.getOrDefault() : nullptr;
-  const auto zombies =
-      registry->query<const Zombie, const sfs::TransformComponent>();
 
   for (auto [entity, burning, zombie, transform] :
        getEntities<Burning, const Zombie, const sfs::TransformComponent>())
@@ -130,16 +131,36 @@ void BurningSystem::update(double deltaTime)
     if (dead)
       continue;
 
-    // Those pressed against it may catch.
-    for (auto [other, state, where] : zombies)
+    // Those pressed against it may catch: the bodies within reach of its
+    // capsule (the knocked down's are triggers while they lie).
+    const auto* capsule =
+        entity.getComponent<const sfs::CapsuleCollider3DComponent>();
+
+    if (!capsule)
+      continue;
+
+    const sfs::CollisionShape3D reach{
+        sfs::CollisionShape3D::Kind::Capsule,
+        glm::vec3(capsule->radius + CATCH_GAP,
+                  capsule->height + 2.0f * CATCH_GAP,
+                  0.0f),
+        capsule->offset};
+    const std::size_t near =
+        physics().overlap(reach,
+                          transform.position,
+                          glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                          m_near,
+                          {.staticBodies = false, .triggers = true});
+
+    for (std::size_t i = 0; i < near; ++i)
     {
-      if (other == entity || state.state == ZombieState::Dead)
+      const sfs::Entity other = registry->getEntity(m_near[i]);
+      const auto* state = other.getComponent<const Zombie>();
+
+      if (!state || other == entity || state->state == ZombieState::Dead)
         continue;
 
-      const float apart = glm::distance(
-          glm::vec2(where.position), glm::vec2(transform.position));
-
-      if (apart < CATCH_REACH && sfs::math::random01(m_random) < CATCH_CHANCE)
+      if (sfs::math::random01(m_random) < CATCH_CHANCE)
         m_caught.push_back(
             {other, burning.left * CAUGHT_SHARE, burning.damage});
     }

@@ -34,6 +34,11 @@ namespace sfs
  * @param float maxSpeed - dynamic: the fastest physics lets it go, m/s
  *                         (Unity's maxLinearVelocity): a body thrown hard
  *                         isn't flung off the map
+ * @param bool sendsContacts - its contacts are sent as news about it
+ *                             (ContactBegunEvent and the rest), for a system
+ *                             that reacts to what it hits (Unreal's
+ *                             "Simulation Generates Hit Events"); off, they
+ *                             cost nothing beyond what physics does anyway
  *
  * velocity and angularVelocity are what game code asks a dynamic body to
  * move at: a value written is given to the body at the next physics update
@@ -59,6 +64,8 @@ struct [[sfs::component]] RigidBody3DComponent
   glm::vec3 angularVelocity{0.0f};
   /** Dynamic: the fastest physics lets it go, in m/s. */
   [[sfs::range(0.1, 500)]] float maxSpeed = 500.0f;
+  /** Whether its contacts are sent as news about it (see above). */
+  bool sendsContacts = false;
 };
 
 } // namespace sfs

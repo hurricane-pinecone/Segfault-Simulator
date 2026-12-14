@@ -11,6 +11,9 @@ struct [[sfs::component]] Ragdolled
 {
   /** The model node holding its RagdollComponent. */
   sfs::Entity ragdoll;
+  /** Its middle bone: where it lies when it's down, and what is still when
+   *  it has come to rest. */
+  sfs::Entity middle;
 };
 
 } // namespace rotgut

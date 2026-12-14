@@ -1,6 +1,5 @@
 #include "engine/runtime/sceneManager/scene.h"
 
-#include "engine/core/components/contactReportComponent.h"
 #include "engine/core/components/inputContextComponent.h"
 #include "engine/core/components/nameComponent.h"
 #include "engine/core/ecs/entity.h"
@@ -23,6 +22,7 @@
 #include "engine/runtime/input/keyboardInput.h"
 #include "engine/runtime/rendering/iRenderer.h"
 #include "engine/runtime/systems/collision2D.h"
+#include "engine/runtime/systems/contactEvents3D.h"
 #include "engine/runtime/systems/transformSystem.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
