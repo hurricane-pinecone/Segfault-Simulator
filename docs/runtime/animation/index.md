@@ -38,13 +38,14 @@ the scene plays:
 
 | Field | |
 | --- | --- |
-| `clip` | The clip it plays, by name (empty: none, the model as bound) |
+| `clip` | The clip it plays, by name (empty: none, the model as bound); with a controller, the state it's in |
 | `speed` | How fast (1 as made, 0 held, negative backwards) |
 | `loop` | Whether the clip starts again at its end, or stops there holding its last pose |
 | `playing` | Whether its time runs |
 | `time` | Where it is, 0 at the clip's start to 1 at its end; kept up to date as it plays, and setting it seeks (start two characters at different times so they don't walk in step) |
 | `fade` | How long switching `clip` cross-fades, in seconds |
 | `source` | The model asset (`asset:<id>`) whose clips it plays; empty: its skinned meshes' own model. Another model's clips play on this one's joints by name (a shared animation library for characters with the same skeleton) |
+| `controller` | An [animator controller](#animator-controllers) asset: the state machine that picks what plays (none: it plays `clip`) |
 
 Game code drives it through the [animation facility](../facilities/index.md),
 `animation()`, for one-off orders, taken up at once (`play(entity, clip, fade)`
@@ -74,7 +75,109 @@ again before a fade ends keeps the clips fading out (up to four at once), so
 quick changes stay smooth. Writing `clip` switches too, cross-fading over the
 component's own `fade`. A clip's length and the clip names are known once
 its model has loaded (the first update after the scene starts, in a game).
-Animation events are not supported yet.
+A name its model hasn't fades to the rest pose.
+
+## Animator controllers
+
+An `AnimatorController` (`.asset`, `<engine/core/animation/animatorController.h>`)
+is a state machine shared by every animator that names it, as Unity's
+Animator Controller, Unreal's animation state machines and Godot's
+AnimationTree are. Game code says *what the character is doing* by setting
+its parameters, and the controller picks, blends and times the clips:
+
+| Part | |
+| --- | --- |
+| `parameters` | The values game code sets: `Float` (a speed), `Bool` (attacking) or `Trigger` (on until a transition uses it: a jump) |
+| `states` | What can play, the first where it starts. Each plays a `clip`, or is a 1D blend space (`blend` points on `blendParameter`), with `loop`, `speed` and a `speedParameter` its speed is multiplied by |
+| `transitions` | Ways between states: `from` (empty: any state), `to`, `conditions` (all must hold: `Greater`/`Less` than a value, `IsTrue`/`IsFalse`, `Triggered`), `fade` seconds, `exitTime` (how much of the state must have played: 1 its end; below 1, in each pass of a looping state; with no conditions, it's taken then) and `canInterrupt` (a from-any transition may start its state again) |
+
+Each update, before its time moves on, an animator tries the from-any
+transitions, then its state's own, each in the order written; the first that
+holds is taken, cross-fading from the pose as it is (a transition taken
+during another's fade fades from both). Without a controller an animator
+plays `clip` as above: each clip of its model is a state with no
+transitions.
+
+Game code sets the parameters through the facility, naming them by a hash
+made at compile time (`sfs::animationName`, `<engine/core/animation/animationName.h>`,
+as Unity's `Animator.StringToHash`), so a frame's calls compare numbers:
+
+```cpp
+constexpr sfs::AnimationName SPEED = sfs::animationName("speed");
+constexpr sfs::AnimationName ATTACKING = sfs::animationName("attacking");
+constexpr sfs::AnimationName ATTACK = sfs::animationName("Attack");
+
+animation().setFloat(rig, SPEED, velocity);
+animation().setBool(rig, ATTACKING, inReach);
+animation().trigger(rig, sfs::animationName("jump"));
+if (animation().inState(rig, ATTACK)) { ... }
+float pace = animation().getFloat(rig, SPEED);
+animation().play(rig, "Die", 0.3f);  // jump to a state, as Animator.CrossFade
+```
+
+A parameter set before the model has loaded is kept. A name the controller
+hasn't is ignored, with one warning. A controller with two states or two
+parameters of the same name is refused (logged), and the animator plays its
+clips alone. `length(rig, state)` gives a state's length as it plays now.
+
+**Blend spaces.** A state with `blend` points plays the two clips either side
+of its parameter's value, weighted by where the value lies between their
+`at`s (past either end, the end one alone). Its clips run in step, each
+through the same share of itself, so feet land together: idle at 0, walk at
+1.4 and run at 4 on `speed` blends a shuffle into a jog. Its length is its
+clips', weighted.
+
+**Speed.** A state's pace is the animator's `speed` × the state's `speed` ×
+its `speedParameter`'s value. Markers (below) come at that pace: an attack
+played twice as fast lands its "hit" twice as often.
+
+## Clip markers
+
+A marker is a named point in a clip: a foot landing, a swing connecting, a
+body back on its feet (Unity's animation events, Unreal's notifies). A
+model's markers are written in its import settings (its `.meta`), per clip,
+in seconds; Blender's glTF export doesn't write timeline markers:
+
+```json
+"settings": {
+  "markers": {
+    "attack": [{ "time": 0.42, "name": "hit" }],
+    "walk":   [{ "time": 0.10, "name": "footL" }, { "time": 0.60, "name": "footR" }]
+  }
+}
+```
+
+As an animator's time passes a marker, AnimationSystem sends an
+`AnimationMarkerEvent` (`<engine/runtime/animation/animationMarkerEvent.h>`)
+about the animator's entity, its `marker` the name's hash:
+
+```cpp
+constexpr sfs::AnimationName HIT = sfs::animationName("hit");
+
+void create() override { m_markers = consumer<sfs::AnimationMarkerEvent>(); }
+
+void update(double) override
+{
+  for (auto [rig, news] : m_markers.read())
+    if (news.marker == HIT)
+      if (sfs::Entity enemy = sfs::hierarchy::findAncestor<Enemy>(rig); enemy.isValid())
+        land(enemy);
+}
+```
+
+When markers fire decides whether gameplay can rely on them:
+
+- On game time, never on drawing: an animator off screen, posed only every
+  few updates, sends them all the same.
+- Once each time it's passed. A looping clip passes them again each pass, a
+  long frame passes each in order, and a clip played backwards passes them
+  going backwards.
+- Not on a seek (writing `time`), while held (`playing` off, speed 0, a
+  paused game) or while a ragdoll is limp. A marker at 0 comes as the clip
+  starts there (played, or a transition into it).
+- From what plays now: during a cross-fade only the state fading in sends
+  them, and in a blend space only the clip counting most, so a walk fading
+  into a run doesn't land each footstep twice.
 
 ## AnimationSystem
 
@@ -158,3 +261,15 @@ nothing is saved as changed): drag **Time** to scrub, or press **Play** next
 to *Preview* to play the clip without entering Play mode (**Stop** puts its
 time back). Only skinned meshes show a preview; things parented to joints
 follow them once the game plays.
+
+An Animator with a **Controller** previews it the same way, starting in its
+starting state. A controller's states and transitions are edited on its
+[state graph](../../editor/animator-graphs/index.md), which has a preview of
+its own. While editing, the viewport only poses skinned meshes (a model of
+rigid parts shows its pose once the game plays); the state graph's preview
+animates both.
+
+A model's clip markers are edited in the model's Inspector: each clip in its
+**Animations** table opens to list its markers, each with a name and a time
+(seconds), **Remove**, and **Add Marker**. They're saved in the model's
+`.meta`, and the scene's animators use them once it's reloaded.

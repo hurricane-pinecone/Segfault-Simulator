@@ -86,6 +86,7 @@ nav:
       - Game scripts: editor/scripting/index.md
       - "Code checks: sfs-lsp": editor/sfs-lsp/index.md
       - Architecture board: editor/architecture/index.md
+      - Animator graphs: editor/animator-graphs/index.md
       - Material graphs:
           - editor/material-graphs/index.md
           - Recipes: editor/material-graphs/recipes/index.md

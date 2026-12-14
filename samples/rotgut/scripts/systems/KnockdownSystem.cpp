@@ -9,9 +9,7 @@
 #include <engine/core/hierarchy/hierarchy.h>
 #include <engine/core/math/angles.h>
 #include <engine/core/math/approach.h>
-#include <engine/runtime/facilities/animation.h>
 #include <engine/runtime/facilities/physics3D.h>
-#include "components/BodyAnimation.h"
 #include "components/Knockback.h"
 #include "components/Mover.h"
 #include "components/Zombie.h"
@@ -51,11 +49,19 @@ constexpr float LIFT = 0.35f;
 constexpr float LIE_LEAST = 1.2f;
 constexpr float LIE_MOST = 4.0f;
 constexpr float AT_REST = 0.4f;
+// A get-up's end (its clip's "up" marker), and the longest one waits for it
+// in case its clip has none.
+constexpr sfs::AnimationName UP = sfs::animationName("up");
+constexpr float GETTING_UP_MOST = 5.0f;
 // How hard a fall is felt, for each m/s of the shove.
 constexpr float FELT_PER_SPEED = 0.04f;
 } // namespace
 
-void KnockdownSystem::create() { registerComponent<Shove>(); }
+void KnockdownSystem::create()
+{
+  registerComponent<Shove>();
+  m_markers = consumer<sfs::AnimationMarkerEvent>();
+}
 
 void KnockdownSystem::update(double deltaTime)
 {
@@ -151,7 +157,7 @@ void KnockdownSystem::update(double deltaTime)
 
     if (fallen.stage == FallStage::GettingUp)
     {
-      if (fallen.time >= gettingUp(entity, fallen))
+      if (fallen.time >= GETTING_UP_MOST)
         m_done.push_back(entity);
 
       continue;
@@ -167,21 +173,21 @@ void KnockdownSystem::update(double deltaTime)
         m_done.push_back(entity);
   }
 
+  // Up on its feet, as its get-up clip says.
+  for (auto [rig, marker] : m_markers.read())
+  {
+    if (marker.marker != UP)
+      continue;
+
+    const sfs::Entity entity = sfs::hierarchy::findAncestor<KnockedDown>(rig);
+    const KnockedDown* fallen = entity.getComponent<const KnockedDown>();
+
+    if (fallen && fallen->stage == FallStage::GettingUp)
+      m_done.push_back(entity);
+  }
+
   for (const sfs::Entity& entity : m_done)
     entity.removeComponent<KnockedDown>();
-}
-
-float KnockdownSystem::gettingUp(const sfs::Entity& entity,
-                                 const KnockedDown& fallen) const
-{
-  const BodyAnimation* clips = entity.getComponent<const BodyAnimation>();
-
-  if (!clips)
-    return 0.0f;
-
-  return animation().length(
-      clips->rig,
-      fallen.faceDown ? clips->getUpFrontClip : clips->getUpBackClip);
 }
 
 void KnockdownSystem::knockDown(const sfs::Entity& zombie, const Shove& shove)

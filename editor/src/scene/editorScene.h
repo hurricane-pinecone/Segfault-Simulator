@@ -80,6 +80,13 @@ public:
    */
   std::optional<std::size_t> saveOrderOf(const sfs::Entity& entity);
 
+  /**
+   * Show it as a modelling tool would, for a prefab's or a preview's content
+   * on its own: on a grid against a plain grey (its AmbientLighting's sky,
+   * added if it has none). Nothing without a renderer.
+   */
+  void showOnGrid();
+
 protected:
   void onInit() override;
 };

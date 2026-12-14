@@ -231,7 +231,8 @@ if(SFS_CODEGEN_AVAILABLE)
             "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/core/types/blendMode.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/core/particles/particleCurves.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/core/particles/particleEffect.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/core/particles/particleEffectAsset.h")
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/core/particles/particleEffectAsset.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/core/animation/animatorController.h")
     # Every other engine header is scanned for event types alone, so an event
     # type is seen wherever in the engine it's declared. Codegen rewrites the
     # traits header only when it changes: a header edited without changing

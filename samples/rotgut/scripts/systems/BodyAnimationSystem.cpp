@@ -1,114 +1,107 @@
 #include "systems/BodyAnimationSystem.h"
 
+#include <engine/core/animation/animationName.h>
 #include <engine/core/components/animatorComponent.h>
 #include <engine/core/components/rigidBody3DComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
+#include <engine/runtime/facilities/animation.h>
 #include "components/BodyAnimation.h"
 #include "components/Dead.h"
 #include "components/Knockback.h"
 #include "components/Survivor.h"
 #include "components/Zombie.h"
+#include "data/ZombieSpec.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
-
-#include <string>
 
 namespace rotgut
 {
 
 namespace
 {
+
 // Slower than this, m/s, it's standing still.
 constexpr float STILL = 0.15f;
+
+// The body controller's parameters and its attack state.
+constexpr sfs::AnimationName ATTACKING = sfs::animationName("attacking");
+constexpr sfs::AnimationName ATTACK_PACE = sfs::animationName("attackPace");
+constexpr sfs::AnimationName CRAWLING = sfs::animationName("crawling");
+constexpr sfs::AnimationName CRAWL_PACE = sfs::animationName("crawlPace");
+constexpr sfs::AnimationName DEAD = sfs::animationName("dead");
+constexpr sfs::AnimationName GET_UP_BACK = sfs::animationName("getUpBack");
+constexpr sfs::AnimationName GET_UP_FRONT = sfs::animationName("getUpFront");
+constexpr sfs::AnimationName MOVING = sfs::animationName("moving");
+constexpr sfs::AnimationName WALK_PACE = sfs::animationName("walkPace");
+
 } // namespace
 
 void BodyAnimationSystem::create() { registerComponent<BodyAnimation>(); }
 
 void BodyAnimationSystem::update(double)
 {
-  for (auto [entity, animation] : getEntities<BodyAnimation>())
+  const sfs::facility::Animation animation = this->animation();
+
+  for (auto [entity, body] : getEntities<BodyAnimation>())
   {
-    if (!animation.rig.isValid())
-      animation.rig =
-          sfs::hierarchy::findDescendant<sfs::AnimatorComponent>(entity);
+    if (!body.rig.isValid())
+      body.rig = sfs::hierarchy::findDescendant<sfs::AnimatorComponent>(entity);
 
-    auto* animator = animation.rig.getComponent<sfs::AnimatorComponent>();
+    const sfs::Entity& rig = body.rig;
 
-    if (!animator)
+    if (!rig.hasComponent<sfs::AnimatorComponent>())
       continue;
 
-    if (entity.hasComponent<Dead>() || entity.hasComponent<Downed>())
-    {
-      play(*animator, animation.dieClip, false);
-      animator->speed = 1.0f;
+    const bool dead =
+        entity.hasComponent<Dead>() || entity.hasComponent<Downed>();
+    animation.setBool(rig, DEAD, dead);
+
+    if (dead)
       continue;
-    }
 
     // Knocked flat: limp (physics has it) until it gets up, from its back or
-    // its front, the clip played from its start.
+    // its front.
     if (const KnockedDown* fallen = entity.getComponent<const KnockedDown>())
     {
-      if (fallen->stage == FallStage::GettingUp)
-      {
-        const std::string& clip = fallen->faceDown ? animation.getUpFrontClip
-                                                   : animation.getUpBackClip;
+      const bool rising = fallen->stage == FallStage::GettingUp;
 
-        // (The same clip ended from a fall before: started again.)
-        if (animator->clip != clip ||
-            (animator->finished && fallen->time < 0.3f))
-        {
-          play(*animator, clip, false);
-          animator->time = 0.0f;
-        }
+      if (rising && !body.gettingUp)
+        animation.trigger(rig, fallen->faceDown ? GET_UP_FRONT : GET_UP_BACK);
 
-        animator->speed = 1.0f;
-      }
-
+      body.gettingUp = rising;
       continue;
     }
 
+    body.gettingUp = false;
     const auto* zombie = entity.getComponent<const Zombie>();
+    const bool attacking = zombie && zombie->state == ZombieState::Attacking;
+    const bool crawling = zombie && zombie->state == ZombieState::Crawling;
+    animation.setBool(rig, ATTACKING, attacking);
+    animation.setBool(rig, CRAWLING, crawling);
 
-    if (zombie && zombie->state == ZombieState::Attacking &&
-        !animation.attackClip.empty())
-    {
-      play(*animator, animation.attackClip, true);
-      animator->speed = 1.0f;
-      continue;
-    }
+    // A swing lands once a pass (its "hit" marker): played at the pace that
+    // gives its spec's blows a second.
+    if (attacking)
+      if (const float swing = animation.length(rig, "Attack"); swing > 0.0f)
+        animation.setFloat(rig,
+                           ATTACK_PACE,
+                           swing / zombie->spec.getOrDefault().attackInterval);
 
-    const auto* body = entity.getComponent<const sfs::RigidBody3DComponent>();
-    const float speed = body ? glm::length(glm::vec2(body->velocity)) : 0.0f;
-    const bool crawling = zombie && zombie->state == ZombieState::Crawling &&
-                          !animation.crawlClip.empty();
+    const auto* rigid = entity.getComponent<const sfs::RigidBody3DComponent>();
+    const float speed = rigid ? glm::length(glm::vec2(rigid->velocity)) : 0.0f;
     const bool moving = speed > STILL;
-    const std::string& gait =
-        crawling ? animation.crawlClip : animation.walkClip;
-    const std::string& clip = moving ? gait : animation.idleClip;
+    animation.setBool(rig, MOVING, moving);
 
-    if (clip.empty())
-      continue;
-
-    play(*animator, clip, true);
-    const float stride =
-        crawling ? animation.crawlStride : animation.walkStride;
-    animator->speed = moving ? speed / stride : 1.0f;
+    // Standing, its gait keeps the pace it had.
+    if (moving)
+      animation.setFloat(
+          rig,
+          crawling ? CRAWL_PACE : WALK_PACE,
+          speed / (crawling ? body.crawlStride : body.walkStride));
   }
-}
-
-void BodyAnimationSystem::play(sfs::AnimatorComponent& animator,
-                               const std::string& clip,
-                               bool loop)
-{
-  if (animator.clip == clip)
-    return;
-
-  animator.clip = clip;
-  animator.loop = loop;
-  animator.playing = true;
 }
 
 } // namespace rotgut

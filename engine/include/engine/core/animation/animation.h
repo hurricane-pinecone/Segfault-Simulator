@@ -5,6 +5,7 @@
 // stores them), sampling them, blending poses (a cross-fade), and the joint
 // palettes a skinned mesh deforms by.
 
+#include "engine/core/animation/animationName.h"
 #include "engine/core/rendering/aabb.h"
 #include "engine/core/rendering/mesh.h"
 
@@ -13,6 +14,7 @@
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/ext/vector_float4.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -55,6 +57,22 @@ struct AnimationChannel
 };
 
 /**
+ * A named point in a clip (Unity's animation event, Unreal's notify): a foot
+ * landing, a swing connecting. An animator playing the clip sends an
+ * AnimationMarkerEvent as it passes one. A model's markers are written in its
+ * import settings (its `.meta`), per clip.
+ */
+struct ClipMarker
+{
+  /** Seconds into the clip. */
+  float time = 0.0f;
+  /** Its name, hashed (what the event carries). */
+  AnimationName id;
+  /** Its name, as written. */
+  std::string name;
+};
+
+/**
  * A named animation (a glTF animation, a Blender action): channels moving
  * some of a model's nodes over `duration` seconds.
  */
@@ -63,7 +81,76 @@ struct AnimationClip
   std::string name;
   float duration = 0.0f;
   std::vector<AnimationChannel> channels;
+  /** Its markers, by time (from its model's import settings). */
+  std::vector<ClipMarker> markers;
 };
+
+/**
+ * Calls `reached` for each of a clip's markers passed by moving its time on
+ * by `seconds` (backwards when negative) from `from`, in the order they're
+ * passed: one at the time it starts from only when `fromStart` (a clip that
+ * starts there: played, or a transition into it). A looping clip passes its
+ * end into its start (and its markers again, each pass); one that doesn't
+ * loop stops at its ends. A seek isn't a move: don't call it for one.
+ * @param clip the clip
+ * @param from its time before the move, seconds
+ * @param seconds how far it moves
+ * @param loop whether it loops
+ * @param fromStart whether a marker at `from` counts
+ * @param reached called with each marker passed (a const ClipMarker&)
+ */
+template <typename Reached>
+void forEachMarkerPassed(const AnimationClip& clip,
+                         float from,
+                         float seconds,
+                         bool loop,
+                         bool fromStart,
+                         Reached&& reached)
+{
+  const float duration = clip.duration;
+
+  if (clip.markers.empty() || duration <= 0.0f || seconds == 0.0f)
+    return;
+
+  // At most a few passes of the clip in one move: a long hitch doesn't fire
+  // a marker dozens of times.
+  constexpr int MOST_PASSES = 4;
+  float at = from;
+  float left = seconds > 0.0f ? seconds : -seconds;
+  bool inclusive = fromStart;
+
+  for (int pass = 0; pass < MOST_PASSES && left > 0.0f; ++pass)
+  {
+    if (seconds > 0.0f)
+    {
+      const float end = std::min(at + left, duration);
+
+      for (const ClipMarker& marker : clip.markers)
+        if ((inclusive ? marker.time >= at : marker.time > at) &&
+            marker.time <= end)
+          reached(marker);
+
+      left -= end - at;
+      at = 0.0f;
+    }
+    else
+    {
+      const float end = std::max(at - left, 0.0f);
+
+      for (auto it = clip.markers.rbegin(); it != clip.markers.rend(); ++it)
+        if ((inclusive ? it->time <= at : it->time < at) && it->time >= end)
+          reached(*it);
+
+      left -= at - end;
+      at = duration;
+    }
+
+    if (!loop)
+      return;
+
+    inclusive = true;
+  }
+}
 
 /** A model's clips. */
 struct AnimationSet
@@ -113,47 +200,44 @@ JointPose blendPoses(std::span<const JointPose> poses,
                      std::span<const float> weights);
 
 /**
- * What an animator plays: its clips by name, each with its own time, and
- * how much each counts. The newest is the one playing; the others fade out
- * as it fades in over the cross-fade's duration, so two (or a few, when one
- * play() follows another quickly) blend at once.
+ * What an animator plays: its motions (an animator's states: a clip, or a
+ * blend of clips), each with its own time, and how much each counts. The
+ * newest is the one playing; the others fade out as it fades in over the
+ * cross-fade's duration, so two (or a few, when one play() follows another
+ * quickly) blend at once. Plain data: it allocates only as its first few
+ * layers are added.
  */
 class AnimationPlayback
 {
 public:
   struct Layer
   {
-    std::string clip;
-    float time = 0.0f;   // seconds into it
-    float weight = 1.0f; // how much it counts (the layers' sum to 1)
+    /** Whether it has yet to move since it started at its time. */
+    bool fresh = true;
+    /** How many times a looping motion has come round to its start. */
+    int32_t loops = 0;
+    /** The motion it plays (its animator's state), by index. */
+    uint16_t motion = 0;
+    /** How much of the motion has played: 0 at its start, 1 at its end. */
+    float time = 0.0f;
+    /** How much it counts (the layers' weights sum to 1). */
+    float weight = 1.0f;
   };
-
-  /**
-   * Move on by `seconds` (already scaled by speed): every layer's time, and
-   * the fade. A looping clip wraps around its duration; one that doesn't
-   * stops at its end. `durations` gives a clip's duration by name (0 if
-   * unknown: its time just runs on).
-   */
-  template <typename Durations>
-  void advance(float seconds, bool loop, Durations&& durations)
-  {
-    for (Layer& layer : m_layers)
-      layer.time = wrapTime(layer.time + seconds, durations(layer.clip), loop);
-
-    fade(seconds);
-  }
 
   /** Forget every layer. */
   void clear();
 
-  /** The newest layer (the clip playing), or null. */
+  /** The newest layer (the motion playing), or null. */
   const Layer* current() const
   {
     return m_layers.empty() ? nullptr : &m_layers.back();
   }
   Layer* current() { return m_layers.empty() ? nullptr : &m_layers.back(); }
 
-  /** Just the fade (the layers' weights), by `seconds`. */
+  /**
+   * Move the fade on by `seconds`: the newest layer's weight up, the rest's
+   * down (layers' times are moved by their owner: see advanceLayer()).
+   */
   void fade(float seconds);
 
   /** Whether a cross-fade is under way (more than one layer counts). */
@@ -163,17 +247,15 @@ public:
   std::vector<Layer>& layers() { return m_layers; }
 
   /**
-   * Start a clip from `time` seconds, fading it in over `fadeSeconds` seconds
-   * (0: at once, dropping the rest). Playing the clip already newest only
-   * changes nothing.
+   * Start a motion from `time` (its share played, 0 to 1), fading it in over
+   * `fadeSeconds` seconds (0: at once, dropping the rest). Playing the motion
+   * already newest changes nothing, unless `again`: then it starts over
+   * from `time` in a layer of its own, fading in over the one playing.
    */
-  void play(std::string_view clip, float fadeSeconds = 0.0f, float time = 0.0f);
-
-  /**
-   * A clip's time, `seconds` on: wrapped into its duration when looping,
-   * else held at its ends.
-   */
-  static float wrapTime(float seconds, float duration, bool loop);
+  void play(uint16_t motion,
+            float fadeSeconds = 0.0f,
+            float time = 0.0f,
+            bool again = false);
 
   /** The most layers kept: the oldest goes when another would be one more. */
   static constexpr std::size_t kMostLayers = 4;

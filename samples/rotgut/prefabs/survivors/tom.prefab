@@ -56,11 +56,6 @@
    "facing": "2"
   },
   "BodyAnimation": {
-   "walkClip": "run",
-   "idleClip": "idle",
-   "crawlClip": "",
-   "attackClip": "",
-   "dieClip": "die",
    "walkStride": 5.5,
    "crawlStride": 1.0
   },
@@ -98,12 +93,13 @@
       "$overrides": {
        "": {
         "AnimatorComponent": {
-         "clip": "idle",
+         "clip": "",
          "loop": true,
          "playing": true,
          "speed": 1.0,
          "fade": 0.2,
-         "source": "asset:40ad47a50abc55eca99fe3f32f82b797"
+         "source": "asset:40ad47a50abc55eca99fe3f32f82b797",
+         "controller": "asset:5f86d4f8b2305dfebe0b8ed36a3c0e36"
         },
         "RagdollComponent": {
          "simulating": false

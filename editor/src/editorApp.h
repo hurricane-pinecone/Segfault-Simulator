@@ -39,6 +39,7 @@
 class AssetBrowserPanel;
 class CodePanel;
 class UiPreviewPanel;
+class AnimatorGraphPanel;
 class MaterialEditorPanel;
 
 class ViewportPanel;
@@ -296,6 +297,9 @@ private:
   // relationships: EditorContext::deleteToConfirm), listing them.
   void drawDeleteDialog();
 
+  /** Edit an animator controller's state graph in its own tab (or bring its
+   * tab forward). */
+  void openAnimatorGraph(const sfs::AssetId& controller);
   /** Edit a node-graph material in its own tab (or bring its tab forward). */
   void openMaterial(const sfs::AssetId& material);
   /** The material tab whose the Edit menu is (last focused), if any. */
@@ -305,6 +309,7 @@ private:
    * last focused edits the scene (the Viewport, Hierarchy, Inspector...).
    */
   bool sceneHasEditFocus() const;
+  std::vector<AnimatorGraphPanel*> m_animatorPanels;  // in m_panels
   std::vector<MaterialEditorPanel*> m_materialPanels; // in m_panels
 
   std::vector<std::unique_ptr<Workspace>> m_workspaces; // the scene's first

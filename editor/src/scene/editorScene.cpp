@@ -17,6 +17,7 @@
 #include "engine/runtime/rendering/space2D.h"
 #include "engine/runtime/rendering/standardScene.h"
 #include "engine/runtime/sceneManager/scene.h"
+#include "scene/gridModule.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 
@@ -191,4 +192,20 @@ std::optional<std::size_t> EditorScene::saveOrderOf(const sfs::Entity& entity)
     return std::nullopt;
 
   return static_cast<std::size_t>(it - order.begin());
+}
+
+void EditorScene::showOnGrid()
+{
+  sfs::RenderSystem* render = tryRenderSystem();
+
+  if (!render)
+    return;
+
+  render->withModule<GridModule>(render->meshes());
+  sfs::AmbientLighting* ambient = sceneData<sfs::AmbientLighting>();
+
+  if (!ambient)
+    ambient = &addSceneData<sfs::AmbientLighting>();
+
+  ambient->skyColor = glm::vec3(0.075f, 0.08f, 0.078f);
 }

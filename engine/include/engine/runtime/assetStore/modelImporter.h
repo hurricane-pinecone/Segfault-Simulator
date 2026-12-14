@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/core/animation/animation.h"
 #include "engine/runtime/assetStore/modelData.h"
 
 #include <nlohmann/json.hpp>
@@ -9,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace sfs
@@ -17,8 +19,17 @@ namespace sfs
 /** How a model file is brought in; kept in its asset's .meta "settings". */
 struct ModelImportSettings
 {
+  /**
+   * Read from a model's `.meta` settings: `scale`, and `markers`, each
+   * clip's by its name ({"attack": [{"time": 0.42, "name": "hit"}]}).
+   * Anything malformed is skipped, logged.
+   * @param settings the settings object
+   * @return the settings
+   */
   static ModelImportSettings fromJson(const nlohmann::json& settings);
 
+  /** Each clip's markers (by the clip's name), in no order. */
+  std::vector<std::pair<std::string, std::vector<ClipMarker>>> markers;
   float scale = 1.0f; // multiplies every position (e.g. 0.01 for centimetres)
 };
 

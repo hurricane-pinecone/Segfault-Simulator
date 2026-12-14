@@ -1,5 +1,6 @@
 #include "../../testHarness.h"
 #include "engine/core/animation/animation.h"
+#include "engine/core/animation/animatorGraph.h"
 #include "engine/core/rendering/aabb.h"
 #include "engine/core/rendering/mesh.h"
 
@@ -179,37 +180,42 @@ int main()
   TEST("a cross-fade should hand the weight over over its duration")
   {
     AnimationPlayback playback;
-    const auto duration = [](const std::string&) { return 1.0f; };
-    playback.play("idle");
+    const auto advance = [&playback](float seconds)
+    {
+      for (AnimationPlayback::Layer& layer : playback.layers())
+        moveLayerTime(layer, seconds, true);
+
+      playback.fade(seconds);
+    };
+    playback.play(0);
     CHECK(playback.layers().size() == 1u);
     CHECK(testing::approx(playback.layers().back().weight, 1.0f));
-    playback.advance(0.3f, true, duration);
-    playback.play("walk", 0.5f);
+    advance(0.3f);
+    playback.play(1, 0.5f);
     CHECK(playback.layers().size() == 2u);
     CHECK(playback.fading());
     CHECK(testing::approx(playback.layers().back().weight, 0.0f));
     CHECK(testing::approx(playback.layers().front().weight, 1.0f));
-    playback.advance(0.25f, true, duration);
+    advance(0.25f);
     CHECK(testing::approx(playback.layers().back().weight, 0.5f));
     CHECK(testing::approx(playback.layers().front().weight, 0.5f));
-    // Each layer's time runs on its own (idle wrapped round past 1).
+    // Each layer's time runs on its own.
     CHECK(testing::approx(playback.layers().front().time, 0.55f));
     CHECK(testing::approx(playback.layers().back().time, 0.25f));
-    playback.advance(0.25f, true, duration);
+    advance(0.25f);
     CHECK(playback.layers().size() == 1u);
-    CHECK(playback.current()->clip == "walk");
+    CHECK(playback.current()->motion == 1u);
     CHECK(!playback.fading());
   }
 
-  TEST("a fade started mid-fade should keep three clips summing to 1")
+  TEST("a fade started mid-fade should keep three motions summing to 1")
   {
     AnimationPlayback playback;
-    const auto duration = [](const std::string&) { return 2.0f; };
-    playback.play("a");
-    playback.play("b", 1.0f);
-    playback.advance(0.5f, true, duration);
-    playback.play("c", 1.0f);
-    playback.advance(0.5f, true, duration);
+    playback.play(0);
+    playback.play(1, 1.0f);
+    playback.fade(0.5f);
+    playback.play(2, 1.0f);
+    playback.fade(0.5f);
     float total = 0.0f;
 
     for (const AnimationPlayback::Layer& layer : playback.layers())
@@ -220,13 +226,33 @@ int main()
     CHECK(testing::approx(playback.current()->weight, 0.5f));
   }
 
-  TEST("a clip that doesn't loop should stop at its end; one that does wraps")
+  TEST("playing the motion playing again should start it over only when asked")
   {
-    CHECK(
-        testing::approx(AnimationPlayback::wrapTime(2.5f, 2.0f, false), 2.0f));
-    CHECK(testing::approx(AnimationPlayback::wrapTime(2.5f, 2.0f, true), 0.5f));
-    CHECK(
-        testing::approx(AnimationPlayback::wrapTime(-0.5f, 2.0f, true), 1.5f));
+    AnimationPlayback playback;
+    playback.play(3);
+    playback.current()->time = 0.5f;
+    playback.play(3, 0.2f);
+    CHECK(playback.layers().size() == 1u);
+    CHECK(testing::approx(playback.current()->time, 0.5f));
+    playback.play(3, 0.2f, 0.0f, true);
+    CHECK(playback.layers().size() == 2u);
+    CHECK(testing::approx(playback.current()->time, 0.0f));
+    CHECK(playback.current()->fresh);
+  }
+
+  TEST("a layer's time should wrap and count loops, or hold at its ends")
+  {
+    AnimationPlayback::Layer layer;
+    layer.time = 0.75f;
+    moveLayerTime(layer, 0.5f, true);
+    CHECK(testing::approx(layer.time, 0.25f));
+    CHECK(layer.loops == 1);
+    moveLayerTime(layer, 2.0f, true);
+    CHECK(layer.loops == 3);
+    moveLayerTime(layer, 5.0f, false);
+    CHECK(testing::approx(layer.time, 1.0f));
+    moveLayerTime(layer, -3.0f, false);
+    CHECK(testing::approx(layer.time, 0.0f));
   }
 
   TEST("a palette should move a vertex with its joint, relative to the mesh")

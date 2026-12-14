@@ -1,0 +1,244 @@
+{
+ "formatVersion": 1,
+ "type": "AnimatorController",
+ "fields": {
+  "parameters": [
+   {
+    "name": "moving",
+    "type": "Bool",
+    "initial": 0.0
+   },
+   {
+    "name": "walkPace",
+    "type": "Float",
+    "initial": 1.0
+   },
+   {
+    "name": "crawling",
+    "type": "Bool",
+    "initial": 0.0
+   },
+   {
+    "name": "crawlPace",
+    "type": "Float",
+    "initial": 1.0
+   },
+   {
+    "name": "attacking",
+    "type": "Bool",
+    "initial": 0.0
+   },
+   {
+    "name": "attackPace",
+    "type": "Float",
+    "initial": 1.0
+   },
+   {
+    "name": "dead",
+    "type": "Bool",
+    "initial": 0.0
+   },
+   {
+    "name": "getUpBack",
+    "type": "Trigger",
+    "initial": 0.0
+   },
+   {
+    "name": "getUpFront",
+    "type": "Trigger",
+    "initial": 0.0
+   }
+  ],
+  "states": [
+   {
+    "name": "Walk",
+    "clip": "limp",
+    "loop": true,
+    "speed": 1.0,
+    "speedParameter": "walkPace",
+    "blend": [],
+    "blendParameter": ""
+   },
+   {
+    "name": "Attack",
+    "clip": "attack",
+    "loop": true,
+    "speed": 1.0,
+    "speedParameter": "attackPace",
+    "blend": [],
+    "blendParameter": ""
+   },
+   {
+    "name": "Crawl",
+    "clip": "crawl",
+    "loop": true,
+    "speed": 1.0,
+    "speedParameter": "crawlPace",
+    "blend": [],
+    "blendParameter": ""
+   },
+   {
+    "name": "Die",
+    "clip": "die",
+    "loop": false,
+    "speed": 1.0,
+    "speedParameter": "",
+    "blend": [],
+    "blendParameter": ""
+   },
+   {
+    "name": "GetUpBack",
+    "clip": "getUpBack",
+    "loop": false,
+    "speed": 1.0,
+    "speedParameter": "",
+    "blend": [],
+    "blendParameter": ""
+   },
+   {
+    "name": "GetUpFront",
+    "clip": "getUpFront",
+    "loop": false,
+    "speed": 1.0,
+    "speedParameter": "",
+    "blend": [],
+    "blendParameter": ""
+   }
+  ],
+  "transitions": [
+   {
+    "from": "",
+    "to": "Die",
+    "conditions": [
+     {
+      "parameter": "dead",
+      "test": "IsTrue",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "",
+    "to": "GetUpBack",
+    "conditions": [
+     {
+      "parameter": "getUpBack",
+      "test": "Triggered",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.0,
+    "exitTime": -1.0,
+    "canInterrupt": true
+   },
+   {
+    "from": "",
+    "to": "GetUpFront",
+    "conditions": [
+     {
+      "parameter": "getUpFront",
+      "test": "Triggered",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.0,
+    "exitTime": -1.0,
+    "canInterrupt": true
+   },
+   {
+    "from": "Walk",
+    "to": "Attack",
+    "conditions": [
+     {
+      "parameter": "attacking",
+      "test": "IsTrue",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "Attack",
+    "to": "Walk",
+    "conditions": [
+     {
+      "parameter": "attacking",
+      "test": "IsFalse",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "Walk",
+    "to": "Crawl",
+    "conditions": [
+     {
+      "parameter": "crawling",
+      "test": "IsTrue",
+      "value": 0.0
+     },
+     {
+      "parameter": "attacking",
+      "test": "IsFalse",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "Crawl",
+    "to": "Walk",
+    "conditions": [
+     {
+      "parameter": "crawling",
+      "test": "IsFalse",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "Die",
+    "to": "Walk",
+    "conditions": [
+     {
+      "parameter": "dead",
+      "test": "IsFalse",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "GetUpBack",
+    "to": "Walk",
+    "conditions": [],
+    "fade": 0.2,
+    "exitTime": 1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "GetUpFront",
+    "to": "Walk",
+    "conditions": [],
+    "fade": 0.2,
+    "exitTime": 1.0,
+    "canInterrupt": false
+   }
+  ]
+ }
+}

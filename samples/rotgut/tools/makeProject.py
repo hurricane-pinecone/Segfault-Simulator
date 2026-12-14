@@ -34,8 +34,18 @@ def write(relative, data):
         out.write('\n')
 
 
+# The markers in a zombie model's clips, in seconds: its swing connects as its
+# arms come down; it's back on its feet at a get-up's end.
+ZOMBIE_MARKERS = {'attack': [{'time': 0.47, 'name': 'hit'}],
+                  'getUpBack': [{'time': 1.4, 'name': 'up'}],
+                  'getUpFront': [{'time': 1.4, 'name': 'up'}]}
+
+
 def meta(relative):
-    write(relative + '.meta', {'formatVersion': 1, 'id': asset_id(relative), 'settings': {}})
+    settings = {}
+    if relative.startswith('assets/models/zombies/') and relative.endswith('.gltf'):
+        settings = {'markers': ZOMBIE_MARKERS}
+    write(relative + '.meta', {'formatVersion': 1, 'id': asset_id(relative), 'settings': settings})
 
 
 def quat_z(degrees):
@@ -76,9 +86,73 @@ def model(relative, overrides=None, sid=None):
     return m
 
 
-def animated(relative, clip):
-    return {'AnimatorComponent': {'clip': clip, 'loop': True, 'playing': True, 'speed': 1.0,
-                                  'fade': 0.2, 'source': ref(relative)}}
+def animated(relative, controller):
+    """A model's animator, its clips picked by an animator controller."""
+    return {'AnimatorComponent': {'clip': '', 'loop': True, 'playing': True, 'speed': 1.0,
+                                  'fade': 0.2, 'source': ref(relative),
+                                  'controller': ref(controller)}}
+
+
+# --- Animator controllers ---------------------------------------------------
+
+CONTROLLER = 'assets/data/animation/%s.asset'
+FADE = 0.2
+
+
+def when(parameter, test, value=0.0):
+    return {'parameter': parameter, 'test': test, 'value': value}
+
+
+def way(source, to, *conditions, fade=FADE, exit_time=-1.0, interrupt=False):
+    return {'from': source, 'to': to, 'conditions': list(conditions), 'fade': fade,
+            'exitTime': exit_time, 'canInterrupt': interrupt}
+
+
+def body_controller(name, walk, idle='', crawl='', attack='', falls=False):
+    """What a body's model plays, from what BodyAnimationSystem says it's
+    doing: walking (at `walkPace`) or standing, crawling, swinging (at
+    `attackPace`), getting up after a fall (if it `falls`), or dead. Returns
+    its path."""
+    def state(state_name, clip, loop=True, pace=''):
+        return {'name': state_name, 'clip': clip, 'loop': loop, 'speed': 1.0,
+                'speedParameter': pace, 'blend': [], 'blendParameter': ''}
+    parameters = [{'name': n, 'type': kind, 'initial': initial} for n, kind, initial in (
+        ('moving', 'Bool', 0.0), ('walkPace', 'Float', 1.0), ('crawling', 'Bool', 0.0),
+        ('crawlPace', 'Float', 1.0), ('attacking', 'Bool', 0.0), ('attackPace', 'Float', 1.0),
+        ('dead', 'Bool', 0.0), ('getUpBack', 'Trigger', 0.0), ('getUpFront', 'Trigger', 0.0))]
+    # Standing still without an idle clip, it keeps walking.
+    rest = 'Idle' if idle else 'Walk'
+    states = [state('Idle', idle)] if idle else []
+    states += [state('Walk', walk, pace='walkPace')]
+    ways = [way('', 'Die', when('dead', 'IsTrue'))]
+    if falls:
+        ways += [way('', 'GetUpBack', when('getUpBack', 'Triggered'), fade=0.0, interrupt=True),
+                 way('', 'GetUpFront', when('getUpFront', 'Triggered'), fade=0.0,
+                     interrupt=True)]
+    feet = ['Walk'] + (['Idle'] if idle else [])
+    if attack:
+        states.append(state('Attack', attack, pace='attackPace'))
+        ways += [way(s, 'Attack', when('attacking', 'IsTrue')) for s in feet]
+        ways.append(way('Attack', rest, when('attacking', 'IsFalse')))
+    if crawl:
+        states.append(state('Crawl', crawl, pace='crawlPace'))
+        ways += [way(s, 'Crawl', when('crawling', 'IsTrue'), when('attacking', 'IsFalse'))
+                 for s in feet]
+        ways.append(way('Crawl', 'Walk', when('crawling', 'IsFalse')))
+    if idle:
+        ways += [way('Walk', 'Idle', when('moving', 'IsFalse')),
+                 way('Idle', 'Walk', when('moving', 'IsTrue'))]
+    states.append(state('Die', 'die', loop=False))
+    ways.append(way('Die', rest, when('dead', 'IsFalse')))
+    if falls:
+        states += [state('GetUpBack', 'getUpBack', loop=False),
+                   state('GetUpFront', 'getUpFront', loop=False)]
+        ways += [way('GetUpBack', rest, exit_time=1.0),
+                 way('GetUpFront', rest, exit_time=1.0)]
+    relative = CONTROLLER % name
+    scriptable(relative, 'AnimatorController',
+               {'parameters': parameters, 'states': states, 'transitions': ways})
+    return relative
 
 
 def box(size, at, trigger=False):
@@ -534,7 +608,9 @@ def prefabs():
     for name, (kind, spec) in ZOMBIES.items():
         for index, look in enumerate(ZOMBIE_LOOKS[kind]):
             art_path = 'assets/models/zombies/%s%d.gltf' % (kind, index)
-            shown = dict(animated(art_path, 'walk'))
+            shown = dict(animated(art_path, body_controller(
+                'zombie_' + look['walk'], look['walk'], crawl='crawl', attack='attack',
+                falls=True)))
             shown.update(transform(scale=look['scale']))
             # Its capsule and weight grow with its look's size.
             wide, tall = max(look['scale'][0], look['scale'][1]), look['scale'][2]
@@ -551,11 +627,8 @@ def prefabs():
                                       for bone in PART_BONES]}},
                 {'Tracker': {'speed': 1.4, 'reach': 1.0}},
                 {'Mover': {'turnRate': 5.0, 'facing': str(FACING_ID)}},
-                {'BodyAnimation': {'walkClip': look['walk'], 'idleClip': '', 'crawlClip': 'crawl',
-                                   'attackClip': 'attack', 'dieClip': 'die',
-                                   'getUpBackClip': 'getUpBack',
-                                   'getUpFrontClip': 'getUpFront',
-                                   'walkStride': spec['speed'], 'crawlStride': spec['crawlSpeed']}},
+                {'BodyAnimation': {'walkStride': spec['speed'],
+                                   'crawlStride': spec['crawlSpeed']}},
                 {'Ragdolled': {'ragdoll': str(BODY_MODEL_ID)}},
                 {'Voice': {'sounds': groans, 'volume': 0.55, 'nearDistance': 3.0,
                            'farDistance': 26.0, 'minGap': 4.0, 'maxGap': 11.0}},
@@ -565,6 +638,7 @@ def prefabs():
 
     # Survivors who join the party: the player's body, run by the party's
     # systems rather than a player's hands.
+    survivor_controller = body_controller('survivor', 'run', idle='idle')
     for name in RECRUITS:
         art_path = 'assets/models/survivors/%s.gltf' % name
         prefab('prefabs/survivors/%s.prefab' % name, entity(
@@ -577,14 +651,13 @@ def prefabs():
             {'Gunner': {'hand': in_model(str(BODY_MODEL_ID), HAND_NODE)}},
             {'Companion': {}},
             {'Mover': {'turnRate': 12.0, 'facing': str(FACING_ID)}},
-            {'BodyAnimation': {'walkClip': 'run', 'idleClip': 'idle', 'crawlClip': '',
-                               'attackClip': '', 'dieClip': 'die', 'walkStride': 5.5,
-                               'crawlStride': 1.0}},
+            {'BodyAnimation': {'walkStride': 5.5, 'crawlStride': 1.0}},
             {'Prey': {}},
             {'Ragdolled': {'ragdoll': str(BODY_MODEL_ID)}},
             children=[entity('Facing', transform(), **{'$id': FACING_ID},
                              children=[body_model(art_path, RECRUIT_LOOKS[name],
-                                                  animated(art_path, 'idle'), BODY_MODEL_ID)])]))
+                                                  animated(art_path, survivor_controller),
+                                                  BODY_MODEL_ID)])]))
 
     # The parts a body comes apart into: a box each, bleeding a while.
     gibs = {'head': ((0.28, 0.26, 0.3), 4.0), 'arm': ((0.14, 0.14, 0.8), 3.0),
@@ -800,15 +873,14 @@ def scene():
         {'Survivor': {'spec': survivor}},
         {'Gunner': {'hand': in_model('/2', HAND_NODE)}},
         {'Mover': {'turnRate': 14.0, 'facing': '/3'}},
-        {'BodyAnimation': {'walkClip': 'run', 'idleClip': 'idle', 'crawlClip': '',
-                           'attackClip': '', 'dieClip': 'die', 'walkStride': 5.5,
-                           'crawlStride': 1.0}},
+        {'BodyAnimation': {'walkStride': 5.5, 'crawlStride': 1.0}},
         {'Prey': {}},
         {'Leader': {}},
         {'ScriptComponent': {'script': 'Player', 'fields': {}}},
         {'Ragdolled': {'ragdoll': '/2'}},
         children=[entity('Facing', transform(), **{'$sceneId': 3}, children=[
-            dict(body_model(player_art, PLAYER_LOOK, animated(player_art, 'idle')),
+            dict(body_model(player_art, PLAYER_LOOK,
+                            animated(player_art, CONTROLLER % 'survivor')),
                  **{'$sceneId': 2})])],
         **{'$sceneId': 1}))
 

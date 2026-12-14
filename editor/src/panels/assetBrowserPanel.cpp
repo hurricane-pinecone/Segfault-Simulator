@@ -1480,6 +1480,27 @@ void AssetBrowserPanel::drawFolderMenu(EditorContext& context,
     ImGui::SetItemTooltip("A material whose look you build from nodes "
                           "(double-click it to edit them)");
 
+    // A state machine for animators, opened on its graph.
+    if (const sfs::reflect::TypeInfo* controller =
+            sfs::reflect::types().find("AnimatorController");
+        controller && ImGui::MenuItem("New Animator Controller"))
+    {
+      const std::optional<sfs::AssetId> id = scriptableObjectFiles::create(
+          *context.assets,
+          assetRelative(folder),
+          *controller,
+          "New Animator Controller",
+          context.render ? &context.render->meshes() : nullptr);
+      made(id);
+
+      if (id)
+        context.openAnimatorGraph = *id;
+    }
+
+    ImGui::SetItemTooltip("States that play a model's clips and the "
+                          "transitions between them (double-click it to edit "
+                          "its graph)");
+
     if (ImGui::MenuItem("New Visual Style"))
     {
       // A style that changes nothing yet: edited in the Inspector.
@@ -2017,6 +2038,18 @@ void AssetBrowserPanel::activate(EditorContext& context, const fs::path& file)
     const std::string type = contents && contents->is_object()
                                  ? contents->value("type", std::string())
                                  : "";
+
+    // An animator controller opens on its state graph.
+    if (type == "AnimatorController")
+    {
+      if (const sfs::AssetRecord* record =
+              context.assets ? context.assets->findByPath(assetRelative(file))
+                             : nullptr)
+        context.openAnimatorGraph = record->id;
+
+      return;
+    }
+
     const auto header =
         context.project && !type.empty()
             ? scriptFiles::find(context.project->scriptsFolder(),

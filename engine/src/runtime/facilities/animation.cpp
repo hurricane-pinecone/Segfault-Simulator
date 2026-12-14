@@ -34,10 +34,26 @@ const AnimationSet* Animation::clips(const EntityView& animator) const
                    : nullptr;
 }
 
+float Animation::getFloat(const EntityView& animator,
+                          AnimationName parameter) const
+{
+  const AnimationSystem* animation = backend();
+  return animation ? animation->parameter(
+                         detail::EntityAccess::entity(animator), parameter)
+                   : 0.0f;
+}
+
 Animation Animation::in(Registry* registry)
 {
   return Animation(registry ? registry->tryGetSystem<AnimationSystem>()
                             : nullptr);
+}
+
+bool Animation::inState(const EntityView& animator, AnimationName state) const
+{
+  const AnimationSystem* animation = backend();
+  return animation &&
+         animation->inState(detail::EntityAccess::entity(animator), state);
 }
 
 float Animation::length(const EntityView& animator, std::string_view clip) const
@@ -60,6 +76,28 @@ void Animation::restart(const Entity& animator) const
 {
   if (AnimationSystem* animation = backend())
     animation->restart(animator);
+}
+
+void Animation::setBool(const Entity& animator,
+                        AnimationName parameter,
+                        bool value) const
+{
+  if (AnimationSystem* animation = backend())
+    animation->setParameter(animator, parameter, value ? 1.0f : 0.0f);
+}
+
+void Animation::setFloat(const Entity& animator,
+                         AnimationName parameter,
+                         float value) const
+{
+  if (AnimationSystem* animation = backend())
+    animation->setParameter(animator, parameter, value);
+}
+
+void Animation::trigger(const Entity& animator, AnimationName parameter) const
+{
+  if (AnimationSystem* animation = backend())
+    animation->setParameter(animator, parameter, 1.0f);
 }
 
 AnimationSystem* Animation::backend() const

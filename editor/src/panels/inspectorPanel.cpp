@@ -44,6 +44,7 @@
 #include "engine/runtime/serialization/unresolvedComponents.h"
 #include "engine/runtime/systems/colliderFit.h"
 #include "panels/inspectable.h"
+#include "panels/reflectedFields.h"
 #include "platform/shell.h"
 #include "scene/editorScene.h"
 #include "scene/entityLabel.h"
@@ -2656,10 +2657,14 @@ void animatorPreview(const sfs::Entity& entity,
   if (!scene.animation || scene.animation->live())
     return;
 
-  static std::unordered_map<sfs::Entity::EntityId, float> startedAt;
+  // Where it was (its time and, with a controller, its state), put back
+  // when stopped.
+  static std::unordered_map<sfs::Entity::EntityId,
+                            std::pair<float, std::string>>
+      startedAt;
   const bool previewing = scene.animation->previewing(entity);
   widgets::propertyLabel("Preview");
-  ImGui::BeginDisabled(animator.clip.empty());
+  ImGui::BeginDisabled(animator.clip.empty() && animator.controller.empty());
 
   if (ImGui::Button(previewing ? "Stop##preview" : "Play##preview",
                     ImVec2(-FLT_MIN, 0.0f)))
@@ -2667,11 +2672,12 @@ void animatorPreview(const sfs::Entity& entity,
     scene.animation->setPreview(entity, !previewing);
 
     if (!previewing)
-      startedAt[entity.getId()] = animator.time;
+      startedAt[entity.getId()] = {animator.time, animator.clip};
     else if (const auto it = startedAt.find(entity.getId());
              it != startedAt.end())
     {
-      animator.time = it->second;
+      animator.time = it->second.first;
+      animator.clip = it->second.second;
       startedAt.erase(it);
     }
   }
@@ -3969,6 +3975,17 @@ void modelAnimations(EditorContext& context, const sfs::AssetRecord& record)
     return;
   }
 
+  // Each clip's markers are its import settings' (as its .meta saves them),
+  // shown and edited there; the model is read again once one's changed.
+  nlohmann::json settings =
+      record.settings.is_object() ? record.settings : nlohmann::json::object();
+
+  if (!settings.contains("markers") || !settings["markers"].is_object())
+    settings["markers"] = nlohmann::json::object();
+
+  nlohmann::json& markers = settings["markers"];
+  bool changed = false;
+
   if (ImGui::BeginTable(
           "Clips",
           3,
@@ -3981,17 +3998,96 @@ void modelAnimations(EditorContext& context, const sfs::AssetRecord& record)
 
     for (const sfs::AnimationClip& clip : model->animations->clips)
     {
+      ImGui::PushID(clip.name.c_str());
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
-      ImGui::TextUnformatted(clip.name.c_str());
+      nlohmann::json& list = markers[clip.name];
+
+      if (!list.is_array())
+        list = nlohmann::json::array();
+
+      const std::string title =
+          list.empty() ? clip.name
+                       : clip.name + " (" + std::to_string(list.size()) +
+                             (list.size() == 1 ? " marker)" : " markers)");
+      const bool open =
+          ImGui::TreeNodeEx(title.c_str(), ImGuiTreeNodeFlags_SpanAllColumns);
       ImGui::TableNextColumn();
       ImGui::Text("%.2f s", clip.duration);
       ImGui::TableNextColumn();
       ImGui::Text("%zu", clip.channels.size());
+
+      if (open)
+      {
+        // Its markers: a time in seconds and a name each.
+        for (std::size_t i = 0; i < list.size(); ++i)
+        {
+          nlohmann::json& marker = list[i];
+          ImGui::PushID(static_cast<int>(i));
+          ImGui::TableNextRow();
+          ImGui::TableNextColumn();
+          std::string name = marker.value("name", std::string());
+          ImGui::SetNextItemWidth(-FLT_MIN);
+
+          if (widgets::inputTextOnCommit("##name", name))
+          {
+            marker["name"] = name;
+            changed = true;
+          }
+
+          ImGui::SetItemTooltip("The name AnimationMarkerEvent carries "
+                                "(sfs::animationName(\"%s\"))",
+                                name.c_str());
+          ImGui::TableNextColumn();
+          float time = marker.value("time", 0.0f);
+          ImGui::SetNextItemWidth(-FLT_MIN);
+          ImGui::DragFloat(
+              "##time", &time, 0.005f, 0.0f, clip.duration, "%.3f s");
+          marker["time"] = std::clamp(time, 0.0f, clip.duration);
+          changed = changed || ImGui::IsItemDeactivatedAfterEdit();
+          ImGui::SetItemTooltip("Seconds into the clip");
+          ImGui::TableNextColumn();
+
+          if (ImGui::SmallButton("Remove"))
+          {
+            list.erase(i);
+            changed = true;
+            ImGui::PopID();
+            break;
+          }
+
+          ImGui::PopID();
+        }
+
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+
+        if (ImGui::SmallButton("Add Marker"))
+        {
+          list.push_back({{"time", 0.0f}, {"name", "marker"}});
+          changed = true;
+        }
+
+        ImGui::SetItemTooltip("A named moment in the clip: a game hears it "
+                              "as an AnimationMarkerEvent as the clip passes "
+                              "it");
+        ImGui::TreePop();
+      }
+
+      if (list.empty())
+        markers.erase(clip.name);
+
+      ImGui::PopID();
     }
 
     ImGui::EndTable();
   }
+
+  if (markers.empty())
+    settings.erase("markers");
+
+  if (changed && context.assets->setSettings(record.id, settings))
+    context.scene->assetStore().forgetModel(record.id);
 
   ImGui::TextDisabled("Play them with an Animator on the model's root");
 }
@@ -4699,6 +4795,17 @@ void InspectorPanel::drawScriptableObject(EditorContext& context,
   const nlohmann::json before = serializer.saveObject(*type, object.get());
 
   ImGui::SeparatorText(type->displayName.c_str());
+
+  // A state machine is laid out on its own board.
+  if (typeName == "AnimatorController")
+  {
+    if (ImGui::Button("Open State Graph", ImVec2(-FLT_MIN, 0.0f)))
+      context.openAnimatorGraph = record.id;
+
+    ImGui::SetItemTooltip("Its states and transitions on a board, with a "
+                          "preview on the character selected in the scene");
+  }
+
   // A derived type's fields come level by level, its bases' first, each
   // level under its type's name.
   std::string level = type->name;
@@ -5280,4 +5387,34 @@ InspectorPanel::modelNodesOf(EditorContext& context, const sfs::Entity& entity)
 
   m_modelNodes->checked = now;
   return m_modelNodes->nodes.empty() ? nullptr : &*m_modelNodes;
+}
+
+bool drawReflectedFields(EditorContext& context,
+                         std::string_view typeName,
+                         void* object)
+{
+  const TypeInfo* type = sfs::reflect::types().find(std::string(typeName));
+
+  if (!type)
+    type = sfs::reflect::types().find("sfs::" + std::string(typeName));
+
+  if (!type || !object)
+    return false;
+
+  sfs::MeshLibrary* meshes =
+      context.render ? &context.render->meshes() : nullptr;
+
+  for (const FieldInfo& field : type->fields)
+  {
+    ImGui::PushID(field.name.c_str());
+    fieldWidget(field,
+                object,
+                FieldDraw{.meshes = meshes,
+                          .assets = context.assets,
+                          .scriptableObjects = context.scriptableObjects},
+                {});
+    ImGui::PopID();
+  }
+
+  return true;
 }

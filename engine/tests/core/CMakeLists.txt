@@ -181,6 +181,7 @@ add_core_test(decalAtlasTests rendering/decalAtlasTests.cpp)
 add_core_test(emissionLightsTests rendering/emissionLightsTests.cpp)
 add_core_test(grassTests rendering/grassTests.cpp)
 add_core_test(animationTests animation/animationTests.cpp)
+add_core_test(animatorGraphTests animation/animatorGraphTests.cpp)
 # Checks the material recipes in the editor docs build what they say (where
 # the docs are: an engine package's sources don't include them).
 set(SFS_RECIPES_PAGE "${CMAKE_CURRENT_SOURCE_DIR}/../../../docs/editor/material-graphs/recipes/index.md")

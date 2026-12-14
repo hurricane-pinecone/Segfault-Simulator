@@ -1160,5 +1160,20 @@ int main()
 
   std::filesystem::remove_all(std::filesystem::temp_directory_path() /
                               "sfsModelImporterTests");
+  TEST("import settings should read each clip's markers, skipping bad ones")
+  {
+    const ModelImportSettings settings = ModelImportSettings::fromJson(
+        nlohmann::json::parse(R"({"scale": 2, "markers": {
+          "walk": [{"time": 0.6, "name": "footR"}, {"time": 0.1, "name": "footL"},
+                   {"name": "noTime"}],
+          "bad": 3}})"));
+    CHECK(settings.scale == 2.0f);
+    CHECK(settings.markers.size() == 1u);
+    CHECK(settings.markers.size() == 1u &&
+          settings.markers[0].first == "walk" &&
+          settings.markers[0].second.size() == 2u &&
+          settings.markers[0].second[1].id == animationName("footL"));
+  }
+
   return testing::report("modelImporterTests");
 }

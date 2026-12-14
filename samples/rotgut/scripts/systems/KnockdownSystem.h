@@ -2,6 +2,8 @@
 
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/system.h>
+#include <engine/core/events/eventConsumer.h>
+#include <engine/runtime/animation/animationMarkerEvent.h>
 #include "components/Knockback.h"
 #include "components/Zombie.h"
 
@@ -16,11 +18,13 @@ namespace rotgut
  * zombie flat, its ragdoll thrown limp (KnockedDown). Once it has lain a
  * moment and come to rest, it's set on its feet where its body lies, facing
  * along it, and plays its get-up clip from its back or its front as it fell,
- * the animator blending from where its limbs lay; then it hunts again. One
- * missing a leg drags itself on instead.
+ * the animator blending from where its limbs lay; it's up as the clip says
+ * (its "up" marker), then it hunts again. One missing a leg drags itself on
+ * instead.
  *
- * Its own data: a reused list of the bodies done with each update. Per step:
- * a pass over the shoved, the staggering and the fallen.
+ * Its own data: a reused list of the bodies done with each update, and its
+ * marker consumer. Per step: a pass over the shoved, the staggering and the
+ * fallen, and one over the step's markers.
  */
 class KnockdownSystem : public sfs::System
 {
@@ -29,8 +33,6 @@ protected:
   void update(double deltaTime) override;
 
 private:
-  // How long a fallen zombie's get-up clip takes (0 without one).
-  float gettingUp(const sfs::Entity& entity, const KnockedDown& fallen) const;
   // Knocks `zombie` flat, its ragdoll thrown by `shove`.
   void knockDown(const sfs::Entity& zombie, const Shove& shove);
   // Sets a fallen zombie back on its feet where its body lies; false if it's
@@ -39,6 +41,7 @@ private:
   standUp(const sfs::Entity& entity, const Zombie& zombie, KnockedDown& fallen);
 
   std::vector<sfs::Entity> m_done;
+  sfs::EventConsumer<sfs::AnimationMarkerEvent> m_markers;
 };
 
 } // namespace rotgut

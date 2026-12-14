@@ -115,9 +115,53 @@ ModelImportSettings::fromJson(const nlohmann::json& settings)
 {
   ModelImportSettings result;
 
-  if (settings.is_object() && settings.contains("scale") &&
-      settings["scale"].is_number())
+  if (!settings.is_object())
+    return result;
+
+  if (settings.contains("scale") && settings["scale"].is_number())
     result.scale = settings["scale"].get<float>();
+
+  const auto markers = settings.find("markers");
+
+  if (markers == settings.end())
+    return result;
+
+  if (!markers->is_object())
+  {
+    LOG_WARN("Model import settings: 'markers' isn't an object of clips");
+    return result;
+  }
+
+  for (const auto& [clip, list] : markers->items())
+  {
+    if (!list.is_array())
+    {
+      LOG_WARN("Model import settings: clip '" + clip +
+               "' markers aren't a list");
+      continue;
+    }
+
+    std::vector<ClipMarker>& found =
+        result.markers.emplace_back(clip, std::vector<ClipMarker>{}).second;
+    found.reserve(list.size());
+
+    for (const nlohmann::json& marker : list)
+    {
+      if (!marker.is_object() || !marker.contains("time") ||
+          !marker["time"].is_number() || !marker.contains("name") ||
+          !marker["name"].is_string())
+      {
+        LOG_WARN("Model import settings: a marker of clip '" + clip +
+                 "' needs a number 'time' and a text 'name'");
+        continue;
+      }
+
+      ClipMarker& made = found.emplace_back();
+      made.time = marker["time"].get<float>();
+      made.name = marker["name"].get<std::string>();
+      made.id = animationName(made.name);
+    }
+  }
 
   return result;
 }
@@ -1068,7 +1112,7 @@ readSkin(const cgltf_skin& skin,
 // rotations' axes and scales' axes. Morph target weights aren't read.
 std::shared_ptr<const AnimationSet>
 readAnimations(const cgltf_data& data,
-               float scale,
+               const ModelImportSettings& settings,
                const std::unordered_map<const cgltf_node*, std::string>& names)
 {
   if (data.animations_count == 0)
@@ -1149,7 +1193,8 @@ readAnimations(const cgltf_data& data,
         switch (channel.path)
         {
         case AnimationPath::Translation:
-          channel.values[k] = glm::vec4(v[0], -v[2], v[1], 0.0f) * scale;
+          channel.values[k] =
+              glm::vec4(v[0], -v[2], v[1], 0.0f) * settings.scale;
           break;
         case AnimationPath::Rotation:
           channel.values[k] = glm::vec4(v[0], -v[2], v[1], v[3]);
@@ -1166,6 +1211,19 @@ readAnimations(const cgltf_data& data,
       clip.channels.push_back(std::move(channel));
     }
 
+    // Its markers, from the import settings: by time, within the clip.
+    for (const auto& [name, markers] : settings.markers)
+      if (name == clip.name)
+        for (ClipMarker marker : markers)
+        {
+          marker.time = std::clamp(marker.time, 0.0f, clip.duration);
+          clip.markers.push_back(std::move(marker));
+        }
+
+    std::stable_sort(clip.markers.begin(),
+                     clip.markers.end(),
+                     [](const ClipMarker& a, const ClipMarker& b)
+                     { return a.time < b.time; });
     set->clips.push_back(std::move(clip));
   }
 
@@ -1309,7 +1367,7 @@ std::optional<ModelData> importModel(const std::filesystem::path& file,
       model.parts.push_back(std::move(part));
     }
 
-  model.animations = readAnimations(*data, settings.scale, names);
+  model.animations = readAnimations(*data, settings, names);
 
   // The node tree, for placing the parts (and colliders) as entities.
   if (!model.parts.empty() || hasColliderNodes(*data))

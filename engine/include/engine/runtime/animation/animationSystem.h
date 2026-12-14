@@ -1,6 +1,8 @@
 #pragma once
 
 #include "engine/core/animation/animation.h"
+#include "engine/core/animation/animationName.h"
+#include "engine/core/animation/animatorGraph.h"
 #include "engine/core/components/animatorComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/system.h"
@@ -10,8 +12,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace sfs
@@ -53,8 +57,15 @@ class MeshLibrary;
  * StandardScene adds one. What's below an animator is found again when an
  * entity it moved is destroyed, and while its meshes are still loading or
  * the scene is being edited. Game code uses it through its animation()
- * facility (facility::Animation: play(), restart(), clipNames(), length())
- * and the AnimatorComponent's fields.
+ * facility (facility::Animation: play(), restart(), clipNames(), length(),
+ * and for an animator with a controller setFloat(), setBool(), trigger(),
+ * parameter() and inState()) and the AnimatorComponent's fields.
+ *
+ * An animator with a controller (AnimatorComponent::controller) runs it each
+ * update before its time moves on: the first transition that holds is taken
+ * (see AnimatorController). Its clips' markers are sent as
+ * AnimationMarkerEvents about it as its time passes them, on screen or not.
+ * Controllers are compiled once per controller and clip set, and shared.
  */
 class AnimationSystem : public System
 {
@@ -74,6 +85,15 @@ public:
    */
   const AnimationSet* clips(const Entity& animator) const;
   /**
+   * Whether an animator's controller is in a state now (the one playing,
+   * fading in or not).
+   * @param animator the entity with the AnimatorComponent
+   * @param state the state, by its name's hash
+   * @return whether it is; false without a controller, or before its model
+   *         has loaded
+   */
+  bool inState(const Entity& animator, AnimationName state) const;
+  /**
    * A clip's length (it's loaded the first time its animator updates).
    * @param animator the entity with the AnimatorComponent
    * @param clip the clip (empty: the one playing)
@@ -82,6 +102,13 @@ public:
   float length(const Entity& animator, std::string_view clip = {}) const;
   /** @return whether the scene is playing (see setLive()) */
   inline bool live() const { return m_live; }
+  /**
+   * A controller parameter's value (a Bool's or Trigger's: 0 or 1).
+   * @param animator the entity with the AnimatorComponent
+   * @param parameter the parameter, by its name's hash
+   * @return its value; 0 for no such parameter (warned once)
+   */
+  float parameter(const Entity& animator, AnimationName parameter) const;
   /**
    * Plays a clip from its start, at once, cross-fading from what's playing.
    * Playing the clip that's playing just carries on (restart() goes back to
@@ -112,6 +139,16 @@ public:
    */
   inline void setLive(bool live) { m_live = live; }
   /**
+   * Set a controller parameter (a Bool or Trigger: 0 off, else on). A name
+   * its controller hasn't is ignored, warned once.
+   * @param animator the entity with the AnimatorComponent
+   * @param parameter the parameter, by its name's hash
+   * @param value its value
+   */
+  void
+  setParameter(const Entity& animator, AnimationName parameter, float value);
+
+  /**
    * While editing: plays an animator's clip (its time runs), or stops it.
    * @param animator the entity with the AnimatorComponent
    * @param preview whether it plays
@@ -123,6 +160,15 @@ protected:
   void update(double deltaTime) override;
 
 private:
+  // A controller compiled for a clip set, kept while animators use it.
+  struct CompiledGraph
+  {
+    const AnimatorController* controller = nullptr;
+    uint64_t fingerprint = 0;
+    std::shared_ptr<const AnimatorGraph> graph;
+    std::weak_ptr<const AnimationSet> set;
+  };
+
   void advance(AnimatorComponent& animator, float seconds, bool running);
   void bind(const Entity& entity, AnimatorBinding& binding);
   void bindNodes(const Entity& entity, AnimatorBinding& binding);
@@ -139,6 +185,17 @@ private:
   // A limp ragdoll's skinned meshes posed from its joints where physics has
   // them, its clips left alone; where they are is kept for the let-go blend.
   void follow(const Entity& entity, AnimatorBinding& binding);
+  // Its controller compiled for its clips, from the cache (compiled now if
+  // it isn't there, or its controller has changed since).
+  std::shared_ptr<const AnimatorGraph>
+  graphFor(const AnimatorComponent& animator, const AnimationSet& set);
+  // The motion the animator's `clip` names (kNoAnimationIndex: none).
+  static uint16_t motionNamed(const AnimatorComponent& animator);
+  // A parameter's index in its animator's values: from its graph, or before
+  // it's bound from its controller (its values made then); kNoAnimationIndex
+  // (warned once) when it has none by that name.
+  uint16_t parameterIndex(AnimatorComponent& animator,
+                          AnimationName parameter) const;
   // Samples its clips, blends from a ragdoll's let-go, moves its joints
   // (playing) and poses its skinned meshes.
   void pose(const Entity& entity, AnimatorComponent& animator, float seconds);
@@ -158,15 +215,24 @@ private:
 
   AssetStore& m_assets;
   uint64_t m_frame = 0;
-  // m_jointModels, m_layerPose, m_models, m_palette and m_pose are scratch,
-  // kept to reuse (one animator is posed at a time).
+  // Controllers compiled for clip sets, shared by the animators using them.
+  std::vector<CompiledGraph> m_graphs;
+  // m_jointModels, m_markers, m_mix, m_mixWeights, m_models, m_palette,
+  // m_pose and m_posed are scratch, kept to reuse (one animator is advanced
+  // and posed at a time).
   std::vector<glm::mat4> m_jointModels;
-  std::vector<JointPose> m_layerPose;
   bool m_live = true;
+  std::vector<AnimationName> m_markers;
   MeshLibrary& m_meshes;
+  std::vector<JointPose> m_mix;
+  std::vector<float> m_mixWeights;
   std::vector<glm::mat4> m_models;
   std::vector<glm::mat4> m_palette;
   std::vector<JointPose> m_pose;
+  // Each clip of the mix posed, one after another, the nodes of each.
+  std::vector<JointPose> m_posed;
+  // Unknown parameter names warned about: (controller, name).
+  mutable std::vector<std::pair<const void*, uint32_t>> m_warned;
 };
 
 } // namespace sfs

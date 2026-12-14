@@ -138,6 +138,10 @@ struct EditorContext
   // A node-graph material to edit in its own tab; the app does it next frame.
   sfs::AssetId openMaterial;
 
+  // An animator controller to edit in its state graph tab; the app does it
+  // next frame.
+  sfs::AssetId openAnimatorGraph;
+
   // A text file (a script) to open in the code panel; the app does it next
   // frame.
   std::filesystem::path openText;

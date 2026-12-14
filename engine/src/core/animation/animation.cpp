@@ -112,55 +112,45 @@ void AnimationPlayback::fade(float seconds)
       m_layers.erase(m_layers.begin() + static_cast<std::ptrdiff_t>(i));
 }
 
-void AnimationPlayback::play(std::string_view clip,
+void AnimationPlayback::play(uint16_t motion,
                              float fadeSeconds,
-                             float time)
+                             float time,
+                             bool again)
 {
-  if (!m_layers.empty() && m_layers.back().clip == clip)
+  if (!again && !m_layers.empty() && m_layers.back().motion == motion)
     return;
+
+  const float start = std::max(time, 0.0f);
 
   if (fadeSeconds <= 0.0f || m_layers.empty())
   {
     m_layers.clear();
-    m_layers.push_back({std::string(clip), std::max(time, 0.0f), 1.0f});
+    m_layers.push_back({true, 0, motion, start, 1.0f});
     m_fadeRate = 0.0f;
     return;
   }
 
-  // A clip fading out that comes back picks up where it is.
-  float weight = 0.0f;
-  float at = std::max(time, 0.0f);
+  // A motion fading out that comes back picks up where it is.
+  Layer layer{true, 0, motion, start, 0.0f};
 
-  for (auto it = m_layers.begin(); it != m_layers.end(); ++it)
-    if (it->clip == clip)
-    {
-      weight = it->weight;
-      at = it->time;
-      m_layers.erase(it);
-      break;
-    }
+  if (!again)
+    for (auto it = m_layers.begin(); it != m_layers.end(); ++it)
+      if (it->motion == motion)
+      {
+        layer = *it;
+        m_layers.erase(it);
+        break;
+      }
 
   if (m_layers.size() + 1 > kMostLayers)
     m_layers.erase(m_layers.begin(),
                    m_layers.begin() + static_cast<std::ptrdiff_t>(
                                           m_layers.size() + 1 - kMostLayers));
 
-  m_layers.push_back({std::string(clip), at, weight});
+  m_layers.push_back(layer);
   m_fadeRate = 1.0f / fadeSeconds;
   // The rest share what's left, in proportion.
   fade(0.0f);
-}
-
-float AnimationPlayback::wrapTime(float seconds, float duration, bool loop)
-{
-  if (duration <= 0.0f)
-    return std::max(seconds, 0.0f);
-
-  if (!loop)
-    return std::clamp(seconds, 0.0f, duration);
-
-  const float wrapped = std::fmod(seconds, duration);
-  return wrapped < 0.0f ? wrapped + duration : wrapped;
 }
 
 glm::vec4 sampleChannel(const AnimationChannel& channel, float time)

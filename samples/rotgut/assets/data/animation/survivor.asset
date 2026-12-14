@@ -1,0 +1,140 @@
+{
+ "formatVersion": 1,
+ "type": "AnimatorController",
+ "fields": {
+  "parameters": [
+   {
+    "name": "moving",
+    "type": "Bool",
+    "initial": 0.0
+   },
+   {
+    "name": "walkPace",
+    "type": "Float",
+    "initial": 1.0
+   },
+   {
+    "name": "crawling",
+    "type": "Bool",
+    "initial": 0.0
+   },
+   {
+    "name": "crawlPace",
+    "type": "Float",
+    "initial": 1.0
+   },
+   {
+    "name": "attacking",
+    "type": "Bool",
+    "initial": 0.0
+   },
+   {
+    "name": "attackPace",
+    "type": "Float",
+    "initial": 1.0
+   },
+   {
+    "name": "dead",
+    "type": "Bool",
+    "initial": 0.0
+   },
+   {
+    "name": "getUpBack",
+    "type": "Trigger",
+    "initial": 0.0
+   },
+   {
+    "name": "getUpFront",
+    "type": "Trigger",
+    "initial": 0.0
+   }
+  ],
+  "states": [
+   {
+    "name": "Idle",
+    "clip": "idle",
+    "loop": true,
+    "speed": 1.0,
+    "speedParameter": "",
+    "blend": [],
+    "blendParameter": ""
+   },
+   {
+    "name": "Walk",
+    "clip": "run",
+    "loop": true,
+    "speed": 1.0,
+    "speedParameter": "walkPace",
+    "blend": [],
+    "blendParameter": ""
+   },
+   {
+    "name": "Die",
+    "clip": "die",
+    "loop": false,
+    "speed": 1.0,
+    "speedParameter": "",
+    "blend": [],
+    "blendParameter": ""
+   }
+  ],
+  "transitions": [
+   {
+    "from": "",
+    "to": "Die",
+    "conditions": [
+     {
+      "parameter": "dead",
+      "test": "IsTrue",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "Walk",
+    "to": "Idle",
+    "conditions": [
+     {
+      "parameter": "moving",
+      "test": "IsFalse",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "Idle",
+    "to": "Walk",
+    "conditions": [
+     {
+      "parameter": "moving",
+      "test": "IsTrue",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "Die",
+    "to": "Idle",
+    "conditions": [
+     {
+      "parameter": "dead",
+      "test": "IsFalse",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   }
+  ]
+ }
+}

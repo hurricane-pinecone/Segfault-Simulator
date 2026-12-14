@@ -1,6 +1,8 @@
 #include "engine/runtime/animation/animationSystem.h"
 
 #include "engine/core/animation/animation.h"
+#include "engine/core/animation/animatorController.h"
+#include "engine/core/animation/animatorGraph.h"
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/components/animatorComponent.h"
 #include "engine/core/components/meshRendererComponent.h"
@@ -11,9 +13,11 @@
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/registry.h"
 #include "engine/core/hierarchy/hierarchy.h"
+#include "engine/core/logger/logger.h"
 #include "engine/core/rendering/mesh.h"
 #include "engine/core/util/hash.h"
 #include "engine/core/util/profiling.h"
+#include "engine/runtime/animation/animationMarkerEvent.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/assetStore/modelData.h"
 #include "engine/runtime/facilities/time.h"
@@ -116,12 +120,34 @@ void AnimationSystem::update(double deltaTime)
       bool waiting = false;
       binding.clips = clipsFor(animator, waiting);
       binding.sourceSeen = waiting ? std::string() : animator.source;
+      binding.controllerSeen = animator.controller.get();
 
       if (waiting)
         binding.complete = false; // look again soon
+
+      std::shared_ptr<const AnimatorGraph> graph =
+          binding.clips ? graphFor(animator, *binding.clips) : nullptr;
+
+      // Another graph: its motions are numbered afresh.
+      if (graph != binding.graph)
+      {
+        animator.playback.clear();
+        binding.timeWritten = -1.0f;
+        binding.graph = std::move(graph);
+      }
+
+      if (binding.graph &&
+          animator.parameters.size() != binding.graph->parameters.size())
+      {
+        animator.parameters.clear();
+
+        for (const AnimatorGraph::Parameter& parameter :
+             binding.graph->parameters)
+          animator.parameters.push_back(parameter.initial);
+      }
     }
 
-    if (!binding.clips)
+    if (!binding.clips || !binding.graph)
     {
       // Nothing to play (yet): its meshes as bound.
       for (const AnimatorSkin& skin : binding.skins)
@@ -151,6 +177,11 @@ void AnimationSystem::update(double deltaTime)
     }
 
     advance(animator, seconds, m_live || binding.preview);
+
+    for (const AnimationName marker : m_markers)
+      send(entity, AnimationMarkerEvent{marker});
+
+    m_markers.clear();
 
     // Off screen: posed now and then (its time ran anyway); always while
     // getting up from a ragdoll.
@@ -201,19 +232,57 @@ const AnimationSet* AnimationSystem::clips(const Entity& animator) const
   return component ? component->binding.clips.get() : nullptr;
 }
 
+bool AnimationSystem::inState(const Entity& animator, AnimationName state) const
+{
+  const AnimatorComponent* component =
+      animator.getComponent<const AnimatorComponent>();
+  const AnimatorGraph* graph =
+      component ? component->binding.graph.get() : nullptr;
+  const AnimationPlayback::Layer* layer =
+      component ? component->playback.current() : nullptr;
+  return graph && layer && layer->motion < graph->motions.size() &&
+         graph->motions[layer->motion].id == state;
+}
+
 float AnimationSystem::length(const Entity& animator,
                               std::string_view clip) const
 {
-  const AnimationSet* set = clips(animator);
   const AnimatorComponent* component =
       animator.getComponent<const AnimatorComponent>();
+  const AnimationSet* set = clips(animator);
 
   if (!set || !component)
     return 0.0f;
 
-  const AnimationClip* found =
-      set->find(clip.empty() ? std::string_view(component->clip) : clip);
-  return found ? found->duration : 0.0f;
+  if (const AnimationClip* found =
+          set->find(clip.empty() ? std::string_view(component->clip) : clip))
+    return found->duration;
+
+  // A state of its controller: as long as it plays now.
+  const AnimatorGraph* graph = component->binding.graph.get();
+  const uint16_t motion =
+      graph ? graph->findMotion(clip.empty() ? component->clip
+                                             : std::string(clip))
+            : kNoAnimationIndex;
+
+  if (motion == kNoAnimationIndex)
+    return 0.0f;
+
+  return lengthOf(
+      *set, mixOf(*graph, graph->motions[motion], component->parameters));
+}
+
+float AnimationSystem::parameter(const Entity& animator,
+                                 AnimationName parameter) const
+{
+  AnimatorComponent* component = animator.getComponent<AnimatorComponent>();
+
+  if (!component)
+    return 0.0f;
+
+  const uint16_t index = parameterIndex(*component, parameter);
+  return index < component->parameters.size() ? component->parameters[index]
+                                              : 0.0f;
 }
 
 void AnimationSystem::play(const Entity& entity,
@@ -231,13 +300,15 @@ void AnimationSystem::play(const Entity& entity,
     return;
 
   animator->clip = std::string(clip);
+  const AnimatorGraph* graph = animator->binding.graph.get();
 
   // Before its first update it starts where its `time` says, as the scene
   // does; with no clip, its update lets go of what played.
-  if (!animator->started || animator->clip.empty())
+  if (!animator->started || animator->clip.empty() || !graph)
     return;
 
-  animator->playback.play(animator->clip, m_live ? fade : 0.0f);
+  // A name it hasn't fades to its rest pose, as a motion of no clips.
+  animator->playback.play(motionNamed(*animator), m_live ? fade : 0.0f);
   animator->binding.timeWritten = -1.0f;
 }
 
@@ -260,8 +331,23 @@ void AnimationSystem::restart(const Entity& entity)
   animator->binding.timeWritten = -1.0f;
   animator->playback.clear();
 
-  if (!animator->clip.empty())
-    animator->playback.play(animator->clip);
+  if (!animator->clip.empty() && animator->binding.graph)
+    animator->playback.play(motionNamed(*animator));
+}
+
+void AnimationSystem::setParameter(const Entity& animator,
+                                   AnimationName parameter,
+                                   float value)
+{
+  AnimatorComponent* component = animator.getComponent<AnimatorComponent>();
+
+  if (!component)
+    return;
+
+  const uint16_t index = parameterIndex(*component, parameter);
+
+  if (index < component->parameters.size())
+    component->parameters[index] = value;
 }
 
 void AnimationSystem::setPreview(const Entity& animator, bool preview)
@@ -275,25 +361,35 @@ void AnimationSystem::advance(AnimatorComponent& animator,
                               bool running)
 {
   AnimatorBinding& binding = animator.binding;
-  const AnimationSet* set = binding.clips.get();
-  const auto durationOf = [set](const std::string& name)
-  {
-    const AnimationClip* clip = set ? set->find(name) : nullptr;
-    return clip ? clip->duration : 0.0f;
-  };
+  const AnimationSet& set = *binding.clips;
+  const AnimatorGraph& graph = *binding.graph;
   AnimationPlayback& playback = animator.playback;
   const AnimationPlayback::Layer* current = playback.current();
+  const auto loops = [&graph, &animator](uint16_t motion)
+  {
+    return graph.controlled && motion < graph.motions.size()
+               ? graph.motions[motion].loop
+               : animator.loop;
+  };
 
-  // Its clip changed in its fields (the Inspector, a script), or the scene
-  // starts: from where its `time` says.
+  // A controller starts in its first state.
+  if (graph.controlled && animator.clip.empty() && !animator.started &&
+      !graph.motions.empty())
+    animator.clip = graph.motions[graph.entry].name;
+
+  // Its clip (or state) changed in its fields (the Inspector, a script), or
+  // the scene starts: from where its `time` says.
+  // A name it hasn't plays as a motion of no clips: its rest pose.
   if (animator.clip.empty())
     playback.clear();
-  else if (!current || current->clip != animator.clip)
+  else if (!current ||
+           (current->motion < graph.motions.size()
+                ? graph.motions[current->motion].name != animator.clip
+                : motionNamed(animator) != kNoAnimationIndex))
   {
-    const float start =
-        std::clamp(animator.time, 0.0f, 1.0f) * durationOf(animator.clip);
     const float fade = m_live && animator.started ? animator.fade : 0.0f;
-    playback.play(animator.clip, fade, start);
+    playback.play(
+        motionNamed(animator), fade, std::clamp(animator.time, 0.0f, 1.0f));
     binding.timeWritten = -1.0f;
   }
 
@@ -301,21 +397,57 @@ void AnimationSystem::advance(AnimatorComponent& animator,
   if (AnimationPlayback::Layer* layer = playback.current();
       layer && binding.timeWritten >= 0.0f &&
       animator.time != binding.timeWritten)
-    layer->time =
-        std::clamp(animator.time, 0.0f, 1.0f) * durationOf(layer->clip);
+  {
+    layer->time = std::clamp(animator.time, 0.0f, 1.0f);
+    layer->fresh = false;
+  }
 
-  if (running && animator.playing)
-    playback.advance(seconds * animator.speed, animator.loop, durationOf);
+  const bool moving = running && animator.playing;
+  const std::span<float> parameters = animator.parameters;
+
+  // Its controller's transitions (one an update).
+  if (const AnimationPlayback::Layer* layer = playback.current();
+      moving && graph.controlled && layer)
+    if (const uint16_t taken =
+            chooseTransition(graph, *layer, loops(layer->motion), parameters);
+        taken != kNoAnimationIndex)
+    {
+      takeTransition(graph, taken, playback, parameters);
+      animator.clip = graph.motions[graph.transitions[taken].to].name;
+    }
+
+  if (moving)
+  {
+    const float step = seconds * animator.speed;
+    std::vector<AnimationPlayback::Layer>& layers = playback.layers();
+    m_markers.clear();
+    const auto reached = [this](const ClipMarker& marker)
+    { m_markers.push_back(marker.id); };
+
+    for (std::size_t i = 0; i < layers.size(); ++i)
+    {
+      AnimationPlayback::Layer& layer = layers[i];
+      const bool newest = i + 1 == layers.size();
+      advanceLayer(graph,
+                   set,
+                   layer,
+                   step,
+                   loops(layer.motion),
+                   parameters,
+                   newest ? &reached : nullptr);
+    }
+
+    playback.fade(step);
+  }
 
   animator.finished = false;
 
   if (const AnimationPlayback::Layer* layer = playback.current())
   {
-    const float duration = durationOf(layer->clip);
-    animator.time = duration > 0.0f ? layer->time / duration : 0.0f;
-    animator.finished = !animator.loop && duration > 0.0f &&
-                        (animator.speed >= 0.0f ? layer->time >= duration
-                                                : layer->time <= 0.0f);
+    animator.time = layer->time;
+    animator.finished =
+        !loops(layer->motion) &&
+        (animator.speed >= 0.0f ? layer->time >= 1.0f : layer->time <= 0.0f);
   }
 
   binding.timeWritten = animator.time;
@@ -521,6 +653,81 @@ void AnimationSystem::follow(const Entity& entity, AnimatorBinding& binding)
     binding.letGo[i] = world * m_models[i];
 }
 
+std::shared_ptr<const AnimatorGraph>
+AnimationSystem::graphFor(const AnimatorComponent& animator,
+                          const AnimationSet& set)
+{
+  const AnimatorController* controller = animator.controller.get();
+  const uint64_t fingerprint = controller ? fingerprintOf(*controller) : 0;
+
+  for (const CompiledGraph& compiled : m_graphs)
+    if (compiled.controller == controller &&
+        compiled.fingerprint == fingerprint &&
+        compiled.set.lock().get() == &set)
+      return compiled.graph;
+
+  // Those no animator uses any more go.
+  std::erase_if(
+      m_graphs,
+      [](const CompiledGraph& compiled)
+      { return compiled.set.expired() || compiled.graph.use_count() == 1; });
+
+  CompiledGraph& made = m_graphs.emplace_back();
+  made.controller = controller;
+  made.fingerprint = fingerprint;
+  made.graph = std::make_shared<const AnimatorGraph>(
+      compileAnimatorGraph(set, controller));
+  made.set = animator.binding.clips;
+  return made.graph;
+}
+
+uint16_t AnimationSystem::motionNamed(const AnimatorComponent& animator)
+{
+  const AnimatorGraph* graph = animator.binding.graph.get();
+  return graph ? graph->findMotion(animator.clip) : kNoAnimationIndex;
+}
+
+uint16_t AnimationSystem::parameterIndex(AnimatorComponent& animator,
+                                         AnimationName parameter) const
+{
+  const AnimatorController* controller = animator.controller.get();
+  uint16_t found = kNoAnimationIndex;
+
+  if (const AnimatorGraph* graph = animator.binding.graph.get();
+      graph && animator.binding.controllerSeen == controller)
+    found = graph->findParameter(parameter);
+  else if (controller)
+  {
+    // Not bound yet: its values from its controller, as binding makes them.
+    if (animator.parameters.size() != controller->parameters.size())
+    {
+      animator.parameters.clear();
+
+      for (const AnimatorParameter& each : controller->parameters)
+        animator.parameters.push_back(each.initial);
+    }
+
+    for (std::size_t i = 0; i < controller->parameters.size(); ++i)
+      if (animationName(controller->parameters[i].name) == parameter)
+        found = static_cast<uint16_t>(i);
+  }
+
+  if (found != kNoAnimationIndex)
+    return found;
+
+  const std::pair<const void*, uint32_t> key{controller, parameter.value};
+
+  if (std::find(m_warned.begin(), m_warned.end(), key) == m_warned.end())
+  {
+    m_warned.push_back(key);
+    LOG_WARN("Animator controller '" +
+             (controller ? controller->assetName() : std::string("(none)")) +
+             "' has no parameter with hash " + std::to_string(parameter.value));
+  }
+
+  return kNoAnimationIndex;
+}
+
 void AnimationSystem::pose(const Entity& entity,
                            AnimatorComponent& animator,
                            float seconds)
@@ -547,6 +754,7 @@ void AnimationSystem::sample(AnimatorComponent& animator)
 {
   AnimatorBinding& binding = animator.binding;
   const AnimationSet* set = binding.clips.get();
+  const AnimatorGraph* graph = binding.graph.get();
   const std::size_t count = binding.nodes.size();
   m_pose.resize(count);
 
@@ -563,48 +771,69 @@ void AnimationSystem::sample(AnimatorComponent& animator)
   const std::vector<AnimationPlayback::Layer>& layers =
       animator.playback.layers();
 
-  if (!set || layers.empty())
+  if (!set || !graph || layers.empty())
     return;
 
-  if (layers.size() == 1)
+  // Each layer's clips (a blend space's two), weighted by the layer's weight
+  // times the clip's share of its motion, each at the same share of itself.
+  const auto eachClip = [&](auto&& use)
   {
-    if (const AnimationClip* clip = set->find(layers.front().clip))
-      applyClip(
-          *clip, layers.front().time, targetsFor(binding, *set, *clip), m_pose);
+    for (const AnimationPlayback::Layer& layer : layers)
+    {
+      if (layer.motion >= graph->motions.size())
+        continue;
 
+      const MotionMix mix =
+          mixOf(*graph, graph->motions[layer.motion], animator.parameters);
+
+      for (uint8_t c = 0; c < mix.count; ++c)
+        if (mix.clips[c] < set->clips.size())
+        {
+          const AnimationClip& clip = set->clips[mix.clips[c]];
+          use(clip, layer.time * clip.duration, layer.weight * mix.weights[c]);
+        }
+    }
+  };
+
+  std::size_t clips = 0;
+  eachClip([&clips](const AnimationClip&, float, float) { ++clips; });
+
+  if (clips == 0)
+    return;
+
+  if (clips == 1)
+  {
+    eachClip(
+        [&](const AnimationClip& clip, float time, float)
+        { applyClip(clip, time, targetsFor(binding, *set, clip), m_pose); });
     return;
   }
 
-  // Each layer posed from rest, then mixed by weight: only the nodes they
+  // Each clip posed from rest, then mixed by weight: only the nodes they
   // move.
-  std::vector<std::vector<JointPose>> posed;
-  std::vector<float> weights;
-  posed.reserve(layers.size());
-  weights.reserve(layers.size());
-
-  for (const AnimationPlayback::Layer& layer : layers)
-  {
-    m_layerPose = m_pose;
-
-    if (const AnimationClip* clip = set->find(layer.clip))
-      applyClip(
-          *clip, layer.time, targetsFor(binding, *set, *clip), m_layerPose);
-
-    posed.push_back(m_layerPose);
-    weights.push_back(layer.weight);
-  }
-
-  std::vector<JointPose> mix(layers.size());
+  m_posed.resize(clips * count);
+  m_mixWeights.clear();
+  std::size_t at = 0;
+  eachClip(
+      [&](const AnimationClip& clip, float time, float weight)
+      {
+        const std::span<JointPose> posed(m_posed.data() + at * count, count);
+        std::copy(m_pose.begin(), m_pose.end(), posed.begin());
+        applyClip(clip, time, targetsFor(binding, *set, clip), posed);
+        m_mixWeights.push_back(weight);
+        ++at;
+      });
+  m_mix.resize(clips);
 
   for (std::size_t i = 0; i < count; ++i)
   {
     if (!binding.animated[i])
       continue;
 
-    for (std::size_t l = 0; l < posed.size(); ++l)
-      mix[l] = posed[l][i];
+    for (std::size_t c = 0; c < clips; ++c)
+      m_mix[c] = m_posed[c * count + i];
 
-    m_pose[i] = blendPoses(mix, weights);
+    m_pose[i] = blendPoses(m_mix, m_mixWeights);
   }
 }
 
@@ -637,7 +866,8 @@ bool AnimationSystem::stale(const AnimatorComponent& animator) const
 {
   const AnimatorBinding& binding = animator.binding;
 
-  if (binding.stale || animator.source != binding.sourceSeen)
+  if (binding.stale || animator.source != binding.sourceSeen ||
+      animator.controller.get() != binding.controllerSeen)
     return true;
 
   for (const Entity& node : binding.nodes)

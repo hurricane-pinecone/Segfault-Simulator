@@ -1016,9 +1016,10 @@ int main()
           *rig.getComponent<const AnimatorComponent>();
       CHECK(now.playback.current() != nullptr);
       CHECK((now.playback.current() && now.playback.current()->time == 0.0f));
+      // A clip its model hasn't: it fades to its rest pose.
       scene.animation().play(rig, "Still", 0.5f);
-      CHECK(
-          (now.playback.current() && now.playback.current()->clip == "Still"));
+      CHECK((now.playback.current() &&
+             now.playback.current()->motion == kNoAnimationIndex));
       CHECK(now.playback.layers().size() == 2u);
       return places;
     };

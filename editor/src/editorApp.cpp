@@ -12,7 +12,6 @@
 #include "engine/core/logger/logger.h"
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/rendering/camera.h"
-#include "engine/core/sceneData/ambientLighting.h"
 #include "engine/core/util/atomicFile.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/game/userFolder.h"
@@ -26,6 +25,7 @@
 #include "engine/runtime/serialization/prefabComponents.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
 #include "engine/webgpu/webGpuRenderBackend.h"
+#include "panels/animatorGraphPanel.h"
 #include "panels/architecturePanel.h"
 #include "panels/assetBrowserPanel.h"
 #include "panels/codePanel.h"
@@ -44,7 +44,6 @@
 #include "scene/deletion.h"
 #include "scene/editorScene.h"
 #include "scene/entityLabel.h"
-#include "scene/gridModule.h"
 #include "scene/parts.h"
 #include "scene/prefabs.h"
 #include "scene/sceneDocument.h"
@@ -226,6 +225,22 @@ void EditorApp::onUpdate(double)
 
   if (m_context.openMaterial.valid())
     openMaterial(std::exchange(m_context.openMaterial, {}));
+
+  if (m_context.openAnimatorGraph.valid())
+    openAnimatorGraph(std::exchange(m_context.openAnimatorGraph, {}));
+
+  // State graph tabs closed: every edit was saved as it was made.
+  std::erase_if(m_animatorPanels,
+                [this](AnimatorGraphPanel* panel)
+                {
+                  if (panel->open())
+                    return false;
+
+                  std::erase_if(m_panels,
+                                [panel](const auto& owned)
+                                { return owned.get() == panel; });
+                  return true;
+                });
 
   // Material tabs closed (and their changes saved or discarded).
   std::erase_if(m_materialPanels,
@@ -831,6 +846,25 @@ void EditorApp::drawMenuBar()
   {
     for (const auto& panel : m_panels)
       ImGui::MenuItem(panel->title(), nullptr, &panel->open());
+
+    ImGui::Separator();
+
+    // The project's animator controllers, each opening on its state graph.
+    if (ImGui::BeginMenu("Animator Graph", m_assets.has_value()))
+    {
+      const std::vector<sfs::ScriptableObjects::Entry> controllers =
+          scriptableObjects().list("AnimatorController");
+
+      for (const sfs::ScriptableObjects::Entry& controller : controllers)
+        if (ImGui::MenuItem(controller.name.c_str()))
+          m_context.openAnimatorGraph = controller.asset;
+
+      if (controllers.empty())
+        ImGui::TextDisabled("No animator controllers: right-click in Assets "
+                            "> New Animator Controller");
+
+      ImGui::EndMenu();
+    }
 
     ImGui::Separator();
 
@@ -1701,6 +1735,14 @@ void EditorApp::openProject(const std::filesystem::path& folder)
   }
 
   m_materialPanels.clear();
+
+  // State graph tabs belong to the project before too (their edits are
+  // saved).
+  for (AnimatorGraphPanel* panel : m_animatorPanels)
+    std::erase_if(
+        m_panels, [panel](const auto& owned) { return owned.get() == panel; });
+
+  m_animatorPanels.clear();
   project->ensureBuildFiles();
 
   // The game played here keeps its saves where the exported game does.
@@ -2305,19 +2347,9 @@ EditorScene* EditorApp::makeScene(bool forPrefab)
   render->setFollowSceneCamera(false);
   render->meshes().setMissingExpected(m_context.awaitingModule);
 
+  // The tab's own AmbientLighting's sky, which restoring its content keeps.
   if (forPrefab)
-  {
-    // On a grid against a plain grey, like a modelling tool: the tab's own
-    // AmbientLighting's sky (a new scene has one), which restoring its
-    // content keeps.
-    render->withModule<GridModule>(render->meshes());
-    sfs::AmbientLighting* ambient = scene->sceneData<sfs::AmbientLighting>();
-
-    if (!ambient)
-      ambient = &scene->addSceneData<sfs::AmbientLighting>();
-
-    ambient->skyColor = glm::vec3(0.075f, 0.08f, 0.078f);
-  }
+    scene->showOnGrid();
 
   return scene;
 }
@@ -2387,6 +2419,35 @@ void EditorApp::migrateProjectFiles(const fieldMigration::Changes& changes)
     LOG_INFO("Updated " + std::to_string(updated) +
              " scene, prefab and scriptable object file" +
              (updated == 1 ? "" : "s"));
+}
+
+void EditorApp::openAnimatorGraph(const sfs::AssetId& controller)
+{
+  const sfs::AssetRecord* record =
+      m_assets ? m_assets->find(controller) : nullptr;
+
+  if (!record || record->kind != sfs::AssetKind::ScriptableObject)
+    return;
+
+  // Already open: bring its tab forward.
+  for (AnimatorGraphPanel* panel : m_animatorPanels)
+    if (panel->controller() == controller)
+    {
+      panel->open() = true;
+      m_focusWindow = panel->title();
+      return;
+    }
+
+  auto panel = std::make_unique<AnimatorGraphPanel>(*renderBackend(), *record);
+
+  if (!panel->load(m_context))
+    return;
+
+  // Below the scene's viewport, which stays in view to show the preview.
+  panel->dockBelow(sceneWorkspace().viewport->title());
+  m_focusWindow = panel->title();
+  m_animatorPanels.push_back(panel.get());
+  m_panels.push_back(std::move(panel));
 }
 
 void EditorApp::openMaterial(const sfs::AssetId& material)

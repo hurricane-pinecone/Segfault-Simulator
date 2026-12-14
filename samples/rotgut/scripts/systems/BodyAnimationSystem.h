@@ -1,19 +1,16 @@
 #pragma once
 
-#include <engine/core/components/animatorComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/system.h>
-
-#include <string>
 
 namespace rotgut
 {
 
 /**
- * What every body's model plays: from its BodyAnimation, the clip that
- * fits what the body is doing (dying, getting up after a fall, swinging,
- * crawling, walking at the pace its rigid body goes, or standing), the one
- * place clips are picked.
+ * What every body's model plays: tells its animator's controller what the
+ * body is doing (dead, getting up after a fall, swinging, crawling, moving
+ * and how fast), the one place a body's animation is driven. The controller
+ * (makeProject.py's body_controller()) picks the clips.
  *
  * Its own data: none. Per step: one pass over the bodies.
  */
@@ -22,13 +19,6 @@ class BodyAnimationSystem : public sfs::System
 protected:
   void create() override;
   void update(double deltaTime) override;
-
-private:
-  // Finds a body's animator below it (once its model has loaded); false
-  // while it's not there yet.
-  // Plays `clip` on `animator` from its start if it isn't playing already.
-  static void
-  play(sfs::AnimatorComponent& animator, const std::string& clip, bool loop);
 };
 
 } // namespace rotgut

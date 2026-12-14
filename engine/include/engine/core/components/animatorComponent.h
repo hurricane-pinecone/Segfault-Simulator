@@ -1,6 +1,9 @@
 #pragma once
 
 #include "engine/core/animation/animation.h"
+#include "engine/core/animation/animatorController.h"
+#include "engine/core/animation/animatorGraph.h"
+#include "engine/core/assets/scriptableObject.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/rendering/mesh.h"
 
@@ -41,6 +44,8 @@ struct AnimatorBinding
   std::unordered_map<std::string, int> byName;
   /** Its clips, once loaded. */
   std::shared_ptr<const AnimationSet> clips;
+  /** What it runs on its clips (its controller's, compiled; shared). */
+  std::shared_ptr<const AnimatorGraph> graph;
   /** Whether every mesh below it had loaded when it was bound. */
   bool complete = true;
   /** Updates since it was bound. */
@@ -56,6 +61,8 @@ struct AnimatorBinding
   bool preview = false;
   /** Its skinned meshes. */
   std::vector<AnimatorSkin> skins;
+  /** The controller its graph was compiled from. */
+  const AnimatorController* controllerSeen = nullptr;
   /** The `source` its clips were loaded for. */
   std::string sourceSeen;
   /**
@@ -100,8 +107,15 @@ struct AnimatorBinding
  * (`playing` false holds it, `speed`, `time` seeks; writing `clip` switches,
  * cross-fading over `fade`).
  *
- * @param std::string clip - the clip it plays, by name (empty: none, its
- *        model as bound)
+ * With a `controller` (an AnimatorController asset), its states are what it
+ * plays: the controller picks them from the parameters a game sets through
+ * the facility (setFloat(), setBool(), trigger()), each state with its own
+ * looping and speed (times this animator's). `clip` is then the state it's
+ * in, and writing it (or play()) jumps there. Each clip marker its state
+ * passes is sent as an AnimationMarkerEvent about it.
+ *
+ * @param std::string clip - the clip it plays, by name, or with a
+ *        controller its state (empty: none, its model as bound)
  * @param float speed - how fast it plays (1 as made, 0 held, negative
  *        backwards)
  * @param bool loop - whether the clip starts again at its end (else it
@@ -114,6 +128,8 @@ struct AnimatorBinding
  *        `clip`) cross-fades, in seconds; play() takes its own
  * @param std::string source - the model asset ("asset:<id>") whose clips it
  *        plays; empty: its skinned meshes' own model's
+ * @param AssetRef<AnimatorController> controller - the state machine it
+ *        runs (none: it plays `clip`)
  */
 struct [[sfs::component]] AnimatorComponent
 {
@@ -124,12 +140,15 @@ struct [[sfs::component]] AnimatorComponent
   [[sfs::range(0, 1)]] float time = 0.0f;
   [[sfs::range(0, 2)]] float fade = 0.2f;
   std::string source;
+  AssetRef<AnimatorController> controller;
 
-  /** Its clips' layers as they play (AnimationSystem's). */
+  /** Its controller's parameters' values, in the controller's order. */
+  [[sfs::hide]] std::vector<float> parameters;
+  /** Its motions' layers as they play (AnimationSystem's). */
   [[sfs::hide]] AnimationPlayback playback;
   /** Whether it has been updated once. */
   [[sfs::hide]] bool started = false;
-  /** Whether a clip that doesn't loop has reached its end. */
+  /** Whether a state or clip that doesn't loop has reached its end. */
   [[sfs::hide]] bool finished = false;
   /** What's below it, as AnimationSystem's bound it. */
   [[sfs::hide]] AnimatorBinding binding;

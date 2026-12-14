@@ -64,13 +64,6 @@
    "facing": "2"
   },
   "BodyAnimation": {
-   "walkClip": "lurch",
-   "idleClip": "",
-   "crawlClip": "crawl",
-   "attackClip": "attack",
-   "dieClip": "die",
-   "getUpBackClip": "getUpBack",
-   "getUpFrontClip": "getUpFront",
    "walkStride": 0.95,
    "crawlStride": 0.4
   },
@@ -119,12 +112,13 @@
       "$overrides": {
        "": {
         "AnimatorComponent": {
-         "clip": "walk",
+         "clip": "",
          "loop": true,
          "playing": true,
          "speed": 1.0,
          "fade": 0.2,
-         "source": "asset:99fee494f04a5c948564996b9608ebba"
+         "source": "asset:99fee494f04a5c948564996b9608ebba",
+         "controller": "asset:049527635b4353a19b6e0721520f4e51"
         },
         "TransformComponent": {
          "position": [
