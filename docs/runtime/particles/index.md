@@ -28,6 +28,48 @@ on), so a scene made in the editor has it already:
 auto* particles = graphics().module<sfs::ParticleModule>(); // the graphics facility
 ```
 
+## Effect assets
+
+An effect is usually an asset: a `ParticleEffectAsset` (`.asset`, made by
+right-clicking a folder in the Assets panel, **New Scriptable Object >
+Particle Effect Asset**), as Unity's particle
+system prefabs and Unreal's Niagara systems are. It holds one
+`ParticleEffectDesc`, edited in the Inspector and saved with the project, so an
+effect is tuned without a rebuild. Game code names it with an
+`sfs::AssetRef<sfs::ParticleEffectAsset>` field (set in the editor, typically
+on a settings asset) and bursts it through the `particles()` facility, on any
+System, Service, GameObject or Scene:
+
+```cpp
+#include <engine/runtime/facilities/particles.h>
+
+struct EffectsSpec : sfs::ScriptableObject
+{
+  sfs::AssetRef<sfs::ParticleEffectAsset> sparks;
+};
+
+// A shot hits a wall: sparks thrown back toward the gun.
+sfs::ParticleSpawnParams back;
+back.velocity = -glm::vec2(shot.direction) * 3.0f;
+particles().burst(effects.sparks, hit.point, back);
+```
+
+`burst(effect, at, spawn = {}, ground = 0)` starts the particles at `at` (its
+z: how high) and lets them fall to the ground at height `ground`. It gives
+`false`, and does nothing, in a scene that draws no particles (a headless
+run), so gameplay never depends on one. A ParticleEmitterComponent plays an
+asset through its `asset` field.
+
+An asset effect is registered with the particle engine the first time it
+plays, under its reference (`"asset:<id>"`); after that a burst of it costs a
+lookup of its id, with no allocation. A reference to a missing asset is
+warned about once, and its bursts show nothing. The engine reads the asset
+itself, not a copy, so an edit to it in the editor shows at once, in bursts
+and emitters alike.
+
+Effects built in code are registered by name, as below, and burst by name
+(`particles().burst("splash", at)`).
+
 ## Spawning
 
 ### One-shot burst
@@ -77,7 +119,8 @@ emitter.tint = {0.9f, 0.75f, 0.45f, 1.0f}; // multiplies the effect's colour
 
 | Field | Does |
 | --- | --- |
-| `effect`, `offset`, `enabled` | which registered effect, from where (z: height above the entity), whether it emits |
+| `asset` | the effect asset it emits (set: it wins over `effect`) |
+| `effect`, `offset`, `enabled` | with no `asset`, which effect registered in code; from where (z: height above the entity); whether it emits |
 | `rate` | how much of the effect's `emitRate` it emits (1 as authored) |
 | `turnWithEntity` | the offset, emission shape and launch direction turn with the entity's heading |
 | `inheritVelocity` | how much of the entity's own velocity (from how far it moved last frame) its particles leave with |
@@ -176,6 +219,11 @@ custom shaping — is authoring; see [Decals & splatter](../../core/particles/de
   every effect; over the cap, new emissions are dropped gracefully so stacked
   effects can't run the frame cost away. Each effect also has its own
   `maxParticles` capacity per live occurrence.
+- **Emitters are a pool.** Entity emitters live in one dense array; each
+  `ParticleEmitterComponent` holds its slot (`instance`, hidden). An emitter
+  finds its effect again only when the effect it names, or the registered
+  effects, change, so a frame costs no lookups. When its entity goes, its
+  particles drain, and its slot, with their memory, serves the next emitter.
 - **See-through.** Particles are see-through (or glowing, for
   `BlendMode::Additive`), so they draw after everything solid, back to front.
   Each live emitter or burst is one instanced draw.
@@ -200,7 +248,8 @@ custom shaping — is authoring; see [Decals & splatter](../../core/particles/de
 | Call | Purpose |
 | --- | --- |
 | `registerEffect(name, desc)` | register or replace an effect by name |
-| `spawnBurst(name, position, height, spawn={})` | one-shot burst |
+| `spawnBurst(name, position, height, spawn={})` | one-shot burst, by a registered name or an asset's reference |
+| `spawnBurst(assetId, position, height, spawn={})` | one-shot burst of an effect asset, registered the first time |
 | `enableStains(decals, terrain = nullptr)` | make decal effects land and stick |
 | `groundElevationAt(position)` | surface height for a terrain-aware spawn |
 | `setMaxParticles(n)` | global live-particle ceiling |

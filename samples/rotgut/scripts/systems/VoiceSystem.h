@@ -1,8 +1,7 @@
 #pragma once
 
 #include <engine/core/ecs/system.h>
-
-#include <random>
+#include <engine/core/util/random.h>
 
 namespace rotgut
 {
@@ -25,7 +24,7 @@ private:
   // Noises a second, at most, for every voice together.
   static constexpr float NOISES_PER_SECOND = 1.5f;
   float m_budget = 0.0f;
-  std::minstd_rand m_random;
+  sfs::random::Stream m_random;
 };
 
 } // namespace rotgut

@@ -1852,6 +1852,48 @@ void WebGpuRenderer::destroyMaterial(MaterialHandle material)
   m_freeMaterialSlots.push_back(material.id - 1);
 }
 
+bool WebGpuRenderer::createDecalAtlas(uint32_t size)
+{
+  if (!makeDecalAtlas(size))
+    return false;
+
+  rebuildLitBindings();
+  return true;
+}
+
+void WebGpuRenderer::writeDecalAtlas(uint32_t page,
+                                     glm::uvec4 at,
+                                     const TextureData& image)
+{
+  const GpuImage& into = page == 0 ? m_decalImages : m_decalNormals;
+
+  if (!into.texture || page > 1 || image.width != at.z ||
+      image.height != at.w ||
+      image.rgba.size() < std::size_t(image.width) * image.height * 4 ||
+      at.x + at.z > static_cast<uint32_t>(into.size.x) ||
+      at.y + at.w > static_cast<uint32_t>(into.size.y))
+  {
+    LOG_WARN("An image written to the decal atlas doesn't fit where it's "
+             "put: skipped");
+    return;
+  }
+
+  WGPUTexelCopyTextureInfo destination = {};
+  destination.texture = into.texture.get();
+  destination.origin = {at.x, at.y, 0};
+  destination.aspect = WGPUTextureAspect_All;
+  WGPUTexelCopyBufferLayout layout = {};
+  layout.bytesPerRow = image.width * 4;
+  layout.rowsPerImage = image.height;
+  const WGPUExtent3D size = {image.width, image.height, 1};
+  wgpuQueueWriteTexture(m_context.queue(),
+                        &destination,
+                        image.rgba.data(),
+                        std::size_t(image.width) * image.height * 4,
+                        &layout,
+                        &size);
+}
+
 uint32_t WebGpuRenderer::createStainLayer(const StainLayerSettings& settings)
 {
   const uint32_t id = m_nextStainLayer++;
@@ -4780,7 +4822,9 @@ bool WebGpuRenderer::createPipelines()
     // And ambient occlusion's map (read texel by texel).
     // And rain's overhead map (its streaks and splashes read it as they're
     // placed), and its heights.
-    std::array<WGPUBindGroupLayoutEntry, 14> entries{};
+    // And the projected decals, and their atlas's images and normal maps
+    // (read with the sky's sampler).
+    std::array<WGPUBindGroupLayoutEntry, 17> entries{};
     entries[0] = uniformEntry;
     // (Grass blades' vertices far off read the sun's shadow too.)
     entries[1].binding = 1;
@@ -4828,6 +4872,16 @@ bool WebGpuRenderer::createPipelines()
     entries[13].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
     entries[13].texture.sampleType = WGPUTextureSampleType_Uint;
     entries[13].texture.viewDimension = WGPUTextureViewDimension_2D;
+    entries[14] = wgpu::storageEntry(
+        14, WGPUShaderStage_Fragment, WGPUBufferBindingType_ReadOnlyStorage);
+
+    for (const uint32_t binding : {15u, 16u})
+    {
+      entries[binding].binding = binding;
+      entries[binding].visibility = WGPUShaderStage_Fragment;
+      entries[binding].texture.sampleType = WGPUTextureSampleType_Float;
+      entries[binding].texture.viewDimension = WGPUTextureViewDimension_2D;
+    }
 
     WGPUBindGroupLayoutDescriptor desc = {};
     desc.entryCount = entries.size();
@@ -5269,7 +5323,8 @@ bool WebGpuRenderer::createPipelines()
               "reflections");
 
   ensurePointShadowMaps(1, 16); // until a light needs more
-  ensureLightBuffers(1, 1, 1);
+  makeDecalAtlas(1);            // until a game's projected decals need one
+  ensureLightBuffers(1, 1, 1, 1);
 
   if (!createPostPipelines() || !createUiPipeline())
     return false;
@@ -5804,7 +5859,8 @@ void WebGpuRenderer::ensureTargets()
 
 void WebGpuRenderer::ensureLightBuffers(std::size_t lights,
                                         std::size_t clusters,
-                                        std::size_t indices)
+                                        std::size_t indices,
+                                        std::size_t decals)
 {
   // Grown geometrically (never empty: storage bindings need some size).
   const auto grow = [&](wgpu::Buffer& buffer,
@@ -5826,12 +5882,34 @@ void WebGpuRenderer::ensureLightBuffers(std::size_t lights,
   grew |= grow(m_clusterRangeBuffer,
                m_clusterRangeCapacity,
                clusters,
-               sizeof(glm::uvec2));
+               sizeof(glm::uvec4));
   grew |= grow(
       m_clusterIndexBuffer, m_clusterIndexCapacity, indices, sizeof(uint32_t));
+  grew |= grow(m_decalBuffer, m_decalCapacity, decals, sizeof(GpuDecal));
 
   if (grew)
     rebuildLitBindings();
+}
+
+bool WebGpuRenderer::makeDecalAtlas(uint32_t size)
+{
+  const uint32_t most = std::min(8192u, m_context.maxTextureSize());
+  const glm::ivec2 square(static_cast<int>(std::clamp(size, 1u, most)));
+  GpuImage images =
+      makeImage(m_context.device(), square, WGPUTextureFormat_RGBA8UnormSrgb);
+  GpuImage normals =
+      makeImage(m_context.device(), square, WGPUTextureFormat_RGBA8Unorm);
+
+  if (!images.view || !normals.view)
+  {
+    LOG_ERROR("The decal atlas couldn't be made: projected decals aren't "
+              "drawn");
+    return false;
+  }
+
+  m_decalImages = std::move(images);
+  m_decalNormals = std::move(normals);
+  return true;
 }
 
 void WebGpuRenderer::rebuildLitBindings()
@@ -5841,12 +5919,13 @@ void WebGpuRenderer::rebuildLitBindings()
   // Not until the light buffers and shadow maps are all there.
   if (!m_lightBuffer || !m_clusterRangeBuffer || !m_clusterIndexBuffer ||
       !m_pointShadowCubes || !m_skyReflections.view || !m_brdfTableView ||
-      !m_noOcclusionView || !m_rainMapView || !m_rainHeightsView)
+      !m_noOcclusionView || !m_rainMapView || !m_rainHeightsView ||
+      !m_decalBuffer || !m_decalImages.view || !m_decalNormals.view)
     return;
 
   m_litBindings = makeLitBindings(m_frameUniforms.get(),
                                   m_clusterRangeBuffer.get(),
-                                  m_clusterRangeCapacity * sizeof(glm::uvec2),
+                                  m_clusterRangeCapacity * sizeof(glm::uvec4),
                                   m_clusterIndexBuffer.get(),
                                   m_clusterIndexCapacity * sizeof(uint32_t),
                                   m_occlusion.occlusionView
@@ -5861,7 +5940,7 @@ wgpu::BindGroup WebGpuRenderer::makeLitBindings(WGPUBuffer frameUniforms,
                                                 uint64_t indexBytes,
                                                 WGPUTextureView occlusion)
 {
-  std::array<WGPUBindGroupEntry, 14> entries{};
+  std::array<WGPUBindGroupEntry, 17> entries{};
   entries[0].binding = 0;
   entries[0].buffer = frameUniforms;
   entries[0].size = sizeof(FrameUniforms);
@@ -5894,6 +5973,13 @@ wgpu::BindGroup WebGpuRenderer::makeLitBindings(WGPUBuffer frameUniforms,
   entries[12].textureView = m_rainMapView.get();
   entries[13].binding = 13;
   entries[13].textureView = m_rainHeightsView.get();
+  entries[14].binding = 14;
+  entries[14].buffer = m_decalBuffer.get();
+  entries[14].size = m_decalCapacity * sizeof(GpuDecal);
+  entries[15].binding = 15;
+  entries[15].textureView = m_decalImages.view.get();
+  entries[16].binding = 16;
+  entries[16].textureView = m_decalNormals.view.get();
 
   WGPUBindGroupDescriptor desc = {};
   desc.layout = m_litLayout.get();
@@ -6309,11 +6395,15 @@ void WebGpuRenderer::encodePointShadows()
 
 void WebGpuRenderer::uploadLights()
 {
-  // The lights, and each cluster's list of the ones that reach it.
+  // The lights and projected decals, and each cluster's lists of the ones
+  // that reach it.
   const std::vector<GpuPointLight>& lights = m_plan.pointLights();
+  const std::vector<GpuDecal>& decals = m_plan.decals();
   const ClusterLights& clusters = m_plan.clusters();
-  ensureLightBuffers(
-      lights.size(), clusters.ranges.size(), clusters.indices.size());
+  ensureLightBuffers(lights.size(),
+                     clusters.ranges.size(),
+                     clusters.indices.size(),
+                     decals.size());
   const WGPUQueue queue = m_context.queue();
 
   if (!lights.empty())
@@ -6323,11 +6413,18 @@ void WebGpuRenderer::uploadLights()
                          lights.data(),
                          lights.size() * sizeof(GpuPointLight));
 
+  if (!decals.empty())
+    wgpuQueueWriteBuffer(queue,
+                         m_decalBuffer.get(),
+                         0,
+                         decals.data(),
+                         decals.size() * sizeof(GpuDecal));
+
   wgpuQueueWriteBuffer(queue,
                        m_clusterRangeBuffer.get(),
                        0,
                        clusters.ranges.data(),
-                       clusters.ranges.size() * sizeof(glm::uvec2));
+                       clusters.ranges.size() * sizeof(glm::uvec4));
 
   if (!clusters.indices.empty())
     wgpuQueueWriteBuffer(queue,
@@ -7419,7 +7516,7 @@ void WebGpuRenderer::encodeFeed()
   grow(m_feedRanges,
        m_feedRangeCapacity,
        clusters.ranges.size(),
-       sizeof(glm::uvec2));
+       sizeof(glm::uvec4));
   grow(m_feedIndices,
        m_feedIndexCapacity,
        clusters.indices.size(),
@@ -7430,7 +7527,7 @@ void WebGpuRenderer::encodeFeed()
                          m_feedRanges.get(),
                          0,
                          clusters.ranges.data(),
-                         clusters.ranges.size() * sizeof(glm::uvec2));
+                         clusters.ranges.size() * sizeof(glm::uvec4));
 
   if (!clusters.indices.empty())
     wgpuQueueWriteBuffer(queue,
@@ -7443,7 +7540,7 @@ void WebGpuRenderer::encodeFeed()
   // made again since.)
   m_feedLitBindings = makeLitBindings(m_feedUniforms.get(),
                                       m_feedRanges.get(),
-                                      m_feedRangeCapacity * sizeof(glm::uvec2),
+                                      m_feedRangeCapacity * sizeof(glm::uvec4),
                                       m_feedIndices.get(),
                                       m_feedIndexCapacity * sizeof(uint32_t),
                                       m_noOcclusionView.get());

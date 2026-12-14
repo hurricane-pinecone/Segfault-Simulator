@@ -1,6 +1,9 @@
 #pragma once
 
+#include "engine/core/ecs/entity.h"
+
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/ext/vector_float4.hpp>
 
 #include <cstdint>
@@ -14,7 +17,7 @@ namespace sfs
 enum class DecalSurface : uint8_t
 {
   Ground, // flat on a tile top
-  Wall,   // on a vertical block face (see wallSide)
+  Wall,   // on a vertical block face
   Water,  // floating on a water surface (fades; see fadeRate)
 };
 
@@ -35,14 +38,23 @@ struct DecalSpawn
   float elevation = 0.0f; // surface elevation level it landed on
 
   DecalSurface surface = DecalSurface::Ground;
-  uint8_t wallSide = 0;    // 0=W 1=N 2=E 3=S, only when surface == Wall
-  float wallBottom = 0.0f; // elevation of the wall face's base (Wall only)
-  float wallTop = 0.0f;    // elevation of the wall face's top (Wall only)
 
-  // Footprint in tiles. size.x = length (along `rotation`'s local +X axis),
-  // size.y = width (across). Equal = a round splat; x > y = a directional
-  // streak. Wall drips use size.y as the streak width (length comes from the
-  // elevation run, not size).
+  // Projected (a 3D scene's): how deep the mark's box reaches, in the world's
+  // units, laid on whatever surfaces it covers there (a wall, a car, a body),
+  // its middle at (worldPos, elevation); 0, the default: it lies flat on the
+  // game's plane, as below. A projected mark's image is `size` across, turned
+  // by `rotation` about `facing`.
+  float depth = 0.0f;
+  // A projected mark's surface's outward normal (unit): it projects against
+  // it.
+  glm::vec3 facing{0.0f, 0.0f, 1.0f};
+  // A projected mark's entity, which it moves and turns with (a body, a car)
+  // and goes with; none: it stays where it's laid.
+  EntityView follow;
+
+  // Its size, in the plane's units: size.x its length (along `rotation`'s
+  // local +X axis), size.y its width (across). Equal: a round splat; x > y: a
+  // directional streak.
   glm::vec2 size{0.15f, 0.15f};
   float rotation = 0.0f;
   glm::vec4 color{0.35f, 0.0f, 0.0f, 0.85f};
@@ -60,8 +72,9 @@ struct DecalSpawn
   // drips).
   float fadeRate = 0.0f;
 
-  // Wall drips only: how fast (elevation levels/sec) the streak runs down the
-  // face. `elevation` is the streak's top; the head descends toward wallBottom.
+  // A drip (a wall's): how fast, in the plane's units a second, it runs down
+  // from where it landed, hanging from its top, until it's five times as long
+  // as it was laid; 0: no drip.
   float dripSpeed = 0.0f;
 
   // Seconds the mark takes to spread out from its middle, from a fifth of

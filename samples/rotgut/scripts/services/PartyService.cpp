@@ -6,6 +6,7 @@
 #include "data/Firing.h"
 #include "data/Party.h"
 #include "data/RunState.h"
+#include "data/Settings.h"
 #include "data/Upgrades.h"
 
 #include <cmath>
@@ -36,7 +37,8 @@ void PartyService::onZombieKilled(const ZombieKilledEvent& killed)
 {
   Party* party = sceneData<Party>();
   const RunState* run = sceneData<const RunState>();
-  const ArenaSpec* arena = assets().find<ArenaSpec>("arena");
+  const Settings* settings = sceneData<const Settings>();
+  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
 
   if (!party || !arena || killed.xp <= 0 ||
       (run && run->phase == RunPhase::Over))

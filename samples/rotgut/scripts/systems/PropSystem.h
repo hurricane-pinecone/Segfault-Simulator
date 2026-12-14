@@ -2,9 +2,9 @@
 
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/system.h>
+#include <engine/core/util/random.h>
 #include "data/Events.h"
 
-#include <random>
 #include <vector>
 
 namespace rotgut
@@ -30,7 +30,7 @@ private:
 
   std::vector<sfs::Entity> m_cleared;
   float m_nextIn = 0.0f;
-  std::minstd_rand m_random;
+  sfs::random::Stream m_random;
 };
 
 } // namespace rotgut

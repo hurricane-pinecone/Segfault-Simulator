@@ -12,6 +12,7 @@
 #include "engine/core/rendering/lighting.h"
 #include "engine/core/rendering/materialGraphCompiler.h" // IWYU pragma: keep (shared_ptr)
 #include "engine/core/rendering/mesh.h"
+#include "engine/core/rendering/projectedDecal.h"
 #include "engine/core/rendering/puddles.h"
 #include "engine/core/rendering/rain.h"
 #include "engine/core/rendering/sky.h"
@@ -45,6 +46,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -90,6 +92,30 @@ constexpr float GRASS_SHADOW_WIDTH = 1.6f;
 // How much brighter a physical sky's moon's disk is than its light on a
 // surface facing it.
 constexpr float MOON_DISK_GLOW = 120.0f;
+
+// A projected decal as the lit pass reads it, and its box's bounding sphere.
+std::pair<GpuDecal, glm::vec4> gpuDecal(const ProjectedDecal& decal)
+{
+  const glm::mat4 toBox = glm::inverse(decal.boxToWorld);
+  GpuDecal gpu;
+
+  for (int row = 0; row < 3; ++row)
+    gpu.toBox[row] =
+        glm::vec4(toBox[0][row], toBox[1][row], toBox[2][row], toBox[3][row]);
+
+  gpu.rect = decal.rect;
+  gpu.color = decal.color;
+  gpu.params = glm::vec4(
+      decal.roughness, decal.angleFade, decal.normalMap ? 1.0f : 0.0f, 0.0f);
+  const float radius =
+      0.5f * std::sqrt(glm::dot(glm::vec3(decal.boxToWorld[0]),
+                                glm::vec3(decal.boxToWorld[0])) +
+                       glm::dot(glm::vec3(decal.boxToWorld[1]),
+                                glm::vec3(decal.boxToWorld[1])) +
+                       glm::dot(glm::vec3(decal.boxToWorld[2]),
+                                glm::vec3(decal.boxToWorld[2])));
+  return {gpu, glm::vec4(glm::vec3(decal.boxToWorld[3]), radius)};
+}
 
 // The bearings (radians, in a ground's own XY, `toOwn` from the world) the
 // view spans seen from above, from its corners' (the first no more than the
@@ -304,6 +330,15 @@ void FramePlan::begin(const FrameParams& frame)
   m_frame = frame;
   m_pointLights.assign(frame.pointLights.begin(), frame.pointLights.end());
   m_frame.pointLights = m_pointLights;
+
+  // The decals, as the lit pass reads them (a camera feed's plan the same
+  // ones, which it bins for its own view).
+  const std::size_t decals = std::min(frame.decals.size(), kMaxProjectedDecals);
+  m_gpuDecals.resize(decals);
+  m_decalSpheres.resize(decals);
+
+  for (std::size_t i = 0; i < decals; ++i)
+    std::tie(m_gpuDecals[i], m_decalSpheres[i]) = gpuDecal(frame.decals[i]);
 
   m_instances.clear();
   m_drawMaterials.clear();
@@ -805,6 +840,7 @@ void FramePlan::finish(
   view.cameraPosition = m_frame.cameraPosition;
   view.forward = m_frame.cameraForward;
   assignLights(m_grid, view, lights.first(clustered), m_clusters);
+  assignDecals(m_grid, view, m_decalSpheres, m_clusters);
 
   const float texel =
       1.0f / static_cast<float>(std::max(pointShadowResolution, 1u));

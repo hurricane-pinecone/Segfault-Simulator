@@ -22,12 +22,14 @@
 #include "data/Progress.h"
 #include "data/RecruitSpec.h"
 #include "data/RunState.h"
+#include "data/Settings.h"
 #include "data/Upgrades.h"
 #include "data/WeaponSpec.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -65,33 +67,28 @@ Fill rareCard()
 {
   return {Color::rgb(30, 20, 6, 0.92f), 10.0f, GOLD.opacity(0.9f), 3.0f, 10.0f};
 }
-} // namespace
 
-void Hud::onUpdate(double deltaTime)
+// A streak's multiplier, which goes up in halves: "x1", "x1.5".
+std::string multiplierText(float multiplier)
 {
-  const RunState* run = scene().sceneData<const RunState>();
-  const Picks* picks = scene().sceneData<const Picks>();
-
-  if (autoPick <= 0.0f || !run || !picks || run->phase != RunPhase::Choosing ||
-      picks->due <= 0)
-  {
-    m_waited = 0.0f;
-    return;
-  }
-
-  m_waited += static_cast<float>(deltaTime);
-
-  if (m_waited >= autoPick)
-  {
-    m_waited = 0.0f;
-    const auto recruit = std::find_if(
-        picks->choices.begin(),
-        picks->choices.end(),
-        [](const Offer& offer) { return offer.upgrade == Upgrade::Recruit; });
-    pick(autoRecruit && recruit != picks->choices.end() ? *recruit
-                                                        : picks->choices[0]);
-  }
+  const int whole = static_cast<int>(multiplier);
+  const bool half = multiplier - static_cast<float>(whole) > 0.25f;
+  return "x" + std::to_string(whole) + (half ? ".5" : "");
 }
+
+// Whether the player pressed the key or button for the pick at `index`:
+// 1, 2 and 3 on the keyboard, or a pad's left, top and right face buttons.
+bool pickPressed(const sfs::Input& input, int index)
+{
+  constexpr sfs::GamepadButton BUTTONS[] = {sfs::GamepadButton::West,
+                                            sfs::GamepadButton::North,
+                                            sfs::GamepadButton::East};
+  const auto key =
+      static_cast<sfs::Key>(static_cast<int>(sfs::Key::Num1) + index);
+  return input.keyboard().keyPressed(key) ||
+         input.gamepad().buttonPressed(BUTTONS[index]);
+}
+} // namespace
 
 View Hud::body()
 {
@@ -121,15 +118,9 @@ void Hud::onProcessInput(const sfs::Input& input)
   if (!run)
     return;
 
-  // Keys for the picks, and to go again.
   if (run->phase == RunPhase::Choosing && picks && picks->due > 0)
-    for (int i = 0; i < 3; ++i)
-      if (input.keyboard().keyPressed(
-              static_cast<sfs::Key>(static_cast<int>(sfs::Key::Num1) + i)) ||
-          (i == 0 && input.gamepad().buttonPressed(sfs::GamepadButton::West)) ||
-          (i == 1 &&
-           input.gamepad().buttonPressed(sfs::GamepadButton::North)) ||
-          (i == 2 && input.gamepad().buttonPressed(sfs::GamepadButton::East)))
+    for (int i = 0; i < static_cast<int>(picks->choices.size()); ++i)
+      if (pickPressed(input, i))
       {
         pick(picks->choices[i]);
         break;
@@ -146,72 +137,7 @@ View Hud::choosing(const Picks& picks)
   std::vector<View> cards;
 
   for (std::size_t i = 0; i < picks.choices.size(); ++i)
-  {
-    const Offer& offer = picks.choices[i];
-    const View number = Text(std::to_string(i + 1))
-                            .font(Font::caption())
-                            .color(BONE.opacity(0.6f));
-    std::vector<View> lines{number};
-    bool rare = false;
-
-    if (offer.upgrade == Upgrade::Recruit)
-    {
-      // Someone to join, and the gun they bring.
-      const RecruitSpec& recruit = offer.recruit.getOrDefault();
-      const WeaponSpec& gun = recruit.weapon.getOrDefault();
-      lines.push_back(Text("Survivor joins").font(Font::caption()).color(ROT));
-      lines.push_back(Text(recruit.title).font(Font::headline()).color(GOLD));
-      lines.push_back(Image(gun.icon).frame(80, 32));
-      lines.push_back(Text(gun.title).font(Font::caption()).color(BONE));
-      lines.push_back(Text(recruit.blurb).font(Font::caption()).color(ROT));
-    }
-    else if (offer.upgrade == Upgrade::Weapon)
-    {
-      // A gun for someone, and what sets it apart.
-      const WeaponSpec& gun = offer.weapon.getOrDefault();
-      lines.push_back(
-          Text(whose(offer.who) + " new gun").font(Font::caption()).color(ROT));
-      lines.push_back(Image(gun.icon).frame(96, 40));
-      lines.push_back(Text(gun.title).font(Font::headline()).color(GOLD));
-      lines.push_back(Text(gun.trait).font(Font::caption()).color(ROT));
-    }
-    else
-    {
-      const UpgradeInfo& info = upgradeInfo(offer.upgrade);
-      rare = info.rare;
-
-      // A gun upgrade says whose gun; the rest help everyone.
-      if (info.scope == UpgradeScope::Gun)
-      {
-        const Gunner* gunner = offer.who.isValid()
-                                   ? offer.who.getComponent<const Gunner>()
-                                   : nullptr;
-        const std::string held =
-            gunner ? gunner->weapon.getOrDefault().title : std::string();
-        lines.push_back(Text(whose(offer.who) + " " + held)
-                            .font(Font::caption())
-                            .color(ROT));
-      }
-      else
-        lines.push_back(
-            Text(info.scope == UpgradeScope::Party ? "Whole party" : "Everyone")
-                .font(Font::caption())
-                .color(ROT));
-
-      if (rare)
-        lines.push_back(Text("RARE").font(Font::caption()).color(GOLD));
-
-      lines.push_back(
-          Text(info.name).font(Font::headline()).color(rare ? GOLD : BONE));
-      lines.push_back(Text(info.detail).font(Font::body()).color(ROT));
-    }
-
-    View face = VStack(std::move(lines)).spacing(6);
-    cards.push_back(Button(
-        std::move(face).padding(16).frame(230, 200).background(rare ? rareCard()
-                                                                    : card()),
-        [this, offer] { pick(offer); }));
-  }
+    cards.push_back(offerCard(picks.choices[i], static_cast<int>(i) + 1));
 
   const Party* party = scene().sceneData<const Party>();
   const int level = party ? party->level : 1;
@@ -307,58 +233,47 @@ View Hud::fighting(const RunState& run)
   if (!player)
     return Empty();
 
-  const Party* party = scene().sceneData<const Party>();
-  const ArenaSpec* arena = assets().find<ArenaSpec>("arena");
-  const int level = party ? party->level : 1;
-  const float xp = party ? static_cast<float>(party->xp) : 0.0f;
-  const float xpToNext =
-      arena ? static_cast<float>(xpForLevel(*arena, level)) : 1.0f;
-  const float health = player->health;
-  const float maxHealth = std::max(player->maxHealth, 1.0f);
+  return ZStack{
+      status(run, *player), weapon(*held), streak(), surge(), companions()};
+}
 
-  const std::string status = clock(run.time);
+std::vector<View> Hud::gunLines(const Offer& offer)
+{
+  // A gun for someone, and what sets it apart.
+  const WeaponSpec& gun = offer.weapon.getOrDefault();
+  return {
+      Text(whose(offer.who) + " new gun").font(Font::caption()).color(ROT),
+      Image(gun.icon).frame(96, 40),
+      Text(gun.title).font(Font::headline()).color(GOLD),
+      Text(gun.trait).font(Font::caption()).color(ROT),
+  };
+}
 
-  const View panel =
-      VStack(Alignment::Leading,
-             {
-                 Text(status).font(Font::headline()).color(BONE),
-                 HStack{
-                     Text("HP").font(Font::body()).color(BLOOD),
-                     ProgressBar(health / maxHealth).frame(220, 14).tint(BLOOD),
-                     Text(std::to_string(static_cast<int>(std::ceil(health))))
-                         .font(Font::body())
-                         .color(BONE),
-                 }
-                     .spacing(10),
-                 HStack{
-                     Text("Lv " + std::to_string(level))
-                         .font(Font::body())
-                         .color(GOLD),
-                     ProgressBar(xp / std::max(xpToNext, 1.0f))
-                         .frame(220, 10)
-                         .tint(GOLD),
-                 }
-                     .spacing(10),
-                 HStack{
-                     Text("Kills " + std::to_string(run.kills))
-                         .font(Font::body())
-                         .color(ROT),
-                     Text("Coins " + std::to_string(run.coins))
-                         .font(Font::body())
-                         .color(GOLD),
-                 }
-                     .spacing(18),
-             })
-          .spacing(8)
-          .padding(16)
-          .background(card())
-          .padding(16)
-          .align(Alignment::TopLeading);
+View Hud::offerCard(const Offer& offer, int number)
+{
+  std::vector<View> lines{Text(std::to_string(number))
+                              .font(Font::caption())
+                              .color(BONE.opacity(0.6f))};
+  std::vector<View> said;
+  bool rare = false;
 
-  if (held->weapon.empty())
-    return ZStack{panel, streak(), surge(), companions()};
+  if (offer.upgrade == Upgrade::Recruit)
+    said = recruitLines(offer);
+  else if (offer.upgrade == Upgrade::Weapon)
+    said = gunLines(offer);
+  else
+  {
+    rare = upgradeInfo(offer.upgrade).rare;
+    said = upgradeLines(offer);
+  }
 
-  return ZStack{panel, weapon(*held), streak(), surge(), companions()};
+  std::move(said.begin(), said.end(), std::back_inserter(lines));
+  View face = VStack(std::move(lines))
+                  .spacing(6)
+                  .padding(16)
+                  .frame(230, 200)
+                  .background(rare ? rareCard() : card());
+  return Button(std::move(face), [this, offer] { pick(offer); });
 }
 
 View Hud::over(const RunState& run, const Progress& progress)
@@ -413,6 +328,20 @@ void Hud::pick(const Offer& offer)
   scene().events().send(UpgradeChosenEvent{offer});
 }
 
+std::vector<View> Hud::recruitLines(const Offer& offer)
+{
+  // Someone to join, and the gun they bring.
+  const RecruitSpec& recruit = offer.recruit.getOrDefault();
+  const WeaponSpec& gun = recruit.weapon.getOrDefault();
+  return {
+      Text("Survivor joins").font(Font::caption()).color(ROT),
+      Text(recruit.title).font(Font::headline()).color(GOLD),
+      Image(gun.icon).frame(80, 32),
+      Text(gun.title).font(Font::caption()).color(BONE),
+      Text(recruit.blurb).font(Font::caption()).color(ROT),
+  };
+}
+
 void Hud::restart()
 {
   if (sfs::Game* game = scene().tryGame())
@@ -442,11 +371,61 @@ View Hud::rounds(const Gunner& gunner,
       .color(gunner.ammo * 4 <= magazine ? BLOOD : BONE);
 }
 
+View Hud::status(const RunState& run, const Survivor& player)
+{
+  const Party* party = scene().sceneData<const Party>();
+  const Settings* settings = scene().sceneData<const Settings>();
+  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
+  const int level = party ? party->level : 1;
+  const float xp = party ? static_cast<float>(party->xp) : 0.0f;
+  const float xpToNext =
+      arena ? static_cast<float>(xpForLevel(*arena, level)) : 1.0f;
+  const float health = player.health;
+  const float maxHealth = std::max(player.maxHealth, 1.0f);
+
+  return VStack(
+             Alignment::Leading,
+             {
+                 Text(clock(run.time)).font(Font::headline()).color(BONE),
+                 HStack{
+                     Text("HP").font(Font::body()).color(BLOOD),
+                     ProgressBar(health / maxHealth).frame(220, 14).tint(BLOOD),
+                     Text(std::to_string(static_cast<int>(std::ceil(health))))
+                         .font(Font::body())
+                         .color(BONE),
+                 }
+                     .spacing(10),
+                 HStack{
+                     Text("Lv " + std::to_string(level))
+                         .font(Font::body())
+                         .color(GOLD),
+                     ProgressBar(xp / std::max(xpToNext, 1.0f))
+                         .frame(220, 10)
+                         .tint(GOLD),
+                 }
+                     .spacing(10),
+                 HStack{
+                     Text("Kills " + std::to_string(run.kills))
+                         .font(Font::body())
+                         .color(ROT),
+                     Text("Coins " + std::to_string(run.coins))
+                         .font(Font::body())
+                         .color(GOLD),
+                 }
+                     .spacing(18),
+             })
+      .spacing(8)
+      .padding(16)
+      .background(card())
+      .padding(16)
+      .align(Alignment::TopLeading);
+}
+
 View Hud::streak()
 {
   const Combo* combo = scene().sceneData<const Combo>();
 
-  if (!combo || combo->count < 3)
+  if (!combo || combo->count < COMBO_SHOWN_FROM)
     return Empty();
 
   // The streak, and what it makes each kill worth, the time left to keep it
@@ -455,12 +434,8 @@ View Hud::streak()
       Text(std::to_string(combo->count) + " KILL STREAK")
           .font(Font::headline())
           .color(combo->multiplier > 1.0f ? GOLD : BONE),
-      Text("x" + std::to_string(static_cast<int>(combo->multiplier)) +
-           (combo->multiplier - std::floor(combo->multiplier) > 0.25f ? ".5"
-                                                                      : ""))
-          .font(Font::title())
-          .color(GOLD),
-      ProgressBar(std::clamp(combo->left / 2.5f, 0.0f, 1.0f))
+      Text(multiplierText(combo->multiplier)).font(Font::title()).color(GOLD),
+      ProgressBar(std::clamp(combo->left / COMBO_WINDOW, 0.0f, 1.0f))
           .frame(140, 6)
           .tint(GOLD),
   }
@@ -472,7 +447,8 @@ View Hud::streak()
 View Hud::surge()
 {
   const Horde* horde = scene().sceneData<const Horde>();
-  const ArenaSpec* arena = assets().find<ArenaSpec>("arena");
+  const Settings* settings = scene().sceneData<const Settings>();
+  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
 
   if (!horde || !arena ||
       (horde->surging == 0 && horde->surgeIn > arena->surgeWarning))
@@ -485,8 +461,39 @@ View Hud::surge()
       .align(Alignment::Top);
 }
 
+std::vector<View> Hud::upgradeLines(const Offer& offer)
+{
+  const UpgradeInfo& info = upgradeInfo(offer.upgrade);
+  std::string helps;
+
+  // A gun upgrade says whose gun; the rest help everyone.
+  if (info.scope == UpgradeScope::Gun)
+  {
+    const Gunner* gunner =
+        offer.who.isValid() ? offer.who.getComponent<const Gunner>() : nullptr;
+    const std::string held =
+        gunner ? gunner->weapon.getOrDefault().title : std::string();
+    helps = whose(offer.who) + " " + held;
+  }
+  else
+    helps = info.scope == UpgradeScope::Party ? "Whole party" : "Everyone";
+
+  std::vector<View> lines{Text(helps).font(Font::caption()).color(ROT)};
+
+  if (info.rare)
+    lines.push_back(Text("RARE").font(Font::caption()).color(GOLD));
+
+  lines.push_back(
+      Text(info.name).font(Font::headline()).color(info.rare ? GOLD : BONE));
+  lines.push_back(Text(info.detail).font(Font::body()).color(ROT));
+  return lines;
+}
+
 View Hud::weapon(const Gunner& gunner)
 {
+  if (gunner.weapon.empty())
+    return Empty();
+
   const WeaponSpec& held = gunner.weapon.getOrDefault();
   const Boosts boosts = partyBoosts(
       scene().sceneData<const Party>(), scene().sceneData<const Progress>());

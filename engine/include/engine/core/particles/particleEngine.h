@@ -1,11 +1,14 @@
 #pragma once
 
+#include "engine/core/assets/assetId.h"
+#include "engine/core/assets/scriptableObject.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/registry.h" // IWYU pragma: keep -- registry->query<T>()
 #include "engine/core/particles/decal.h"
 #include "engine/core/particles/iParticleCollisionSource.h"
 #include "engine/core/particles/particle.h"
 #include "engine/core/particles/particleEffect.h"
+#include "engine/core/particles/particleEffectAsset.h"
 #include "engine/core/types/blendMode.h"
 
 #include <glm/glm/common.hpp>
@@ -19,6 +22,8 @@
 
 namespace sfs
 {
+
+struct ParticleEmitterComponent;
 
 // Per-spawn physics override, layered on top of the effect's own emission. Lets
 // a caller inject the momentum of whatever produced the burst (a bullet hit, an
@@ -78,6 +83,8 @@ struct ParticleSpriteBatch
 class ParticleEngine
 {
 public:
+  ParticleEngine& operator=(const ParticleEngine&) = delete;
+
   // The registered effect's description, or nullptr if unknown. Lets a live
   // editor read a desc, tweak fields, and re-register it (registerEffect
   // replaces by name) to reconfigure the running game.
@@ -135,6 +142,22 @@ public:
   // elevation level. The optional spawn params inject impact
   // momentum/direction. Returns false if the effect name is unknown.
   bool spawnBurst(const std::string& effect,
+                  glm::vec2 worldPos,
+                  float elevation = 0.0f,
+                  const ParticleSpawnParams& spawn = {});
+
+  /**
+   * Fires a one-shot burst of an effect asset (a ParticleEffectAsset), as
+   * spawnBurst() by name. The asset is registered under its reference
+   * ("asset:<id>") the first time it plays, so a component emitter may name
+   * it so too; after that a burst of it looks up an id, allocating nothing.
+   * @param effect the effect asset's id
+   * @param worldPos where on the plane it bursts
+   * @param elevation the ground level it sits on
+   * @param spawn the momentum and height it's given
+   * @return false if there's no such asset (warned about once)
+   */
+  bool spawnBurst(const AssetId& effect,
                   glm::vec2 worldPos,
                   float elevation = 0.0f,
                   const ParticleSpawnParams& spawn = {});
@@ -201,6 +224,33 @@ private:
     uint32_t rng = 0x9e3779b9u;
   };
 
+  // A registered effect: its own description, or, for an effect asset, the
+  // asset it reads live (so an edit to the asset shows at once), the copy
+  // made as it registered standing in should the asset go.
+  struct Effect
+  {
+    ParticleEffectDesc own;
+    AssetRef<ParticleEffectAsset> asset;
+  };
+
+  // An entity's emitter, in the pool its ParticleEmitterComponent::instance
+  // indexes. It outlives its entity until its particles drain.
+  struct EntityEmitter
+  {
+    EmitterInstance emitter;
+    // The entity whose component holds it (a copied component's handle
+    // names someone else's, and gets its own).
+    Entity::EntityId owner{};
+    // What its effect was found from, and the effects' revision then: found
+    // again only when one changes.
+    AssetId boundAsset;
+    std::string boundName;
+    uint32_t boundRevision = 0;
+    bool used = false;
+    // Whether its entity was seen with its component this update.
+    bool seen = false;
+  };
+
   // The scene's wind this update (Wind: its velocity across the plane), and
   // the enabled wind zones there (WindZoneComponent): where each is, how far
   // it reaches and its wind. Rebuilt each update; its room is kept.
@@ -211,10 +261,30 @@ private:
     glm::vec2 wind{0.0f};
   };
 
+  // Adds or replaces an effect under a name; a non-empty `asset` is read
+  // live, `desc` its stand-in.
+  EffectId addEffect(const std::string& name,
+                     const ParticleEffectDesc& desc,
+                     const AssetRef<ParticleEffectAsset>& asset);
+
   static void applySpawnParams(EmitterInstance& inst,
                                const ParticleSpawnParams& spawn);
 
-  EffectId effectIdOf(const std::string& name) const;
+  // Finds an emitter's effect again if what it names, or the effects, have
+  // changed since it was last found; a new effect starts it afresh.
+  void bindEffect(EntityEmitter& slot,
+                  const ParticleEmitterComponent& component,
+                  Entity::EntityId entity);
+
+  // A registered effect's description: its asset's, live, or its own.
+  const ParticleEffectDesc& descOf(EffectId id) const;
+
+  // A registered effect's id; a name that's an asset reference registers its
+  // asset. -1 if there's none.
+  EffectId effectIdOf(const std::string& name);
+  // An effect asset's id, registered the first time it's asked for; -1 if
+  // there's none (kept, so a missing one is looked for and warned about once).
+  EffectId effectIdOf(const AssetId& asset);
 
   // Stamp the splatter for a collision: the shaper produces the marks, then the
   // hit's surface (ground/water vs wall) decides how they're placed.
@@ -230,6 +300,17 @@ private:
   // Read the scene's wind and its zones (none without a registry).
   void gatherWind();
 
+  // The pool slot an entity's component plays through, given one if it has
+  // none (or holds a handle that isn't its own).
+  EntityEmitter& slotFor(Entity::EntityId entity,
+                         ParticleEmitterComponent& component);
+
+  // A burst of a registered effect, by its id.
+  bool spawnBurstOf(EffectId fx,
+                    glm::vec2 worldPos,
+                    float elevation,
+                    const ParticleSpawnParams& spawn);
+
   void
   stepInstance(EmitterInstance& inst, const ParticleEffectDesc& desc, float dt);
 
@@ -242,12 +323,19 @@ private:
   const IParticleCollisionSource* m_collisionSource = nullptr;
   IDecalSink* m_decalSink = nullptr;
 
-  std::vector<ParticleEffectDesc> m_effects;
+  std::vector<Effect> m_effects;
   std::unordered_map<std::string, EffectId> m_effectIds;
+  // Moves whenever an effect is added or replaced.
+  uint32_t m_effectsRevision = 1;
+  // Effect assets by id: their registered effect, or -1 for one not found.
+  std::unordered_map<AssetId, EffectId, AssetIdHash> m_assetEffectIds;
 
-  // Continuous emitters bound to an entity (keyed by entity id) and transient
-  // fire-and-forget bursts. Both drain their particles before being dropped.
-  std::unordered_map<Entity::EntityId, EmitterInstance> m_entityEmitters;
+  // Continuous emitters bound to an entity (a pool their components hold
+  // handles into, its free slots listed, each keeping its particles' room)
+  // and transient fire-and-forget bursts. Both drain their particles before
+  // being dropped.
+  std::vector<EntityEmitter> m_entityEmitters;
+  std::vector<int32_t> m_freeEntityEmitters;
   std::vector<EmitterInstance> m_bursts;
   // Finished bursts kept with their particles' room, to be the next ones
   // (bursts come and go many times a second: none allocates once warm).

@@ -335,8 +335,11 @@ struct PointLight {
 }
 
 @group(0) @binding(3) var<storage, read> pointLights: array<PointLight>;
-@group(0) @binding(4) var<storage, read> clusterRanges: array<vec2u>; // per cluster: first, count
-@group(0) @binding(5) var<storage, read> clusterLights: array<u32>;   // indices into pointLights
+// Per cluster: its lights' first index and count, its decals' (see
+// lightClusters.h).
+@group(0) @binding(4) var<storage, read> clusterRanges: array<vec4u>;
+// Indices into pointLights, then into decals.
+@group(0) @binding(5) var<storage, read> clusterLights: array<u32>;
 // The shadowed lights' cube shadow maps: each texel how far the nearest
 // surface in its direction is from the light, / the light's reach (see
 // meshPointShadow.wgsl).
@@ -385,6 +388,71 @@ fn clusterOf(pixel: vec2f, worldPosition: vec3f) -> u32 {
   let slice = clamp(floor(log(max(depth, depthRange.x) / depthRange.x) * depthRange.z), 0.0,
                     f32(size.z - 1u));
   return (u32(slice) * size.y + tile.y) * size.x + tile.x;
+}
+
+// A projected decal (GpuDecal, framePlan.h): an image laid on whatever
+// surfaces lie inside its box.
+struct Decal {
+  toBox0: vec4f, // world to its box's space (a unit cube round its origin):
+  toBox1: vec4f, // a 3x4 matrix's rows
+  toBox2: vec4f,
+  rect: vec4f,   // its image in the atlas: corner, size (0 to 1)
+  color: vec4f,  // its tint, and how much it shows
+  params: vec4f, // x its roughness, y its angle fade, z 1 with a normal map
+}
+
+@group(0) @binding(14) var<storage, read> decals: array<Decal>;
+@group(0) @binding(15) var decalImages: texture_2d<f32>;
+@group(0) @binding(16) var decalNormals: texture_2d<f32>;
+
+// A surface's look under the decals on it.
+struct Marked {
+  baseColor: vec3f,
+  roughness: f32,
+  metallic: f32,
+  normal: vec3f,
+}
+
+// Lays the projected decals reaching a point over its surface, oldest first:
+// each the image where the point falls in its box, faded toward the box's
+// front and back and on surfaces turned from it. Only those listed in the
+// pixel's cluster are looked at. (Its samples are at full size: the point's
+// control flow needn't be uniform.)
+fn markDecals(pixel: vec2f, worldPosition: vec3f, geometryNormal: vec3f, surface: Marked) -> Marked {
+  var marked = surface;
+  let range = clusterRanges[clusterOf(pixel, worldPosition)];
+  let texel = 0.5 / vec2f(textureDimensions(decalImages));
+  for (var k = 0u; k < range.w; k++) {
+    let decal = decals[clusterLights[range.z + k]];
+    let at = vec4f(worldPosition, 1.0);
+    let local = vec3f(dot(decal.toBox0, at), dot(decal.toBox1, at), dot(decal.toBox2, at));
+    if (any(abs(local) > vec3f(0.5))) {
+      continue;
+    }
+    // Its +Z in the world: out of the surfaces it marks.
+    let outward = normalize(decal.toBox2.xyz);
+    let facing = dot(geometryNormal, outward);
+    let fade = smoothstep(decal.params.y, decal.params.y + 0.2, facing) *
+               (1.0 - smoothstep(0.35, 0.5, abs(local.z)));
+    if (fade <= 0.0) {
+      continue;
+    }
+    let uv = clamp(decal.rect.xy + vec2f(local.x + 0.5, 0.5 - local.y) * decal.rect.zw,
+                   decal.rect.xy + texel, decal.rect.xy + decal.rect.zw - texel);
+    let image = textureSampleLevel(decalImages, skySampler, uv, 0.0) * decal.color;
+    let shown = clamp(image.a * fade, 0.0, 1.0);
+    marked.baseColor = mix(marked.baseColor, image.rgb, shown);
+    marked.roughness = mix(marked.roughness, decal.params.x, shown);
+    marked.metallic = mix(marked.metallic, 0.0, shown);
+    if (decal.params.z > 0.5) {
+      let n = textureSampleLevel(decalNormals, skySampler, uv, 0.0).xyz * 2.0 - 1.0;
+      let across = normalize(decal.toBox0.xyz);
+      let up = normalize(decal.toBox1.xyz);
+      let bent = normalize(across * n.x + up * n.y + geometryNormal * max(n.z, 1e-3));
+      marked.normal = normalize(mix(marked.normal, bent, shown));
+    }
+  }
+  return marked;
 }
 
 // What the point lights do to a point: its diffuse light, in the isometric
@@ -787,7 +855,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> LitOut {
 // A surface lit, as the lit pass's fragment stage (others build on it, as
 // grass's ground does).
 fn shade(in: VertexOut) -> LitOut {
-  return shadeSeen(in, Found(airAt(in.worldPosition), -1.0, -1.0));
+  return shadeSeen(in, Found(airAt(in.worldPosition), -1.0, -1.0, true));
 }
 
 // What a point's light takes that was found elsewhere (grass's blades find
@@ -799,6 +867,7 @@ struct Found {
   air: vec4f,
   clouds: f32,
   sun: f32,
+  decals: bool, // whether projected decals mark it (not grass's blades)
 }
 
 // The sun's visibility at a point, as `found` has it, or found here.
@@ -822,7 +891,16 @@ fn shadeSeen(in: VertexOut, found: Found) -> LitOut {
   s.emission += in.emission; // the instance's own (a lamp switched on)
   let geometryNormal = here.normal;
   // The surface's (tangent-space) normal, along the point's tangent frame.
-  let bumped = normalize(here.tangent * s.normal.x + here.bitangent * s.normal.y + geometryNormal * s.normal.z);
+  var bumped = normalize(here.tangent * s.normal.x + here.bitangent * s.normal.y + geometryNormal * s.normal.z);
+  // Projected decals laid over it, before it's wetted and lit.
+  if (found.decals && surfaceReceivesDecals()) {
+    let marked = markDecals(in.clip.xy, in.worldPosition, geometryNormal,
+                            Marked(s.baseColor, s.roughness, s.metallic, bumped));
+    s.baseColor = marked.baseColor;
+    s.roughness = marked.roughness;
+    s.metallic = marked.metallic;
+    bumped = marked.normal;
+  }
 
   // Opaque things take only the object's tint alpha.
   let mode = surfaceAlphaMode();

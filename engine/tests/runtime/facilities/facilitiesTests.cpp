@@ -17,12 +17,15 @@
 #include "engine/runtime/facilities/assets.h"
 #include "engine/runtime/facilities/cameras.h"
 #include "engine/runtime/facilities/debugDraw.h"
+#include "engine/runtime/facilities/decals.h"
 #include "engine/runtime/facilities/graphics.h"
 #include "engine/runtime/facilities/meshes.h"
 #include "engine/runtime/facilities/navigation.h"
+#include "engine/runtime/facilities/particles.h"
 #include "engine/runtime/facilities/physics3D.h"
 #include "engine/runtime/facilities/prefabs.h"
 #include "engine/runtime/game/gameObject.h"
+#include "engine/runtime/rendering/modules/decalModule.h"
 #include "engine/runtime/rendering/modules/particleModule.h"
 #include "engine/runtime/rendering/picking.h"
 #include "engine/runtime/rendering/renderSystem.h"
@@ -248,6 +251,15 @@ int main()
       CHECK(graphics.module<ParticleModule>() == nullptr);
       CHECK(graphics.stats().drawCalls == 0u);
 
+      const facility::Particles particles = scene.particles();
+      CHECK(!particles.available());
+      CHECK(!particles.burst("Spark", {0.0f, 0.0f, 1.0f}));
+
+      const facility::Decals decals = scene.decals();
+      CHECK(!decals.available());
+      CHECK(!decals.add(DecalSpawn{}));
+      decals.setStainLayer(StainLayerSettings{});
+
       const facility::Meshes meshes = scene.meshes();
       CHECK(!meshes.available());
       CHECK(!meshes.find("builtin:cube").valid());
@@ -335,6 +347,26 @@ int main()
     const std::optional<PickHit> picked =
         world.scene->meshes().pickEntity(downRay());
     CHECK(picked && picked->entity == world.box);
+  }
+
+  TEST("particles() and decals() should reach a rendered scene's modules: a "
+       "mark added is kept, and a burst of an effect nobody registered does "
+       "nothing")
+  {
+    World world;
+    world.step();
+    const facility::Decals decals = world.scene->decals();
+    DecalModule* module = world.scene->graphics().module<DecalModule>();
+    CHECK(decals.available() && module != nullptr);
+    const std::size_t before = module ? module->count() : 0u;
+    DecalSpawn mark;
+    mark.worldPos = {1.0f, 2.0f};
+    CHECK(decals.add(mark));
+    CHECK(module && module->count() == before + 1u);
+
+    const facility::Particles particles = world.scene->particles();
+    CHECK(particles.available());
+    CHECK(!particles.burst("Unregistered", {0.0f, 0.0f, 1.0f}));
   }
 
   TEST("debugDraw() should draw while debug features are on, and nothing "

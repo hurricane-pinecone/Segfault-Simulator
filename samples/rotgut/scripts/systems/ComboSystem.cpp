@@ -11,8 +11,6 @@ namespace rotgut
 
 namespace
 {
-// Seconds a streak waits for the next kill.
-constexpr float WINDOW = 2.5f;
 // Kills a step of the multiplier takes, what each step adds, and the most.
 constexpr int KILLS_A_STEP = 10;
 constexpr float STEP = 0.5f;
@@ -50,7 +48,7 @@ void ComboSystem::onZombieKilled(const ZombieKilledEvent&)
     return;
 
   ++combo->count;
-  combo->left = WINDOW;
+  combo->left = COMBO_WINDOW;
   combo->best = std::max(combo->best, combo->count);
   // Whole steps only: the multiplier rises once every KILLS_A_STEP kills.
   const int steps = combo->count / KILLS_A_STEP;

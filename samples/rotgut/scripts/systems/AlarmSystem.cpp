@@ -5,15 +5,14 @@
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/math/randomDraws.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/facilities/audio.h>
 #include "components/Explosive.h"
 #include "components/Tracker.h"
 #include "data/Events.h"
-#include "data/Random.h"
 
 #include <cmath>
 #include <cstdint>
-#include <random>
 
 namespace rotgut
 {
@@ -33,7 +32,7 @@ constexpr float LATEST = 110.0f;
 
 void AlarmSystem::create()
 {
-  m_random = runRandom();
+  m_random = sfs::random::Stream::named("alarms");
   m_nextIn = sfs::math::randomRange(m_random, SOONEST, LATEST);
   registerComponent<CarAlarm>();
   registerComponent<sfs::TransformComponent>();

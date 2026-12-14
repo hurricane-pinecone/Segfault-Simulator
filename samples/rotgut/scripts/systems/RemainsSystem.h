@@ -12,8 +12,9 @@ namespace rotgut
 
 /**
  * Clears remains away (gibs, corpses) once they've lain long enough, the
- * oldest of a kind when more lie about than the scene's GoreSpec ("gore")
- * allows, and those on a tile that's cleared (TileClearedEvent).
+ * oldest of a kind when more lie about than the scene's GoreSpec
+ * (Settings::gore) allows, and those on a tile that's cleared
+ * (TileClearedEvent).
  *
  * Its own data: the step's remains of each kind by age, buffers reused each
  * step. Per step: one pass over the remains and a partial sort of each kind.

@@ -721,7 +721,11 @@ into clusters, screen tiles by depth slices (see `lightClusters.h`). Every light
 is listed in the clusters its radius can reach, and a pixel only checks its own
 cluster's list. What a light costs depends on how much of the screen it covers,
 not on how many lights the scene has. A cluster lists at most 256 lights; past
-that, the ones nearest the camera target win.
+that, the ones nearest the camera target win. Projected decals are listed in
+the same clusters, after the lights (at most 32 a cluster; see
+[projected marks](../../../core/particles/decals/index.md#projected-marks)).
+The lists and the binning's scratch are kept from frame to frame, so once
+grown, clustering allocates nothing.
 
 ### Spot lights
 

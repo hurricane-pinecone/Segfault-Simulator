@@ -7,6 +7,7 @@
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/ext/vector_float4.hpp>
 #include <glm/glm/ext/vector_uint2.hpp>
+#include <glm/glm/ext/vector_uint4.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
@@ -62,25 +63,28 @@ glm::uvec2 ClusterGrid::tileOf(glm::vec2 pixel) const
               std::clamp(tile.y, 0.0f, static_cast<float>(size.y - 1)))};
 }
 
-void assignLights(const ClusterGrid& grid,
-                  const ClusterView& view,
-                  std::span<const PointLight> lights,
-                  ClusterLights& out,
-                  uint32_t maxPerCluster)
+namespace
 {
-  // Each light's cluster box (tiles and slices), or none.
-  struct Box
-  {
-    glm::uvec2 tileMin, tileMax;
-    uint32_t sliceMin, sliceMax;
-  };
-  std::vector<Box> boxes(lights.size());
-  std::vector<bool> placed(lights.size(), false);
 
-  for (std::size_t i = 0; i < lights.size(); ++i)
+// Lists `count` spheres (sphereOf(i): xyz the middle, w the radius) in the
+// clusters each might reach, appending their lists to out.indices and their
+// ranges in each range's x and y (lights) or z and w (decals).
+template <typename SphereOf>
+void bin(const ClusterGrid& grid,
+         const ClusterView& view,
+         std::size_t count,
+         SphereOf&& sphereOf,
+         ClusterLights& out,
+         uint32_t maxPerCluster,
+         bool decals)
+{
+  out.tileScratch.resize(count);
+  out.sliceScratch.resize(count);
+
+  for (std::size_t i = 0; i < count; ++i)
   {
-    // Its bounding sphere (a spot's, round its cone).
-    const glm::vec4 bounds = lightBounds(lights[i]);
+    out.sliceScratch[i] = {1u, 0u}; // in none until placed
+    const glm::vec4 bounds = sphereOf(i);
     const glm::vec3 position(bounds);
     const float radius = bounds.w;
     const float depth = glm::dot(position - view.cameraPosition, view.forward);
@@ -125,64 +129,109 @@ void assignLights(const ClusterGrid& grid,
       high = cornerHigh;
     }
 
-    boxes[i] = {grid.tileOf(low),
-                grid.tileOf(high),
-                grid.sliceOf(depth - radius),
-                grid.sliceOf(depth + radius)};
-    placed[i] = true;
+    out.tileScratch[i] = glm::uvec4(grid.tileOf(low), grid.tileOf(high));
+    out.sliceScratch[i] = {
+        grid.sliceOf(depth - radius), grid.sliceOf(depth + radius)};
   }
 
-  // Count each cluster's lights, then lay the lists out one after another.
-  out.ranges.assign(grid.count(), glm::uvec2(0));
-  out.overfull = 0;
-  const auto forEachCluster = [&](const Box& box, auto&& visit)
+  const auto forEachCluster = [&](std::size_t i, auto&& visit)
   {
-    for (uint32_t slice = box.sliceMin; slice <= box.sliceMax; ++slice)
-      for (uint32_t y = box.tileMin.y; y <= box.tileMax.y; ++y)
-        for (uint32_t x = box.tileMin.x; x <= box.tileMax.x; ++x)
+    const glm::uvec4 tiles = out.tileScratch[i];
+    const glm::uvec2 slices = out.sliceScratch[i];
+
+    for (uint32_t slice = slices.x; slice <= slices.y; ++slice)
+      for (uint32_t y = tiles.y; y <= tiles.w; ++y)
+        for (uint32_t x = tiles.x; x <= tiles.z; ++x)
           visit(grid.index({x, y}, slice));
   };
+  const auto first = [decals](glm::uvec4& range) -> uint32_t&
+  { return decals ? range.z : range.x; };
+  const auto listed = [decals](glm::uvec4& range) -> uint32_t&
+  { return decals ? range.w : range.y; };
 
-  for (std::size_t i = 0; i < lights.size(); ++i)
-    if (placed[i])
-      forEachCluster(
-          boxes[i], [&](uint32_t cluster) { ++out.ranges[cluster].y; });
+  // Count each cluster's, then lay the lists out one after another.
+  for (std::size_t i = 0; i < count; ++i)
+    forEachCluster(i, [&](uint32_t cluster) { ++listed(out.ranges[cluster]); });
 
-  uint32_t offset = 0;
+  uint32_t offset = static_cast<uint32_t>(out.indices.size());
+  uint32_t& overfull = decals ? out.decalsOverfull : out.overfull;
+  out.roomScratch.resize(out.ranges.size());
 
-  for (glm::uvec2& range : out.ranges)
+  for (std::size_t c = 0; c < out.ranges.size(); ++c)
   {
-    if (range.y > maxPerCluster)
+    glm::uvec4& range = out.ranges[c];
+
+    if (listed(range) > maxPerCluster)
     {
-      range.y = maxPerCluster;
-      ++out.overfull;
+      listed(range) = maxPerCluster;
+      ++overfull;
     }
 
-    range.x = offset;
-    offset += range.y;
-    range.y = 0; // refilled below
+    first(range) = offset;
+    offset += listed(range);
+    out.roomScratch[c] = listed(range);
+    listed(range) = 0; // refilled below
   }
 
-  out.indices.assign(offset, 0);
-  std::vector<uint32_t> room(grid.count());
+  out.indices.resize(offset, 0);
 
-  for (std::size_t c = 0; c + 1 < out.ranges.size(); ++c)
-    room[c] = out.ranges[c + 1].x - out.ranges[c].x;
+  for (std::size_t i = 0; i < count; ++i)
+    forEachCluster(i,
+                   [&](uint32_t cluster)
+                   {
+                     glm::uvec4& range = out.ranges[cluster];
 
-  if (!out.ranges.empty())
-    room.back() = offset - out.ranges.back().x;
+                     if (listed(range) < out.roomScratch[cluster])
+                       out.indices[first(range) + listed(range)++] =
+                           static_cast<uint32_t>(i);
+                   });
+}
 
-  for (std::size_t i = 0; i < lights.size(); ++i)
-    if (placed[i])
-      forEachCluster(boxes[i],
-                     [&](uint32_t cluster)
-                     {
-                       glm::uvec2& range = out.ranges[cluster];
+} // namespace
 
-                       if (range.y < room[cluster])
-                         out.indices[range.x + range.y++] =
-                             static_cast<uint32_t>(i);
-                     });
+void assignDecals(const ClusterGrid& grid,
+                  const ClusterView& view,
+                  std::span<const glm::vec4> spheres,
+                  ClusterLights& out,
+                  uint32_t maxPerCluster)
+{
+  if (out.ranges.size() != grid.count())
+  {
+    out.ranges.assign(grid.count(), glm::uvec4(0));
+    out.indices.clear();
+    out.overfull = 0;
+  }
+
+  out.decalsOverfull = 0;
+  bin(
+      grid,
+      view,
+      spheres.size(),
+      [&](std::size_t i) { return spheres[i]; },
+      out,
+      maxPerCluster,
+      true);
+}
+
+void assignLights(const ClusterGrid& grid,
+                  const ClusterView& view,
+                  std::span<const PointLight> lights,
+                  ClusterLights& out,
+                  uint32_t maxPerCluster)
+{
+  out.ranges.assign(grid.count(), glm::uvec4(0));
+  out.indices.clear();
+  out.overfull = 0;
+  out.decalsOverfull = 0;
+  // Each light's bounding sphere (a spot's, round its cone).
+  bin(
+      grid,
+      view,
+      lights.size(),
+      [&](std::size_t i) { return lightBounds(lights[i]); },
+      out,
+      maxPerCluster,
+      false);
 }
 
 } // namespace sfs

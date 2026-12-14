@@ -3,19 +3,18 @@
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/math/randomDraws.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/facilities/audio.h>
 #include "components/Voice.h"
-#include "data/Random.h"
 
 #include <algorithm>
-#include <random>
 
 namespace rotgut
 {
 
 void VoiceSystem::create()
 {
-  m_random = runRandom();
+  m_random = sfs::random::Stream::named("voices");
   registerComponent<Voice>();
   registerComponent<sfs::TransformComponent>();
 }

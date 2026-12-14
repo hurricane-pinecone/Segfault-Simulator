@@ -3,6 +3,7 @@
 #include "engine/core/rendering/camera.h"
 #include "engine/core/rendering/frustum.h"
 #include "engine/core/rendering/lighting.h"
+#include "engine/core/rendering/projectedDecal.h"
 #include "engine/runtime/rendering/commands.h"
 #include "engine/runtime/rendering/modules/renderModule.h"
 #include "engine/runtime/rendering/space2D.h"
@@ -49,6 +50,10 @@ struct RenderContext
   // Local bounds of the scene's meshes, for culling, and the textures objects
   // use in place of their meshes' (uploaded when first asked for).
   MeshLibrary* meshes = nullptr;
+
+  // The decals projected onto the scene's surfaces this frame: emptied as
+  // the frame starts, each module adds its own in emit().
+  std::vector<ProjectedDecal>* decals = nullptr;
 
   // A 2D game's: where its positions sit in the world (null in a 3D world).
   const Space2D* space2D = nullptr;

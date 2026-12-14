@@ -26,6 +26,10 @@
 // them on back faces with
 //
 //   fn surfaceFlipsBackFaces() -> bool  // false (true without one)
+//
+// A surface projected decals don't mark (foliage) says so with
+//
+//   fn surfaceReceivesDecals() -> bool  // false (true without one)
 
 const ALPHA_OPAQUE: u32 = 0u;
 const ALPHA_MASK: u32 = 1u;

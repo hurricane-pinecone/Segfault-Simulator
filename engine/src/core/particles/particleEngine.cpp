@@ -1,14 +1,18 @@
 #include "engine/core/particles/particleEngine.h"
 
+#include "engine/core/assets/assetId.h"
+#include "engine/core/assets/scriptableObject.h"
 #include "engine/core/components/particleEmitterComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/components/windZoneComponent.h"
 #include "engine/core/hierarchy/hierarchy.h"
+#include "engine/core/logger/logger.h"
 #include "engine/core/particles/decal.h"
 #include "engine/core/particles/decalSplatter.h"
 #include "engine/core/particles/iParticleCollisionSource.h"
 #include "engine/core/particles/particle.h"
 #include "engine/core/particles/particleEffect.h"
+#include "engine/core/particles/particleEffectAsset.h"
 #include "engine/core/sceneData/wind.h"
 // Pulled in for the query rows (queryView.h) and entity.inl's templates.
 #include "engine/core/ecs/registry.h" // IWYU pragma: keep
@@ -24,6 +28,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,7 +69,7 @@ const ParticleEffectDesc* ParticleEngine::effect(const std::string& name) const
   if (it == m_effectIds.end())
     return nullptr;
 
-  return &m_effects[it->second];
+  return &descOf(it->second);
 }
 
 std::vector<std::string> ParticleEngine::effectNames() const
@@ -88,8 +93,8 @@ int ParticleEngine::liveParticleCount() const
 {
   int total = 0;
 
-  for (const auto& [id, inst] : m_entityEmitters)
-    total += static_cast<int>(inst.particles.size());
+  for (const EntityEmitter& slot : m_entityEmitters)
+    total += static_cast<int>(slot.emitter.particles.size());
 
   for (const auto& inst : m_bursts)
     total += static_cast<int>(inst.particles.size());
@@ -100,27 +105,7 @@ int ParticleEngine::liveParticleCount() const
 void ParticleEngine::registerEffect(const std::string& name,
                                     const ParticleEffectDesc& desc)
 {
-  // Resolve each built-in shape to its engine texture, unless the effect set an
-  // explicit one -- so an effect names a shape, not "white_dot"/"white_pixel".
-  ParticleEffectDesc resolved = desc;
-
-  if (resolved.texture.empty())
-    resolved.texture = builtinShapeTexture(resolved.look);
-
-  if (resolved.decal.texture.empty())
-    resolved.decal.texture = builtinShapeTexture(resolved.decal.look);
-
-  auto it = m_effectIds.find(name);
-
-  if (it != m_effectIds.end())
-  {
-    m_effects[it->second] = resolved;
-    return;
-  }
-
-  const EffectId id = static_cast<EffectId>(m_effects.size());
-  m_effects.push_back(resolved);
-  m_effectIds.emplace(name, id);
+  addEffect(name, desc, {});
 }
 
 void ParticleEngine::simulate(double deltaTime)
@@ -136,21 +121,30 @@ void ParticleEngine::simulate(double deltaTime)
   syncComponentEmitters(dt);
   gatherWind();
 
-  for (auto it = m_entityEmitters.begin(); it != m_entityEmitters.end();)
+  for (std::size_t i = 0; i < m_entityEmitters.size(); ++i)
   {
-    EmitterInstance& inst = it->second;
-    stepInstance(inst, m_effects[inst.effect], dt);
+    EntityEmitter& slot = m_entityEmitters[i];
 
-    if (!inst.emitting && inst.particles.empty())
-      it = m_entityEmitters.erase(it);
-    else
-      ++it;
+    if (!slot.used)
+      continue;
+
+    EmitterInstance& inst = slot.emitter;
+
+    if (inst.effect >= 0)
+      stepInstance(inst, descOf(inst.effect), dt);
+
+    // Its entity (or its component) gone, and its particles drained: free.
+    if (!slot.seen && inst.particles.empty())
+    {
+      slot.used = false;
+      m_freeEntityEmitters.push_back(static_cast<int32_t>(i));
+    }
   }
 
   for (std::size_t i = 0; i < m_bursts.size();)
   {
     EmitterInstance& inst = m_bursts[i];
-    stepInstance(inst, m_effects[inst.effect], dt);
+    stepInstance(inst, descOf(inst.effect), dt);
 
     if (inst.pendingBurst == 0 && inst.particles.empty())
     {
@@ -165,41 +159,22 @@ void ParticleEngine::simulate(double deltaTime)
   }
 }
 
+bool ParticleEngine::spawnBurst(const AssetId& effect,
+                                glm::vec2 worldPos,
+                                float elevation,
+                                const ParticleSpawnParams& spawn)
+{
+  const EffectId fx = effectIdOf(effect);
+  return fx >= 0 && spawnBurstOf(fx, worldPos, elevation, spawn);
+}
+
 bool ParticleEngine::spawnBurst(const std::string& effect,
                                 glm::vec2 worldPos,
                                 float elevation,
                                 const ParticleSpawnParams& spawn)
 {
   const EffectId fx = effectIdOf(effect);
-
-  if (fx < 0)
-    return false;
-
-  const ParticleEffectDesc& desc = m_effects[fx];
-
-  // A spare one (its particles' room kept), else a new one.
-  EmitterInstance inst;
-
-  if (!m_spareBursts.empty())
-  {
-    inst = std::move(m_spareBursts.back());
-    m_spareBursts.pop_back();
-    std::vector<Particle> room = std::move(inst.particles);
-    room.clear();
-    inst = EmitterInstance{};
-    inst.particles = std::move(room);
-  }
-
-  inst.effect = fx;
-  inst.origin = worldPos;
-  inst.groundLevel = elevation;
-  inst.emitting = false; // one-shot: emit the pending burst, then drain
-  inst.pendingBurst = desc.burstCount > 0 ? desc.burstCount : 1;
-  inst.rng = (m_burstSeed += 0x9e3779b9u) | 1u;
-  applySpawnParams(inst, spawn);
-
-  m_bursts.push_back(std::move(inst));
-  return true;
+  return fx >= 0 && spawnBurstOf(fx, worldPos, elevation, spawn);
 }
 
 void ParticleEngine::sprites(std::vector<ParticleSpriteBatch>& out) const
@@ -209,10 +184,10 @@ void ParticleEngine::sprites(std::vector<ParticleSpriteBatch>& out) const
 
   const auto append = [&](const EmitterInstance& inst)
   {
-    if (inst.particles.empty())
+    if (inst.effect < 0 || inst.particles.empty())
       return;
 
-    const ParticleEffectDesc& desc = m_effects[inst.effect];
+    const ParticleEffectDesc& desc = descOf(inst.effect);
     int& slot = m_batchOf[static_cast<std::size_t>(inst.effect)];
 
     // The effect's first occurrence: its batch (one from last time reused,
@@ -223,7 +198,7 @@ void ParticleEngine::sprites(std::vector<ParticleSpriteBatch>& out) const
         out.emplace_back();
 
       ParticleSpriteBatch& made = out[used];
-      made.textureId = &desc.texture;
+      made.textureId = &particleTexture(desc);
       made.blend = desc.blend;
       made.lit = desc.lit;
       made.stretch = desc.stretch;
@@ -273,8 +248,8 @@ void ParticleEngine::sprites(std::vector<ParticleSpriteBatch>& out) const
     }
   };
 
-  for (const auto& [id, inst] : m_entityEmitters)
-    append(inst);
+  for (const EntityEmitter& slot : m_entityEmitters)
+    append(slot.emitter);
 
   for (const auto& inst : m_bursts)
     append(inst);
@@ -285,6 +260,26 @@ void ParticleEngine::sprites(std::vector<ParticleSpriteBatch>& out) const
   std::erase_if(out,
                 [](const ParticleSpriteBatch& batch)
                 { return batch.sprites.empty(); });
+}
+
+ParticleEngine::EffectId
+ParticleEngine::addEffect(const std::string& name,
+                          const ParticleEffectDesc& desc,
+                          const AssetRef<ParticleEffectAsset>& asset)
+{
+  ++m_effectsRevision;
+  const auto it = m_effectIds.find(name);
+
+  if (it != m_effectIds.end())
+  {
+    m_effects[it->second] = Effect{desc, asset};
+    return it->second;
+  }
+
+  const EffectId id = static_cast<EffectId>(m_effects.size());
+  m_effects.push_back(Effect{desc, asset});
+  m_effectIds.emplace(name, id);
+  return id;
 }
 
 void ParticleEngine::applySpawnParams(EmitterInstance& inst,
@@ -303,11 +298,87 @@ void ParticleEngine::applySpawnParams(EmitterInstance& inst,
                       : 0.0f;
 }
 
-ParticleEngine::EffectId
-ParticleEngine::effectIdOf(const std::string& name) const
+void ParticleEngine::bindEffect(EntityEmitter& slot,
+                                const ParticleEmitterComponent& component,
+                                Entity::EntityId entity)
 {
-  auto it = m_effectIds.find(name);
-  return it != m_effectIds.end() ? it->second : -1;
+  const bool byAsset = !component.asset.empty();
+  const AssetId asset = byAsset ? component.asset.asset() : AssetId{};
+  const bool same = slot.boundRevision == m_effectsRevision &&
+                    slot.boundAsset == asset &&
+                    (byAsset || slot.boundName == component.effect);
+
+  if (same)
+    return;
+
+  slot.boundRevision = m_effectsRevision;
+  slot.boundAsset = asset;
+
+  if (byAsset)
+    slot.boundName.clear();
+  else
+    slot.boundName = component.effect;
+
+  const EffectId fx =
+      byAsset ? effectIdOf(asset) : effectIdOf(component.effect);
+  EmitterInstance& inst = slot.emitter;
+
+  if (inst.effect == fx)
+    return;
+
+  // A new effect starts it afresh.
+  inst.effect = fx;
+  inst.particles.clear();
+  inst.emitAccumulator = 0.0f;
+  inst.burstTimer = 0.0f;
+  inst.pendingBurst = 0;
+  inst.hasLast = false;
+  inst.rng = (static_cast<uint32_t>(entity) * 747796405u + 2891336453u) | 1u;
+}
+
+const ParticleEffectDesc& ParticleEngine::descOf(EffectId id) const
+{
+  const Effect& effect = m_effects[static_cast<std::size_t>(id)];
+
+  if (!effect.asset.empty())
+    if (const ParticleEffectAsset* asset = effect.asset.get())
+      return asset->effect;
+
+  return effect.own;
+}
+
+ParticleEngine::EffectId ParticleEngine::effectIdOf(const std::string& name)
+{
+  const auto it = m_effectIds.find(name);
+
+  if (it != m_effectIds.end())
+    return it->second;
+
+  const std::optional<AssetId> asset = AssetId::parseReference(name);
+  return asset ? effectIdOf(*asset) : -1;
+}
+
+ParticleEngine::EffectId ParticleEngine::effectIdOf(const AssetId& asset)
+{
+  const auto it = m_assetEffectIds.find(asset);
+
+  if (it != m_assetEffectIds.end())
+    return it->second;
+
+  const AssetRef<ParticleEffectAsset> ref(asset);
+  const ParticleEffectAsset* found = ref.get();
+
+  if (!found)
+  {
+    LOG_WARN("Particles: no particle effect asset " + asset.reference() +
+             "; its bursts and emitters show nothing");
+    m_assetEffectIds.emplace(asset, -1);
+    return -1;
+  }
+
+  const EffectId id = addEffect(asset.reference(), found->effect, ref);
+  m_assetEffectIds.emplace(asset, id);
+  return id;
 }
 
 void ParticleEngine::emitDecal(EmitterInstance& inst,
@@ -388,13 +459,10 @@ void ParticleEngine::emitDecal(EmitterInstance& inst,
       spawn.elevation =
           glm::clamp(hit.elevation + offset.y, hit.wallBottom, hit.wallTop);
       spawn.surface = DecalSurface::Wall;
-      spawn.wallSide = hit.wallSide;
-      spawn.wallBottom = hit.wallBottom;
-      spawn.wallTop = hit.wallTop;
       spawn.size = size;
       spawn.rotation = rotation;
       spawn.color = color;
-      spawn.textureId = &desc.decal.texture;
+      spawn.textureId = &decalTexture(desc.decal);
       spawn.normalTextureId = &desc.decal.normalTexture;
       spawn.roughness = desc.decal.roughness;
       spawn.crisp = crisp;
@@ -457,7 +525,7 @@ void ParticleEngine::emitDecal(EmitterInstance& inst,
     spawn.size = pattern.shapes[s].size;
     spawn.rotation = pattern.shapes[s].rotation;
     spawn.color = color;
-    spawn.textureId = &desc.decal.texture;
+    spawn.textureId = &decalTexture(desc.decal);
     spawn.normalTextureId = &desc.decal.normalTexture;
     spawn.roughness = desc.decal.roughness;
     spawn.fadeRate = hit.fadeRate;
@@ -476,7 +544,7 @@ void ParticleEngine::emitDecal(EmitterInstance& inst,
     drip.surface = DecalSurface::Ground;
     drip.size = glm::vec2{desc.decal.streaks.width, baseSize * 0.5f};
     drip.color = color;
-    drip.textureId = &desc.decal.texture;
+    drip.textureId = &decalTexture(desc.decal);
     drip.normalTextureId = &desc.decal.normalTexture;
     drip.roughness = desc.decal.roughness;
     drip.crisp = desc.decal.streaks.crisp;
@@ -605,6 +673,77 @@ void ParticleEngine::gatherWind()
                              zone.radius,
                              zone.wind});
   }
+}
+
+ParticleEngine::EntityEmitter&
+ParticleEngine::slotFor(Entity::EntityId entity,
+                        ParticleEmitterComponent& component)
+{
+  const int32_t held = component.instance;
+
+  if (held >= 0 && static_cast<std::size_t>(held) < m_entityEmitters.size())
+  {
+    EntityEmitter& slot = m_entityEmitters[static_cast<std::size_t>(held)];
+
+    if (slot.used && slot.owner == entity)
+      return slot;
+  }
+
+  int32_t index = 0;
+
+  if (m_freeEntityEmitters.empty())
+  {
+    index = static_cast<int32_t>(m_entityEmitters.size());
+    m_entityEmitters.emplace_back();
+  }
+  else
+  {
+    index = m_freeEntityEmitters.back();
+    m_freeEntityEmitters.pop_back();
+  }
+
+  // A fresh emitter, keeping the room its particles had.
+  EntityEmitter& slot = m_entityEmitters[static_cast<std::size_t>(index)];
+  std::vector<Particle> room = std::move(slot.emitter.particles);
+  room.clear();
+  slot = EntityEmitter{};
+  slot.emitter.particles = std::move(room);
+  slot.owner = entity;
+  slot.used = true;
+  component.instance = index;
+  return slot;
+}
+
+bool ParticleEngine::spawnBurstOf(EffectId fx,
+                                  glm::vec2 worldPos,
+                                  float elevation,
+                                  const ParticleSpawnParams& spawn)
+{
+  const ParticleEffectDesc& desc = descOf(fx);
+
+  // A spare one (its particles' room kept), else a new one.
+  EmitterInstance inst;
+
+  if (!m_spareBursts.empty())
+  {
+    inst = std::move(m_spareBursts.back());
+    m_spareBursts.pop_back();
+    std::vector<Particle> room = std::move(inst.particles);
+    room.clear();
+    inst = EmitterInstance{};
+    inst.particles = std::move(room);
+  }
+
+  inst.effect = fx;
+  inst.origin = worldPos;
+  inst.groundLevel = elevation;
+  inst.emitting = false; // one-shot: emit the pending burst, then drain
+  inst.pendingBurst = desc.burstCount > 0 ? desc.burstCount : 1;
+  inst.rng = (m_burstSeed += 0x9e3779b9u) | 1u;
+  applySpawnParams(inst, spawn);
+
+  m_bursts.push_back(std::move(inst));
+  return true;
 }
 
 void ParticleEngine::stepInstance(EmitterInstance& inst,
@@ -771,37 +910,29 @@ void ParticleEngine::syncComponentEmitters(float dt)
     return;
 
   // Assume nothing emits this frame; re-enable emitters whose entity still has
-  // an enabled component. Entries left disabled (entity gone or disabled) keep
-  // their particles and drain.
-  for (auto& [id, inst] : m_entityEmitters)
-    inst.emitting = false;
+  // an enabled component. Ones left unseen (entity or component gone) stop,
+  // keep their particles and drain.
+  for (EntityEmitter& slot : m_entityEmitters)
+  {
+    slot.seen = false;
+    slot.emitter.emitting = false;
+  }
 
-  for (const auto& [entity, emitter] :
+  for (auto [entity, emitter] :
        registry->query<With<TransformComponent>, ParticleEmitterComponent>())
   {
-    const EffectId fx = effectIdOf(emitter.effect);
+    EntityEmitter& slot = slotFor(entity.getId(), emitter);
+    slot.seen = true;
+    bindEffect(slot, emitter, entity.getId());
+    EmitterInstance& inst = slot.emitter;
 
-    if (fx < 0)
-      continue; // unknown effect name -- skip
+    if (inst.effect < 0)
+      continue; // no such effect: it shows nothing
 
     // Where it is in the world (a child emitter follows its parent).
     const TransformComponent transform = hierarchy::worldTransform(entity);
 
     const float ground = transform.position.z; // its height above the plane
-
-    EmitterInstance& inst = m_entityEmitters[entity.getId()];
-
-    if (inst.effect != fx)
-    {
-      // First sighting (or the component's effect changed): bind it.
-      inst.effect = fx;
-      inst.particles.clear();
-      inst.emitAccumulator = 0.0f;
-      inst.burstTimer = 0.0f;
-      inst.pendingBurst = 0;
-      inst.hasLast = false;
-      inst.rng = (entity.getId() * 747796405u + 2891336453u) | 1u;
-    }
 
     // Turned with the entity: its offset, shape and launch direction by its
     // heading (where its +x points on the plane).

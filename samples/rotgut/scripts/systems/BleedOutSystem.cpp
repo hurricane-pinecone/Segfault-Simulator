@@ -4,19 +4,18 @@
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
 #include <engine/core/math/randomDraws.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/decals.h>
 #include <engine/runtime/facilities/graphics.h>
 #include <engine/runtime/facilities/physics3D.h>
-#include <engine/runtime/rendering/modules/decalModule.h>
 #include "components/BleedOut.h"
 #include "data/GoreSpec.h"
-#include "data/Random.h"
+#include "data/Settings.h"
 #include "data/Stains.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
-
-#include <random>
 
 namespace rotgut
 {
@@ -33,16 +32,18 @@ constexpr float LONGEST = 2.5f;
 
 void BleedOutSystem::create()
 {
-  m_random = runRandom();
+  m_random = sfs::random::Stream::named("bleeding");
   registerComponent<BleedOut>();
 }
 
 void BleedOutSystem::update(double deltaTime)
 {
-  static const GoreSpec fallback;
-  const GoreSpec* found = assets().find<GoreSpec>("gore");
-  const GoreSpec& gore = found ? *found : fallback;
-  auto* decals = graphics().module<sfs::DecalModule>();
+  const Settings* settings = registry->sceneData<const Settings>();
+
+  if (!settings)
+    return;
+
+  const GoreSpec& gore = settings->gore.getOrDefault();
 
   for (auto [entity, bleed] : getEntities<BleedOut>())
   {
@@ -54,15 +55,14 @@ void BleedOutSystem::update(double deltaTime)
     if (!still && bleed.waited < LONGEST)
       continue;
 
-    if (decals)
-      layStain(*decals,
-               gore,
-               gore.pools,
-               glm::vec2(sfs::hierarchy::worldPosition(middle)),
-               sfs::math::randomAngle(m_random),
-               glm::vec2(gore.poolSize),
-               gore.poolSpread,
-               m_random);
+    layStain(decals(),
+             gore,
+             gore.pools,
+             glm::vec2(sfs::hierarchy::worldPosition(middle)),
+             sfs::math::randomAngle(m_random),
+             glm::vec2(gore.poolSize),
+             gore.poolSpread,
+             m_random);
 
     m_bled.push_back(entity);
   }

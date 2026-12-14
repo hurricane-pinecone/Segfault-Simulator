@@ -7,6 +7,7 @@
 #include "engine/core/rendering/grass.h"
 #include "engine/core/rendering/lighting.h"
 #include "engine/core/rendering/mesh.h"
+#include "engine/core/rendering/projectedDecal.h"
 #include "engine/core/rendering/rain.h"
 #include "engine/core/rendering/sky.h"
 #include "engine/core/rendering/sunShadow.h"
@@ -36,6 +37,13 @@ namespace sfs
  * many lights cost little where they don't overlap.
  */
 inline constexpr std::size_t kMaxPointLights = 4096;
+
+/**
+ * Most projected decals a frame hands the renderer: the first ones the
+ * render modules gave are drawn. Each pixel walks only the few in its
+ * cluster (see lightClusters.h).
+ */
+inline constexpr std::size_t kMaxProjectedDecals = 4096;
 
 /**
  * One drawn copy of a mesh: where it is, how it's tinted, and which part of
@@ -142,6 +150,10 @@ struct FrameParams
 
   SceneLighting lighting;
   std::span<const PointLight> pointLights;
+  // The decals projected onto the scene's surfaces (RenderContext::decals),
+  // kept by the caller until the frame ends; the renderer draws the first
+  // kMaxProjectedDecals.
+  std::span<const ProjectedDecal> decals;
 
   ShadowSettings shadows;
   glm::mat4 lightViewProjection{1.0f};

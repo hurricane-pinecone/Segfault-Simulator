@@ -6,26 +6,32 @@
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/registry.h>
+#include <engine/core/hierarchy/hierarchy.h>
 #include <engine/core/math/angles.h>
 #include <engine/core/math/randomDraws.h>
 #include <engine/core/particles/particleCurves.h>
 #include <engine/core/particles/particleEffect.h>
 #include <engine/core/particles/particleEngine.h>
+#include <engine/core/rendering/camera.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/audio.h>
+#include <engine/runtime/facilities/decals.h>
 #include <engine/runtime/facilities/graphics.h>
+#include <engine/runtime/facilities/particles.h>
+#include <engine/runtime/facilities/physics3D.h>
 #include <engine/runtime/facilities/prefabs.h>
-#include <engine/runtime/rendering/modules/decalModule.h>
-#include <engine/runtime/rendering/modules/particleModule.h>
+#include <engine/runtime/systems/raycastHit3D.h>
 #include "components/Bleeding.h"
 #include "components/BleedOut.h"
 #include "components/BloodTrail.h"
+#include "components/BodyPart.h"
 #include "components/Zombie.h"
 #include "data/Body.h"
 #include "data/EffectsSpec.h"
 #include "data/Events.h"
 #include "data/GoreSpec.h"
-#include "data/Random.h"
+#include "data/Settings.h"
 #include "data/Stains.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
@@ -34,9 +40,7 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <iterator>
-#include <random>
-#include <string>
+#include <limits>
 #include <vector>
 
 namespace rotgut
@@ -44,102 +48,91 @@ namespace rotgut
 
 namespace
 {
-// The effects, also named by the gib prefabs (makeProject.py).
-const char* const BURST = "rotgut.burst";
-const char* const STUMP = "rotgut.stump";
-const char* const MIST = "rotgut.mist";
+// A limb torn off sprays as a hit of this much damage.
+constexpr float TORN_DAMAGE = 100.0f;
 
-// How hard a hit sprays: its droplets and globs, by the most damage it's for
-// (each pellet of a shotgun blast is its own hit, so a point-blank blast,
-// all of them in one body, throws ten of these).
-struct Impact
+/** The blood a hit of `damage` sprays: the first that's for it, else the
+ *  hardest. */
+const ImpactEffects* impactFor(const EffectsSpec& effects, float damage)
 {
-  const char* spray;
-  const char* globs;
-  float upTo;
-  int drops;
-  int globCount;
-  float speed;
-  float spread;
-};
-
-const Impact IMPACTS[] = {
-    {"rotgut.spray.light", "rotgut.globs.light", 25.0f, 10, 1, 4.0f, 20.0f},
-    {"rotgut.spray.solid", "rotgut.globs.solid", 60.0f, 24, 3, 5.5f, 26.0f},
-    {"rotgut.spray.heavy", "rotgut.globs.heavy", 110.0f, 50, 6, 7.0f, 32.0f},
-    {"rotgut.spray.brutal", "rotgut.globs.brutal", 1e9f, 95, 12, 8.5f, 40.0f},
-};
-
-const char* const CHUNKS = "rotgut.chunks";
-
-const glm::vec3 BLOOD{0.42f, 0.0f, 0.0f};
-const glm::vec3 WET_BLOOD{0.55f, 0.015f, 0.01f};
-const glm::vec3 DARK_BLOOD{0.16f, 0.0f, 0.0f};
-
-/** The spray for a hit of `damage`. */
-const Impact& impactFor(float damage)
-{
-  for (const Impact& impact : IMPACTS)
-  {
+  for (const ImpactEffects& impact : effects.impacts)
     if (damage <= impact.upTo)
-      return impact;
-  }
+      return &impact;
 
-  return IMPACTS[std::size(IMPACTS) - 1];
-}
-
-const GoreSpec& goreSpec(const sfs::facility::Assets& assets)
-{
-  static const GoreSpec fallback;
-  const GoreSpec* spec = assets.find<GoreSpec>("gore");
-  return spec ? *spec : fallback;
-}
-
-// Drops of blood that fly and fall, up to `size` across, streaking along
-// their flight (`stretch` seconds of it), wet red darkening as they fly, and
-// gone as they land: the stains they'd leave are laid whole
-// (GoreService::stain()).
-sfs::ParticleEffectDesc drops(int count,
-                              float speed,
-                              float spread,
-                              float size,
-                              float stretch,
-                              const std::string& texture)
-{
-  sfs::ParticleEffectDesc desc;
-  desc.shape = sfs::EmissionShape::Cone;
-  desc.coneAngleDegrees = spread;
-  desc.burstCount = count;
-  desc.lifetime = sfs::FloatRange::of(0.6f, 1.4f);
-  desc.speed = sfs::FloatRange::of(speed * 0.35f, speed);
-  desc.launchHeightSpeed = sfs::FloatRange::of(0.5f, speed * 0.5f);
-  desc.size = sfs::FloatRange::of(size * 0.4f, size);
-  desc.stretch = stretch;
-  desc.texture = texture;
-  desc.gravityZ = -14.0f;
-  desc.drag = 0.6f;
-  desc.colorOverLife = sfs::Gradient::twoStop(WET_BLOOD, DARK_BLOOD);
-  desc.lit = true;
-  desc.ground = sfs::GroundBehavior::Die;
-  desc.landsOnPlane = true;
-  desc.maxParticles = 1024;
-  return desc;
+  return effects.impacts.empty() ? nullptr : &effects.impacts.back();
 }
 } // namespace
 
 void GoreService::create()
 {
-  m_random = runRandom();
+  m_random = sfs::random::Stream::named("gore");
   events().on<LimbSeveredEvent>(this, &GoreService::onLimbSevered);
   events().on<ZombieKilledEvent>(this, &GoreService::onZombieKilled);
   events().on<ZombieShotEvent>(this, &GoreService::onZombieShot);
 }
 
+void GoreService::markHit(const GoreSpec& gore, const ZombieShotEvent& shot)
+{
+  // The wound, on the bone nearest the hit, so it moves as the body does.
+  sfs::Entity bone = shot.zombie;
+  float nearest = std::numeric_limits<float>::max();
+
+  for (auto [node, part] : sfs::hierarchy::descendants<BodyPart>(shot.zombie))
+  {
+    const float away =
+        glm::distance(sfs::hierarchy::worldPosition(node), shot.point);
+
+    if (away < nearest)
+    {
+      nearest = away;
+      bone = node;
+    }
+  }
+
+  layMark(decals(),
+          gore,
+          gore.splatters,
+          shot.point,
+          -shot.direction,
+          gore.woundSize,
+          bone,
+          m_random);
+
+  // Thrown on through, onto the first wall or car behind (not the ground:
+  // the splash lies there already, nor another body).
+  const std::size_t hits = physics().raycastAll(
+      sfs::Ray{shot.point, shot.direction}, m_hits, gore.spatterReach);
+
+  for (std::size_t i = 0; i < hits; ++i)
+  {
+    const sfs::RaycastHit3D& hit = m_hits[i];
+
+    if (sfs::hierarchy::findAncestor<Zombie>(hit.entity).isValid())
+      continue;
+
+    if (hit.normal.z < 0.7f)
+      layMark(decals(),
+              gore,
+              gore.splatters,
+              hit.point,
+              hit.normal,
+              gore.spatterSize,
+              hit.entity,
+              m_random);
+
+    break;
+  }
+}
+
 void GoreService::onLimbSevered(const LimbSeveredEvent& severed)
 {
-  // Before the gib, whose own emitter bleeds with these effects.
-  sfs::ParticleModule* module = particles();
-  const GoreSpec& gore = goreSpec(assets());
+  const Settings* settings = sceneData<const Settings>();
+
+  if (!settings)
+    return;
+
+  const GoreSpec& gore = settings->gore.getOrDefault();
+  const EffectsSpec& effects = settings->effects.getOrDefault();
   const bool arm = severed.part == Part::ArmL || severed.part == Part::ArmR;
   const sfs::PrefabRef& limb = arm ? gore.armGib : gore.legGib;
   const sfs::PrefabRef& prefab =
@@ -147,24 +140,23 @@ void GoreService::onLimbSevered(const LimbSeveredEvent& severed)
   throwGib(prefab, severed.joint, severed.direction, severed.force);
   audio().playAt(gore.crunch, severed.joint, 0.9f);
 
-  if (module)
-  {
-    sfs::ParticleSpawnParams spray;
-    spray.velocity = glm::vec2(severed.direction) * 3.0f * severed.force;
-    spray.velocityZ = 1.5f;
-    spray.height = severed.joint.z;
-    const Impact& torn = IMPACTS[2];
-    module->spawnBurst(torn.spray, glm::vec2(severed.joint), 0.0f, spray);
-    module->spawnBurst(torn.globs, glm::vec2(severed.joint), 0.0f, spray);
+  sfs::ParticleSpawnParams spray;
+  spray.velocity = glm::vec2(severed.direction) * 3.0f * severed.force;
+  spray.velocityZ = 1.5f;
 
-    if (severed.force > 1.5f)
-      module->spawnBurst(BURST, glm::vec2(severed.joint), 0.0f, spray);
+  if (const ImpactEffects* torn = impactFor(effects, TORN_DAMAGE))
+  {
+    particles().burst(torn->spray, severed.joint, spray);
+    particles().burst(torn->globs, severed.joint, spray);
   }
+
+  if (severed.force > 1.5f)
+    particles().burst(effects.burst, severed.joint, spray);
 
   // A splash where it came off, and a little pool welling up below.
   const glm::vec2 below(severed.joint);
   splash(gore, below, glm::vec2(severed.direction), 0.8f);
-  stain(gore.pools, below, 0.0f, gore.poolSize * 0.35f, 2.0f);
+  stain(gore, gore.pools, below, 0.0f, gore.poolSize * 0.35f, 2.0f);
 
   // A leg gone, it drags its stump along, bleeding.
   if ((severed.part == Part::LegL || severed.part == Part::LegR) &&
@@ -179,7 +171,8 @@ void GoreService::onLimbSevered(const LimbSeveredEvent& severed)
   sfs::TransformComponent at;
   at.position = severed.socketOffset;
   stump.addComponent<sfs::TransformComponent>(at);
-  sfs::ParticleEmitterComponent emitter(STUMP);
+  sfs::ParticleEmitterComponent emitter;
+  emitter.asset = effects.stump;
   emitter.turnWithEntity = true;
   stump.addComponent<sfs::ParticleEmitterComponent>(emitter);
   stump.addComponent<Bleeding>(Bleeding{gore.bleedTime});
@@ -188,7 +181,12 @@ void GoreService::onLimbSevered(const LimbSeveredEvent& severed)
 
 void GoreService::onZombieKilled(const ZombieKilledEvent& killed)
 {
-  const GoreSpec& gore = goreSpec(assets());
+  const Settings* settings = sceneData<const Settings>();
+
+  if (!settings)
+    return;
+
+  const GoreSpec& gore = settings->gore.getOrDefault();
   // It falls along the shot: its middle lies a little way on from its feet.
   const glm::vec2 under =
       glm::vec2(killed.position) + glm::vec2(killed.direction) * 0.7f;
@@ -205,7 +203,8 @@ void GoreService::onZombieKilled(const ZombieKilledEvent& killed)
   }
 
   // Blown apart: a wide pool at once, and splashes all round.
-  stain(gore.pools,
+  stain(gore,
+        gore.pools,
         under,
         sfs::math::randomAngle(m_random),
         gore.poolSize * 1.4f,
@@ -216,7 +215,6 @@ void GoreService::onZombieKilled(const ZombieKilledEvent& killed)
     splash(gore, under, sfs::math::randomOnCircle(m_random), 1.3f);
   }
 
-  sfs::ParticleModule* module = particles();
   const glm::vec3 middle = killed.position + glm::vec3(0.0f, 0.0f, 1.1f);
   audio().playAt(gore.splatBig, middle, 1.0f);
 
@@ -232,16 +230,14 @@ void GoreService::onZombieKilled(const ZombieKilledEvent& killed)
              1.2f + 0.8f * sfs::math::randomRange(m_random, -1.0f, 1.0f));
   }
 
-  if (module)
-  {
-    sfs::ParticleSpawnParams spray;
-    spray.velocity = glm::vec2(killed.direction) * 2.0f;
-    spray.height = 1.1f;
-    spray.aimAlongVelocity = false;
-    module->spawnBurst(BURST, glm::vec2(killed.position), 0.0f, spray);
-    module->spawnBurst(CHUNKS, glm::vec2(killed.position), 0.0f, spray);
-    module->spawnBurst(MIST, glm::vec2(killed.position), 0.0f, spray);
-  }
+  const EffectsSpec& effects = settings->effects.getOrDefault();
+  sfs::ParticleSpawnParams spray;
+  spray.velocity = glm::vec2(killed.direction) * 2.0f;
+  spray.aimAlongVelocity = false;
+  const glm::vec3 burst = killed.position + glm::vec3(0.0f, 0.0f, 1.1f);
+  particles().burst(effects.burst, burst, spray);
+  particles().burst(effects.chunks, burst, spray);
+  particles().burst(effects.mist, burst, spray);
 }
 
 void GoreService::onZombieShot(const ZombieShotEvent& shot)
@@ -252,91 +248,33 @@ void GoreService::onZombieShot(const ZombieShotEvent& shot)
   // The harder the hit, the more it sprays, the faster and the wider the
   // splatter it leaves behind.
   const float hard = std::clamp(shot.damage / 45.0f, 0.3f, 2.0f);
-  const GoreSpec& gore = goreSpec(assets());
+  const Settings* settings = sceneData<const Settings>();
+
+  if (!settings)
+    return;
+
+  const GoreSpec& gore = settings->gore.getOrDefault();
   audio().playAt(gore.splat, shot.point, 0.35f + 0.2f * hard);
+  markHit(gore, shot);
   // Thrown out the far side, on the ground behind it.
   splash(gore,
          glm::vec2(shot.point),
          glm::vec2(shot.direction),
          std::clamp(hard, 0.35f, 1.5f));
-  sfs::ParticleModule* module = particles();
-
-  if (!module)
-    return;
-
   // Out the far side, along the shot, and a little back toward the gun.
-  const Impact& impact = impactFor(shot.damage);
+  const EffectsSpec& effects = settings->effects.getOrDefault();
   sfs::ParticleSpawnParams through;
   through.velocity = glm::vec2(shot.direction) * (1.5f + 2.5f * hard);
-  through.height = shot.point.z;
-  module->spawnBurst(impact.spray, glm::vec2(shot.point), 0.0f, through);
-  module->spawnBurst(impact.globs, glm::vec2(shot.point), 0.0f, through);
-  sfs::ParticleSpawnParams back = through;
-  back.velocity = -glm::vec2(shot.direction) * 1.5f;
-  module->spawnBurst(MIST, glm::vec2(shot.point), 0.0f, back);
-}
 
-sfs::ParticleModule* GoreService::particles()
-{
-  sfs::ParticleModule* module = graphics().module<sfs::ParticleModule>();
-
-  if (!module || m_registered)
-    return module;
-
-  m_registered = true;
-  static const EffectsSpec noEffects;
-  const EffectsSpec* found = assets().find<EffectsSpec>("effects");
-  const EffectsSpec& effects = found ? *found : noEffects;
-
-  // A hit's spray: fine droplets streaking out, and a few heavy globs thrown
-  // less far, more of both the harder it hit; a body blown apart throws far
-  // more.
-  for (const Impact& impact : IMPACTS)
+  if (const ImpactEffects* impact = impactFor(effects, shot.damage))
   {
-    module->registerEffect(impact.spray,
-                           drops(impact.drops,
-                                 impact.speed,
-                                 impact.spread,
-                                 0.075f,
-                                 0.035f,
-                                 effects.drop));
-    module->registerEffect(impact.globs,
-                           drops(impact.globCount,
-                                 impact.speed * 0.6f,
-                                 impact.spread + 10.0f,
-                                 0.17f,
-                                 0.012f,
-                                 effects.drop));
+    particles().burst(impact->spray, shot.point, through);
+    particles().burst(impact->globs, shot.point, through);
   }
 
-  module->registerEffect(
-      BURST, drops(260, 9.0f, 180.0f, 0.12f, 0.03f, effects.drop));
-  module->registerEffect(
-      CHUNKS, drops(40, 6.0f, 180.0f, 0.24f, 0.01f, effects.drop));
-
-  // A thin, dark haze where a shot goes in, there and gone.
-  sfs::ParticleEffectDesc mist;
-  mist.shape = sfs::EmissionShape::Cone;
-  mist.coneAngleDegrees = 50.0f;
-  mist.burstCount = 10;
-  mist.lifetime = sfs::FloatRange::of(0.15f, 0.35f);
-  mist.speed = sfs::FloatRange::of(0.5f, 2.0f);
-  mist.size = sfs::FloatRange::of(0.2f, 0.4f);
-  mist.sizeOverLife = sfs::Curve::linear(0.7f, 1.5f);
-  mist.alphaOverLife = sfs::Curve::linear(0.55f, 0.0f);
-  mist.colorOverLife = sfs::Gradient::constant(BLOOD * 0.6f);
-  mist.texture = effects.smoke;
-  mist.drag = 4.0f;
-  module->registerEffect(MIST, mist);
-
-  // A stump pumping blood out, in spurts.
-  sfs::ParticleEffectDesc stump =
-      drops(0, 2.4f, 30.0f, 0.07f, 0.03f, effects.drop);
-  stump.emitRate = 70.0f;
-  stump.launchHeightSpeed = sfs::FloatRange::of(1.0f, 3.0f);
-  stump.lifetime = sfs::FloatRange::of(0.4f, 1.0f);
-  module->registerEffect(STUMP, stump);
-  return module;
+  sfs::ParticleSpawnParams back;
+  back.velocity = -glm::vec2(shot.direction) * 1.5f;
+  particles().burst(effects.mist, shot.point, back);
 }
 
 void GoreService::splash(const GoreSpec& gore,
@@ -354,30 +292,29 @@ void GoreService::splash(const GoreSpec& gore,
   const float size = gore.splatterSize * scale *
                      sfs::math::randomRange(m_random, 0.75f, 1.15f);
   const float spin = sfs::math::randomRange(m_random, -0.2f, 0.2f);
-  stain(gore.splatters,
+  stain(gore,
+        gore.splatters,
         from + way * size * 0.26f,
         sfs::math::headingOf(way) + spin,
         size,
         0.0f);
 }
 
-void GoreService::stain(const std::vector<BloodStain>& looks,
+void GoreService::stain(const GoreSpec& gore,
+                        const std::vector<BloodStain>& looks,
                         const glm::vec2& at,
                         float rotation,
                         float size,
                         float spreadTime)
 {
-  auto* decals = graphics().module<sfs::DecalModule>();
-
-  if (decals)
-    layStain(*decals,
-             goreSpec(assets()),
-             looks,
-             at,
-             rotation,
-             glm::vec2(size),
-             spreadTime,
-             m_random);
+  layStain(decals(),
+           gore,
+           looks,
+           at,
+           rotation,
+           glm::vec2(size),
+           spreadTime,
+           m_random);
 }
 
 void GoreService::throwGib(const sfs::PrefabRef& prefab,

@@ -198,7 +198,7 @@ def body_model(relative, look, root, sid=None):
 
 def flames(at):
     """A fire burning at `at`, held back until something lights it."""
-    return {'ParticleEmitterComponent': {'effect': 'rotgut.fire', 'offset': list(at),
+    return {'ParticleEmitterComponent': {'asset': ref(EFFECT % 'fire'), 'offset': list(at),
                                          'enabled': False, 'rate': 1.0,
                                          'turnWithEntity': False, 'inheritVelocity': 0.0,
                                          'tint': [1, 1, 1, 1], 'shapeScale': [1.6, 1.6],
@@ -218,6 +218,132 @@ def prefab(relative, root):
 def scriptable(relative, kind, fields):
     write(relative, {'formatVersion': 1, 'type': kind, 'fields': fields})
     meta(relative)
+
+
+# --- Particle effects -----------------------------------------------------
+
+EFFECT = 'assets/effects/%s.asset'
+STOPS = 8  # the keys a curve or gradient holds (sfs::Curve::MaxStops)
+
+BLOOD = (0.42, 0.0, 0.0)
+WET_BLOOD = (0.55, 0.015, 0.01)
+DARK_BLOOD = (0.16, 0.0, 0.0)
+
+
+def spread(least, most=None):
+    """An sfs::FloatRange: each particle draws a value in it."""
+    return {'min': least, 'max': least if most is None else most}
+
+
+def curve(*keys):
+    """An sfs::Curve through (t, value) keys."""
+    stops = [{'t': at, 'value': value} for at, value in keys]
+    stops += [{'t': 0.0, 'value': 0.0}] * (STOPS - len(stops))
+    return {'stops': stops, 'count': len(keys)}
+
+
+def gradient(*keys):
+    """An sfs::Gradient through (t, colour) keys."""
+    stops = [{'t': at, 'color': list(colour)} for at, colour in keys]
+    stops += [{'t': 0.0, 'color': [1.0, 1.0, 1.0]}] * (STOPS - len(stops))
+    return {'stops': stops, 'count': len(keys)}
+
+
+def particle_effect(name, fields):
+    """A particle effect asset (sfs::ParticleEffectAsset), as the editor saves one."""
+    scriptable(EFFECT % name, 'ParticleEffectAsset', {'effect': fields})
+
+
+def drops(count, speed, cone, size, stretch):
+    """Drops of blood that fly and fall, up to `size` across, streaking along their
+    flight (`stretch` seconds of it), wet red darkening as they fly, and gone as they
+    land: the stains they'd leave are laid whole (GoreService)."""
+    return {'shape': 'Cone', 'coneAngleDegrees': cone, 'burstCount': count,
+            'lifetime': spread(0.6, 1.4), 'speed': spread(speed * 0.35, speed),
+            'launchHeightSpeed': spread(0.5, speed * 0.5), 'size': spread(size * 0.4, size),
+            'stretch': stretch, 'texture': ref('assets/textures/fx/drop.png'),
+            'gravityZ': -14.0, 'drag': 0.6,
+            'colorOverLife': gradient((0.0, WET_BLOOD), (1.0, DARK_BLOOD)),
+            'lit': True, 'ground': 'Die', 'landsOnPlane': True, 'maxParticles': 1024}
+
+
+# How hard a hit sprays, by the most damage it's for (each pellet of a shotgun blast
+# is its own hit, so a point-blank blast, all of them in one body, throws ten of these):
+# its droplets and globs, how fast they fly and how wide they fan.
+IMPACTS = [('light', 25.0, 10, 1, 4.0, 20.0), ('solid', 60.0, 24, 3, 5.5, 26.0),
+           ('heavy', 110.0, 50, 6, 7.0, 32.0), ('brutal', 1e9, 95, 12, 8.5, 40.0)]
+
+
+def effects():
+    """The game's particle effects, and the EffectsSpec that names them."""
+    smoke = ref('assets/textures/fx/smoke.png')
+    flame = ref('assets/textures/fx/flame.png')
+    impacts = []
+    for name, most, count, globs, speed, cone in IMPACTS:
+        particle_effect('spray.' + name, drops(count, speed, cone, 0.075, 0.035))
+        particle_effect('globs.' + name, drops(globs, speed * 0.6, cone + 10.0, 0.17, 0.012))
+        impacts.append({'upTo': most, 'spray': ref(EFFECT % ('spray.' + name)),
+                        'globs': ref(EFFECT % ('globs.' + name))})
+    particle_effect('burst', drops(260, 9.0, 180.0, 0.12, 0.03))
+    particle_effect('chunks', drops(40, 6.0, 180.0, 0.24, 0.01))
+    # A thin, dark haze where a shot goes in, there and gone.
+    particle_effect('mist', {
+        'shape': 'Cone', 'coneAngleDegrees': 50.0, 'burstCount': 10,
+        'lifetime': spread(0.15, 0.35), 'speed': spread(0.5, 2.0), 'size': spread(0.2, 0.4),
+        'sizeOverLife': curve((0.0, 0.7), (1.0, 1.5)), 'alphaOverLife': curve((0.0, 0.55), (1.0, 0.0)),
+        'colorOverLife': gradient((0.0, [c * 0.6 for c in BLOOD])), 'texture': smoke, 'drag': 4.0})
+    # A stump pumping blood out, in spurts.
+    stump = drops(0, 2.4, 30.0, 0.07, 0.03)
+    stump.update({'emitRate': 70.0, 'launchHeightSpeed': spread(1.0, 3.0),
+                  'lifetime': spread(0.4, 1.0)})
+    particle_effect('stump', stump)
+    # A ball of fire swelling out and gone, to about the blast's reach.
+    particle_effect('blast', {
+        'burstCount': 26, 'lifetime': spread(0.25, 0.5), 'speed': spread(2.0, 5.0),
+        'launchHeightSpeed': spread(0.5, 3.0), 'size': spread(0.6, 1.2),
+        'sizeOverLife': curve((0.0, 0.6), (1.0, 1.8)),
+        'colorOverLife': gradient((0.0, (6.0, 3.5, 1.0)), (1.0, (0.6, 0.15, 0.05))),
+        'alphaOverLife': curve((0.0, 1.0), (1.0, 0.0)), 'drag': 5.0, 'blend': 'Additive',
+        'maxParticles': 32})
+    # Hot bits thrown wide, falling.
+    particle_effect('sparks', {
+        'burstCount': 40, 'lifetime': spread(0.3, 0.8), 'speed': spread(4.0, 10.0),
+        'launchHeightSpeed': spread(1.0, 5.0), 'gravityZ': -12.0, 'size': spread(0.05, 0.1),
+        'stretch': 0.04,
+        'colorOverLife': gradient((0.0, (5.0, 3.0, 1.0)), (1.0, (1.5, 0.3, 0.05))),
+        'alphaOverLife': curve((0.0, 1.0), (1.0, 0.0)), 'blend': 'Additive', 'maxParticles': 48})
+    # A shot's streak: it crosses its path in its lifetime however long the path (a
+    # long shot's streak is faster, and longer), and its streak covers 45% of it.
+    flight = 0.07
+    particle_effect('tracer', {
+        'burstCount': 1, 'lifetime': spread(flight), 'speed': spread(0.0), 'size': spread(0.07),
+        'stretch': flight * 0.45, 'colorOverLife': gradient((0.0, (4.0, 2.8, 1.2))),
+        'alphaOverLife': curve((0.0, 1.0), (1.0, 0.3)), 'blend': 'Additive', 'maxParticles': 1})
+    # Tongues of flame licking up the body: born white-hot, they stretch as they rise,
+    # burn orange, then red, and die out.
+    fire = {
+        'shape': 'Circle', 'shapeRadius': 0.2, 'burstCount': 4, 'startHeight': spread(0.0, 1.3),
+        'lifetime': spread(0.22, 0.45), 'speed': spread(0.0, 0.3),
+        'launchHeightSpeed': spread(1.6, 3.0), 'size': spread(0.16, 0.32),
+        'sizeOverLife': curve((0.0, 1.0), (1.0, 0.35)), 'stretch': 0.09,
+        'rotation': spread(-3.14, 3.14), 'texture': flame,
+        'colorOverLife': gradient((0.0, (2.2, 1.7, 0.9)), (0.3, (1.9, 0.75, 0.15)),
+                                  (0.75, (0.8, 0.14, 0.02)), (1.0, (0.2, 0.03, 0.0))),
+        'alphaOverLife': curve((0.0, 0.85), (1.0, 0.0)), 'blend': 'Additive', 'maxParticles': 12}
+    particle_effect('fire', fire)
+    # The same flames over a body lying down: low, spread along it.
+    particle_effect('fireLying', dict(fire, shapeRadius=0.45, startHeight=spread(-0.1, 0.25)))
+    # Embers: hot specks thrown up, drifting, streaking.
+    particle_effect('embers', {
+        'shape': 'Circle', 'shapeRadius': 0.25, 'burstCount': 1, 'lifetime': spread(0.5, 1.1),
+        'speed': spread(0.3, 1.2), 'launchHeightSpeed': spread(1.5, 3.5),
+        'size': spread(0.025, 0.05), 'stretch': 0.03,
+        'colorOverLife': gradient((0.0, (6.0, 3.0, 0.8)), (1.0, (2.0, 0.3, 0.05))),
+        'alphaOverLife': curve((0.0, 1.0), (1.0, 0.0)), 'blend': 'Additive', 'maxParticles': 4})
+    named = {name: ref(EFFECT % name) for name in (
+        'blast', 'burst', 'chunks', 'embers', 'fire', 'fireLying', 'mist', 'sparks', 'stump',
+        'tracer')}
+    scriptable('assets/data/effects.asset', 'EffectsSpec', dict(named, impacts=impacts))
 
 
 # --- Assets ----------------------------------------------------------------
@@ -365,9 +491,7 @@ def data():
         # The horde never stops coming: levels take more each time.
         'firstLevelXp': 5, 'levelXpGrowth': 12, 'maxCompanions': 3,
         'music': 'assets/music/dread.wav', 'surgeSound': 'assets/sounds/wave.wav'})
-    scriptable('assets/data/effects.asset', 'EffectsSpec', {
-        'drop': ref('assets/textures/fx/drop.png'), 'flame': ref('assets/textures/fx/flame.png'),
-        'smoke': ref('assets/textures/fx/smoke.png')})
+    effects()
     scriptable('assets/data/gore.asset', 'GoreSpec', {
         'headGib': ref('prefabs/gibs/head.prefab'), 'armGib': ref('prefabs/gibs/arm.prefab'),
         'legGib': ref('prefabs/gibs/leg.prefab'), 'chunkGib': ref('prefabs/gibs/chunk.prefab'),
@@ -468,7 +592,7 @@ def prefabs():
             'Gib', transform(), box(size, (0, 0, 0)),
             body(mass, friction=0.9, damping=0.1, bounce=0.15),
             {'Remains': {'life': 25.0}},
-            {'ParticleEmitterComponent': {'effect': 'rotgut.stump', 'offset': [0, 0, 0],
+            {'ParticleEmitterComponent': {'asset': ref(EFFECT % 'stump'), 'offset': [0, 0, 0],
                                           'enabled': True, 'rate': 0.5,
                                           'turnWithEntity': False, 'inheritVelocity': 0.3,
                                           'tint': [1, 1, 1, 1], 'shapeScale': [1, 1],
@@ -697,6 +821,7 @@ def scene():
     entities.append(entity('Hud', transform(),
                            {'ScriptComponent': {'script': 'Hud',
                                                 'fields': {'sceneFile': 'scenes/arena.scene'}}}))
+    entities.append(entity('AutoPick', transform(), {'ScriptComponent': {'script': 'AutoPick'}}))
 
     write('scenes/arena.scene', {
         'formatVersion': 3,
@@ -711,6 +836,8 @@ def scene():
                      'HeldWeaponService', 'MusicService', 'ProgressService',
                      'PartyService', 'BlastService', 'TracerService', 'KnockbackService'],
         'sceneData': {
+            'Settings': {name: ref('assets/data/%s.asset' % name)
+                         for name in ('arena', 'arsenal', 'effects', 'gore', 'roster', 'town')},
             # Bodies lying limp aren't shoved about by the living walking
             # through them (they still land on the ground and on each other).
             'PhysicsLayers3D': {'ignores': [1 << CHARACTER_LAYER if layer == RAGDOLL_LAYER

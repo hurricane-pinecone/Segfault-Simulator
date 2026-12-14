@@ -2,8 +2,37 @@
  "formatVersion": 1,
  "type": "EffectsSpec",
  "fields": {
-  "drop": "asset:244d9314ff295ec1aa86adaa2f11ce59",
-  "flame": "asset:5d3c8cbdb6c4511abf5b023f3bb8025e",
-  "smoke": "asset:f8b4cb2583bd56adbac2dee647b1b784"
+  "blast": "asset:b38ab70ab9f9521eb2e9f01ba75b113e",
+  "burst": "asset:a0411a9cd15e582a8a8869855cbcc40a",
+  "chunks": "asset:a291f0149890533d89d1586510a293d7",
+  "embers": "asset:3e379f5c56be5bc4b62c3ea0e08427ad",
+  "fire": "asset:24fe61bf2664594db8a77eac32e28959",
+  "fireLying": "asset:e97d2bb1e3c75faca42836eab2864014",
+  "mist": "asset:f07af1ce33965793a23277e9c4555454",
+  "sparks": "asset:6b74b9491b4f5ceaa5b59abce405184f",
+  "stump": "asset:53c5914aae2c55a69ab4b6279f05c391",
+  "tracer": "asset:aa55f4f643315272b1eb082b5ad1ecb3",
+  "impacts": [
+   {
+    "upTo": 25.0,
+    "spray": "asset:c16969a7c1d759d6897181b49afeb5dc",
+    "globs": "asset:699fc50050115da6bece94b5af662938"
+   },
+   {
+    "upTo": 60.0,
+    "spray": "asset:a10195e484605a78a0e77aa75a7c4e57",
+    "globs": "asset:7ac2bafecdcf5b52a59140458651faf4"
+   },
+   {
+    "upTo": 110.0,
+    "spray": "asset:60b80895c463597c875aad22a4072eb7",
+    "globs": "asset:86dac7e35da05a01ac29789927758524"
+   },
+   {
+    "upTo": 1000000000.0,
+    "spray": "asset:1e768b635ee35d558e86fbcdd3ba505c",
+    "globs": "asset:eb1677fbfbf0518faaf9c8af93706ad0"
+   }
+  ]
  }
 }

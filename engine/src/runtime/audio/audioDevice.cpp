@@ -101,8 +101,13 @@ bool AudioDevice::open()
   if (isOpen())
     return true;
 
-  // Compressed clips need their decoders; .wav needs none.
+    // Compressed clips need their decoders; .wav needs none. The browser's
+    // mixer has no FLAC decoder.
+#ifdef __EMSCRIPTEN__
+  const int wanted = MIX_INIT_OGG | MIX_INIT_MP3;
+#else
   const int wanted = MIX_INIT_OGG | MIX_INIT_MP3 | MIX_INIT_FLAC;
+#endif
 
   if ((Mix_Init(wanted) & wanted) != wanted)
     LOG_WARN(std::string("Some sound formats won't load: ") + Mix_GetError());

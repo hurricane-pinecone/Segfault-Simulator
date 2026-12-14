@@ -43,6 +43,14 @@
   "KnockbackService"
  ],
  "sceneData": {
+  "Settings": {
+   "arena": "asset:688862773e765ac08f7c7729eecf5556",
+   "arsenal": "asset:2d126153653c54ecbb9d43989a6e72ad",
+   "effects": "asset:c8f78231b28759a4abb634b50b0a017b",
+   "gore": "asset:1fc75862c22751f5b0c8b375966b8403",
+   "roster": "asset:3efaade89369561fb828f476e052305e",
+   "town": "asset:25739bbcc2935343a64a5ddcd8d016fc"
+  },
   "PhysicsLayers3D": {
    "ignores": [
     0,
@@ -656,6 +664,32 @@
     "fields": {
      "sceneFile": "scenes/arena.scene"
     }
+   }
+  },
+  {
+   "NameComponent": {
+    "name": "AutoPick"
+   },
+   "TransformComponent": {
+    "position": [
+     0,
+     0,
+     0
+    ],
+    "rotation": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "scale": [
+     1,
+     1,
+     1
+    ]
+   },
+   "ScriptComponent": {
+    "script": "AutoPick"
    }
   }
  ]

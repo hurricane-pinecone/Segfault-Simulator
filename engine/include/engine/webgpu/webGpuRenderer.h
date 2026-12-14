@@ -126,6 +126,12 @@ public:
   void updateMaterial(MaterialHandle handle,
                       const MeshMaterial& material) override;
   void destroyMaterial(MaterialHandle material) override;
+  // The decal atlas: its images' page sRGB, its normal maps' linear, both
+  // read at full size (no mip levels).
+  bool createDecalAtlas(uint32_t size) override;
+  void writeDecalAtlas(uint32_t page,
+                       glm::uvec4 at,
+                       const TextureData& image) override;
   uint32_t createStainLayer(const StainLayerSettings& settings) override;
   void destroyStainLayer(uint32_t layer) override;
   void stampStains(uint32_t layer, const StainUpdate& update) override;
@@ -519,7 +525,10 @@ private:
   // they grow).
   void ensureLightBuffers(std::size_t lights,
                           std::size_t clusters,
-                          std::size_t indices);
+                          std::size_t indices,
+                          std::size_t decals);
+  // Makes the decal atlas's two pages, empty, `size` texels square.
+  bool makeDecalAtlas(uint32_t size);
   void rebuildLitBindings();
   // The lit pass's bindings, with these frame uniforms, light clusters and
   // occlusion map (the frame's, or a camera feed's).
@@ -1198,6 +1207,12 @@ private:
   std::size_t m_lightCapacity = 0;
   std::size_t m_clusterRangeCapacity = 0;
   std::size_t m_clusterIndexCapacity = 0;
+  // The projected decals (a camera feed's too), and their atlas's pages: the
+  // images, then the normal maps.
+  wgpu::Buffer m_decalBuffer;
+  std::size_t m_decalCapacity = 0;
+  GpuImage m_decalImages;
+  GpuImage m_decalNormals;
 
   // Point-light shadow maps: a cube array, a cube per shadowed light, and a
   // view of each face to draw into; the faces' uniforms (each at a 256-byte

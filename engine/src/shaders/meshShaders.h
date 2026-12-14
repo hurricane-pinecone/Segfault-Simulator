@@ -27,13 +27,18 @@ inline std::string meshPass(std::string_view surface, std::string_view pass)
 
   // Vertices where they are, unless the surface places them itself; back
   // faces' normals turned round, unless it keeps them; how solid it is from
-  // the surface, unless it says more cheaply.
+  // the surface, unless it says more cheaply; projected decals laid on it,
+  // unless it takes none.
   if (surface.find("fn surfaceVertex(") == std::string_view::npos)
     source += "\nfn surfaceVertex(v: SurfaceVertex) -> SurfaceVertex {\n"
               "  return v;\n}\n";
 
   if (surface.find("fn surfaceFlipsBackFaces(") == std::string_view::npos)
     source += "\nfn surfaceFlipsBackFaces() -> bool {\n"
+              "  return true;\n}\n";
+
+  if (surface.find("fn surfaceReceivesDecals(") == std::string_view::npos)
+    source += "\nfn surfaceReceivesDecals() -> bool {\n"
               "  return true;\n}\n";
 
   if (surface.find("fn surfaceAlpha(") == std::string_view::npos)

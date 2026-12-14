@@ -1,4 +1,6 @@
 #include "../../testHarness.h"
+#include "engine/core/assets/assetId.h"
+#include "engine/core/assets/scriptableObject.h"
 #include "engine/core/components/particleEmitterComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/components/windZoneComponent.h"
@@ -7,6 +9,7 @@
 #include "engine/core/particles/decal.h"
 #include "engine/core/particles/iParticleCollisionSource.h"
 #include "engine/core/particles/particleEffect.h"
+#include "engine/core/particles/particleEffectAsset.h"
 #include "engine/core/particles/particleEngine.h"
 #include "engine/core/sceneData/wind.h"
 #include "engine/core/types/blendMode.h"
@@ -41,6 +44,12 @@ struct EmptyGround : IParticleCollisionSource
   mutable int sweeps = 0;
 };
 
+// The one effect asset the tests' asset lookup knows, and how often it's
+// asked.
+const AssetId KNOWN{1, 2};
+ParticleEffectAsset s_asset;
+int s_lookups = 0;
+
 ParticleEffectDesc burstEffect(int count, float lifetime)
 {
   ParticleEffectDesc d;
@@ -50,6 +59,13 @@ ParticleEffectDesc burstEffect(int count, float lifetime)
   d.ground = GroundBehavior::None;
   return d;
 }
+
+const ScriptableObject* findAsset(const AssetId& asset)
+{
+  ++s_lookups;
+  return asset == KNOWN ? &s_asset : nullptr;
+}
+
 // One particle that stays where it's made, carried by the wind toward
 // `influence` times it, through drag 2.
 ParticleEffectDesc driftEffect(float influence)
@@ -116,8 +132,8 @@ int main()
     CHECK(engine.hasEffect("spark"));
     CHECK(engine.effect("spark") != nullptr);
 
-    // an empty texture resolves to the built-in shape texture at register time
-    CHECK(engine.effect("spark")->texture == std::string("white_dot"));
+    // an empty texture draws with the built-in shape texture
+    CHECK(particleTexture(*engine.effect("spark")) == std::string("white_dot"));
 
     const std::vector<std::string> names = engine.effectNames();
     CHECK(names.size() == 2);
@@ -405,6 +421,145 @@ int main()
     const glm::vec2 velocity = settledVelocity(engine, 5.0f);
     CHECK(testing::approx(velocity.x, 3.0f, 0.08f));
     CHECK(testing::approx(velocity.y, 5.0f, 0.12f));
+  }
+
+  TEST("an effect asset should register the first time it bursts, under its "
+       "reference, and a missing one be looked for once")
+  {
+    s_asset.effect = burstEffect(5, 10.0f);
+    s_lookups = 0;
+    detail::setScriptableObjectResolver(&findAsset);
+    ParticleEngine engine;
+    CHECK(engine.spawnBurst(KNOWN, {0.0f, 0.0f}));
+    CHECK(engine.spawnBurst(KNOWN, {1.0f, 0.0f}));
+    CHECK(s_lookups == 1);
+    CHECK(engine.hasEffect(KNOWN.reference()));
+    // By its reference, as a component names it.
+    CHECK(engine.spawnBurst(KNOWN.reference(), {2.0f, 0.0f}));
+    CHECK(s_lookups == 1);
+    engine.simulate(0.1);
+    CHECK(engine.liveParticleCount() == 15);
+
+    const AssetId missing{3, 4};
+    CHECK(!engine.spawnBurst(missing, {0.0f, 0.0f}));
+    CHECK(!engine.spawnBurst(missing, {0.0f, 0.0f}));
+    CHECK(s_lookups == 2);
+    CHECK(!engine.spawnBurst("no such effect", {0.0f, 0.0f}));
+    detail::setScriptableObjectResolver(nullptr);
+  }
+
+  TEST("an emitter with an effect asset should emit it, over its effect name")
+  {
+    s_asset.effect = burstEffect(0, 10.0f);
+    s_asset.effect.emitRate = 100.0f;
+    s_lookups = 0;
+    detail::setScriptableObjectResolver(&findAsset);
+    Registry registry;
+    ParticleEngine engine;
+    engine.setRegistry(&registry);
+    engine.registerEffect("dust", burstEffect(0, 10.0f));
+
+    Entity entity = registry.createEntity();
+    entity.addComponent<TransformComponent>();
+    ParticleEmitterComponent emitter("dust");
+    emitter.asset = AssetRef<ParticleEffectAsset>(KNOWN);
+    entity.addComponent<ParticleEmitterComponent>(emitter);
+    registry.flushEntities();
+    engine.simulate(0.1);
+    CHECK(engine.liveParticleCount() == 10);
+    CHECK(s_lookups == 1);
+    detail::setScriptableObjectResolver(nullptr);
+  }
+
+  TEST("an edit to an effect asset should show at once, without registering "
+       "it again")
+  {
+    s_asset.effect = burstEffect(5, 10.0f);
+    s_lookups = 0;
+    detail::setScriptableObjectResolver(&findAsset);
+    ParticleEngine engine;
+    CHECK(engine.spawnBurst(KNOWN, {0.0f, 0.0f}));
+    engine.simulate(0.05);
+    CHECK(engine.liveParticleCount() == 5);
+
+    // The editor reloads an asset in place.
+    s_asset.effect.burstCount = 8;
+    CHECK(engine.spawnBurst(KNOWN, {0.0f, 0.0f}));
+    engine.simulate(0.05);
+    CHECK(engine.liveParticleCount() == 13);
+    CHECK(engine.effect(KNOWN.reference())->burstCount == 8);
+    CHECK(s_lookups == 1);
+    detail::setScriptableObjectResolver(nullptr);
+  }
+
+  TEST("an entity emitter should hold its own pool slot, drain when its entity "
+       "goes, and its slot then serve the next one")
+  {
+    Registry registry;
+    ParticleEngine engine;
+    engine.setRegistry(&registry);
+    ParticleEffectDesc smoke = burstEffect(0, 0.5f);
+    smoke.emitRate = 100.0f;
+    engine.registerEffect("smoke", smoke);
+
+    Entity first = registry.createEntity();
+    first.addComponent<TransformComponent>();
+    first.addComponent<ParticleEmitterComponent>("smoke");
+    registry.flushEntities();
+    engine.simulate(0.1);
+    const int32_t firstSlot =
+        first.getComponent<ParticleEmitterComponent>()->instance;
+    CHECK(firstSlot >= 0);
+    CHECK(engine.liveParticleCount() == 10);
+
+    // A copy of the first's component, its handle and all, gets its own.
+    Entity second = registry.createEntity();
+    second.addComponent<TransformComponent>();
+    second.addComponent<ParticleEmitterComponent>(
+        *first.getComponent<ParticleEmitterComponent>());
+    registry.flushEntities();
+    engine.simulate(0.1);
+    const int32_t secondSlot =
+        second.getComponent<ParticleEmitterComponent>()->instance;
+    CHECK(secondSlot >= 0 && secondSlot != firstSlot);
+    CHECK(first.getComponent<ParticleEmitterComponent>()->instance ==
+          firstSlot);
+    CHECK(engine.liveParticleCount() == 30); // 20 + 10
+
+    // Gone, its particles drain (they live 0.5 s), then its slot is free.
+    registry.destroyEntity(first);
+    registry.flushEntities();
+    engine.simulate(0.1);
+    CHECK(engine.liveParticleCount() > 30);
+    engine.simulate(0.6);
+
+    Entity third = registry.createEntity();
+    third.addComponent<TransformComponent>();
+    third.addComponent<ParticleEmitterComponent>("smoke");
+    registry.flushEntities();
+    engine.simulate(0.1);
+    CHECK(third.getComponent<ParticleEmitterComponent>()->instance ==
+          firstSlot);
+  }
+
+  TEST("an emitter naming an effect registered later should start once it's "
+       "registered")
+  {
+    Registry registry;
+    ParticleEngine engine;
+    engine.setRegistry(&registry);
+    Entity entity = registry.createEntity();
+    entity.addComponent<TransformComponent>();
+    entity.addComponent<ParticleEmitterComponent>("late");
+    registry.flushEntities();
+    engine.simulate(0.1);
+    CHECK(engine.liveParticleCount() == 0);
+
+    ParticleEffectDesc late = burstEffect(0, 10.0f);
+    late.emitRate = 100.0f;
+    engine.registerEffect("late", late);
+    engine.simulate(0.1);
+    CHECK(engine.liveParticleCount() == 10);
   }
 
   return testing::report("particleEngineTests");

@@ -1,0 +1,104 @@
+{
+ "formatVersion": 1,
+ "type": "ParticleEffectAsset",
+ "fields": {
+  "effect": {
+   "shape": "Cone",
+   "coneAngleDegrees": 32.0,
+   "burstCount": 50,
+   "lifetime": {
+    "min": 0.6,
+    "max": 1.4
+   },
+   "speed": {
+    "min": 2.4499999999999997,
+    "max": 7.0
+   },
+   "launchHeightSpeed": {
+    "min": 0.5,
+    "max": 3.5
+   },
+   "size": {
+    "min": 0.03,
+    "max": 0.075
+   },
+   "stretch": 0.035,
+   "texture": "asset:244d9314ff295ec1aa86adaa2f11ce59",
+   "gravityZ": -14.0,
+   "drag": 0.6,
+   "colorOverLife": {
+    "stops": [
+     {
+      "t": 0.0,
+      "color": [
+       0.55,
+       0.015,
+       0.01
+      ]
+     },
+     {
+      "t": 1.0,
+      "color": [
+       0.16,
+       0.0,
+       0.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     }
+    ],
+    "count": 2
+   },
+   "lit": true,
+   "ground": "Die",
+   "landsOnPlane": true,
+   "maxParticles": 1024
+  }
+ }
+}

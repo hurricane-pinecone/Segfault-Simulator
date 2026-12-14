@@ -5,12 +5,15 @@
 
 #include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/ext/vector_float4.hpp>
 #include <glm/glm/ext/vector_uint2.hpp>
+#include <glm/glm/ext/vector_uint4.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <random>
 #include <vector>
@@ -40,7 +43,7 @@ Setup setup(const Camera& camera, glm::vec2 viewport)
 
 bool listed(const ClusterLights& lists, uint32_t cluster, uint32_t light)
 {
-  const glm::uvec2 range = lists.ranges[cluster];
+  const glm::uvec4 range = lists.ranges[cluster];
   return std::find(lists.indices.begin() + range.x,
                    lists.indices.begin() + range.x + range.y,
                    light) != lists.indices.begin() + range.x + range.y;
@@ -203,7 +206,7 @@ int main()
     CHECK(lists.overfull > 0u);
     bool capped = true, firstOnes = true;
 
-    for (const glm::uvec2& range : lists.ranges)
+    for (const glm::uvec4& range : lists.ranges)
     {
       capped = capped && range.y <= 16u;
 
@@ -355,6 +358,82 @@ int main()
     };
     CHECK(listed(lists, clusterAt(camera.target + across * 8.0f), 0));
     CHECK(!listed(lists, clusterAt(camera.target - across * 10.0f), 0));
+  }
+
+  TEST("decals should be listed after the lights, where their spheres are, "
+       "the lights' lists kept")
+  {
+    Camera camera;
+    camera.distance = 30.0f;
+    const Setup s = setup(camera, {800.0f, 600.0f});
+    const std::vector<PointLight> lights = scatter(20, 10.0f, 7);
+    ClusterLights lists;
+    assignLights(s.grid, s.view, lights, lists);
+    const std::vector<uint32_t> lightIndices = lists.indices;
+    const std::vector<glm::uvec4> lightRanges = lists.ranges;
+
+    const std::vector<glm::vec4> spheres = {
+        glm::vec4(camera.target, 0.5f),
+        glm::vec4(camera.target + glm::vec3(4.0f, 0.0f, 0.0f), 1.0f),
+        glm::vec4(camera.position() - camera.viewDirection() * 50.0f, 1.0f)};
+    assignDecals(s.grid, s.view, spheres, lists);
+    const auto clusterAt = [&](glm::vec3 point)
+    {
+      const glm::vec4 clip = s.view.viewProjection * glm::vec4(point, 1.0f);
+      const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+      const glm::vec2 pixel((ndc.x * 0.5f + 0.5f) * s.view.viewport.x,
+                            (0.5f - ndc.y * 0.5f) * s.view.viewport.y);
+      return s.grid.index(s.grid.tileOf(pixel),
+                          s.grid.sliceOf(glm::dot(
+                              point - s.view.cameraPosition, s.view.forward)));
+    };
+    const auto decalListed = [&](uint32_t cluster, uint32_t decal)
+    {
+      const glm::uvec4 range = lists.ranges[cluster];
+      return std::find(lists.indices.begin() + range.z,
+                       lists.indices.begin() + range.z + range.w,
+                       decal) != lists.indices.begin() + range.z + range.w;
+    };
+
+    CHECK(decalListed(clusterAt(camera.target), 0));
+    CHECK(
+        decalListed(clusterAt(camera.target + glm::vec3(4.0f, 0.0f, 0.0f)), 1));
+    bool behindListed = false;
+    bool lightsKept = true;
+    bool afterLights = true;
+
+    for (std::size_t c = 0; c < lists.ranges.size(); ++c)
+    {
+      const glm::uvec4 range = lists.ranges[c];
+      lightsKept = lightsKept && range.x == lightRanges[c].x &&
+                   range.y == lightRanges[c].y;
+      afterLights =
+          afterLights && (range.w == 0 || range.z >= lightIndices.size());
+      behindListed = behindListed || decalListed(static_cast<uint32_t>(c), 2);
+    }
+
+    CHECK(lightsKept);
+    CHECK(afterLights);
+    CHECK(!behindListed); // behind the camera
+    CHECK(std::equal(
+        lightIndices.begin(), lightIndices.end(), lists.indices.begin()));
+  }
+
+  TEST("binning a second time should reuse its room, not grow it")
+  {
+    Camera camera;
+    const Setup s = setup(camera, {800.0f, 600.0f});
+    const std::vector<PointLight> lights = scatter(50, 10.0f, 3);
+    const std::vector<glm::vec4> spheres(40, glm::vec4(camera.target, 2.0f));
+    ClusterLights lists;
+    assignLights(s.grid, s.view, lights, lists);
+    assignDecals(s.grid, s.view, spheres, lists);
+    const std::size_t room = lists.indices.capacity();
+    const uint32_t* scratch = lists.roomScratch.data();
+    assignLights(s.grid, s.view, lights, lists);
+    assignDecals(s.grid, s.view, spheres, lists);
+    CHECK(lists.indices.capacity() == room);
+    CHECK(lists.roomScratch.data() == scratch);
   }
 
   return testing::report("lightClustersTests");

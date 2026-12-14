@@ -6,7 +6,8 @@
 namespace rotgut
 {
 
-/** The survivors a run can meet ("roster"), each joining once at most. */
+/** The survivors a run can meet (Settings::roster), each joining once at most.
+ */
 struct RosterSpec : sfs::ScriptableObject
 {
   /** Who. */

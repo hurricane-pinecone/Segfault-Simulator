@@ -23,7 +23,8 @@ void ArenaService::onWaveStarted(const WaveStartedEvent&)
 }
 ```
 
-A clip is an audio asset (`.wav`, `.ogg`, `.mp3`, `.flac`), named by its
+A clip is an audio asset (`.wav`, `.ogg`, `.mp3`, `.flac`; a web build plays
+all but `.flac`), named by its
 reference (`"asset:<id>"`) or its path in the project (`"sounds/shot.wav"`).
 It's decoded the first time it plays and kept: `audio().preload(clip)` loads
 it before (as a level starts), so its first play doesn't wait for the file.

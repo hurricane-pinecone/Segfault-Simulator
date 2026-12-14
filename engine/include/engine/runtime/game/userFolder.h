@@ -27,6 +27,16 @@ inline constexpr const char* USER_FILES_ORGANIZATION = "SegfaultSimulator";
 std::filesystem::path userFolder(std::string_view name);
 
 /**
+ * Makes what was written in the user folders last past the program. On the
+ * desktop files already do, so this does nothing. In a browser the folders
+ * live in memory: the page mounts them on the browser's own storage
+ * (IndexedDB, engine/web/userFiles.js) and loads them before the game starts,
+ * and this copies them back to it, in the background. Call it after writing
+ * files the player keeps (a save); the save store does.
+ */
+void keepUserFiles();
+
+/**
  * A program's name made fit to be a folder's on every platform: letters,
  * digits, spaces, '-', '_' and '.' kept, anything else '_', and no trailing
  * space or dot (Windows drops them).

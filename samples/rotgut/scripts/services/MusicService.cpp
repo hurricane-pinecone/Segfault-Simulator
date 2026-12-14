@@ -4,6 +4,7 @@
 #include <engine/runtime/facilities/audio.h>
 #include "data/ArenaSpec.h"
 #include "data/Events.h"
+#include "data/Settings.h"
 
 namespace rotgut
 {
@@ -17,7 +18,8 @@ void MusicService::create()
 
 void MusicService::onHordeSurge(const HordeSurgeEvent&)
 {
-  const ArenaSpec* arena = assets().find<ArenaSpec>("arena");
+  const Settings* settings = sceneData<const Settings>();
+  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
 
   if (arena && !arena->surgeSound.empty())
     audio().play(arena->surgeSound, 0.8f);
@@ -34,7 +36,8 @@ void MusicService::onRunEnded(const RunEndedEvent&)
 
 void MusicService::onRunStarted(const RunStartedEvent&)
 {
-  const ArenaSpec* arena = assets().find<ArenaSpec>("arena");
+  const Settings* settings = sceneData<const Settings>();
+  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
 
   if (m_playing || !arena || arena->music.empty())
     return;

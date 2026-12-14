@@ -9,6 +9,10 @@
 #include <cctype>
 #include <string>
 
+#ifdef __EMSCRIPTEN__
+  #include <emscripten.h>
+#endif
+
 namespace sfs
 {
 
@@ -27,6 +31,21 @@ std::filesystem::path userFolder(std::string_view name)
   const std::string text(pref);
   SDL_free(pref);
   return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
+
+void keepUserFiles()
+{
+#ifdef __EMSCRIPTEN__
+  // The browser's file system belongs to the page's main thread.
+  MAIN_THREAD_ASYNC_EM_ASM({
+    FS.syncfs(
+        false, function(error) {
+          if (error)
+            console.warn("The game's files couldn't be kept in the browser: " +
+                         error);
+        });
+  });
+#endif
 }
 
 std::string userFolderName(std::string_view name)

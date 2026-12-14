@@ -2,8 +2,8 @@
 
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/system.h>
+#include <engine/core/util/random.h>
 
-#include <random>
 #include <vector>
 
 namespace rotgut
@@ -27,7 +27,7 @@ protected:
 private:
   // The bodies that bled out this update: their BleedOut goes after the loop.
   std::vector<sfs::Entity> m_bled;
-  std::minstd_rand m_random;
+  sfs::random::Stream m_random;
 };
 
 } // namespace rotgut

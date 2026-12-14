@@ -59,6 +59,9 @@ and the mark adapts to it:
 - **On colliders** (`SolidObject` + `BoxCollider2D`): the mark is stamped onto
   the collider it hit and clipped to it, so it never spills off a platform.
 
+Marks from particles lie flat on the game's plane. A 3D game lays marks on
+walls, cars and bodies itself, as [projected marks](#projected-marks).
+
 ## How marks are kept
 
 Each mark is a tinted image lying on the game's plane, drawn by the
@@ -82,8 +85,11 @@ mark costs the same however many there are.
 
 A game can lay authored marks itself rather than from particles, as most
 shooters do (a splash on the ground behind each hit, a pool under a body):
-`addDecal()` on the scene's `DecalModule` (`graphics().module<DecalModule>()`)
-with a `DecalSpawn`. Its `textureId` and `normalTextureId` point at the look's
+`decals().add()` (the decals facility, on any System, Service, GameObject or
+Scene: `<engine/runtime/facilities/decals.h>`) with a `DecalSpawn`. It does
+nothing in a scene that draws no marks (a headless run), and says so by giving
+`false`. `decals().setStainLayer()` sets how the stain layer that merged marks
+join looks. Its `textureId` and `normalTextureId` point at the look's
 names, `rotation` turns it (the image's +x along it), and `spreadTime` makes
 it well up from a fifth of its size to all of it over that many seconds:
 
@@ -97,7 +103,7 @@ pool.normalTextureId = &spec.poolNormal;
 pool.roughness = 0.08f;
 pool.spreadTime = 5.0f;
 pool.clipping = sfs::Clipping::None;
-decals->addDecal(pool);
+decals().add(pool);
 ```
 
 ## Merging marks
@@ -117,10 +123,10 @@ stains.maxTiles = 256;     // tiles kept (256 KB of GPU memory each)
 stains.roughness = 0.08f;  // wet
 stains.rimWidth = 0.05f;   // the raised edge round a stain
 stains.depthShade = 0.35f; // a deep middle, darker
-decals->setStainLayer(stains);
+decals().setStainLayer(stains);
 
 spawn.merge = true;
-decals->addDecal(spawn);
+decals().add(spawn);
 ```
 
 How it works (`stains.h`):
@@ -143,6 +149,67 @@ How it works (`stains.h`):
 
 Where the renderer has no stain layers, or in a flat 2D game whose plane is
 the screen, marks to merge are drawn one by one, as other marks are.
+
+## Projected marks
+
+In a 3D scene a mark can be projected onto whatever surfaces lie in a box,
+as Unity's Decal Projector and Godot's Decal node do: a wound on a body, a
+spatter on the wall behind it, a scorch across a car door. Give the spawn a
+`depth` (how far the box reaches through the surface, in metres) and the
+surface's outward normal as `facing`; its middle is `worldPos` at
+`elevation`, and its image is `size` across, turned by `rotation` about the
+normal. Give it an entity to `follow` and it moves and turns with that
+entity, and goes when the entity does:
+
+```cpp
+const std::optional<sfs::RaycastHit3D> hit =
+    physics().raycast(sfs::Ray{shot.point, shot.direction}, 2.5f);
+
+if (hit)
+{
+  sfs::DecalSpawn spatter;
+  spatter.worldPos = glm::vec2(hit->point);
+  spatter.elevation = hit->point.z;
+  spatter.facing = hit->normal;
+  spatter.depth = 0.5f;
+  spatter.size = glm::vec2(0.9f);
+  spatter.color = glm::vec4(0.2f, 0.008f, 0.006f, 1.0f);
+  spatter.roughness = 0.1f;
+  spatter.textureId = &spec.splatTexture;
+  spatter.follow = hit->entity; // a car drives off with it
+  decals().add(spatter);
+}
+```
+
+A mark laid in the world by hand, not in play, is a `DecalProjectorComponent`
+(a painted sign, an oil stain draped over a curb): its box sits on its
+entity, `size` metres wide, long and deep, and projects along the entity's
+-Z (down, unturned). Turn the entity to aim it.
+
+How it's drawn:
+
+- The renderer lays each mark on the surfaces in its box as it lights them,
+  before rain wets them: the mark's colour, roughness and (with a
+  `normalTextureId`) its normal take the surface's place where its image is
+  solid, so it's lit, shadowed and wetted as the surface is. It fades toward
+  the box's front and back and on surfaces turned away from it (a
+  projector's `angleFade`). Foliage and grass blades take none.
+- Projected marks are listed in the light clusters (see
+  [Point lights](../../../runtime/rendering/meshes-and-lighting/index.md)),
+  each in the clusters its box reaches, so a pixel looks only at the few
+  near it. A cluster lists at most 32; a frame draws at most 4096.
+- Their images share the decal atlas, one texture of `decals().setAtlasSize()`
+  texels square (2048 by default), a colour page and a normal-map page: 32 MB
+  of GPU memory at 2048, 128 MB at 4096. Each image is placed
+  once, the first time it's drawn, shrunk to a quarter of the atlas if it's
+  bigger. A full atlas logs a warning and its newest images go undrawn. A new
+  size makes the atlas again and lays the images in again as they're next
+  drawn. The atlas has no mip levels: a mark far off can shimmer.
+- Kept marks are a ring of plain records (`setMaxProjected()`, 2048 by
+  default, the oldest overwritten first), aged and handed to the frame in one
+  pass; nothing is allocated a frame once they're laid.
+- A renderer without a decal atlas (a 2D backend, a test's) lays a mark with
+  depth flat on the plane instead. A headless run keeps none.
 
 ## Custom splatter topology
 

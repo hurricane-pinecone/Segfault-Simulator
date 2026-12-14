@@ -55,7 +55,7 @@
   },
   "Scattered": {},
   "ParticleEmitterComponent": {
-   "effect": "rotgut.fire",
+   "asset": "asset:24fe61bf2664594db8a77eac32e28959",
    "offset": [
     0,
     0,

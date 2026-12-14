@@ -38,11 +38,13 @@
 #include "data/RecruitSpec.h"
 #include "data/RosterSpec.h"
 #include "data/RunState.h"
+#include "data/Settings.h"
 #include "data/SurvivorSpec.h"
 #include "data/Town.h"
 #include "data/TownSpec.h"
 #include "data/WeaponSpec.h"
 #include "data/ZombieSpec.h"
+#include "objects/AutoPick.h"
 #include "objects/Hud.h"
 #include "objects/Player.h"
 #include "services/BlastService.h"
@@ -183,6 +185,7 @@ const EnumInfo& enum_rotgut_Targeting()
 }
 
 const TypeInfo& struct_rotgut_PropSlot();
+const TypeInfo& struct_rotgut_ImpactEffects();
 const TypeInfo& struct_rotgut_BloodStain();
 const TypeInfo& struct_rotgut_Offer();
 
@@ -267,6 +270,55 @@ const TypeInfo& struct_rotgut_PropSlot()
       field.attributes.max = static_cast<float>(1);
       field.address = [](void* object) -> void* {
         return &objectAs<rotgut::PropSlot>(object)->chance;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    return type;
+  }();
+  return info;
+}
+
+// rotgut::ImpactEffects (EffectsSpec.h)
+const TypeInfo& struct_rotgut_ImpactEffects()
+{
+  static const TypeInfo info = []
+  {
+    TypeInfo type = structType<rotgut::ImpactEffects>("ImpactEffects", "Impact Effects", "Rotgut");
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::ImpactEffects&>().upTo)>, float>,
+                    "ImpactEffects::upTo must be float");
+      FieldInfo field;
+      field.name = "upTo";
+      field.displayName = "Up To";
+      field.kind = FieldKind::Float;
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::ImpactEffects>(object)->upTo;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::ImpactEffects&>().spray)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "ImpactEffects::spray must be sfs::AssetRef<sfs::ParticleEffectAsset>");
+      FieldInfo field;
+      field.name = "spray";
+      field.displayName = "Spray";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::ImpactEffects>(object)->spray;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::ImpactEffects&>().globs)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "ImpactEffects::globs must be sfs::AssetRef<sfs::ParticleEffectAsset>");
+      FieldInfo field;
+      field.name = "globs";
+      field.displayName = "Globs";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::ImpactEffects>(object)->globs;
       };
       type.fields.push_back(std::move(field));
     }
@@ -1709,38 +1761,157 @@ void sfsRegisterModule(sfs::reflect::TypeRegistry& registry)
                   "EffectsSpec must derive from sfs::ScriptableObject");
     TypeInfo type = scriptableObjectType<rotgut::EffectsSpec>("EffectsSpec", "Effects Spec", "Rotgut");
     {
-      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().drop)>, std::string>,
-                    "EffectsSpec::drop must be std::string");
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().blast)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "EffectsSpec::blast must be sfs::AssetRef<sfs::ParticleEffectAsset>");
       FieldInfo field;
-      field.name = "drop";
-      field.displayName = "Drop";
-      field.kind = FieldKind::String;
+      field.name = "blast";
+      field.displayName = "Blast";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
       field.address = [](void* object) -> void* {
-        return &objectAs<rotgut::EffectsSpec>(object)->drop;
+        return &objectAs<rotgut::EffectsSpec>(object)->blast;
       };
       type.fields.push_back(std::move(field));
     }
     {
-      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().flame)>, std::string>,
-                    "EffectsSpec::flame must be std::string");
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().burst)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "EffectsSpec::burst must be sfs::AssetRef<sfs::ParticleEffectAsset>");
       FieldInfo field;
-      field.name = "flame";
-      field.displayName = "Flame";
-      field.kind = FieldKind::String;
+      field.name = "burst";
+      field.displayName = "Burst";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
       field.address = [](void* object) -> void* {
-        return &objectAs<rotgut::EffectsSpec>(object)->flame;
+        return &objectAs<rotgut::EffectsSpec>(object)->burst;
       };
       type.fields.push_back(std::move(field));
     }
     {
-      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().smoke)>, std::string>,
-                    "EffectsSpec::smoke must be std::string");
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().chunks)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "EffectsSpec::chunks must be sfs::AssetRef<sfs::ParticleEffectAsset>");
       FieldInfo field;
-      field.name = "smoke";
-      field.displayName = "Smoke";
-      field.kind = FieldKind::String;
+      field.name = "chunks";
+      field.displayName = "Chunks";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
       field.address = [](void* object) -> void* {
-        return &objectAs<rotgut::EffectsSpec>(object)->smoke;
+        return &objectAs<rotgut::EffectsSpec>(object)->chunks;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().embers)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "EffectsSpec::embers must be sfs::AssetRef<sfs::ParticleEffectAsset>");
+      FieldInfo field;
+      field.name = "embers";
+      field.displayName = "Embers";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::EffectsSpec>(object)->embers;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().fire)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "EffectsSpec::fire must be sfs::AssetRef<sfs::ParticleEffectAsset>");
+      FieldInfo field;
+      field.name = "fire";
+      field.displayName = "Fire";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::EffectsSpec>(object)->fire;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().fireLying)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "EffectsSpec::fireLying must be sfs::AssetRef<sfs::ParticleEffectAsset>");
+      FieldInfo field;
+      field.name = "fireLying";
+      field.displayName = "Fire Lying";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::EffectsSpec>(object)->fireLying;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().impacts)>, std::vector<rotgut::ImpactEffects>>,
+                    "EffectsSpec::impacts must be std::vector<rotgut::ImpactEffects>");
+      FieldInfo field;
+      field.name = "impacts";
+      field.displayName = "Impacts";
+      field.kind = FieldKind::List;
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::EffectsSpec>(object)->impacts;
+      };
+      static const FieldInfo element = [&field]
+      {
+        FieldInfo item;
+        item.name = field.name;
+        item.displayName = field.displayName;
+        item.kind = FieldKind::Struct;
+        item.attributes = field.attributes;
+        item.structType = &struct_rotgut_ImpactEffects();
+        item.address = [](void* object) -> void* { return object; };
+        return item;
+      }();
+      field.list = &listOps<std::vector<rotgut::ImpactEffects>>();
+      field.element = &element;
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().mist)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "EffectsSpec::mist must be sfs::AssetRef<sfs::ParticleEffectAsset>");
+      FieldInfo field;
+      field.name = "mist";
+      field.displayName = "Mist";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::EffectsSpec>(object)->mist;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().sparks)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "EffectsSpec::sparks must be sfs::AssetRef<sfs::ParticleEffectAsset>");
+      FieldInfo field;
+      field.name = "sparks";
+      field.displayName = "Sparks";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::EffectsSpec>(object)->sparks;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().stump)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "EffectsSpec::stump must be sfs::AssetRef<sfs::ParticleEffectAsset>");
+      FieldInfo field;
+      field.name = "stump";
+      field.displayName = "Stump";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::EffectsSpec>(object)->stump;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::EffectsSpec&>().tracer)>, sfs::AssetRef<sfs::ParticleEffectAsset>>,
+                    "EffectsSpec::tracer must be sfs::AssetRef<sfs::ParticleEffectAsset>");
+      FieldInfo field;
+      field.name = "tracer";
+      field.displayName = "Tracer";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ParticleEffectAsset";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::EffectsSpec>(object)->tracer;
       };
       type.fields.push_back(std::move(field));
     }
@@ -1885,6 +2056,66 @@ void sfsRegisterModule(sfs::reflect::TypeRegistry& registry)
       field.attributes.max = static_cast<float>(10);
       field.address = [](void* object) -> void* {
         return &objectAs<rotgut::GoreSpec>(object)->splatterSize;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::GoreSpec&>().woundSize)>, float>,
+                    "GoreSpec::woundSize must be float");
+      FieldInfo field;
+      field.name = "woundSize";
+      field.displayName = "Wound Size";
+      field.kind = FieldKind::Float;
+      field.attributes.hasRange = true;
+      field.attributes.min = static_cast<float>(0.05);
+      field.attributes.max = static_cast<float>(2);
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::GoreSpec>(object)->woundSize;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::GoreSpec&>().spatterSize)>, float>,
+                    "GoreSpec::spatterSize must be float");
+      FieldInfo field;
+      field.name = "spatterSize";
+      field.displayName = "Spatter Size";
+      field.kind = FieldKind::Float;
+      field.attributes.hasRange = true;
+      field.attributes.min = static_cast<float>(0.1);
+      field.attributes.max = static_cast<float>(5);
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::GoreSpec>(object)->spatterSize;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::GoreSpec&>().spatterReach)>, float>,
+                    "GoreSpec::spatterReach must be float");
+      FieldInfo field;
+      field.name = "spatterReach";
+      field.displayName = "Spatter Reach";
+      field.kind = FieldKind::Float;
+      field.attributes.hasRange = true;
+      field.attributes.min = static_cast<float>(0);
+      field.attributes.max = static_cast<float>(10);
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::GoreSpec>(object)->spatterReach;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::GoreSpec&>().markDepth)>, float>,
+                    "GoreSpec::markDepth must be float");
+      FieldInfo field;
+      field.name = "markDepth";
+      field.displayName = "Mark Depth";
+      field.kind = FieldKind::Float;
+      field.attributes.hasRange = true;
+      field.attributes.min = static_cast<float>(0.05);
+      field.attributes.max = static_cast<float>(2);
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::GoreSpec>(object)->markDepth;
       };
       type.fields.push_back(std::move(field));
     }
@@ -2601,6 +2832,88 @@ void sfsRegisterModule(sfs::reflect::TypeRegistry& registry)
     }
     registry.add(std::move(type));
   }
+  { // rotgut::Settings (Settings.h)
+    TypeInfo type = sceneDataType<rotgut::Settings>("Settings", "Settings", "Rotgut");
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::Settings&>().arena)>, sfs::AssetRef<rotgut::ArenaSpec>>,
+                    "Settings::arena must be sfs::AssetRef<rotgut::ArenaSpec>");
+      FieldInfo field;
+      field.name = "arena";
+      field.displayName = "Arena";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ArenaSpec";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::Settings>(object)->arena;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::Settings&>().arsenal)>, sfs::AssetRef<rotgut::ArsenalSpec>>,
+                    "Settings::arsenal must be sfs::AssetRef<rotgut::ArsenalSpec>");
+      FieldInfo field;
+      field.name = "arsenal";
+      field.displayName = "Arsenal";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "ArsenalSpec";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::Settings>(object)->arsenal;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::Settings&>().effects)>, sfs::AssetRef<rotgut::EffectsSpec>>,
+                    "Settings::effects must be sfs::AssetRef<rotgut::EffectsSpec>");
+      FieldInfo field;
+      field.name = "effects";
+      field.displayName = "Effects";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "EffectsSpec";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::Settings>(object)->effects;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::Settings&>().gore)>, sfs::AssetRef<rotgut::GoreSpec>>,
+                    "Settings::gore must be sfs::AssetRef<rotgut::GoreSpec>");
+      FieldInfo field;
+      field.name = "gore";
+      field.displayName = "Gore";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "GoreSpec";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::Settings>(object)->gore;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::Settings&>().roster)>, sfs::AssetRef<rotgut::RosterSpec>>,
+                    "Settings::roster must be sfs::AssetRef<rotgut::RosterSpec>");
+      FieldInfo field;
+      field.name = "roster";
+      field.displayName = "Roster";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "RosterSpec";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::Settings>(object)->roster;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::Settings&>().town)>, sfs::AssetRef<rotgut::TownSpec>>,
+                    "Settings::town must be sfs::AssetRef<rotgut::TownSpec>");
+      FieldInfo field;
+      field.name = "town";
+      field.displayName = "Town";
+      field.kind = FieldKind::AssetRef;
+      field.attributes.assetType = "TownSpec";
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::Settings>(object)->town;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    registry.add(std::move(type));
+  }
   { // rotgut::SurvivorSpec (SurvivorSpec.h)
     static_assert(std::is_base_of_v<sfs::ScriptableObject, rotgut::SurvivorSpec>,
                   "SurvivorSpec must derive from sfs::ScriptableObject");
@@ -3312,6 +3625,50 @@ void sfsRegisterModule(sfs::reflect::TypeRegistry& registry)
     }
     registry.add(std::move(type));
   }
+  { // rotgut::AutoPick (AutoPick.h)
+    static_assert(std::is_base_of_v<sfs::GameObject, rotgut::AutoPick>,
+                  "AutoPick must derive from sfs::GameObject");
+    {
+      sfs::ScriptType script;
+      script.name = "AutoPick";
+      script.module = "Rotgut";
+      script.kind = sfs::ScriptType::Kind::GameObject;
+      script.createObject = []() -> std::unique_ptr<sfs::GameObject> {
+        return std::make_unique<rotgut::AutoPick>();
+      };
+      sfs::scripts().add(std::move(script));
+    }
+    TypeInfo type;
+    type.name = "AutoPick";
+    type.displayName = "Auto Pick";
+    type.module = "Rotgut";
+    type.kind = TypeKind::GameObject;
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::AutoPick&>().delay)>, float>,
+                    "AutoPick::delay must be float");
+      FieldInfo field;
+      field.name = "delay";
+      field.displayName = "Delay";
+      field.kind = FieldKind::Float;
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::AutoPick>(object)->delay;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::AutoPick&>().recruit)>, bool>,
+                    "AutoPick::recruit must be bool");
+      FieldInfo field;
+      field.name = "recruit";
+      field.displayName = "Recruit";
+      field.kind = FieldKind::Bool;
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::AutoPick>(object)->recruit;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    registry.add(std::move(type));
+  }
   { // rotgut::Hud (Hud.h)
     static_assert(std::is_base_of_v<sfs::GameObject, rotgut::Hud>,
                   "Hud must derive from sfs::GameObject");
@@ -3340,30 +3697,6 @@ void sfsRegisterModule(sfs::reflect::TypeRegistry& registry)
       field.kind = FieldKind::String;
       field.address = [](void* object) -> void* {
         return &objectAs<rotgut::Hud>(object)->sceneFile;
-      };
-      type.fields.push_back(std::move(field));
-    }
-    {
-      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::Hud&>().autoPick)>, float>,
-                    "Hud::autoPick must be float");
-      FieldInfo field;
-      field.name = "autoPick";
-      field.displayName = "Auto Pick";
-      field.kind = FieldKind::Float;
-      field.address = [](void* object) -> void* {
-        return &objectAs<rotgut::Hud>(object)->autoPick;
-      };
-      type.fields.push_back(std::move(field));
-    }
-    {
-      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::Hud&>().autoRecruit)>, bool>,
-                    "Hud::autoRecruit must be bool");
-      FieldInfo field;
-      field.name = "autoRecruit";
-      field.displayName = "Auto Recruit";
-      field.kind = FieldKind::Bool;
-      field.address = [](void* object) -> void* {
-        return &objectAs<rotgut::Hud>(object)->autoRecruit;
       };
       type.fields.push_back(std::move(field));
     }
@@ -4122,6 +4455,7 @@ void sfsRegisterModule(sfs::reflect::TypeRegistry& registry)
     registry.add(std::move(type));
   }
   registry.add(struct_rotgut_PropSlot());
+  registry.add(struct_rotgut_ImpactEffects());
   registry.add(struct_rotgut_BloodStain());
   registry.add(struct_rotgut_Offer());
 }

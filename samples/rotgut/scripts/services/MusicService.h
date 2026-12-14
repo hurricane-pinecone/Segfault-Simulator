@@ -7,8 +7,8 @@ namespace rotgut
 {
 
 /**
- * The run's music, from the scene's ArenaSpec ("arena"): it starts with the
- * run, a surge's warning sounds its sting, and it fades out as the run
+ * The run's music, from the scene's ArenaSpec (Settings::arena): it starts with
+ * the run, a surge's warning sounds its sting, and it fades out as the run
  * ends.
  */
 class MusicService : public sfs::Service

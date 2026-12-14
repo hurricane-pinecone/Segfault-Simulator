@@ -1,0 +1,168 @@
+{
+ "formatVersion": 1,
+ "type": "ParticleEffectAsset",
+ "fields": {
+  "effect": {
+   "shape": "Cone",
+   "coneAngleDegrees": 50.0,
+   "burstCount": 10,
+   "lifetime": {
+    "min": 0.15,
+    "max": 0.35
+   },
+   "speed": {
+    "min": 0.5,
+    "max": 2.0
+   },
+   "size": {
+    "min": 0.2,
+    "max": 0.4
+   },
+   "sizeOverLife": {
+    "stops": [
+     {
+      "t": 0.0,
+      "value": 0.7
+     },
+     {
+      "t": 1.0,
+      "value": 1.5
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     }
+    ],
+    "count": 2
+   },
+   "alphaOverLife": {
+    "stops": [
+     {
+      "t": 0.0,
+      "value": 0.55
+     },
+     {
+      "t": 1.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     }
+    ],
+    "count": 2
+   },
+   "colorOverLife": {
+    "stops": [
+     {
+      "t": 0.0,
+      "color": [
+       0.252,
+       0.0,
+       0.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     }
+    ],
+    "count": 1
+   },
+   "texture": "asset:f8b4cb2583bd56adbac2dee647b1b784",
+   "drag": 4.0
+  }
+ }
+}

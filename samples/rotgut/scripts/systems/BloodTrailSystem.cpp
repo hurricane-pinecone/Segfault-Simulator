@@ -3,12 +3,13 @@
 #include <engine/core/components/transformComponent.h>
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/math/angles.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/facilities/assets.h>
+#include <engine/runtime/facilities/decals.h>
 #include <engine/runtime/facilities/graphics.h>
-#include <engine/runtime/rendering/modules/decalModule.h>
 #include "components/BloodTrail.h"
 #include "data/GoreSpec.h"
-#include "data/Random.h"
+#include "data/Settings.h"
 #include "data/Stains.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
@@ -21,7 +22,7 @@ namespace rotgut
 
 void BloodTrailSystem::create()
 {
-  m_random = runRandom();
+  m_random = sfs::random::Stream::named("blood trails");
   registerComponent<BloodTrail>();
   registerComponent<sfs::TransformComponent>();
 }
@@ -29,10 +30,12 @@ void BloodTrailSystem::create()
 void BloodTrailSystem::update(double deltaTime)
 {
   const float dt = static_cast<float>(deltaTime);
-  static const GoreSpec fallback;
-  const GoreSpec* found = assets().find<GoreSpec>("gore");
-  const GoreSpec& gore = found ? *found : fallback;
-  auto* decals = graphics().module<sfs::DecalModule>();
+  const Settings* settings = registry->sceneData<const Settings>();
+
+  if (!settings)
+    return;
+
+  const GoreSpec& gore = settings->gore.getOrDefault();
 
   for (auto [trail, transform] :
        getEntities<BloodTrail, const sfs::TransformComponent>().components())
@@ -57,16 +60,15 @@ void BloodTrailSystem::update(double deltaTime)
       continue;
 
     // Long enough to overlap the last, from where that one ended.
-    if (decals)
-      layStain(*decals,
-               gore,
-               gore.smears,
-               (here + trail.lastMark) * 0.5f,
-               sfs::math::headingOf(way),
-               glm::vec2(length * 1.6f, gore.trailWidth),
-               0.0f,
-               m_random,
-               std::clamp(trail.left / 8.0f, 0.25f, 1.0f));
+    layStain(decals(),
+             gore,
+             gore.smears,
+             (here + trail.lastMark) * 0.5f,
+             sfs::math::headingOf(way),
+             glm::vec2(length * 1.6f, gore.trailWidth),
+             0.0f,
+             m_random,
+             std::clamp(trail.left / 8.0f, 0.25f, 1.0f));
 
     trail.lastMark = here;
   }

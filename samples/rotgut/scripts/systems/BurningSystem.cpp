@@ -5,20 +5,17 @@
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
 #include <engine/core/math/randomDraws.h>
-#include <engine/core/particles/particleCurves.h>
-#include <engine/core/particles/particleEffect.h>
 #include <engine/core/particles/particleEngine.h>
-#include <engine/core/types/blendMode.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/facilities/assets.h>
-#include <engine/runtime/facilities/graphics.h>
-#include <engine/runtime/rendering/modules/particleModule.h>
+#include <engine/runtime/facilities/particles.h>
 #include "components/Burning.h"
 #include "components/Knockback.h"
 #include "components/Zombie.h"
 #include "data/Body.h"
 #include "data/EffectsSpec.h"
 #include "data/Events.h"
-#include "data/Random.h"
+#include "data/Settings.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
@@ -26,16 +23,12 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <random>
 
 namespace rotgut
 {
 
 namespace
 {
-constexpr const char* FIRE = "rotgut.fire";
-constexpr const char* FIRE_LYING = "rotgut.fireLying";
-constexpr const char* EMBERS = "rotgut.embers";
 // Seconds between a fire's bites, and between its flares.
 constexpr float TICK = 0.25f;
 constexpr float FLARE = 0.06f;
@@ -53,7 +46,7 @@ constexpr float MIDDLE = 1.0f;
 
 void BurningSystem::create()
 {
-  m_random = runRandom();
+  m_random = sfs::random::Stream::named("fire");
   registerComponent<Burning>();
   registerComponent<Zombie>();
   registerComponent<sfs::TransformComponent>();
@@ -67,7 +60,10 @@ void BurningSystem::update(double deltaTime)
   if (dt <= 0.0f)
     return;
 
-  sfs::ParticleModule* module = particles();
+  // How it looks: none drawn where the scene has no settings.
+  const Settings* settings = registry->sceneData<const Settings>();
+  const EffectsSpec* effects =
+      settings ? &settings->effects.getOrDefault() : nullptr;
   const auto zombies =
       registry->query<const Zombie, const sfs::TransformComponent>();
 
@@ -118,15 +114,17 @@ void BurningSystem::update(double deltaTime)
     burning.flare += FLARE;
 
     // Flames up the whole body (from its feet), and now and then an ember.
-    if (module)
+    if (effects)
     {
-      sfs::ParticleSpawnParams flames;
-      flames.height = lying ? middle.z : transform.position.z;
-      flames.aimAlongVelocity = false;
-      module->spawnBurst(
-          lying ? FIRE_LYING : FIRE, glm::vec2(middle), 0.0f, flames);
-      flames.height = middle.z + (lying ? 0.2f : 0.6f);
-      module->spawnBurst(EMBERS, glm::vec2(middle), 0.0f, flames);
+      sfs::ParticleSpawnParams upward;
+      upward.aimAlongVelocity = false;
+      const glm::vec3 base(
+          glm::vec2(middle), lying ? middle.z : transform.position.z);
+      particles().burst(
+          lying ? effects->fireLying : effects->fire, base, upward);
+      const glm::vec3 above(
+          glm::vec2(middle), middle.z + (lying ? 0.2f : 0.6f));
+      particles().burst(effects->embers, above, upward);
     }
 
     if (dead)
@@ -177,68 +175,6 @@ void BurningSystem::onZombieShot(const ZombieShotEvent& shot)
 {
   if (shot.burn > 0.0f && shot.zombie.isValid())
     ignite(shot.zombie, shot.burn, shot.burnDamage);
-}
-
-sfs::ParticleModule* BurningSystem::particles()
-{
-  sfs::ParticleModule* module = graphics().module<sfs::ParticleModule>();
-
-  if (!module || m_registered)
-    return module;
-
-  m_registered = true;
-  static const EffectsSpec noEffects;
-  const EffectsSpec* found = assets().find<EffectsSpec>("effects");
-  const EffectsSpec& effects = found ? *found : noEffects;
-
-  // Tongues of flame licking up the body: born white-hot, they stretch as
-  // they rise, burn orange, then red, and die out.
-  sfs::ParticleEffectDesc fire;
-  fire.shape = sfs::EmissionShape::Circle;
-  fire.shapeRadius = 0.2f;
-  fire.burstCount = 4;
-  fire.startHeight = sfs::FloatRange::of(0.0f, 1.3f);
-  fire.lifetime = sfs::FloatRange::of(0.22f, 0.45f);
-  fire.speed = sfs::FloatRange::of(0.0f, 0.3f);
-  fire.launchHeightSpeed = sfs::FloatRange::of(1.6f, 3.0f);
-  fire.size = sfs::FloatRange::of(0.16f, 0.32f);
-  fire.sizeOverLife = sfs::Curve::linear(1.0f, 0.35f);
-  fire.stretch = 0.09f;
-  fire.rotation = sfs::FloatRange::of(-3.14f, 3.14f);
-  fire.texture = effects.flame;
-  fire.colorOverLife = sfs::Gradient{}
-                           .add(0.0f, glm::vec3(2.2f, 1.7f, 0.9f))
-                           .add(0.3f, glm::vec3(1.9f, 0.75f, 0.15f))
-                           .add(0.75f, glm::vec3(0.8f, 0.14f, 0.02f))
-                           .add(1.0f, glm::vec3(0.2f, 0.03f, 0.0f));
-  fire.alphaOverLife = sfs::Curve::linear(0.85f, 0.0f);
-  fire.blend = sfs::BlendMode::Additive;
-  fire.maxParticles = 12;
-  module->registerEffect(FIRE, fire);
-
-  // The same flames over a body lying down: low, spread along it.
-  sfs::ParticleEffectDesc lying = fire;
-  lying.shapeRadius = 0.45f;
-  lying.startHeight = sfs::FloatRange::of(-0.1f, 0.25f);
-  module->registerEffect(FIRE_LYING, lying);
-
-  // Embers: hot specks thrown up, drifting, streaking.
-  sfs::ParticleEffectDesc embers;
-  embers.shape = sfs::EmissionShape::Circle;
-  embers.shapeRadius = 0.25f;
-  embers.burstCount = 1;
-  embers.lifetime = sfs::FloatRange::of(0.5f, 1.1f);
-  embers.speed = sfs::FloatRange::of(0.3f, 1.2f);
-  embers.launchHeightSpeed = sfs::FloatRange::of(1.5f, 3.5f);
-  embers.size = sfs::FloatRange::of(0.025f, 0.05f);
-  embers.stretch = 0.03f;
-  embers.colorOverLife = sfs::Gradient::twoStop(
-      glm::vec3(6.0f, 3.0f, 0.8f), glm::vec3(2.0f, 0.3f, 0.05f));
-  embers.alphaOverLife = sfs::Curve::linear(1.0f, 0.0f);
-  embers.blend = sfs::BlendMode::Additive;
-  embers.maxParticles = 4;
-  module->registerEffect(EMBERS, embers);
-  return module;
 }
 
 } // namespace rotgut

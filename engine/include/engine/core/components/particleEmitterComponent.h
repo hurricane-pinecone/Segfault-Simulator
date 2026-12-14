@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/core/assets/scriptableObject.h"
+
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/ext/vector_float4.hpp>
@@ -10,12 +12,17 @@
 namespace sfs
 {
 
+struct ParticleEffectAsset;
+
 /**
- * Attach to an entity to continuously emit a registered particle effect that
+ * Attach to an entity to continuously emit a particle effect that
  * follows it, from the entity's TransformComponent (its z: the height it's
  * at) plus the offset.
  *
- * @param std::string effect - name of a registered particle effect
+ * @param AssetRef<ParticleEffectAsset> asset - the effect asset it emits
+ *        (set: it wins over `effect`)
+ * @param std::string effect - with no `asset`, the name of an effect
+ *        registered in code (ParticleEngine::registerEffect)
  * @param glm::vec3 offset - world offset from the entity (z: height above the
  *                           ground), default 0; turned with the entity when
  *                           turnWithEntity is on
@@ -53,6 +60,7 @@ struct [[sfs::component]] ParticleEmitterComponent
   {
   }
 
+  AssetRef<ParticleEffectAsset> asset;
   std::string effect;
   glm::vec3 offset{0.0f};
   bool enabled = true;
@@ -62,6 +70,9 @@ struct [[sfs::component]] ParticleEmitterComponent
   [[sfs::color]] glm::vec4 tint{1.0f};
   glm::vec2 shapeScale{1.0f};
   int maxParticles = 0;
+  /** The particle engine's emitter this plays through, set by the engine
+   *  (-1: none yet). */
+  [[sfs::hide]] int32_t instance = -1;
 };
 
 } // namespace sfs

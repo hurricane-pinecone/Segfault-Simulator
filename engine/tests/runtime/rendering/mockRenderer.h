@@ -4,12 +4,15 @@
 #include "engine/core/rendering/grass.h"
 #include "engine/core/rendering/lighting.h"
 #include "engine/core/rendering/mesh.h"
+#include "engine/core/rendering/projectedDecal.h"
+#include "engine/core/rendering/stains.h"
 #include "engine/runtime/rendering/frame.h"
 #include "engine/runtime/rendering/iRenderer.h"
 #include "engine/runtime/rendering/nullRenderer.h"
 #include "engine/runtime/rendering/uiDraw.h"
 
 #include <glm/glm/ext/vector_int2.hpp>
+#include <glm/glm/ext/vector_uint4.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -63,6 +66,15 @@ public:
     GrassHandle grass;
     GrassGrid grid;
   };
+  // Whether it has a decal atlas; the sizes it was made at, and what was
+  // written to it.
+  struct AtlasWrite
+  {
+    uint32_t page = 0;
+    glm::uvec4 at{0};
+    uint32_t width = 0;
+    uint32_t height = 0;
+  };
 
   // Camera feeds: the textures a UI showed (as the test says), and this
   // frame's feed (none: nothing filmed).
@@ -76,6 +88,7 @@ public:
   {
     frame = params;
     lights.assign(params.pointLights.begin(), params.pointLights.end());
+    decals.assign(params.decals.begin(), params.decals.end());
     batches.clear();
     feed.reset();
     drawn.clear();
@@ -83,6 +96,15 @@ public:
     uiDrawn.clear();
     linesDrawn.clear();
     ++frames;
+  }
+
+  bool createDecalAtlas(uint32_t size) override
+  {
+    if (!hasDecalAtlas)
+      return false;
+
+    decalAtlasSizes.push_back(size);
+    return true;
   }
 
   GrassHandle createGrass(const GrassGround& ground) override
@@ -213,6 +235,13 @@ public:
     ++materialUpdates;
   }
 
+  void writeDecalAtlas(uint32_t page,
+                       glm::uvec4 at,
+                       const TextureData& image) override
+  {
+    decalAtlasWrites.push_back({page, at, image.width, image.height});
+  }
+
   std::vector<uint32_t> shown;
   // Whether it stands in for a headless run's renderer, presenting nothing.
   bool headlessRun = false;
@@ -225,6 +254,10 @@ public:
   int materialUpdates = 0;
   FrameParams frame;
   std::vector<PointLight> lights;
+  std::vector<ProjectedDecal> decals; // this frame's
+  bool hasDecalAtlas = true;
+  std::vector<uint32_t> decalAtlasSizes;
+  std::vector<AtlasWrite> decalAtlasWrites;
   std::vector<Batch> batches;
   std::vector<MeshInstance> drawn; // every lit instance this frame
   int frames = 0;

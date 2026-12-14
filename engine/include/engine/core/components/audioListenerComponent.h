@@ -10,7 +10,7 @@ namespace sfs
  * game whose camera looks on from afar (a top-down view), so sounds pan and
  * fade around them, not around the camera.
  */
-struct [[sfs::component]] AudioListenerComponent
+struct [[sfs::tag]] AudioListenerComponent
 {
 };
 

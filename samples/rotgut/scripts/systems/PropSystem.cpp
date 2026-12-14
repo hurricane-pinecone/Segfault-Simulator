@@ -6,6 +6,7 @@
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/math/angles.h>
 #include <engine/core/math/randomDraws.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/physics3D.h>
 #include <engine/runtime/facilities/prefabs.h>
@@ -15,7 +16,7 @@
 #include "data/ArenaSpec.h"
 #include "data/Events.h"
 #include "data/Placement.h"
-#include "data/Random.h"
+#include "data/Settings.h"
 
 #include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/quaternion_trigonometric.hpp>
@@ -26,7 +27,6 @@
 
 #include <algorithm>
 #include <optional>
-#include <random>
 
 namespace rotgut
 {
@@ -42,7 +42,7 @@ constexpr float ROOM = 0.7f;
 
 void PropSystem::create()
 {
-  m_random = runRandom();
+  m_random = sfs::random::Stream::named("props");
   registerComponent<Scattered>();
   registerComponent<sfs::TransformComponent>();
   events().on<TileClearedEvent>(this, &PropSystem::onTileCleared);
@@ -50,7 +50,8 @@ void PropSystem::create()
 
 void PropSystem::update(double deltaTime)
 {
-  const ArenaSpec* arena = assets().find<ArenaSpec>("arena");
+  const Settings* settings = registry->sceneData<const Settings>();
+  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
 
   if (!arena || arena->props.empty())
     return;

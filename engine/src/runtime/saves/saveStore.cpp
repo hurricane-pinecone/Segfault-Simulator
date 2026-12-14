@@ -3,6 +3,7 @@
 #include "engine/core/logger/logger.h"
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/util/typeKey.h"
+#include "engine/runtime/game/userFolder.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
 
 #include <nlohmann/json.hpp>
@@ -122,7 +123,12 @@ bool removeSave(std::string_view name)
 {
   const std::filesystem::path file = fileOf(name);
   std::error_code error;
-  return !file.empty() && std::filesystem::remove(file, error);
+
+  if (file.empty() || !std::filesystem::remove(file, error))
+    return false;
+
+  keepUserFiles();
+  return true;
 }
 
 bool saveExists(std::string_view name)
@@ -204,6 +210,7 @@ bool writeSave(std::string_view name,
     return false;
   }
 
+  keepUserFiles();
   return true;
 }
 

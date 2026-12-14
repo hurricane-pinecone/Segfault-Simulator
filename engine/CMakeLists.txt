@@ -208,6 +208,7 @@ if(SFS_CODEGEN_AVAILABLE)
             "${ENGINE_COMPONENT_DIR}/rigidBody2DComponent.h"
             "${ENGINE_COMPONENT_DIR}/boxCollider2D.h"
             "${ENGINE_COMPONENT_DIR}/particleEmitterComponent.h"
+            "${ENGINE_COMPONENT_DIR}/decalProjectorComponent.h"
             "${ENGINE_COMPONENT_DIR}/renderLayerComponent.h"
             "${ENGINE_COMPONENT_DIR}/spriteComponent.h"
             "${ENGINE_COMPONENT_DIR}/tags/solidObject.h"
@@ -225,7 +226,11 @@ if(SFS_CODEGEN_AVAILABLE)
             "${ENGINE_SCENE_DATA_DIR}/celestialBodies.h"
             "${ENGINE_SCENE_DATA_DIR}/clouds.h"
             "${ENGINE_SCENE_DATA_DIR}/rain.h"
-            "${ENGINE_SCENE_DATA_DIR}/shaderGlobals.h")
+            "${ENGINE_SCENE_DATA_DIR}/shaderGlobals.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/core/types/blendMode.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/core/particles/particleCurves.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/core/particles/particleEffect.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/core/particles/particleEffectAsset.h")
     # Every other engine header is scanned for event types alone, so an event
     # type is seen wherever in the engine it's declared. Codegen rewrites the
     # traits header only when it changes: a header edited without changing
@@ -443,6 +448,7 @@ if(ENGINE_WEB_BUILD)
         -sSDL2_IMAGE_FORMATS=["png"]
         -sUSE_SDL_TTF=2
         -sUSE_SDL_MIXER=2
+        -sSDL2_MIXER_FORMATS=["ogg","mp3"]
     )
 
     target_link_options(engine PUBLIC
@@ -451,6 +457,7 @@ if(ENGINE_WEB_BUILD)
         -sSDL2_IMAGE_FORMATS=["png"]
         -sUSE_SDL_TTF=2
         -sUSE_SDL_MIXER=2
+        -sSDL2_MIXER_FORMATS=["ogg","mp3"]
         -sUSE_PTHREADS=1
         -sPTHREAD_POOL_SIZE=4
     )

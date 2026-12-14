@@ -137,6 +137,8 @@ protected:
   virtual void create() {}
   /** Debug drawing, in development builds only (facility::DebugDraw). */
   inline facility::DebugDraw debugDraw() const;
+  /** The scene's marks on its surfaces (facility::Decals). */
+  inline facility::Decals decals() const;
   /** Deformable ground (facility::Deformation). */
   inline facility::Deformation deformation() const;
   /** The scene's rendering (facility::Graphics). */
@@ -194,6 +196,8 @@ protected:
   virtual void onEntityAdded(const Entity& entity) {}
   /** See onEntityAdded(). */
   virtual void onEntityRemoved(const Entity& entity) {}
+  /** The scene's particle effects: one-off bursts (facility::Particles). */
+  inline facility::Particles particles() const;
   /** The scene's 3D physics (facility::Physics3D). */
   inline facility::Physics3D physics() const;
   /** Prefab copies made as the game runs (facility::Prefabs). */

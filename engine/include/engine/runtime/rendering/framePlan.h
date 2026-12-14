@@ -215,6 +215,19 @@ struct GpuPointLight
   glm::vec4 spot;   // a spot's axis, cos of its outer angle
 };
 
+/**
+ * `Decal` in meshLit.wgsl: a projected decal as the lit pass reads it. 96
+ * bytes.
+ */
+struct GpuDecal
+{
+  glm::vec4 toBox[3]; // world to its box's space: a 3x4 matrix's rows
+  glm::vec4 rect;     // its image in the atlas: corner, size (0 to 1)
+  glm::vec4 color;    // its tint, and how much it shows
+  glm::vec4 params;   // its roughness, its angle fade, 1 with a normal map
+};
+static_assert(sizeof(GpuDecal) == 96, "GpuDecal must match meshLit.wgsl");
+
 /** `ShadowFace` in meshPointShadow.wgsl. */
 struct FaceUniforms
 {
@@ -526,6 +539,8 @@ public:
    * (they shade only its light).
    */
   bool contactShadowsOn() const;
+  /** The projected decals drawn, at most kMaxProjectedDecals. */
+  const std::vector<GpuDecal>& decals() const { return m_gpuDecals; }
   const std::vector<uint32_t>& drawMaterials() const { return m_drawMaterials; }
   /**
    * Auto exposure's (ColorGrading::autoExposure), metering the scene at
@@ -646,6 +661,9 @@ private:
   FrameUniforms m_uniforms{};
   RainMap m_rainMap;
   std::vector<GpuPointLight> m_gpuLights;
+  std::vector<GpuDecal> m_gpuDecals;
+  // Each drawn decal's bounding sphere, a frame's.
+  std::vector<glm::vec4> m_decalSpheres;
   ClusterGrid m_grid;
   ClusterLights m_clusters;
   std::vector<FaceUniforms> m_faces;

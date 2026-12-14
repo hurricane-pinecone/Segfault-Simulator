@@ -74,6 +74,10 @@ fn surfaceFlipsBackFaces() -> bool {
   return false; // a crown's normals are bent out from its middle, either side
 }
 
+fn surfaceReceivesDecals() -> bool {
+  return false; // leaves: a mark would be cut up by their gaps
+}
+
 // How solid a point is: the texture's alpha, kept up as it shrinks into
 // mipmaps (where it averages leaves with the gaps between them, and would cut
 // a far crown away to nothing), and nothing where its instance has faded.

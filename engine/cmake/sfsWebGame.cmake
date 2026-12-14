@@ -133,9 +133,11 @@ function(sfs_add_web_game target)
         RUNTIME_OUTPUT_DIRECTORY "${ARG_OUTPUT_DIR}"
         OUTPUT_NAME "index"
         SUFFIX ".html"
-        LINK_DEPENDS "${staging}/shell.html;${staging}/game.json;${content}")
+        LINK_DEPENDS "${staging}/shell.html;${staging}/game.json;${SFS_WEB_GAME_ENGINE_DIR}/web/userFiles.js;${content}")
     target_link_options(${target} PRIVATE
         --shell-file "${staging}/shell.html"
+        --pre-js "${SFS_WEB_GAME_ENGINE_DIR}/web/userFiles.js"
+        -lidbfs.js
         ${preload}
         -sALLOW_MEMORY_GROWTH=1
         -sASYNCIFY

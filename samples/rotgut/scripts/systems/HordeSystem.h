@@ -3,13 +3,13 @@
 #include <engine/core/assets/prefabRef.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/system.h>
+#include <engine/core/util/random.h>
 #include "data/ArenaSpec.h"
 #include "data/Events.h"
 #include "data/RunState.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 
-#include <random>
 #include <vector>
 
 namespace rotgut
@@ -45,7 +45,7 @@ private:
              const float* angle);
 
   std::vector<sfs::Entity> m_cleared;
-  std::minstd_rand m_random;
+  sfs::random::Stream m_random;
 };
 
 } // namespace rotgut

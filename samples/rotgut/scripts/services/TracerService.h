@@ -1,7 +1,6 @@
 #pragma once
 
 #include <engine/core/ecs/service.h>
-#include <engine/runtime/rendering/modules/particleModule.h>
 #include "data/Events.h"
 
 namespace rotgut
@@ -19,11 +18,6 @@ protected:
 
 private:
   void onPelletFired(const PelletFiredEvent& fired);
-  // The scene's particle module, with the tracer registered; null without one.
-  sfs::ParticleModule* particles();
-
-  // Whether the tracer's registered with the particle module.
-  bool m_registered = false;
 };
 
 } // namespace rotgut

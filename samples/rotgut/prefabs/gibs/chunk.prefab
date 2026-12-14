@@ -50,7 +50,7 @@
    "life": 25.0
   },
   "ParticleEmitterComponent": {
-   "effect": "rotgut.stump",
+   "asset": "asset:53c5914aae2c55a69ab4b6279f05c391",
    "offset": [
     0,
     0,

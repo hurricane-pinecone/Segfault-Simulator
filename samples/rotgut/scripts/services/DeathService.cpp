@@ -14,6 +14,7 @@
 #include "components/Voice.h"
 #include "data/Events.h"
 #include "data/GoreSpec.h"
+#include "data/Settings.h"
 #include "data/Throw.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
@@ -98,10 +99,13 @@ void DeathService::onZombieKilled(const ZombieKilledEvent& killed)
 
   fall(killed.zombie);
   push(killed.zombie, killed.point, killed.direction, killed.damage);
-  static const GoreSpec fallback;
-  const GoreSpec* found = assets().find<GoreSpec>("gore");
+  const Settings* settings = sceneData<const Settings>();
+
+  if (!settings)
+    return;
+
   killed.zombie.addComponent<Remains>(Remains{
-      RemainsKind::Corpse, (found ? *found : fallback).corpseTime, 0.0f});
+      RemainsKind::Corpse, settings->gore.getOrDefault().corpseTime, 0.0f});
 }
 
 void DeathService::push(const sfs::Entity& body,

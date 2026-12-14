@@ -207,7 +207,7 @@ fn shadeBlade(in: BladeOut, front: bool) -> LitOut {
   let air = select(vec4f(-1.0), in.air, (GRASS_AT_VERTICES & 1u) != 0u);
   let clouds = select(-1.0, in.clouds, (GRASS_AT_VERTICES & 2u) != 0u);
   let sun = select(-1.0, in.sun, (GRASS_AT_VERTICES & 4u) != 0u);
-  return shadeSeen(seen, Found(air, clouds, sun));
+  return shadeSeen(seen, Found(air, clouds, sun, false));
 }
 
 // A blade's point as the lit pass's fragment stage takes it (meshLit.wgsl):

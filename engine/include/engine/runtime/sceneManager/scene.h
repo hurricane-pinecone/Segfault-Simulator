@@ -198,6 +198,9 @@ public:
    */
   inline void debugUI() { onDebugUI(); }
 
+  /** The scene's marks on its surfaces (facility::Decals). */
+  inline facility::Decals decals();
+
   /** Deformable ground (facility::Deformation). */
   inline facility::Deformation deformation();
 
@@ -373,6 +376,9 @@ public:
    * @param begun whether it began (else it ended)
    */
   void notifyContact(const Contact2D& contact, bool begun);
+
+  /** The scene's particle effects: one-off bursts (facility::Particles). */
+  inline facility::Particles particles();
 
   /** The scene's 3D physics (facility::Physics3D). */
   inline facility::Physics3D physics();

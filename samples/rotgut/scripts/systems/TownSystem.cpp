@@ -7,6 +7,7 @@
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/hierarchy/hierarchy.h>
 #include <engine/core/logger/logger.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/prefabs.h>
 #include "components/Explosive.h"
@@ -14,7 +15,7 @@
 #include "components/Tile.h"
 #include "data/BlockSpec.h"
 #include "data/Events.h"
-#include "data/Random.h"
+#include "data/Settings.h"
 #include "data/Town.h"
 #include "data/TownSpec.h"
 
@@ -87,12 +88,13 @@ void TownSystem::create()
 {
   registerComponent<Tile>();
   Town& town = registry->addSceneData<Town>();
-  town.seed = static_cast<uint32_t>(runRandom()());
+  town.seed = sfs::random::Stream::named("town")();
 }
 
 void TownSystem::update(double)
 {
-  const TownSpec* spec = assets().find<TownSpec>("town");
+  const Settings* settings = registry->sceneData<const Settings>();
+  const TownSpec* spec = settings ? settings->town.get() : nullptr;
 
   if (!spec || spec->blocks.empty() || spec->tileSize <= 0.0f)
     return;

@@ -6,6 +6,7 @@
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/logger/logger.h>
 #include <engine/core/math/randomDraws.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/facilities/assets.h>
 #include "components/Companion.h"
 #include "components/Gunner.h"
@@ -14,16 +15,15 @@
 #include "data/ArsenalSpec.h"
 #include "data/Events.h"
 #include "data/Picks.h"
-#include "data/Random.h"
 #include "data/RecruitSpec.h"
 #include "data/RosterSpec.h"
+#include "data/Settings.h"
 #include "data/Upgrades.h"
 #include "data/WeaponSpec.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <random>
 #include <string>
 
 namespace rotgut
@@ -69,7 +69,7 @@ bool sameOffer(const Offer& a, const Offer& b)
 
 void PickSystem::create()
 {
-  m_random = runRandom();
+  m_random = sfs::random::Stream::named("picks");
   registry->addSceneData<Picks>();
   events().on<LevelUpEvent>(this, &PickSystem::onLevelUp);
   events().on<UpgradeChosenEvent>(this, &PickSystem::onUpgradeChosen);
@@ -163,8 +163,9 @@ void PickSystem::offer(Picks& picks)
 
 bool PickSystem::offerRecruit(Offer& offer)
 {
-  const ArenaSpec* arena = assets().find<ArenaSpec>("arena");
-  const RosterSpec* roster = assets().find<RosterSpec>("roster");
+  const Settings* settings = registry->sceneData<const Settings>();
+  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
+  const RosterSpec* roster = settings ? settings->roster.get() : nullptr;
 
   if (!arena || !roster || roster->recruits.empty())
     return false;
@@ -209,7 +210,8 @@ bool PickSystem::offerRecruit(Offer& offer)
 
 bool PickSystem::offerWeapon(Offer& offer)
 {
-  const ArsenalSpec* arsenal = assets().find<ArsenalSpec>("arsenal");
+  const Settings* settings = registry->sceneData<const Settings>();
+  const ArsenalSpec* arsenal = settings ? settings->arsenal.get() : nullptr;
 
   if (!arsenal || arsenal->weapons.empty() || m_gunners.empty())
     return false;

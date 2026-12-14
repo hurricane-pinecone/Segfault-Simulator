@@ -12,6 +12,7 @@
 #include <engine/core/hierarchy/hierarchy.h>
 #include <engine/core/math/randomDraws.h>
 #include <engine/core/math/vectors.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/facilities/physics3D.h>
 #include <engine/runtime/facilities/prefabs.h>
 #include <engine/runtime/systems/collisionWorld3D.h>
@@ -24,7 +25,6 @@
 #include "data/Body.h"
 #include "data/Events.h"
 #include "data/Firing.h"
-#include "data/Random.h"
 #include "data/Throw.h"
 
 #include <glm/glm/ext/quaternion_float.hpp>
@@ -36,7 +36,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <random>
 
 namespace rotgut
 {
@@ -75,7 +74,7 @@ constexpr float FELT_PER_DAMAGE = 1.0f / 150.0f;
 
 void ExplosiveSystem::create()
 {
-  m_random = runRandom();
+  m_random = sfs::random::Stream::named("explosions");
   registerComponent<Explosive>();
   events().on<ExplosionEvent>(this, &ExplosiveSystem::onExplosion);
   events().on<ExplosiveHitEvent>(this, &ExplosiveSystem::onExplosiveHit);

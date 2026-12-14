@@ -11,6 +11,7 @@
 #include "engine/core/rendering/fog.h"
 #include "engine/core/rendering/lighting.h"
 #include "engine/core/rendering/mesh.h"
+#include "engine/core/rendering/projectedDecal.h"
 #include "engine/core/rendering/rain.h"
 #include "engine/core/rendering/sky.h"
 #include "engine/core/rendering/sunShadow.h"
@@ -555,6 +556,8 @@ private:
   std::vector<PointLight> m_shadowedLights; // those casting shadows
   std::vector<std::size_t> m_shadowCandidates;
   std::vector<AnyRenderCommand> m_commands;
+  // The frame's projected decals, from the modules (RenderContext::decals).
+  std::vector<ProjectedDecal> m_decals;
   double m_time = 0.0; // seconds of update() (while animating)
   bool m_animating = true;
   RenderStats m_stats;

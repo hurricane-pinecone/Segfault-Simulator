@@ -2,11 +2,11 @@
 
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/system.h>
+#include <engine/core/util/random.h>
 #include "data/Events.h"
 #include "data/Picks.h"
 #include "data/Upgrades.h"
 
-#include <random>
 #include <vector>
 
 namespace rotgut
@@ -53,7 +53,7 @@ private:
   std::vector<sfs::Entity> m_gunners;
   // The pick just made: not offered again straight away.
   Offer m_last;
-  std::minstd_rand m_random;
+  sfs::random::Stream m_random;
 };
 
 } // namespace rotgut

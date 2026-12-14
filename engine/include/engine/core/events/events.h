@@ -428,7 +428,8 @@ private:
   template <typename T, typename... TBases>
   void linkAncestors(detail::EventQueue<T>& made, detail::TypeList<TBases...>*)
   {
-    std::size_t index = 0;
+    // Unused when T has no bases.
+    [[maybe_unused]] std::size_t index = 0;
     (made.setAncestor(index++, queue<TBases>()), ...);
   }
 

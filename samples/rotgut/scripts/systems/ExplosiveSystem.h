@@ -2,11 +2,11 @@
 
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/system.h>
+#include <engine/core/util/random.h>
 #include "components/Explosive.h"
 #include "data/Events.h"
 
 #include <array>
-#include <random>
 #include <vector>
 
 namespace rotgut
@@ -52,7 +52,7 @@ private:
 
   std::vector<sfs::Entity> m_going;
   std::vector<sfs::Entity> m_parts;
-  std::minstd_rand m_random;
+  sfs::random::Stream m_random;
   std::array<sfs::EntityView, 256> m_reached{};
 };
 

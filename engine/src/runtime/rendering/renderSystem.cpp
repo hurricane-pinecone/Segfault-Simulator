@@ -503,6 +503,7 @@ void RenderSystem::render()
 
   frame.focusDistance = m_camera.distance;
   frame.pointLights = m_pointLights;
+  frame.decals = m_decals;
   frame.shadows = effectiveShadows();
   frame.shadows.enabled = m_context.shadowsEnabled;
   frame.lightViewProjection = m_lightViewProjection;
@@ -728,6 +729,8 @@ bool RenderSystem::buildContext(const glm::ivec2& viewport)
   gatherPointLights();
   m_context.lighting = &m_worldLighting;
   m_context.pointLights = &m_pointLights;
+  m_decals.clear();
+  m_context.decals = &m_decals;
   m_context.shadowedLights = &m_shadowedLights;
   m_context.meshes = &m_meshes;
   return true;

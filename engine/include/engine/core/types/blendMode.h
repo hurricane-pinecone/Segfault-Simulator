@@ -5,8 +5,8 @@
 namespace sfs
 {
 
-// How a translucent draw combines with what is already in the framebuffer.
-enum class BlendMode : uint8_t
+/** How a translucent draw combines with what is already in the framebuffer. */
+enum class [[sfs::reflect]] BlendMode : uint8_t
 {
   // Standard transparency: src.rgb * src.a + dst * (1 - src.a). Smoke, blood,
   // dust -- anything that should darken/replace what is behind it.

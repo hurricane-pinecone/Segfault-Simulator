@@ -9,6 +9,7 @@
 #include "components/Remains.h"
 #include "data/Events.h"
 #include "data/GoreSpec.h"
+#include "data/Settings.h"
 
 #include <glm/glm/ext/vector_float3.hpp>
 
@@ -36,9 +37,12 @@ void RemainsSystem::create()
 void RemainsSystem::update(double deltaTime)
 {
   const float dt = static_cast<float>(deltaTime);
-  static const GoreSpec fallback;
-  const GoreSpec* found = assets().find<GoreSpec>("gore");
-  const GoreSpec& gore = found ? *found : fallback;
+  const Settings* settings = registry->sceneData<const Settings>();
+
+  if (!settings)
+    return;
+
+  const GoreSpec& gore = settings->gore.getOrDefault();
   m_gibs.clear();
   m_corpses.clear();
   m_wrecks.clear();

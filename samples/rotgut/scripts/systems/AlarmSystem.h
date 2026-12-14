@@ -2,10 +2,9 @@
 
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/system.h>
+#include <engine/core/util/random.h>
 #include "components/Explosive.h"
 #include "data/Events.h"
-
-#include <random>
 
 namespace rotgut
 {
@@ -31,7 +30,7 @@ private:
   static void sound(const sfs::Entity& car, CarAlarm& alarm);
 
   float m_nextIn = 0.0f;
-  std::minstd_rand m_random;
+  sfs::random::Stream m_random;
 };
 
 } // namespace rotgut

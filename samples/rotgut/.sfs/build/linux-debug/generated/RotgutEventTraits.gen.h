@@ -217,6 +217,7 @@ namespace rotgut { struct Progress; }
 namespace rotgut { struct RunState; }
 namespace rotgut { struct Horde; }
 namespace rotgut { struct Combo; }
+namespace rotgut { struct Settings; }
 namespace rotgut { struct Town; }
 
 namespace sfs::detail
@@ -248,6 +249,11 @@ struct SceneDataTraits<::rotgut::Horde>
 };
 template <>
 struct SceneDataTraits<::rotgut::Combo>
+{
+  static constexpr bool MARKED = true;
+};
+template <>
+struct SceneDataTraits<::rotgut::Settings>
 {
   static constexpr bool MARKED = true;
 };

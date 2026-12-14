@@ -1,8 +1,7 @@
 #pragma once
 
 #include <engine/core/ecs/system.h>
-
-#include <random>
+#include <engine/core/util/random.h>
 
 namespace rotgut
 {
@@ -22,7 +21,7 @@ protected:
   void update(double deltaTime) override;
 
 private:
-  std::minstd_rand m_random;
+  sfs::random::Stream m_random;
 };
 
 } // namespace rotgut

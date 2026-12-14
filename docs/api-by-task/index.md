@@ -74,7 +74,8 @@ All through the engine's facilities, called directly
 | --- | --- | --- |
 | Sound | `audio().play(clip, volume)`, `playAt(clip, position, ...)`, `playMusic`. [Audio](../runtime/audio/index.md) | `<engine/runtime/facilities/audio.h>` |
 | Camera shake | `cameras().shake(strength, duration, decay)`. | `<engine/runtime/facilities/cameras.h>` |
-| Particles, decals | A `ParticleEmitterComponent`, or `graphics().module<sfs::ParticleModule>()` for bursts. [Particles in your game](../runtime/particles/index.md) | `<engine/runtime/facilities/graphics.h>` |
+| Particles | A `ParticleEffectAsset` (an `AssetRef<sfs::ParticleEffectAsset>` field), burst with `particles().burst(effect, at, spawn)`, or followed by an entity's `ParticleEmitterComponent` (`asset`). Never `graphics().module<sfs::ParticleModule>()` in game code. [Particles in your game](../runtime/particles/index.md#effect-assets) | `<engine/runtime/facilities/particles.h>`, `<engine/core/particles/particleEffectAsset.h>` |
+| Decals (marks on surfaces) | Marks from a particle effect's `DecalSpec`, or laid with `decals().add(mark)` (a `DecalSpawn`); in 3D, projected onto walls, cars and bodies (its `depth`, `facing`, and `follow` to move with an entity), or placed in a scene as a `DecalProjectorComponent`. Never `graphics().module<sfs::DecalModule>()` in game code. [Laying marks](../core/particles/decals/index.md#laying-marks-directly) | `<engine/runtime/facilities/decals.h>` |
 | Animation | An `AnimatorComponent`; `animation().play(animator, clip, fade)`. [Skeletal animation](../runtime/animation/index.md) | `<engine/runtime/facilities/animation.h>` |
 | Player input | A GameObject's `onProcessInput(input)`: `input.keyboard().keyHeld(sfs::Key::W)`, `input.gamepad().leftStick()`. [Input](../runtime/input/index.md) | `<engine/runtime/input/input.h>` |
 | On-screen UI | `sfs::ui` views from a layer's `body`. [Game UI](../runtime/ui/index.md) | `<engine/runtime/ui/ui.h>` |
@@ -83,7 +84,7 @@ All through the engine's facilities, called directly
 | Angles and headings | `sfs::math::deltaAngle`, `moveTowardsAngle`, `headingOf(dir)`, `directionOf(heading)`, `yawRotation`, `yawOf`, `wrapAngle`. Never `atan2`/`cos`/`sin` by hand. [Game math](../core/math/index.md) | `<engine/core/math/angles.h>` |
 | Easing a value over time | `sfs::math::moveTowards` (steady rate), `damp(current, target, rate, dt)` (smooth, frame-rate independent: drag, cameras), `inverseLerp`, `remap`. | `<engine/core/math/approach.h>` |
 | A direction that may be zero | `sfs::math::normalizeOr(v, fallback)`; `leftOf(v)`. | `<engine/core/math/vectors.h>` |
-| Random numbers and points | A generator the system keeps, seeded from `sfs::random::next()`, and `sfs::math::randomRange`, `randomChance`, `randomIndex`, `randomAngle`, `randomInCircle`, `randomInRing`, `randomOnSphere`. Never `std::uniform_real_distribution` or `g() % n`. | `<engine/core/math/randomDraws.h>` |
+| Random numbers and points | An `sfs::random::Stream` the system keeps, made in `create()` with `Stream::named("spawns")`, and `sfs::math::randomRange`, `randomChance`, `randomIndex`, `randomAngle`, `randomInCircle`, `randomInRing`, `randomOnSphere`. Never `std::uniform_real_distribution`, `g() % n` or a generator seeded from `sfs::random::next()`. | `<engine/core/math/randomDraws.h>`, `<engine/core/util/random.h>` |
 | To report bad data | `LOG_ERROR` / `LOG_WARN`, then carry on with a safe fallback. Never throw or abort. | `<engine/core/logger/logger.h>` |
 
 ## Before you finish

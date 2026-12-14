@@ -7,6 +7,8 @@ sfsRegisterModule
 --event-traits
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/.sfs/build/linux-debug/generated/RotgutEventTraits.gen.h
 --event-source
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/objects/AutoPick.cpp
+--event-source
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/objects/Hud.cpp
 --event-source
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/objects/Player.cpp
@@ -119,10 +121,10 @@ engine/runtime/scripting/gameModule.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Picks.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Placement.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Progress.h
-/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Random.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/RecruitSpec.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/RosterSpec.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/RunState.h
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Settings.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Stains.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/SurvivorSpec.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Throw.h
@@ -131,6 +133,7 @@ engine/runtime/scripting/gameModule.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/Upgrades.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/WeaponSpec.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/data/ZombieSpec.h
+/home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/objects/AutoPick.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/objects/Hud.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/objects/Player.h
 /home/jimmy/Work/Segfault-Simulator/samples/rotgut/scripts/services/BlastService.h

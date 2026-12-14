@@ -3,6 +3,7 @@
 #include <engine/core/assets/scriptableObject.h>
 #include <engine/core/ecs/entity.h>
 #include <engine/core/ecs/system.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/systems/raycastHit3D.h>
 #include "components/Gunner.h"
 #include "components/Survivor.h"
@@ -14,7 +15,6 @@
 
 #include <array>
 #include <optional>
-#include <random>
 
 namespace rotgut
 {
@@ -43,6 +43,13 @@ protected:
   void update(double deltaTime) override;
 
 private:
+  struct Shot;
+
+  // Counts a reload down, and fills the magazine as it ends.
+  void advanceReload(Gunner& gunner,
+                     const WeaponSpec& weapon,
+                     const Boosts& boosts,
+                     float dt);
   // Takes their gun in hand: theirs, or their spec's.
   void arm(const sfs::Entity& holder,
            Gunner& gunner,
@@ -55,6 +62,10 @@ private:
             const Boosts& boosts,
             const glm::vec3& from,
             const glm::vec3& target);
+  // Fires one of a shot's pellets: through the zombies it pierces, to what
+  // stops it (ZombieShotEvent, ExplosiveHitEvent, PelletFiredEvent, and a
+  // FRAG-12 blast where it stops).
+  void firePellet(const sfs::Entity& holder, const Shot& shot);
   void onUpgradeChosen(const UpgradeChosenEvent& chosen);
   // Where the zombie the gun picks stands: the nearest living one in range
   // it can see, or with `specialsFirst` the nearest such special zombie if
@@ -72,7 +83,7 @@ private:
   // A pellet's hits, nearest first: the most it can go through, and what
   // stops it.
   std::array<sfs::RaycastHit3D, 10> m_hits{};
-  std::minstd_rand m_random;
+  sfs::random::Stream m_random;
 };
 
 } // namespace rotgut

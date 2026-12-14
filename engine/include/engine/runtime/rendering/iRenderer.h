@@ -13,6 +13,7 @@
 
 #include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/vector_int2.hpp>
+#include <glm/glm/ext/vector_uint4.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -77,6 +78,22 @@ public:
 
   /** What it can draw. Everything, unless a backend says otherwise. */
   inline virtual RendererCapabilities capabilities() const { return {}; }
+
+  /**
+   * Make the decal atlas, empty (or make it again, emptied, at a new size):
+   * the square texture projected decals' images share (FrameParams::decals,
+   * ProjectedDecal::rect), in two pages alike: their images (sRGB colour)
+   * and their normal maps (linear data), for writeDecalAtlas() to fill.
+   *
+   * @param size its width and height, in texels
+   * @return false if the backend has no decal atlas (it draws no projected
+   * decals)
+   */
+  inline virtual bool createDecalAtlas(uint32_t size)
+  {
+    (void)size;
+    return false;
+  }
 
   /**
    * Upload the ground a grass field grows on (see grass.h), to draw with
@@ -348,6 +365,24 @@ public:
 
   /** Size of the render target in pixels; zero while minimised. */
   virtual glm::ivec2 viewportSize() const = 0;
+
+  /**
+   * Write an image into the decal atlas (createDecalAtlas() first), as it's
+   * next drawn: its RGBA (an image's sRGB colour and alpha; a normal map's
+   * normal, as a normal-map texture holds it).
+   *
+   * @param page 0 the images', 1 the normal maps'
+   * @param at where in the atlas, in texels: xy its corner, zw its size
+   *        (the image's)
+   * @param image the image, `at`'s size
+   */
+  inline virtual void
+  writeDecalAtlas(uint32_t page, glm::uvec4 at, const TextureData& image)
+  {
+    (void)page;
+    (void)at;
+    (void)image;
+  }
 
   /**
    * One tile of a terrain material's deformation window (setTerrainDeformation

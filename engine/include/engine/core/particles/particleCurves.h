@@ -2,20 +2,37 @@
 
 #include <glm/glm/ext/vector_float3.hpp>
 
+#include <array>
+
 namespace sfs
 {
 
-// Small keyframed scalar curve over normalized time t in [0,1]. POD with fixed
-// capacity (no allocation) so a future data-driven loader can fill it directly.
-// Stops are assumed sorted by t; sampling clamps outside the first/last stop.
-struct Curve
+/** One key of a Curve: its value at a time. */
+struct [[sfs::reflect]] CurveStop
 {
-  struct Stop
-  {
-    float t = 0.0f;
-    float value = 0.0f;
-  };
+  /** When, over the life it's for: 0 at its start, 1 at its end. */
+  [[sfs::range(0, 1)]] float t = 0.0f;
+  /** Its value then. */
+  float value = 0.0f;
+};
 
+/** One key of a Gradient: its colour at a time. */
+struct [[sfs::reflect]] GradientStop
+{
+  /** When, over the life it's for: 0 at its start, 1 at its end. */
+  [[sfs::range(0, 1)]] float t = 0.0f;
+  /** Its colour then, linear RGB. */
+  [[sfs::color]] glm::vec3 color{1.0f, 1.0f, 1.0f};
+};
+
+/**
+ * A small keyframed curve over a normalised time t in [0, 1]: plain data of
+ * fixed capacity, MaxStops keys, so it's read where it lies with no
+ * allocation. The first `count` stops count, sorted by t; sampling holds the
+ * first and last stops' values outside them.
+ */
+struct [[sfs::reflect]] Curve
+{
   Curve& add(float t, float value)
   {
     if (count < MaxStops)
@@ -66,20 +83,18 @@ struct Curve
   }
 
   static constexpr int MaxStops = 8;
-  Stop stops[MaxStops] = {};
-  int count = 0;
+  /** Its keys: the first `count`, sorted by t. */
+  std::array<CurveStop, MaxStops> stops{};
+  /** How many of `stops` it has, 1 to MaxStops. */
+  [[sfs::range(0, 8)]] int count = 0;
 };
 
-// Keyframed RGB gradient over normalized time t in [0,1]. Same POD shape as
-// Curve.
-struct Gradient
+/**
+ * A keyframed RGB gradient over a normalised time t in [0, 1], of the same
+ * fixed shape as a Curve.
+ */
+struct [[sfs::reflect]] Gradient
 {
-  struct Stop
-  {
-    float t = 0.0f;
-    glm::vec3 color{1.0f, 1.0f, 1.0f};
-  };
-
   Gradient& add(float t, glm::vec3 color)
   {
     if (count < MaxStops)
@@ -130,8 +145,10 @@ struct Gradient
   }
 
   static constexpr int MaxStops = 8;
-  Stop stops[MaxStops] = {};
-  int count = 0;
+  /** Its keys: the first `count`, sorted by t. */
+  std::array<GradientStop, MaxStops> stops{};
+  /** How many of `stops` it has, 1 to MaxStops. */
+  [[sfs::range(0, 8)]] int count = 0;
 };
 
 } // namespace sfs

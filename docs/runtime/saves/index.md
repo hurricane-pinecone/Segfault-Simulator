@@ -61,6 +61,7 @@ Each save is `<name>.json` in the game's saves folder:
 | Windows | `%APPDATA%\SegfaultSimulator\<game>\saves\` |
 | Linux | `~/.local/share/SegfaultSimulator/<game>/saves/` |
 | macOS | `~/Library/Application Support/SegfaultSimulator/<game>/saves/` |
+| Web | the browser's storage for the page's site (IndexedDB) |
 
 `<game>` is the game's name (its game.json's `name`), as the game's log uses.
 The editor plays a project with the same folder (the project's name), so what
@@ -90,9 +91,17 @@ frame. Nothing is kept in memory between calls: no cache, no copy of the data;
 `saves()` is an empty handle. A call allocates only while it runs (the file's
 JSON). The folder is made when the first save is written.
 
+In a browser the game's files live in memory, under `/libsdl/` as SDL places
+them. The page mounts that folder on the browser's IndexedDB and loads what it
+holds before the game starts (the game waits for it); each save written or
+removed is copied back to it in the background (`keepUserFiles()`), so a save
+is there on the next visit to the same site. Clearing the site's data in the
+browser clears them.
+
 - `engine/runtime/facilities/saves.h`: the facility.
 - `engine/runtime/saves/saveStore.h`: the files, through the scene
   serializer's `saveObject()` and `loadObject()`.
 - `engine/runtime/game/userFolder.h`: a program's own folder for its user
   files (`userFolder(name)`), which the player's log, the editor's settings and
-  saves share.
+  saves share, and `keepUserFiles()`, which a browser needs to keep them.
+- `engine/web/userFiles.js`: the page's side, linked into every web game.

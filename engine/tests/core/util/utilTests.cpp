@@ -9,6 +9,7 @@
 #include "engine/core/util/format.h"
 #include "engine/core/util/hash.h"
 #include "engine/core/util/jsonValue.h"
+#include "engine/core/util/random.h"
 #include "engine/core/util/readFileText.h"
 #include "engine/core/util/string.h"
 
@@ -23,6 +24,7 @@
 #include <ios>
 #include <iterator>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -335,6 +337,42 @@ int main()
     CHECK(debugFeatures::environment("SFS_TEST_SETTING") == nullptr);
     CHECK(!debugFeatures::flag("SFS_TEST_SETTING"));
     debugFeatures::allow(was);
+  }
+
+  TEST("a random Stream should be PCG32, and a named one the same every run "
+       "under one seed and apart from the others")
+  {
+    static_assert(std::uniform_random_bit_generator<sfs::random::Stream>);
+    // PCG32's reference output for seed 42, sequence 54.
+    sfs::random::Stream reference(42, 54);
+    CHECK(reference() == 0xa15c02b7u);
+    CHECK(reference() == 0x7b47f409u);
+    CHECK(reference() == 0xba1d3330u);
+
+    sfs::random::seed(7);
+    CHECK(sfs::random::runSeed() == 7u);
+    sfs::random::Stream spawns = sfs::random::Stream::named("spawns");
+    sfs::random::Stream loot = sfs::random::Stream::named("loot");
+    // Ids drawn in between don't shift a stream.
+    sfs::random::next();
+    sfs::random::Stream again = sfs::random::Stream::named("spawns");
+    bool same = true;
+    bool apart = false;
+
+    for (int i = 0; i < 64; ++i)
+    {
+      const uint32_t a = spawns();
+      same = same && a == again();
+      apart = apart || a != loot();
+    }
+
+    CHECK(same);
+    CHECK(apart);
+    // Another seed, other draws.
+    sfs::random::seed(8);
+    const uint32_t eight = sfs::random::Stream::named("spawns")();
+    sfs::random::seed(7);
+    CHECK(eight != sfs::random::Stream::named("spawns")());
   }
 
   return testing::report("utilTests");

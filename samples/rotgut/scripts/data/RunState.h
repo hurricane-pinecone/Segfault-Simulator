@@ -63,6 +63,11 @@ struct [[sfs::scene_data]] Horde
  * The kill streak: kills in quick succession, and what they're worth.
  * ComboSystem's; coins and experience are multiplied by `multiplier`.
  */
+/** Seconds a kill streak waits for the next kill. */
+inline constexpr float COMBO_WINDOW = 2.5f;
+/** Kills in a streak before the HUD shows it. */
+inline constexpr int COMBO_SHOWN_FROM = 3;
+
 struct [[sfs::scene_data]] Combo
 {
   /** Kills in the streak. */

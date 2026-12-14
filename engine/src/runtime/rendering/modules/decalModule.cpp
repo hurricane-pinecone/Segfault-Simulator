@@ -1,22 +1,42 @@
 #include "engine/runtime/rendering/modules/decalModule.h"
 
+#include "engine/core/components/decalProjectorComponent.h"
+#include "engine/core/components/worldTransformComponent.h"
+#include "engine/core/ecs/registry.h"
+#include "engine/core/logger/logger.h"
 #include "engine/core/particles/decal.h"
+#include "engine/core/rendering/decalAtlas.h"
 #include "engine/core/rendering/mesh.h"
+#include "engine/core/rendering/projectedDecal.h"
+#include "engine/core/rendering/stains.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/rendering/commands.h"
 #include "engine/runtime/rendering/frame.h"
 #include "engine/runtime/rendering/iRenderer.h"
 #include "engine/runtime/rendering/meshLibrary.h"
 #include "engine/runtime/rendering/modules/imageQuads.h"
+#include "engine/runtime/rendering/modules/renderModule.h"
 #include "engine/runtime/rendering/renderContext.h"
 #include "engine/runtime/rendering/space2D.h"
 
 #include <glm/glm/common.hpp>
+#include <glm/glm/ext/matrix_float4x4.hpp>
+#include <glm/glm/ext/matrix_transform.hpp>
+#include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
+#include <glm/glm/ext/vector_float4.hpp>
+#include <glm/glm/ext/vector_uint2.hpp>
+#include <glm/glm/ext/vector_uint4.hpp>
+#include <glm/glm/geometric.hpp>
+#include <glm/glm/matrix.hpp>
+#include <glm/glm/trigonometric.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -38,6 +58,31 @@ constexpr std::size_t MOST_LOOKS = 0xffff;
 constexpr float RESTAMP = 0.1f;
 // Cells across a stain tile's inside: only those stained are drawn.
 constexpr int STAIN_CELLS = 8;
+// The most images the decal atlas is asked to hold.
+constexpr std::size_t MOST_ATLAS_IMAGES = 4096;
+
+// A projected mark's box, in the world: its middle where it landed, its +Z
+// out of the surface, its image's +X level (along the ground's +X on a
+// floor) turned by its rotation.
+glm::mat4 boxOf(const DecalSpawn& spawn)
+{
+  const float facingLength = glm::length(spawn.facing);
+  const glm::vec3 out = facingLength > 1e-6f ? spawn.facing / facingLength
+                                             : glm::vec3(0.0f, 0.0f, 1.0f);
+  glm::vec3 across = std::abs(out.z) < 0.9f
+                         ? glm::cross(glm::vec3(0.0f, 0.0f, 1.0f), out)
+                         : glm::cross(out, glm::vec3(0.0f, 1.0f, 0.0f));
+  across = glm::normalize(across);
+  const glm::vec3 up = glm::cross(out, across);
+  const float c = std::cos(spawn.rotation);
+  const float s = std::sin(spawn.rotation);
+  const glm::vec3 x = across * c + up * s;
+  const glm::vec3 y = up * c - across * s;
+  return glm::mat4(glm::vec4(x * spawn.size.x, 0.0f),
+                   glm::vec4(y * spawn.size.y, 0.0f),
+                   glm::vec4(out * spawn.depth, 0.0f),
+                   glm::vec4(spawn.worldPos, spawn.elevation, 1.0f));
+}
 
 // Where a point of the game's plane is drawn: on its Space2D, or in 3D on the
 // ground (z up), a hair above it.
@@ -79,6 +124,20 @@ void DecalModule::update(double deltaTime)
 {
   const auto dt = static_cast<float>(deltaTime);
 
+  for (Projected& mark : m_projected)
+  {
+    if (!mark.live)
+      continue;
+
+    mark.age += dt;
+
+    if (mark.lifetime >= 0.0f && mark.age >= mark.lifetime)
+    {
+      mark.live = false;
+      --m_projectedLive;
+    }
+  }
+
   for (Merging& mark : m_merging)
   {
     mark.sinceStamped += dt;
@@ -110,6 +169,10 @@ void DecalModule::update(double deltaTime)
 
 void DecalModule::addDecal(const DecalSpawn& spawn)
 {
+  // Projected, where the renderer can; flat on the plane where it can't.
+  if (spawn.depth > 0.0f && addProjected(spawn))
+    return;
+
   if (m_max == 0)
     return;
 
@@ -236,6 +299,7 @@ void DecalModule::addDecal(const DecalSpawn& spawn)
 void DecalModule::computeCommands(const RenderContext& context)
 {
   flush();
+  project(context);
 
   if (!context.meshes)
     return;
@@ -367,6 +431,19 @@ void DecalModule::computeCommands(const RenderContext& context)
   }
 }
 
+void DecalModule::init(const ModuleInit& init) { m_registry = init.registry; }
+
+void DecalModule::setAtlasSize(uint32_t size)
+{
+  size = std::clamp(size, 64u, 8192u);
+
+  if (size == m_atlasSize)
+    return;
+
+  m_atlasSize = size;
+  m_atlasMade = false; // made again as it's next used
+}
+
 void DecalModule::setCoverage(float cellSize, int perCell)
 {
   m_cellSize = std::max(cellSize, 0.0f);
@@ -398,6 +475,15 @@ void DecalModule::setMaxDecals(std::size_t count)
   m_next = 0;
 }
 
+void DecalModule::setMaxProjected(std::size_t count)
+{
+  m_maxProjected = std::min<std::size_t>(count, NONE - 1);
+  m_projected.clear();
+  m_projected.shrink_to_fit();
+  m_projectedLive = 0;
+  m_projectedNext = 0;
+}
+
 void DecalModule::setStainLayer(const StainLayerSettings& settings)
 {
   if (settings == m_stainSettings)
@@ -422,6 +508,47 @@ std::size_t DecalModule::stainTiles() const
                                                 { return tile.live; }));
 }
 
+bool DecalModule::addProjected(const DecalSpawn& spawn)
+{
+  // Nothing's seen headless, so nothing's kept.
+  if (!m_renderer || m_renderer->headless() || m_maxProjected == 0)
+    return true;
+
+  if (!ensureAtlas())
+    return false;
+
+  Projected mark;
+  mark.box = boxOf(spawn);
+  mark.color = spawn.color;
+  mark.lifetime = spawn.fadeRate > 0.0f ? 1.0f / spawn.fadeRate : -1.0f;
+  mark.look = lookOf(spawn);
+  mark.live = true;
+
+  // On an entity: kept in its space, so it moves and turns with it.
+  if (spawn.follow)
+    if (const auto* world =
+            spawn.follow.getComponent<const WorldTransformComponent>())
+    {
+      mark.box = glm::inverse(world->matrix()) * mark.box;
+      mark.follow = spawn.follow;
+      mark.following = true;
+    }
+
+  if (m_projected.size() < m_maxProjected)
+  {
+    m_projected.push_back(mark);
+    ++m_projectedLive;
+    return true;
+  }
+
+  Projected& oldest = m_projected[m_projectedNext];
+  m_projectedLive += oldest.live ? 0 : 1;
+  oldest = mark;
+  m_projectedNext =
+      (m_projectedNext + 1) % static_cast<uint32_t>(m_projected.size());
+  return true;
+}
+
 void DecalModule::addUnmerged(const Merging& mark)
 {
   const Look& look = m_looks[mark.look];
@@ -439,6 +566,50 @@ void DecalModule::addUnmerged(const Merging& mark)
                        (1.0f - SPREAD_FROM) / mark.growRate;
 
   addDecal(spawn);
+}
+
+int32_t DecalModule::atlasImage(const std::string& image,
+                                const std::string& normal)
+{
+  for (std::size_t i = 0; i < m_atlasImages.size(); ++i)
+    if (m_atlasImages[i].image == image &&
+        m_atlasImages[i].normalImage == normal)
+      return static_cast<int32_t>(i);
+
+  if (m_atlasImages.size() >= MOST_ATLAS_IMAGES)
+    return -1;
+
+  AtlasImage added;
+  added.image = image;
+  added.normalImage = normal;
+  m_atlasImages.push_back(std::move(added));
+  return static_cast<int32_t>(m_atlasImages.size() - 1);
+}
+
+bool DecalModule::ensureAtlas()
+{
+  if (m_atlasMade)
+    return true;
+
+  if (!m_renderer || m_atlasUnsupported)
+    return false;
+
+  if (!m_renderer->createDecalAtlas(m_atlasSize))
+  {
+    m_atlasUnsupported = true;
+    return false;
+  }
+
+  m_atlas.reset(m_atlasSize);
+
+  for (AtlasImage& image : m_atlasImages)
+  {
+    image.placed = false;
+    image.unplaced = false;
+  }
+
+  m_atlasMade = true;
+  return true;
 }
 
 std::size_t DecalModule::findSpot(uint64_t key) const
@@ -674,6 +845,159 @@ bool DecalModule::mergeStains(const RenderContext& context)
     m_commands.push_back(std::move(command));
 
   return true;
+}
+
+bool DecalModule::placeImage(AtlasImage& image)
+{
+  if (image.placed)
+    return true;
+
+  if (image.unplaced)
+    return false;
+
+  image.unplaced = true; // unless it's placed below
+  const std::shared_ptr<const TextureData> source =
+      m_assets.imageTexture(image.image);
+
+  if (!source || source->width == 0 || source->height == 0 ||
+      source->rgba.size() <
+          static_cast<std::size_t>(source->width) * source->height * 4)
+  {
+    LOG_WARN("A projected decal's image '" + image.image +
+             "' couldn't be read: its marks aren't drawn");
+    return false;
+  }
+
+  const TextureData fitted =
+      fitDecalImage(*source, std::max(m_atlasSize / 4, 1u));
+  const std::optional<glm::uvec4> at =
+      m_atlas.place(glm::uvec2(fitted.width, fitted.height));
+
+  if (!at)
+  {
+    LOG_WARN("The decal atlas is full: image '" + image.image +
+             "' isn't drawn (a bigger atlas: setAtlasSize())");
+    return false;
+  }
+
+  m_renderer->writeDecalAtlas(0, *at, fitted);
+  image.normalMap = false;
+
+  if (!image.normalImage.empty())
+  {
+    const std::shared_ptr<const TextureData> normal =
+        m_assets.imageTexture(image.normalImage);
+    const TextureData fittedNormal =
+        normal && !normal->rgba.empty()
+            ? fitDecalImage(*normal, std::max(fitted.width, fitted.height))
+            : TextureData{};
+
+    if (fittedNormal.width == fitted.width &&
+        fittedNormal.height == fitted.height)
+    {
+      m_renderer->writeDecalAtlas(1, *at, fittedNormal);
+      image.normalMap = true;
+    }
+    else
+      LOG_WARN("A projected decal's normal map '" + image.normalImage +
+               "' isn't its image's shape: it's drawn flat");
+  }
+
+  image.rect = glm::vec4(*at) / static_cast<float>(m_atlasSize);
+  image.placed = true;
+  image.unplaced = false;
+  return true;
+}
+
+void DecalModule::project(const RenderContext& context)
+{
+  if (!context.decals || context.space2D)
+    return;
+
+  if (m_projectedLive > 0 && ensureAtlas())
+    for (Projected& mark : m_projected)
+    {
+      if (!mark.live)
+        continue;
+
+      glm::mat4 box = mark.box;
+
+      // It goes with the entity it's on.
+      if (mark.following)
+      {
+        const auto* world =
+            mark.follow
+                ? mark.follow.getComponent<const WorldTransformComponent>()
+                : nullptr;
+
+        if (!world)
+        {
+          mark.live = false;
+          --m_projectedLive;
+          continue;
+        }
+
+        box = world->matrix() * box;
+      }
+
+      Look& look = m_looks[mark.look];
+
+      if (look.atlasImage < 0)
+        look.atlasImage = atlasImage(look.image, look.normalImage);
+
+      if (look.atlasImage < 0 || !placeImage(m_atlasImages[look.atlasImage]))
+        continue;
+
+      const AtlasImage& image = m_atlasImages[look.atlasImage];
+      ProjectedDecal decal;
+      decal.boxToWorld = box;
+      decal.rect = image.rect;
+      decal.color = mark.color;
+
+      if (mark.lifetime > 0.0f)
+        decal.color.a *=
+            glm::clamp(1.0f - mark.age / mark.lifetime, 0.0f, 1.0f);
+
+      decal.roughness = look.roughness;
+      decal.normalMap = image.normalMap;
+      context.decals->push_back(decal);
+    }
+
+  if (!m_registry)
+    return;
+
+  for (auto [entity, world, projector] :
+       m_registry->query<WorldTransformComponent, DecalProjectorComponent>())
+  {
+    if (!projector.enabled || projector.texture.empty())
+      continue;
+
+    if (!ensureAtlas())
+      return;
+
+    // Its image's place in the atlas, kept on it until its images change.
+    const int32_t kept = projector.atlasImage;
+
+    if (kept < 0 || static_cast<std::size_t>(kept) >= m_atlasImages.size() ||
+        m_atlasImages[kept].image != projector.texture ||
+        m_atlasImages[kept].normalImage != projector.normalTexture)
+      projector.atlasImage =
+          atlasImage(projector.texture, projector.normalTexture);
+
+    if (projector.atlasImage < 0 ||
+        !placeImage(m_atlasImages[projector.atlasImage]))
+      continue;
+
+    const AtlasImage& image = m_atlasImages[projector.atlasImage];
+    ProjectedDecal decal;
+    decal.boxToWorld = glm::scale(world.matrix(), projector.size);
+    decal.rect = image.rect;
+    decal.color = projector.color;
+    decal.roughness = std::clamp(projector.roughness, 0.0f, 1.0f);
+    decal.angleFade = std::clamp(projector.angleFade, 0.0f, 1.0f);
+    decal.normalMap = image.normalMap;
+    context.decals->push_back(decal);
+  }
 }
 
 void DecalModule::removeSpot(std::size_t slot)

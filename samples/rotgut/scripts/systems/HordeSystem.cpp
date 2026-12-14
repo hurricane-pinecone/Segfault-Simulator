@@ -7,6 +7,7 @@
 #include <engine/core/ecs/queryView.h>
 #include <engine/core/math/angles.h>
 #include <engine/core/math/randomDraws.h>
+#include <engine/core/util/random.h>
 #include <engine/runtime/facilities/assets.h>
 #include <engine/runtime/facilities/physics3D.h>
 #include <engine/runtime/facilities/prefabs.h>
@@ -16,8 +17,8 @@
 #include "data/ArenaSpec.h"
 #include "data/Events.h"
 #include "data/Placement.h"
-#include "data/Random.h"
 #include "data/RunState.h"
+#include "data/Settings.h"
 
 #include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
@@ -27,7 +28,6 @@
 
 #include <algorithm>
 #include <optional>
-#include <random>
 #include <tuple>
 #include <vector>
 
@@ -49,7 +49,7 @@ constexpr float ROOM = 0.5f;
 
 void HordeSystem::create()
 {
-  m_random = runRandom();
+  m_random = sfs::random::Stream::named("horde");
   registry->addSceneData<Horde>();
   events().on<TileClearedEvent>(this, &HordeSystem::onTileCleared);
   events().on<ZombieKilledEvent>(this, &HordeSystem::onZombieKilled);
@@ -59,7 +59,8 @@ void HordeSystem::update(double deltaTime)
 {
   Horde* horde = registry->sceneData<Horde>();
   const RunState* run = registry->sceneData<const RunState>();
-  const ArenaSpec* arena = assets().find<ArenaSpec>("arena");
+  const Settings* settings = registry->sceneData<const Settings>();
+  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
 
   if (!horde || !run || !arena || run->phase != RunPhase::Playing)
     return;

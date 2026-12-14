@@ -1,0 +1,136 @@
+{
+ "formatVersion": 1,
+ "type": "ParticleEffectAsset",
+ "fields": {
+  "effect": {
+   "shape": "Circle",
+   "shapeRadius": 0.25,
+   "burstCount": 1,
+   "lifetime": {
+    "min": 0.5,
+    "max": 1.1
+   },
+   "speed": {
+    "min": 0.3,
+    "max": 1.2
+   },
+   "launchHeightSpeed": {
+    "min": 1.5,
+    "max": 3.5
+   },
+   "size": {
+    "min": 0.025,
+    "max": 0.05
+   },
+   "stretch": 0.03,
+   "colorOverLife": {
+    "stops": [
+     {
+      "t": 0.0,
+      "color": [
+       6.0,
+       3.0,
+       0.8
+      ]
+     },
+     {
+      "t": 1.0,
+      "color": [
+       2.0,
+       0.3,
+       0.05
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "t": 0.0,
+      "color": [
+       1.0,
+       1.0,
+       1.0
+      ]
+     }
+    ],
+    "count": 2
+   },
+   "alphaOverLife": {
+    "stops": [
+     {
+      "t": 0.0,
+      "value": 1.0
+     },
+     {
+      "t": 1.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     },
+     {
+      "t": 0.0,
+      "value": 0.0
+     }
+    ],
+    "count": 2
+   },
+   "blend": "Additive",
+   "maxParticles": 4
+  }
+ }
+}

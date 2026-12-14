@@ -85,6 +85,9 @@ protected:
    */
   inline facility::DebugDraw debugDraw() const;
 
+  /** The scene's marks on its surfaces (facility::Decals). */
+  inline facility::Decals decals() const;
+
   /** Deformable ground (facility::Deformation). */
   inline facility::Deformation deformation() const;
 
@@ -103,6 +106,8 @@ protected:
   inline facility::Meshes meshes() const;
   /** The scene's navigation (facility::Navigation). */
   inline facility::Navigation navigation() const;
+  /** The scene's particle effects: one-off bursts (facility::Particles). */
+  inline facility::Particles particles() const;
   /** The scene's 3D physics (facility::Physics3D). */
   inline facility::Physics3D physics() const;
   /** Prefab copies made as the game runs (facility::Prefabs). */

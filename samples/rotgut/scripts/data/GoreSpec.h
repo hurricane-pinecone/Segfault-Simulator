@@ -39,6 +39,15 @@ struct GoreSpec : sfs::ScriptableObject
   std::vector<BloodStain> smears;
   /** A splash's length, in metres. */
   [[sfs::range(0.1, 10)]] float splatterSize = 1.6f;
+  /** A wound's mark on the body hit, in metres across. */
+  [[sfs::range(0.05, 2)]] float woundSize = 0.35f;
+  /** A splash's mark on a wall or car behind a hit, in metres across. */
+  [[sfs::range(0.1, 5)]] float spatterSize = 0.9f;
+  /** How far behind a hit blood reaches a wall or car, in metres. */
+  [[sfs::range(0, 10)]] float spatterReach = 2.5f;
+  /** How deep a mark on a body, wall or car reaches round its surface, in
+   *  metres. */
+  [[sfs::range(0.05, 2)]] float markDepth = 0.5f;
   /** A pool's width under a body, in metres. */
   [[sfs::range(0.1, 10)]] float poolSize = 1.8f;
   /** Seconds a pool takes to well up under a body. */
