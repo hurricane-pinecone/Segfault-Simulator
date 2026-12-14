@@ -85,7 +85,7 @@ struct [[sfs::reflect]] AnimatorState
   /** Its name, as transitions and game code give it. */
   std::string name;
   /** Where the editor's state graph draws it. */
-  [[sfs::hide]] glm::vec2 position{0.0f};
+  glm::vec2 position{0.0f};
   /** How fast it plays (1 as made). */
   [[sfs::range(-3, 3)]] float speed = 1.0f;
   /** A Float parameter its speed is multiplied by (empty: none). */
@@ -117,6 +117,32 @@ struct [[sfs::reflect]] AnimatorTransition
 };
 
 /**
+ * A state machine of its own over part of the body, as Unity's animator
+ * layers (with an avatar mask) and Unreal's layered blend per bone are: an
+ * upper body that attacks while the legs walk. Its states and transitions
+ * work as the base layer's do, on the same parameters, and its pose replaces
+ * what the layers below it give the joints it moves, by its weight. A state
+ * with no clip lets the layers below show through, so fading into one from
+ * a clip fades the layer out.
+ */
+struct [[sfs::reflect]] AnimatorLayer
+{
+  /**
+   * The joints (by their entities' names) whose branches it moves: each and
+   * everything below it. Empty: the whole body.
+   */
+  std::vector<std::string> joints;
+  /** Its name, as the editor shows it. */
+  std::string name;
+  /** Its states; the first is where it starts. */
+  std::vector<AnimatorState> states;
+  /** The ways between its states. */
+  std::vector<AnimatorTransition> transitions;
+  /** How much its pose counts over the layers below (1: it replaces them). */
+  [[sfs::range(0, 1)]] float weight = 1.0f;
+};
+
+/**
  * An animator's state machine, as Unity's Animator Controller and Unreal's
  * animation state machines are: the parameters game code sets, the states
  * (clips and blend spaces) and the transitions between them. An
@@ -130,9 +156,15 @@ struct [[sfs::reflect]] AnimatorTransition
  * One asset is shared by every animator that uses it. Any-state transitions
  * are tried first, then the current state's own, each in the order written;
  * the first that holds is taken.
+ *
+ * Its own states and transitions are its base layer, which moves the whole
+ * body; `layers` run over it, each in a state of its own (see
+ * AnimatorLayer), later ones over earlier ones.
  */
 struct AnimatorController : ScriptableObject
 {
+  /** The layers over the base one, lowest first. */
+  std::vector<AnimatorLayer> layers;
   /** The values game code sets. */
   std::vector<AnimatorParameter> parameters;
   /** Its states; the first is where it starts. */

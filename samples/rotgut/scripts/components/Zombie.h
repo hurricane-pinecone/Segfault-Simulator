@@ -47,6 +47,8 @@ struct [[sfs::component]] Zombie
   [[sfs::hide]] float pace = 1.0f;
   /** Seconds until it can strike again. */
   [[sfs::hide]] float cooldown = 0.0f;
+  /** Whether it's swinging at its prey (near enough, on its feet). */
+  [[sfs::hide]] bool swinging = false;
 };
 
 /** Whether a zombie has a part still. */

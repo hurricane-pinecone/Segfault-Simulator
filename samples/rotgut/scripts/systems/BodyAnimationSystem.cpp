@@ -57,7 +57,13 @@ void BodyAnimationSystem::update(double)
 
     const bool dead =
         entity.hasComponent<Dead>() || entity.hasComponent<Downed>();
+    const auto* zombie = entity.getComponent<const Zombie>();
     animation.setBool(rig, DEAD, dead);
+    // Its upper body swings (over its legs' walk) while it's on its feet and
+    // near its prey.
+    const bool knocked = entity.hasComponent<KnockedDown>();
+    const bool swinging = zombie && zombie->swinging && !dead && !knocked;
+    animation.setBool(rig, ATTACKING, swinging);
 
     if (dead)
       continue;
@@ -76,15 +82,12 @@ void BodyAnimationSystem::update(double)
     }
 
     body.gettingUp = false;
-    const auto* zombie = entity.getComponent<const Zombie>();
-    const bool attacking = zombie && zombie->state == ZombieState::Attacking;
     const bool crawling = zombie && zombie->state == ZombieState::Crawling;
-    animation.setBool(rig, ATTACKING, attacking);
     animation.setBool(rig, CRAWLING, crawling);
 
     // A swing lands once a pass (its "hit" marker): played at the pace that
     // gives its spec's blows a second.
-    if (attacking)
+    if (swinging)
       if (const float swing = animation.length(rig, "Attack"); swing > 0.0f)
         animation.setFloat(rig,
                            ATTACK_PACE,

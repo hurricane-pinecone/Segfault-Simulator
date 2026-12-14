@@ -93,6 +93,39 @@ AnimatorController controller()
   return made;
 }
 
+// controller() with an "Upper Body" layer over the arms (and what's below
+// them): None (no clip), and Swing (attack) while attacking.
+AnimatorController layered()
+{
+  AnimatorController made = controller();
+  AnimatorLayer upper;
+  upper.name = "Upper Body";
+  upper.joints = {"ArmL", "ArmR"};
+  upper.weight = 0.75f;
+  AnimatorState none;
+  none.name = "None";
+  AnimatorState swing;
+  swing.name = "Swing";
+  swing.clip = "attack";
+  AnimatorState die;
+  die.name = "Die";
+  upper.states = {none, swing, die};
+  AnimatorTransition toSwing;
+  toSwing.from = "None";
+  toSwing.to = "Swing";
+  toSwing.conditions = {condition("attacking", ConditionTest::IsTrue)};
+  AnimatorTransition back;
+  back.from = "Swing";
+  back.to = "None";
+  back.conditions = {condition("attacking", ConditionTest::IsFalse)};
+  AnimatorTransition toDie;
+  toDie.to = "Die";
+  toDie.conditions = {condition("dead", ConditionTest::IsTrue)};
+  upper.transitions = {toSwing, back, toDie};
+  made.layers = {upper};
+  return made;
+}
+
 std::vector<float> initial(const AnimatorGraph& graph)
 {
   std::vector<float> values;
@@ -154,7 +187,7 @@ int main()
     CHECK(graph.motions.size() == 4u);
     CHECK(graph.parameters.size() == 4u);
     // The from-any ones first: Die and Jump.
-    CHECK(graph.anyCount == 2u);
+    CHECK(graph.layers[0].anyCount == 2u);
     CHECK(graph.transitions.size() == 5u);
     const AnimatorGraph::Motion& locomotion = graph.motions[0];
     CHECK(locomotion.blendCount == 2u);
@@ -191,21 +224,22 @@ int main()
     const AnimatorGraph graph = compileAnimatorGraph(set, &source);
     std::vector<float> values = initial(graph);
     AnimationPlayback playback;
-    playback.play(graph.entry);
-    CHECK(chooseTransition(graph, *playback.current(), true, values) ==
+    playback.play(graph.layers[0].entry);
+    CHECK(chooseTransition(graph, 0, *playback.current(), true, values) ==
           kNoAnimationIndex);
     values[1] = 1.0f; // attacking
-    uint16_t taken = chooseTransition(graph, *playback.current(), true, values);
+    uint16_t taken =
+        chooseTransition(graph, 0, *playback.current(), true, values);
     CHECK(taken != kNoAnimationIndex);
     takeTransition(graph, taken, playback, values);
     CHECK(playback.current()->motion == graph.findMotion("Attack"));
     // Dead and attacking: the any-state transition comes first.
     values[2] = 1.0f;
-    taken = chooseTransition(graph, *playback.current(), true, values);
+    taken = chooseTransition(graph, 0, *playback.current(), true, values);
     takeTransition(graph, taken, playback, values);
     CHECK(playback.current()->motion == graph.findMotion("Die"));
     // Into the state playing, an any-state one is skipped.
-    CHECK(chooseTransition(graph, *playback.current(), false, values) ==
+    CHECK(chooseTransition(graph, 0, *playback.current(), false, values) ==
           kNoAnimationIndex);
   }
 
@@ -216,10 +250,10 @@ int main()
     const AnimatorGraph graph = compileAnimatorGraph(set, &source);
     std::vector<float> values = initial(graph);
     AnimationPlayback playback;
-    playback.play(graph.entry);
+    playback.play(graph.layers[0].entry);
     values[3] = 1.0f;
     const uint16_t taken =
-        chooseTransition(graph, *playback.current(), true, values);
+        chooseTransition(graph, 0, *playback.current(), true, values);
     takeTransition(graph, taken, playback, values);
     CHECK(playback.current()->motion == graph.findMotion("Jump"));
     CHECK(values[3] == 0.0f);
@@ -234,9 +268,10 @@ int main()
     AnimationPlayback::Layer layer;
     layer.motion = graph.findMotion("Jump");
     layer.time = 0.9f;
-    CHECK(chooseTransition(graph, layer, false, values) == kNoAnimationIndex);
+    CHECK(chooseTransition(graph, 0, layer, false, values) ==
+          kNoAnimationIndex);
     layer.time = 1.0f;
-    const uint16_t taken = chooseTransition(graph, layer, false, values);
+    const uint16_t taken = chooseTransition(graph, 0, layer, false, values);
     CHECK(taken != kNoAnimationIndex);
     CHECK(graph.transitions[taken].to == graph.findMotion("Locomotion"));
 
@@ -260,18 +295,20 @@ int main()
     const AnimatorGraph graph = compileAnimatorGraph(set, &source);
     std::vector<float> values = initial(graph);
     AnimationPlayback playback;
-    playback.play(graph.entry);
+    playback.play(graph.layers[0].entry);
     values[1] = 1.0f;
-    takeTransition(graph,
-                   chooseTransition(graph, *playback.current(), true, values),
-                   playback,
-                   values);
+    takeTransition(
+        graph,
+        chooseTransition(graph, 0, *playback.current(), true, values),
+        playback,
+        values);
     playback.fade(0.1f);
     values[2] = 1.0f;
-    takeTransition(graph,
-                   chooseTransition(graph, *playback.current(), true, values),
-                   playback,
-                   values);
+    takeTransition(
+        graph,
+        chooseTransition(graph, 0, *playback.current(), true, values),
+        playback,
+        values);
     float total = 0.0f;
 
     for (const AnimationPlayback::Layer& layer : playback.layers())
@@ -416,6 +453,95 @@ int main()
     advanceLayer(graph, set, layer, 0.6f, true, values, &reached);
     CHECK((names == Names{"start", "hit"}));
     CHECK(!layer.fresh);
+  }
+
+  TEST("a layer should compile into its own range, after the base")
+  {
+    const AnimatorController source = layered();
+    const AnimatorGraph graph = compileAnimatorGraph(clips(), &source);
+    CHECK(graph.layers.size() == 2u);
+    const AnimatorGraph::Layer& upper = graph.layers[1];
+    CHECK(graph.layers[0].motionFirst == 0u);
+    CHECK(graph.layers[0].motionCount == 4u);
+    CHECK(upper.motionFirst == 4u);
+    CHECK(upper.motionCount == 3u);
+    CHECK(upper.entry == 4u);
+    CHECK(upper.name == "Upper Body");
+    CHECK((upper.joints == Names{"ArmL", "ArmR"}));
+    CHECK(upper.weight == 0.75f);
+    CHECK(upper.anyCount == 1u);
+    CHECK(graph.motions[upper.motionFirst].clip == kNoAnimationIndex);
+  }
+
+  TEST("a state's name should be found in its own layer only")
+  {
+    const AnimatorController source = layered();
+    const AnimatorGraph graph = compileAnimatorGraph(clips(), &source);
+    CHECK(graph.findMotion("Die") == 2u);
+    CHECK(graph.findMotion("Die", 1) == 6u);
+    CHECK(graph.findMotion("Swing") == kNoAnimationIndex);
+    CHECK(graph.findMotion(animationName("Swing"), 1) == 5u);
+    CHECK(graph.findMotion("Swing", 2) == kNoAnimationIndex);
+  }
+
+  TEST("each layer should take its own transitions, on the same parameters")
+  {
+    const AnimatorController source = layered();
+    const AnimatorGraph graph = compileAnimatorGraph(clips(), &source);
+    std::vector<float> values = initial(graph);
+    AnimationPlayback base;
+    AnimationPlayback upper;
+    base.play(graph.layers[0].entry);
+    upper.play(graph.layers[1].entry);
+    values[1] = 1.0f; // attacking
+    const uint16_t baseTaken =
+        chooseTransition(graph, 0, *base.current(), true, values);
+    const uint16_t upperTaken =
+        chooseTransition(graph, 1, *upper.current(), true, values);
+    CHECK(graph.transitions[baseTaken].to == graph.findMotion("Attack"));
+    CHECK(graph.transitions[upperTaken].to == graph.findMotion("Swing", 1));
+    takeTransition(graph, upperTaken, upper, values);
+    values[2] = 1.0f; // dead: each layer's own from-any transition
+    CHECK(graph
+              .transitions[chooseTransition(
+                  graph, 1, *upper.current(), true, values)]
+              .to == graph.findMotion("Die", 1));
+    CHECK(graph
+              .transitions[chooseTransition(
+                  graph, 0, *base.current(), true, values)]
+              .to == graph.findMotion("Die"));
+  }
+
+  TEST("a layer whose states collide should be left out, the rest kept")
+  {
+    AnimatorController source = layered();
+    source.layers[0].states[2].name = "None";
+    const AnimatorGraph graph = compileAnimatorGraph(clips(), &source);
+    CHECK(graph.controlled);
+    CHECK(graph.layers.size() == 1u);
+    CHECK(graph.motions.size() == 4u);
+  }
+
+  TEST("a clip set alone should be one layer of every clip")
+  {
+    const AnimatorGraph graph = compileAnimatorGraph(clips(), nullptr);
+    CHECK(graph.layers.size() == 1u);
+    CHECK(graph.layers[0].motionCount == 4u);
+    CHECK(graph.layers[0].joints.empty());
+  }
+
+  TEST("a layer's edit should change the fingerprint")
+  {
+    AnimatorController source = layered();
+    const uint64_t before = fingerprintOf(source);
+    source.layers[0].joints.push_back("Head");
+    CHECK(fingerprintOf(source) != before);
+    source = layered();
+    source.layers[0].weight = 0.5f;
+    CHECK(fingerprintOf(source) != before);
+    source = layered();
+    source.states[0].position = {40.0f, 10.0f};
+    CHECK(fingerprintOf(source) == before);
   }
 
   return testing::report("animatorGraphTests");

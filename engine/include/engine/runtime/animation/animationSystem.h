@@ -170,12 +170,33 @@ private:
   };
 
   void advance(AnimatorComponent& animator, float seconds, bool running);
+  // One of its layers over the base: its transition (one an update), then
+  // its fades moved on, markers from its newest (into m_markers).
+  void advanceOver(AnimatorComponent& animator,
+                   std::size_t layer,
+                   float step,
+                   bool moving);
   void bind(const Entity& entity, AnimatorBinding& binding);
   void bindNodes(const Entity& entity, AnimatorBinding& binding);
   void bindSkins(AnimatorBinding& binding);
   // Blends m_pose from where its ragdoll let go of its joints, by how much
   // of the blend is left.
   void blendFromLetGo(const Entity& entity, const AnimatorBinding& binding);
+  // One layer's fades sampled and blended over m_pose: each clip by its
+  // fade's weight times its share of its motion, times `weight`; what's left
+  // (fades of no clip, and 1 - weight) keeps m_pose. Only the nodes `mask`
+  // holds (null: all).
+  void blendLayer(AnimatorBinding& binding,
+                  const AnimationSet& set,
+                  const AnimatorGraph& graph,
+                  const AnimationPlayback& playback,
+                  std::span<const float> parameters,
+                  float weight,
+                  const char* mask);
+  // Which nodes each of its graph's layers over the base moves (its
+  // binding's layerMasks), from their joints' names (one not below it
+  // warned about once).
+  void buildMasks(const AnimatorComponent& animator, AnimatorBinding& binding);
   // The animator's clips (null: none, or not loaded); `waiting` says whether
   // they, or a mesh that tells whose they are, are still loading.
   std::shared_ptr<const AnimationSet>
@@ -199,7 +220,8 @@ private:
   // Samples its clips, blends from a ragdoll's let-go, moves its joints
   // (playing) and poses its skinned meshes.
   void pose(const Entity& entity, AnimatorComponent& animator, float seconds);
-  // Its clips' layers sampled and blended into m_pose, from rest.
+  // Its layers sampled and blended into m_pose, from rest: the base, then
+  // each over it.
   void sample(AnimatorComponent& animator);
   // Each skinned mesh's palette and bounds, to the mesh library.
   void skin(const AnimatorBinding& binding);
@@ -231,7 +253,7 @@ private:
   std::vector<JointPose> m_pose;
   // Each clip of the mix posed, one after another, the nodes of each.
   std::vector<JointPose> m_posed;
-  // Unknown parameter names warned about: (controller, name).
+  // Unknown parameter and joint names warned about: (controller, name).
   mutable std::vector<std::pair<const void*, uint32_t>> m_warned;
 };
 

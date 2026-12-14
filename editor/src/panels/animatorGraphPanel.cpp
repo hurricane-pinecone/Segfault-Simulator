@@ -143,17 +143,55 @@ void renameParameter(sfs::AnimatorController& controller,
       state.speedParameter = to;
   }
 
-  for (sfs::AnimatorTransition& transition : controller.transitions)
-    for (sfs::AnimatorCondition& condition : transition.conditions)
-      if (condition.parameter == from)
-        condition.parameter = to;
+  const auto inTransitions =
+      [&](std::vector<sfs::AnimatorTransition>& transitions)
+  {
+    for (sfs::AnimatorTransition& transition : transitions)
+      for (sfs::AnimatorCondition& condition : transition.conditions)
+        if (condition.parameter == from)
+          condition.parameter = to;
+  };
+  inTransitions(controller.transitions);
+
+  for (sfs::AnimatorLayer& layer : controller.layers)
+  {
+    for (sfs::AnimatorState& state : layer.states)
+    {
+      if (state.blendParameter == from)
+        state.blendParameter = to;
+
+      if (state.speedParameter == from)
+        state.speedParameter = to;
+    }
+
+    inTransitions(layer.transitions);
+  }
 }
 
-void renameState(sfs::AnimatorController& controller,
+// States never placed (all at one spot, as a controller written by a script
+// has them) laid out in rows, the starting state first; the layout is saved
+// with the first edit.
+void layOut(std::vector<sfs::AnimatorState>& states)
+{
+  const bool unplaced =
+      states.size() > 1 &&
+      std::all_of(states.begin(),
+                  states.end(),
+                  [&states](const sfs::AnimatorState& state)
+                  { return state.position == states.front().position; });
+
+  if (unplaced)
+    for (std::size_t i = 0; i < states.size(); ++i)
+      states[i].position = {
+          static_cast<float>(i % LAYOUT_COLUMNS) * LAYOUT_STEP.x,
+          static_cast<float>(i / LAYOUT_COLUMNS) * LAYOUT_STEP.y};
+}
+
+void renameState(std::vector<sfs::AnimatorTransition>& transitions,
                  const std::string& from,
                  const std::string& to)
 {
-  for (sfs::AnimatorTransition& transition : controller.transitions)
+  for (sfs::AnimatorTransition& transition : transitions)
   {
     if (!from.empty() && transition.from == from)
       transition.from = to;
@@ -163,14 +201,14 @@ void renameState(sfs::AnimatorController& controller,
   }
 }
 
-std::string freeName(const sfs::AnimatorController& controller,
+std::string freeName(const std::vector<sfs::AnimatorState>& states,
                      const std::string& base)
 {
   for (int n = 1;; ++n)
   {
     const std::string name = n == 1 ? base : base + " " + std::to_string(n);
-    const bool taken = std::any_of(controller.states.begin(),
-                                   controller.states.end(),
+    const bool taken = std::any_of(states.begin(),
+                                   states.end(),
                                    [&name](const sfs::AnimatorState& state)
                                    { return state.name == name; });
 
@@ -228,7 +266,10 @@ void AnimatorGraphPanel::drawContents(EditorContext& context)
   const float boardWidth = std::max(width - m_sidebarWidth, 120.0f);
 
   if (ImGui::BeginChild("board", ImVec2(boardWidth, 0.0f)))
+  {
+    drawLayerTabs();
     drawBoard(context);
+  }
 
   ImGui::EndChild();
   ImGui::SameLine();
@@ -266,22 +307,10 @@ bool AnimatorGraphPanel::load(EditorContext& context)
       *type, &m_asset, data->value("fields", nlohmann::json::object()));
   m_saved = serializer.saveObject(*type, &m_asset);
 
-  // States never placed (all at one spot, as a controller written by a
-  // script has them) are laid out in rows, the starting state first; the
-  // layout is saved with the first edit.
-  const bool unplaced =
-      m_asset.states.size() > 1 &&
-      std::all_of(m_asset.states.begin(),
-                  m_asset.states.end(),
-                  [this](const sfs::AnimatorState& state) {
-                    return state.position == m_asset.states.front().position;
-                  });
+  layOut(m_asset.states);
 
-  if (unplaced)
-    for (std::size_t i = 0; i < m_asset.states.size(); ++i)
-      m_asset.states[i].position = {
-          static_cast<float>(i % LAYOUT_COLUMNS) * LAYOUT_STEP.x,
-          static_cast<float>(i / LAYOUT_COLUMNS) * LAYOUT_STEP.y};
+  for (sfs::AnimatorLayer& layer : m_asset.layers)
+    layOut(layer.states);
 
   m_board.frame();
   return true;
@@ -302,13 +331,18 @@ void AnimatorGraphPanel::drawBoard(EditorContext& context)
   {
     const auto* animator = on.rig.getComponent<const sfs::AnimatorComponent>();
     const sfs::AnimatorGraph* graph = animator->binding.graph.get();
+    // The layer shown's: the base, or one over it.
+    const sfs::AnimationPlayback* playback =
+        m_layer == 0 ? &animator->playback
+        : m_layer <= animator->layerPlayback.size()
+            ? &animator->layerPlayback[m_layer - 1]
+            : nullptr;
 
-    if (graph)
-      for (const sfs::AnimationPlayback::Layer& layer :
-           animator->playback.layers())
+    if (graph && playback)
+      for (const sfs::AnimationPlayback::Layer& layer : playback->layers())
         if (layer.motion < graph->motions.size())
         {
-          if (&layer == animator->playback.current())
+          if (&layer == playback->current())
           {
             playing = graph->motions[layer.motion].name;
             played = layer.time;
@@ -322,12 +356,12 @@ void AnimatorGraphPanel::drawBoard(EditorContext& context)
   // cross them.
   m_boxes.clear();
   std::vector<std::vector<std::string>> lines;
-  lines.reserve(m_asset.states.size() + 1);
+  lines.reserve(states().size() + 1);
   ImVec2 least(FLT_MAX, FLT_MAX);
 
-  for (std::size_t i = 0; i < m_asset.states.size(); ++i)
+  for (std::size_t i = 0; i < states().size(); ++i)
   {
-    const sfs::AnimatorState& state = m_asset.states[i];
+    const sfs::AnimatorState& state = states()[i];
     lines.push_back(linesOf(state));
 
     if (state.name == playing)
@@ -342,7 +376,7 @@ void AnimatorGraphPanel::drawBoard(EditorContext& context)
     least = ImVec2(std::min(least.x, min.x), std::min(least.y, min.y));
   }
 
-  if (m_asset.states.empty())
+  if (states().empty())
     least = ImVec2(0.0f, 0.0f);
 
   lines.push_back({"From any state"});
@@ -397,17 +431,16 @@ void AnimatorGraphPanel::drawBoard(EditorContext& context)
       if (box && box->id != ANY_BOX)
       {
         sfs::AnimatorTransition made;
-        made.from =
-            *m_linkFrom >= 0
-                ? m_asset.states[static_cast<std::size_t>(*m_linkFrom)].name
-                : std::string();
-        made.to = m_asset.states[box->id - 1].name;
+        made.from = *m_linkFrom >= 0
+                        ? states()[static_cast<std::size_t>(*m_linkFrom)].name
+                        : std::string();
+        made.to = states()[box->id - 1].name;
 
         if (made.from != made.to)
         {
-          m_asset.transitions.push_back(made);
+          transitions().push_back(made);
           m_selectedTransition =
-              static_cast<std::ptrdiff_t>(m_asset.transitions.size()) - 1;
+              static_cast<std::ptrdiff_t>(transitions().size()) - 1;
           m_board.clearSelection();
         }
       }
@@ -419,11 +452,11 @@ void AnimatorGraphPanel::drawBoard(EditorContext& context)
     if (box)
       return board::Press::Unhandled;
 
-    for (std::size_t i = 0; i < m_asset.transitions.size(); ++i)
+    for (std::size_t i = 0; i < transitions().size(); ++i)
     {
       ImVec2 from, to;
 
-      if (endsOf(m_asset.transitions[i], from, to) &&
+      if (endsOf(transitions()[i], from, to) &&
           board::linkDistance(mouse,
                               m_board.view().toScreen(from),
                               m_board.view().toScreen(to),
@@ -442,8 +475,8 @@ void AnimatorGraphPanel::drawBoard(EditorContext& context)
   const board::Input input = m_board.handleMouse(m_boxes, claim);
 
   for (const board::BoxMove& move : input.moved)
-    if (move.id != ANY_BOX && move.id - 1 < m_asset.states.size())
-      m_asset.states[move.id - 1].position = {move.min.x, move.min.y};
+    if (move.id != ANY_BOX && move.id - 1 < states().size())
+      states()[move.id - 1].position = {move.min.x, move.min.y};
 
   if (!m_board.selection().empty())
     m_selectedTransition = kNone;
@@ -459,9 +492,9 @@ void AnimatorGraphPanel::drawBoard(EditorContext& context)
 
   ImDrawList* draw = m_board.beginDraw();
 
-  for (std::size_t i = 0; i < m_asset.transitions.size(); ++i)
+  for (std::size_t i = 0; i < transitions().size(); ++i)
   {
-    const sfs::AnimatorTransition& transition = m_asset.transitions[i];
+    const sfs::AnimatorTransition& transition = transitions()[i];
     ImVec2 from, to;
 
     if (!endsOf(transition, from, to))
@@ -504,7 +537,7 @@ void AnimatorGraphPanel::drawBoard(EditorContext& context)
     const board::Box& box = m_boxes[i];
     const bool any = box.id == ANY_BOX;
     static const std::string NONE;
-    const std::string& name = any ? NONE : m_asset.states[i].name;
+    const std::string& name = any ? NONE : states()[i].name;
     board::BoxLook look;
     look.title = any ? std::string_view("Any State") : std::string_view(name);
     look.lines = lines[i];
@@ -532,26 +565,24 @@ void AnimatorGraphPanel::drawBoard(EditorContext& context)
 
     ImGui::SetItemTooltip("Then click the state it goes to (Esc: none)");
 
-    if (id != 0 && !any && state < m_asset.states.size())
+    if (id != 0 && !any && state < states().size())
     {
       if (ImGui::MenuItem("Set as Starting State", nullptr, false, state != 0))
       {
-        std::rotate(
-            m_asset.states.begin(),
-            m_asset.states.begin() + static_cast<std::ptrdiff_t>(state),
-            m_asset.states.begin() + static_cast<std::ptrdiff_t>(state) + 1);
+        std::rotate(states().begin(),
+                    states().begin() + static_cast<std::ptrdiff_t>(state),
+                    states().begin() + static_cast<std::ptrdiff_t>(state) + 1);
         m_board.select(boxOf(0));
       }
 
       if (ImGui::MenuItem("Delete State"))
       {
-        const std::string name = m_asset.states[state].name;
-        std::erase_if(m_asset.transitions,
+        const std::string name = states()[state].name;
+        std::erase_if(transitions(),
                       [&name](const sfs::AnimatorTransition& transition) {
                         return transition.from == name || transition.to == name;
                       });
-        m_asset.states.erase(m_asset.states.begin() +
-                             static_cast<std::ptrdiff_t>(state));
+        states().erase(states().begin() + static_cast<std::ptrdiff_t>(state));
         m_board.clearSelection();
         m_selectedTransition = kNone;
       }
@@ -565,10 +596,10 @@ void AnimatorGraphPanel::drawBoard(EditorContext& context)
     if (ImGui::MenuItem("Add State"))
     {
       sfs::AnimatorState state;
-      state.name = freeName(m_asset, "State");
+      state.name = freeName(states(), "State");
       state.position = {m_menuAt.x, m_menuAt.y};
-      m_asset.states.push_back(state);
-      m_board.select(boxOf(m_asset.states.size() - 1));
+      states().push_back(state);
+      m_board.select(boxOf(states().size() - 1));
     }
 
     if (ImGui::MenuItem("Frame All"))
@@ -585,13 +616,113 @@ void AnimatorGraphPanel::drawBoard(EditorContext& context)
       !m_board.busy())
   {
     if (m_selectedTransition != kNone &&
-        static_cast<std::size_t>(m_selectedTransition) <
-            m_asset.transitions.size())
-      m_asset.transitions.erase(m_asset.transitions.begin() +
-                                m_selectedTransition);
+        static_cast<std::size_t>(m_selectedTransition) < transitions().size())
+      transitions().erase(transitions().begin() + m_selectedTransition);
 
     m_selectedTransition = kNone;
   }
+}
+
+void AnimatorGraphPanel::drawLayer(EditorContext& context)
+{
+  if (m_layer == 0 || m_layer > m_asset.layers.size())
+    return;
+
+  sfs::AnimatorLayer& layer = m_asset.layers[m_layer - 1];
+  ImGui::SeparatorText("Layer");
+  drawReflectedFields(
+      context, "AnimatorLayer", &layer, {"joints", "states", "transitions"});
+
+  // Its joints, picked from the preview's model.
+  std::vector<std::string> joints;
+
+  if (m_previewRig.isValid())
+    for (const sfs::Entity& part : sfs::hierarchy::descendants(m_previewRig))
+      if (const auto* name = part.getComponent<const sfs::NameComponent>())
+        joints.push_back(name->name);
+
+  widgets::propertyLabel("Joints");
+  ImGui::TextDisabled(layer.joints.empty() ? "The whole body"
+                                           : "Each with what's below it");
+
+  for (std::size_t i = 0; i < layer.joints.size(); ++i)
+  {
+    ImGui::PushID(static_cast<int>(i));
+    ImGui::Bullet();
+    ImGui::TextUnformatted(layer.joints[i].c_str());
+    ImGui::SameLine();
+
+    if (ImGui::SmallButton("Remove"))
+    {
+      layer.joints.erase(layer.joints.begin() + static_cast<std::ptrdiff_t>(i));
+      ImGui::PopID();
+      break;
+    }
+
+    ImGui::PopID();
+  }
+
+  ImGui::SetNextItemWidth(-FLT_MIN);
+
+  if (ImGui::BeginCombo("##addJoint", "Add Joint"))
+  {
+    for (const std::string& joint : joints)
+      if (std::find(layer.joints.begin(), layer.joints.end(), joint) ==
+              layer.joints.end() &&
+          ImGui::Selectable(joint.c_str()))
+        layer.joints.push_back(joint);
+
+    if (joints.empty())
+      ImGui::TextDisabled("Pick a model for the preview to list its joints");
+
+    ImGui::EndCombo();
+  }
+
+  ImGui::SetItemTooltip("A joint whose branch (it and everything below it) "
+                        "this layer moves");
+
+  if (ImGui::Button("Delete Layer"))
+  {
+    m_asset.layers.erase(m_asset.layers.begin() +
+                         static_cast<std::ptrdiff_t>(m_layer - 1));
+    showLayer(0);
+  }
+}
+
+void AnimatorGraphPanel::drawLayerTabs()
+{
+  if (!ImGui::BeginTabBar("layers", ImGuiTabBarFlags_FittingPolicyScroll))
+    return;
+
+  for (std::size_t i = 0; i <= m_asset.layers.size(); ++i)
+  {
+    const std::string label =
+        (i == 0 ? std::string("Base Layer") : m_asset.layers[i - 1].name) +
+        "###layer" + std::to_string(i);
+
+    if (ImGui::BeginTabItem(label.c_str()))
+    {
+      if (i != m_layer)
+        showLayer(i);
+
+      ImGui::EndTabItem();
+    }
+  }
+
+  if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing))
+  {
+    sfs::AnimatorLayer made;
+    made.name = "Layer " + std::to_string(m_asset.layers.size() + 1);
+    sfs::AnimatorState none;
+    none.name = "None";
+    made.states.push_back(none);
+    m_asset.layers.push_back(made);
+  }
+
+  ImGui::SetItemTooltip("Add a layer: a state machine of its own over part "
+                        "of the body (its None state lets the layers below "
+                        "show through)");
+  ImGui::EndTabBar();
 }
 
 void AnimatorGraphPanel::drawParameters(EditorContext& context)
@@ -750,25 +881,24 @@ void AnimatorGraphPanel::drawSelection(EditorContext& context)
   const std::vector<board::BoxId>& selected = m_board.selection();
 
   if (selected.size() == 1 && selected.front() != ANY_BOX &&
-      selected.front() - 1 < m_asset.states.size())
+      selected.front() - 1 < states().size())
   {
-    sfs::AnimatorState& state = m_asset.states[selected.front() - 1];
+    sfs::AnimatorState& state = states()[selected.front() - 1];
     ImGui::SeparatorText("State");
     const std::string before = state.name;
-    drawReflectedFields(context, "AnimatorState", &state);
+    drawReflectedFields(context, "AnimatorState", &state, {"position"});
 
     if (state.name != before)
-      renameState(m_asset, before, state.name);
+      renameState(transitions(), before, state.name);
 
     return;
   }
 
   if (m_selectedTransition != kNone &&
-      static_cast<std::size_t>(m_selectedTransition) <
-          m_asset.transitions.size())
+      static_cast<std::size_t>(m_selectedTransition) < transitions().size())
   {
     sfs::AnimatorTransition& transition =
-        m_asset.transitions[static_cast<std::size_t>(m_selectedTransition)];
+        transitions()[static_cast<std::size_t>(m_selectedTransition)];
     ImGui::SeparatorText("Transition");
     ImGui::TextDisabled(
         "%s -> %s",
@@ -778,8 +908,7 @@ void AnimatorGraphPanel::drawSelection(EditorContext& context)
 
     if (ImGui::Button("Delete Transition"))
     {
-      m_asset.transitions.erase(m_asset.transitions.begin() +
-                                m_selectedTransition);
+      transitions().erase(transitions().begin() + m_selectedTransition);
       m_selectedTransition = kNone;
     }
 
@@ -793,6 +922,7 @@ void AnimatorGraphPanel::drawSelection(EditorContext& context)
 void AnimatorGraphPanel::drawSidebar(EditorContext& context)
 {
   drawPreview(context);
+  drawLayer(context);
   drawSelection(context);
   drawParameters(context);
 }
@@ -888,14 +1018,21 @@ sfs::AssetId AnimatorGraphPanel::modelToPreview(EditorContext& context) const
   // Or the model with most of the clips its states play.
   std::vector<std::string> wanted;
 
-  for (const sfs::AnimatorState& state : m_asset.states)
+  const auto want = [&wanted](const std::vector<sfs::AnimatorState>& states)
   {
-    if (!state.clip.empty())
-      wanted.push_back(state.clip);
+    for (const sfs::AnimatorState& state : states)
+    {
+      if (!state.clip.empty())
+        wanted.push_back(state.clip);
 
-    for (const sfs::BlendPoint& point : state.blend)
-      wanted.push_back(point.clip);
-  }
+      for (const sfs::BlendPoint& point : state.blend)
+        wanted.push_back(point.clip);
+    }
+  };
+  want(m_asset.states);
+
+  for (const sfs::AnimatorLayer& layer : m_asset.layers)
+    want(layer.states);
 
   sfs::AssetId best;
   std::size_t bestFound = 0;
@@ -992,6 +1129,15 @@ void AnimatorGraphPanel::saveChanges(EditorContext& context)
     context.scriptableObjects->forget(m_controller);
 }
 
+void AnimatorGraphPanel::showLayer(std::size_t layer)
+{
+  m_layer = std::min(layer, m_asset.layers.size());
+  m_board.clearSelection();
+  m_selectedTransition = kNone;
+  m_linkFrom.reset();
+  m_board.frame();
+}
+
 AnimatorGraphPanel::Shown AnimatorGraphPanel::shown(EditorContext& context)
 {
   if (!context.playing)
@@ -1025,9 +1171,30 @@ AnimatorGraphPanel::Shown AnimatorGraphPanel::shown(EditorContext& context)
 
 std::ptrdiff_t AnimatorGraphPanel::stateNamed(const std::string& name) const
 {
-  for (std::size_t i = 0; i < m_asset.states.size(); ++i)
-    if (m_asset.states[i].name == name)
+  for (std::size_t i = 0; i < states().size(); ++i)
+    if (states()[i].name == name)
       return static_cast<std::ptrdiff_t>(i);
 
   return -1;
+}
+
+std::vector<sfs::AnimatorState>& AnimatorGraphPanel::states()
+{
+  return m_layer == 0 || m_layer > m_asset.layers.size()
+             ? m_asset.states
+             : m_asset.layers[m_layer - 1].states;
+}
+
+const std::vector<sfs::AnimatorState>& AnimatorGraphPanel::states() const
+{
+  return m_layer == 0 || m_layer > m_asset.layers.size()
+             ? m_asset.states
+             : m_asset.layers[m_layer - 1].states;
+}
+
+std::vector<sfs::AnimatorTransition>& AnimatorGraphPanel::transitions()
+{
+  return m_layer == 0 || m_layer > m_asset.layers.size()
+             ? m_asset.transitions
+             : m_asset.layers[m_layer - 1].transitions;
 }

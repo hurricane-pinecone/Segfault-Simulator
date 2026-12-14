@@ -38,6 +38,8 @@ void ZombieSystem::update(double deltaTime)
 
   for (auto [entity, zombie, tracker] : getEntities<Zombie, Tracker>())
   {
+    zombie.swinging = false;
+
     if (zombie.state == ZombieState::Dead ||
         (!zombie.ready && !prepare(entity, zombie)))
       continue;
@@ -59,6 +61,10 @@ void ZombieSystem::update(double deltaTime)
     if (!crawling)
       zombie.state =
           tracker.inReach ? ZombieState::Attacking : ZombieState::Walking;
+
+    // On its feet, it swings as it closes in.
+    zombie.swinging = !crawling && tracker.prey.isValid() &&
+                      tracker.distance < spec.swingReach;
 
     // One with no legs bites at its ankles, every attack interval; one on
     // its feet strikes as its swing connects (below).

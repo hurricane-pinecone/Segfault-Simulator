@@ -132,9 +132,15 @@ void AnimationSystem::update(double deltaTime)
       if (graph != binding.graph)
       {
         animator.playback.clear();
+        animator.layerPlayback.clear();
         binding.timeWritten = -1.0f;
         binding.graph = std::move(graph);
       }
+
+      if (binding.graph)
+        animator.layerPlayback.resize(binding.graph->layers.size() - 1);
+
+      buildMasks(animator, binding);
 
       if (binding.graph &&
           animator.parameters.size() != binding.graph->parameters.size())
@@ -238,10 +244,22 @@ bool AnimationSystem::inState(const Entity& animator, AnimationName state) const
       animator.getComponent<const AnimatorComponent>();
   const AnimatorGraph* graph =
       component ? component->binding.graph.get() : nullptr;
-  const AnimationPlayback::Layer* layer =
-      component ? component->playback.current() : nullptr;
-  return graph && layer && layer->motion < graph->motions.size() &&
-         graph->motions[layer->motion].id == state;
+
+  if (!graph)
+    return false;
+
+  const auto in = [graph, state](const AnimationPlayback& playback)
+  {
+    const AnimationPlayback::Layer* playing = playback.current();
+    return playing && playing->motion < graph->motions.size() &&
+           graph->motions[playing->motion].id == state;
+  };
+
+  // Its base layer's state, or one of its other layers'.
+  return in(component->playback) ||
+         std::any_of(component->layerPlayback.begin(),
+                     component->layerPlayback.end(),
+                     in);
 }
 
 float AnimationSystem::length(const Entity& animator,
@@ -258,12 +276,16 @@ float AnimationSystem::length(const Entity& animator,
           set->find(clip.empty() ? std::string_view(component->clip) : clip))
     return found->duration;
 
-  // A state of its controller: as long as it plays now.
+  // A state of its controller, in any layer: as long as it plays now.
   const AnimatorGraph* graph = component->binding.graph.get();
-  const uint16_t motion =
-      graph ? graph->findMotion(clip.empty() ? component->clip
-                                             : std::string(clip))
-            : kNoAnimationIndex;
+  const std::string_view state =
+      clip.empty() ? std::string_view(component->clip) : clip;
+  uint16_t motion = kNoAnimationIndex;
+
+  for (std::size_t layer = 0;
+       graph && layer < graph->layers.size() && motion == kNoAnimationIndex;
+       ++layer)
+    motion = graph->findMotion(state, layer);
 
   if (motion == kNoAnimationIndex)
     return 0.0f;
@@ -375,7 +397,7 @@ void AnimationSystem::advance(AnimatorComponent& animator,
   // A controller starts in its first state.
   if (graph.controlled && animator.clip.empty() && !animator.started &&
       !graph.motions.empty())
-    animator.clip = graph.motions[graph.entry].name;
+    animator.clip = graph.motions[graph.layers[0].entry].name;
 
   // Its clip (or state) changed in its fields (the Inspector, a script), or
   // the scene starts: from where its `time` says.
@@ -404,23 +426,24 @@ void AnimationSystem::advance(AnimatorComponent& animator,
 
   const bool moving = running && animator.playing;
   const std::span<float> parameters = animator.parameters;
+  m_markers.clear();
 
   // Its controller's transitions (one an update).
   if (const AnimationPlayback::Layer* layer = playback.current();
       moving && graph.controlled && layer)
-    if (const uint16_t taken =
-            chooseTransition(graph, *layer, loops(layer->motion), parameters);
+    if (const uint16_t taken = chooseTransition(
+            graph, 0, *layer, loops(layer->motion), parameters);
         taken != kNoAnimationIndex)
     {
       takeTransition(graph, taken, playback, parameters);
       animator.clip = graph.motions[graph.transitions[taken].to].name;
     }
 
+  const float step = seconds * animator.speed;
+
   if (moving)
   {
-    const float step = seconds * animator.speed;
     std::vector<AnimationPlayback::Layer>& layers = playback.layers();
-    m_markers.clear();
     const auto reached = [this](const ClipMarker& marker)
     { m_markers.push_back(marker.id); };
 
@@ -440,6 +463,12 @@ void AnimationSystem::advance(AnimatorComponent& animator,
     playback.fade(step);
   }
 
+  // The layers over it, each in a state of its own.
+  for (std::size_t layer = 1;
+       layer < graph.layers.size() && layer <= animator.layerPlayback.size();
+       ++layer)
+    advanceOver(animator, layer, step, moving);
+
   animator.finished = false;
 
   if (const AnimationPlayback::Layer* layer = playback.current())
@@ -452,6 +481,50 @@ void AnimationSystem::advance(AnimatorComponent& animator,
 
   binding.timeWritten = animator.time;
   animator.started = true;
+}
+
+void AnimationSystem::advanceOver(AnimatorComponent& animator,
+                                  std::size_t layer,
+                                  float step,
+                                  bool moving)
+{
+  const AnimatorGraph& graph = *animator.binding.graph;
+  const AnimationSet& set = *animator.binding.clips;
+  AnimationPlayback& playback = animator.layerPlayback[layer - 1];
+  const std::span<float> parameters = animator.parameters;
+
+  if (!playback.current())
+    playback.play(graph.layers[layer].entry);
+
+  if (!moving)
+    return;
+
+  const auto loops = [&graph](uint16_t motion)
+  { return motion < graph.motions.size() && graph.motions[motion].loop; };
+
+  if (const AnimationPlayback::Layer* current = playback.current())
+    if (const uint16_t taken = chooseTransition(
+            graph, layer, *current, loops(current->motion), parameters);
+        taken != kNoAnimationIndex)
+      takeTransition(graph, taken, playback, parameters);
+
+  std::vector<AnimationPlayback::Layer>& fades = playback.layers();
+  const auto reached = [this](const ClipMarker& marker)
+  { m_markers.push_back(marker.id); };
+
+  for (std::size_t i = 0; i < fades.size(); ++i)
+  {
+    AnimationPlayback::Layer& fade = fades[i];
+    advanceLayer(graph,
+                 set,
+                 fade,
+                 step,
+                 loops(fade.motion),
+                 parameters,
+                 i + 1 == fades.size() ? &reached : nullptr);
+  }
+
+  playback.fade(step);
 }
 
 void AnimationSystem::bind(const Entity& entity, AnimatorBinding& binding)
@@ -581,6 +654,141 @@ void AnimationSystem::blendFromLetGo(const Entity& entity,
     const JointPose poses[2] = {
         m_pose[i], {lay.position, lay.rotation, lay.scale}};
     m_pose[i] = blendPoses(poses, weights);
+  }
+}
+
+void AnimationSystem::blendLayer(AnimatorBinding& binding,
+                                 const AnimationSet& set,
+                                 const AnimatorGraph& graph,
+                                 const AnimationPlayback& playback,
+                                 std::span<const float> parameters,
+                                 float weight,
+                                 const char* mask)
+{
+  const std::size_t count = binding.nodes.size();
+
+  // Each fade's clips (a blend space's two), weighted by the fade's weight
+  // times the clip's share of its motion, each at the same share of itself.
+  const auto eachClip = [&](auto&& use)
+  {
+    for (const AnimationPlayback::Layer& fade : playback.layers())
+    {
+      if (fade.motion >= graph.motions.size())
+        continue;
+
+      const MotionMix mix =
+          mixOf(graph, graph.motions[fade.motion], parameters);
+
+      for (uint8_t c = 0; c < mix.count; ++c)
+        if (mix.clips[c] < set.clips.size())
+        {
+          const AnimationClip& clip = set.clips[mix.clips[c]];
+          use(clip, fade.time * clip.duration, fade.weight * mix.weights[c]);
+        }
+    }
+  };
+
+  std::size_t clips = 0;
+  float counted = 0.0f;
+  eachClip(
+      [&](const AnimationClip&, float, float share)
+      {
+        ++clips;
+        counted += share;
+      });
+  const float total = std::min(weight * counted, 1.0f);
+
+  if (clips == 0 || total <= 0.0f)
+    return;
+
+  // One clip in full over every node: posed where it is.
+  if (clips == 1 && !mask && total >= 1.0f - 1e-4f)
+  {
+    eachClip(
+        [&](const AnimationClip& clip, float time, float)
+        { applyClip(clip, time, targetsFor(binding, set, clip), m_pose); });
+    return;
+  }
+
+  // Each clip posed from what's below, then mixed with it by weight: only
+  // the nodes they move and the layer holds.
+  m_posed.resize(clips * count);
+  m_mixWeights.clear();
+  m_mixWeights.push_back(1.0f - total);
+  std::size_t at = 0;
+  eachClip(
+      [&](const AnimationClip& clip, float time, float share)
+      {
+        const std::span<JointPose> posed(m_posed.data() + at * count, count);
+        std::copy(m_pose.begin(), m_pose.end(), posed.begin());
+        applyClip(clip, time, targetsFor(binding, set, clip), posed);
+        m_mixWeights.push_back(weight * share);
+        ++at;
+      });
+  m_mix.resize(clips + 1);
+
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    if (!binding.animated[i] || (mask && !mask[i]))
+      continue;
+
+    m_mix[0] = m_pose[i];
+
+    for (std::size_t c = 0; c < clips; ++c)
+      m_mix[c + 1] = m_posed[c * count + i];
+
+    m_pose[i] = blendPoses(m_mix, m_mixWeights);
+  }
+}
+
+void AnimationSystem::buildMasks(const AnimatorComponent& animator,
+                                 AnimatorBinding& binding)
+{
+  const AnimatorGraph* graph = binding.graph.get();
+  const std::size_t count = binding.nodes.size();
+  const std::size_t over =
+      graph && !graph->layers.empty() ? graph->layers.size() - 1 : 0;
+  binding.layerMasks.assign(over * count, 0);
+
+  for (std::size_t l = 0; l < over; ++l)
+  {
+    const AnimatorGraph::Layer& layer = graph->layers[l + 1];
+    char* mask = binding.layerMasks.data() + l * count;
+
+    if (layer.joints.empty())
+    {
+      std::fill(mask, mask + count, char{1});
+      continue;
+    }
+
+    for (const std::string& joint : layer.joints)
+    {
+      if (const auto found = binding.byName.find(joint);
+          found != binding.byName.end())
+      {
+        mask[found->second] = 1;
+        continue;
+      }
+
+      const std::pair<const void*, uint32_t> key{
+          animator.controller.get(), animationName(joint).value};
+
+      if (std::find(m_warned.begin(), m_warned.end(), key) == m_warned.end())
+      {
+        m_warned.push_back(key);
+        LOG_WARN("Animator controller '" +
+                 (animator.controller.get()
+                      ? animator.controller.get()->assetName()
+                      : std::string("(none)")) +
+                 "': layer '" + layer.name + "' moves joint '" + joint +
+                 "', which its model hasn't");
+      }
+    }
+
+    // Each joint's branch: nodes come parents first.
+    for (std::size_t i = 0; i < count; ++i)
+      if (const int parent = binding.parents[i]; parent >= 0 && mask[parent])
+        mask[i] = 1;
   }
 }
 
@@ -768,72 +976,32 @@ void AnimationSystem::sample(AnimatorComponent& animator)
     m_pose[i] = binding.animated[i] && m_live ? restOf(binding.nodes[i])
                                               : poseOf(binding.nodes[i]);
 
-  const std::vector<AnimationPlayback::Layer>& layers =
-      animator.playback.layers();
-
-  if (!set || !graph || layers.empty())
+  if (!set || !graph)
     return;
 
-  // Each layer's clips (a blend space's two), weighted by the layer's weight
-  // times the clip's share of its motion, each at the same share of itself.
-  const auto eachClip = [&](auto&& use)
+  // The base layer over the rest pose, then each over what's below it.
+  blendLayer(binding,
+             *set,
+             *graph,
+             animator.playback,
+             animator.parameters,
+             1.0f,
+             nullptr);
+
+  for (std::size_t layer = 1;
+       layer < graph->layers.size() && layer <= animator.layerPlayback.size();
+       ++layer)
   {
-    for (const AnimationPlayback::Layer& layer : layers)
-    {
-      if (layer.motion >= graph->motions.size())
-        continue;
+    const std::size_t at = (layer - 1) * count;
 
-      const MotionMix mix =
-          mixOf(*graph, graph->motions[layer.motion], animator.parameters);
-
-      for (uint8_t c = 0; c < mix.count; ++c)
-        if (mix.clips[c] < set->clips.size())
-        {
-          const AnimationClip& clip = set->clips[mix.clips[c]];
-          use(clip, layer.time * clip.duration, layer.weight * mix.weights[c]);
-        }
-    }
-  };
-
-  std::size_t clips = 0;
-  eachClip([&clips](const AnimationClip&, float, float) { ++clips; });
-
-  if (clips == 0)
-    return;
-
-  if (clips == 1)
-  {
-    eachClip(
-        [&](const AnimationClip& clip, float time, float)
-        { applyClip(clip, time, targetsFor(binding, *set, clip), m_pose); });
-    return;
-  }
-
-  // Each clip posed from rest, then mixed by weight: only the nodes they
-  // move.
-  m_posed.resize(clips * count);
-  m_mixWeights.clear();
-  std::size_t at = 0;
-  eachClip(
-      [&](const AnimationClip& clip, float time, float weight)
-      {
-        const std::span<JointPose> posed(m_posed.data() + at * count, count);
-        std::copy(m_pose.begin(), m_pose.end(), posed.begin());
-        applyClip(clip, time, targetsFor(binding, *set, clip), posed);
-        m_mixWeights.push_back(weight);
-        ++at;
-      });
-  m_mix.resize(clips);
-
-  for (std::size_t i = 0; i < count; ++i)
-  {
-    if (!binding.animated[i])
-      continue;
-
-    for (std::size_t c = 0; c < clips; ++c)
-      m_mix[c] = m_posed[c * count + i];
-
-    m_pose[i] = blendPoses(m_mix, m_mixWeights);
+    if (at + count <= binding.layerMasks.size())
+      blendLayer(binding,
+                 *set,
+                 *graph,
+                 animator.layerPlayback[layer - 1],
+                 animator.parameters,
+                 graph->layers[layer].weight,
+                 binding.layerMasks.data() + at);
   }
 }
 

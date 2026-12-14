@@ -41,6 +41,8 @@ AnimatorGraph clipsAlone(const AnimationSet& set)
     motion.name = set.clips[i].name;
   }
 
+  AnimatorGraph::Layer& base = graph.layers.emplace_back();
+  base.motionCount = static_cast<uint16_t>(count);
   return graph;
 }
 
@@ -62,6 +64,181 @@ bool collides(const std::vector<std::string_view>& names,
       }
 
   return false;
+}
+
+// The parameter a state or a condition names (logged if it has none).
+uint16_t parameterOf(const AnimatorGraph& graph,
+                     std::string_view title,
+                     std::string_view name,
+                     std::string_view use)
+{
+  if (name.empty())
+    return kNoAnimationIndex;
+
+  const uint16_t found = graph.findParameter(animationName(name));
+
+  if (found == kNoAnimationIndex)
+    LOG_WARN("Animator controller '" + std::string(title) +
+             "': " + std::string(use) + " names no parameter '" +
+             std::string(name) + "'");
+
+  return found;
+}
+
+// Adds a layer's motions and transitions to the graph, and the layer: from
+// any state first, then each state's own, in the order written. False (and
+// nothing added) if its state names collide or it has no states.
+bool compileLayer(AnimatorGraph& graph,
+                  const AnimationSet& set,
+                  std::string_view title,
+                  std::string_view name,
+                  const std::vector<AnimatorState>& states,
+                  const std::vector<AnimatorTransition>& transitions)
+{
+  if (states.empty())
+  {
+    LOG_ERROR("Animator controller '" + std::string(title) +
+              "': " + std::string(name) + " has no states");
+    return false;
+  }
+
+  std::vector<std::string_view> names;
+  names.reserve(states.size());
+
+  for (const AnimatorState& state : states)
+    names.push_back(state.name);
+
+  if (collides(names, "states", title))
+    return false;
+
+  const std::size_t index = graph.layers.size();
+  AnimatorGraph::Layer& layer = graph.layers.emplace_back();
+  layer.name = std::string(name);
+  layer.motionFirst = static_cast<uint16_t>(graph.motions.size());
+  layer.motionCount = static_cast<uint16_t>(states.size());
+  layer.entry = layer.motionFirst;
+
+  for (const AnimatorState& state : states)
+  {
+    AnimatorGraph::Motion& motion = graph.motions.emplace_back();
+    motion.id = animationName(state.name);
+    motion.loop = state.loop;
+    motion.name = state.name;
+    motion.speed = state.speed;
+    motion.speedParameter =
+        parameterOf(graph, title, state.speedParameter, state.name);
+
+    if (state.blend.empty())
+    {
+      motion.clip = clipIndex(set, state.clip);
+
+      if (motion.clip == kNoAnimationIndex && !state.clip.empty())
+        LOG_WARN("Animator controller '" + std::string(title) + "': state '" +
+                 state.name + "' plays clip '" + state.clip +
+                 "', which its model hasn't");
+
+      continue;
+    }
+
+    motion.blendFirst = static_cast<uint16_t>(graph.blendClips.size());
+    motion.blendParameter =
+        parameterOf(graph, title, state.blendParameter, state.name);
+
+    for (const BlendPoint& point : state.blend)
+    {
+      const uint16_t clip = clipIndex(set, point.clip);
+
+      if (clip == kNoAnimationIndex)
+      {
+        LOG_WARN("Animator controller '" + std::string(title) + "': state '" +
+                 state.name + "' blends clip '" + point.clip +
+                 "', which its model hasn't");
+        continue;
+      }
+
+      graph.blendClips.push_back({point.at, clip});
+    }
+
+    motion.blendCount =
+        static_cast<uint16_t>(graph.blendClips.size() - motion.blendFirst);
+    std::stable_sort(
+        graph.blendClips.begin() + motion.blendFirst,
+        graph.blendClips.end(),
+        [](const AnimatorGraph::BlendClip& a, const AnimatorGraph::BlendClip& b)
+        { return a.at < b.at; });
+  }
+
+  const auto count = static_cast<int>(layer.motionCount);
+
+  for (int pass = -1; pass < count; ++pass)
+  {
+    const std::size_t first = graph.transitions.size();
+
+    for (const AnimatorTransition& source : transitions)
+    {
+      const uint16_t from =
+          source.from.empty()
+              ? kNoAnimationIndex
+              : graph.findMotion(animationName(source.from), index);
+
+      if (pass == -1 && !source.from.empty() && from == kNoAnimationIndex)
+        LOG_WARN("Animator controller '" + std::string(title) +
+                 "': a transition leaves state '" + source.from + "', which " +
+                 std::string(name) + " hasn't");
+
+      if (pass == -1 ? !source.from.empty()
+                     : from != static_cast<uint16_t>(layer.motionFirst + pass))
+        continue;
+
+      const uint16_t to = graph.findMotion(animationName(source.to), index);
+
+      if (to == kNoAnimationIndex)
+      {
+        LOG_WARN("Animator controller '" + std::string(title) +
+                 "': a transition goes to state '" + source.to + "', which " +
+                 std::string(name) + " hasn't");
+        continue;
+      }
+
+      AnimatorGraph::Transition& transition = graph.transitions.emplace_back();
+      transition.canInterrupt = source.canInterrupt;
+      transition.conditionFirst =
+          static_cast<uint16_t>(graph.conditions.size());
+      transition.exitTime = source.exitTime;
+      transition.fade = std::max(source.fade, 0.0f);
+      transition.to = to;
+
+      for (const AnimatorCondition& condition : source.conditions)
+      {
+        const uint16_t parameter =
+            parameterOf(graph, title, condition.parameter, "a condition");
+
+        if (parameter != kNoAnimationIndex)
+          graph.conditions.push_back(
+              {parameter, condition.test, condition.value});
+      }
+
+      transition.conditionCount = static_cast<uint16_t>(
+          graph.conditions.size() - transition.conditionFirst);
+    }
+
+    const auto made = static_cast<uint16_t>(graph.transitions.size() - first);
+
+    if (pass == -1)
+    {
+      layer.anyFirst = static_cast<uint16_t>(first);
+      layer.anyCount = made;
+    }
+    else
+    {
+      AnimatorGraph::Motion& motion =
+          graph.motions[layer.motionFirst + static_cast<std::size_t>(pass)];
+      motion.transitionFirst = static_cast<uint16_t>(first);
+      motion.transitionCount = made;
+    }
+  }
+
+  return true;
 }
 
 bool conditionHolds(const AnimatorGraph::Condition& condition,
@@ -89,18 +266,29 @@ bool conditionHolds(const AnimatorGraph::Condition& condition,
 
 } // namespace
 
-uint16_t AnimatorGraph::findMotion(std::string_view name) const
+uint16_t AnimatorGraph::findMotion(std::string_view name,
+                                   std::size_t layer) const
 {
-  for (std::size_t i = 0; i < motions.size(); ++i)
+  if (layer >= layers.size())
+    return kNoAnimationIndex;
+
+  const Layer& in = layers[layer];
+
+  for (std::size_t i = in.motionFirst; i < in.motionFirst + in.motionCount; ++i)
     if (motions[i].name == name)
       return static_cast<uint16_t>(i);
 
   return kNoAnimationIndex;
 }
 
-uint16_t AnimatorGraph::findMotion(AnimationName id) const
+uint16_t AnimatorGraph::findMotion(AnimationName id, std::size_t layer) const
 {
-  for (std::size_t i = 0; i < motions.size(); ++i)
+  if (layer >= layers.size())
+    return kNoAnimationIndex;
+
+  const Layer& in = layers[layer];
+
+  for (std::size_t i = in.motionFirst; i < in.motionFirst + in.motionCount; ++i)
     if (motions[i].id == id)
       return static_cast<uint16_t>(i);
 
@@ -132,31 +320,25 @@ AnimatorGraph compileAnimatorGraph(const AnimationSet& set,
 
   const std::string_view title = controller->assetName();
   const auto refuse = [&set]() { return clipsAlone(set); };
+  std::size_t states = controller->states.size();
+  std::size_t transitions = controller->transitions.size();
 
-  if (controller->states.empty())
+  for (const AnimatorLayer& layer : controller->layers)
   {
-    LOG_ERROR("Animator controller '" + std::string(title) + "' has no states");
-    return refuse();
+    states += layer.states.size();
+    transitions += layer.transitions.size();
   }
 
-  if (controller->states.size() > MOST_ENTRIES ||
+  if (states > MOST_ENTRIES || transitions > MOST_ENTRIES ||
       controller->parameters.size() > MOST_ENTRIES ||
-      controller->transitions.size() > MOST_ENTRIES)
+      controller->layers.size() + 1 > MOST_ENTRIES)
   {
     LOG_ERROR("Animator controller '" + std::string(title) + "' is too big");
     return refuse();
   }
 
   std::vector<std::string_view> names;
-  names.reserve(controller->states.size());
-
-  for (const AnimatorState& state : controller->states)
-    names.push_back(state.name);
-
-  if (collides(names, "states", title))
-    return refuse();
-
-  names.clear();
+  names.reserve(controller->parameters.size());
 
   for (const AnimatorParameter& parameter : controller->parameters)
     names.push_back(parameter.name);
@@ -172,136 +354,29 @@ AnimatorGraph compileAnimatorGraph(const AnimationSet& set,
     graph.parameters.push_back(
         {animationName(source.name), source.initial, source.name, source.type});
 
-  const auto parameterOf = [&](std::string_view name, std::string_view use)
-  {
-    if (name.empty())
-      return kNoAnimationIndex;
+  graph.layers.reserve(controller->layers.size() + 1);
+  graph.motions.reserve(states);
+  graph.transitions.reserve(transitions);
 
-    const uint16_t found = graph.findParameter(animationName(name));
+  if (!compileLayer(graph,
+                    set,
+                    title,
+                    "Base Layer",
+                    controller->states,
+                    controller->transitions))
+    return refuse();
 
-    if (found == kNoAnimationIndex)
-      LOG_WARN("Animator controller '" + std::string(title) +
-               "': " + std::string(use) + " names no parameter '" +
-               std::string(name) + "'");
-
-    return found;
-  };
-
-  graph.motions.reserve(controller->states.size());
-
-  for (const AnimatorState& state : controller->states)
-  {
-    AnimatorGraph::Motion& motion = graph.motions.emplace_back();
-    motion.id = animationName(state.name);
-    motion.loop = state.loop;
-    motion.name = state.name;
-    motion.speed = state.speed;
-    motion.speedParameter = parameterOf(state.speedParameter, state.name);
-
-    if (state.blend.empty())
-    {
-      motion.clip = clipIndex(set, state.clip);
-
-      if (motion.clip == kNoAnimationIndex && !state.clip.empty())
-        LOG_WARN("Animator controller '" + std::string(title) + "': state '" +
-                 state.name + "' plays clip '" + state.clip +
-                 "', which its model hasn't");
-
-      continue;
-    }
-
-    motion.blendFirst = static_cast<uint16_t>(graph.blendClips.size());
-    motion.blendParameter = parameterOf(state.blendParameter, state.name);
-
-    for (const BlendPoint& point : state.blend)
-    {
-      const uint16_t clip = clipIndex(set, point.clip);
-
-      if (clip == kNoAnimationIndex)
-      {
-        LOG_WARN("Animator controller '" + std::string(title) + "': state '" +
-                 state.name + "' blends clip '" + point.clip +
-                 "', which its model hasn't");
-        continue;
-      }
-
-      graph.blendClips.push_back({point.at, clip});
-    }
-
-    motion.blendCount =
-        static_cast<uint16_t>(graph.blendClips.size() - motion.blendFirst);
-    std::stable_sort(
-        graph.blendClips.begin() + motion.blendFirst,
-        graph.blendClips.end(),
-        [](const AnimatorGraph::BlendClip& a, const AnimatorGraph::BlendClip& b)
-        { return a.at < b.at; });
-  }
-
-  // From any state first, then each state's own, in the order written.
-  graph.transitions.reserve(controller->transitions.size());
-
-  for (int pass = -1; pass < static_cast<int>(graph.motions.size()); ++pass)
-  {
-    const std::size_t first = graph.transitions.size();
-
-    for (const AnimatorTransition& source : controller->transitions)
-    {
-      const uint16_t from = source.from.empty()
-                                ? kNoAnimationIndex
-                                : graph.findMotion(animationName(source.from));
-
-      if (pass == -1 && !source.from.empty() && from == kNoAnimationIndex)
-        LOG_WARN("Animator controller '" + std::string(title) +
-                 "': a transition leaves state '" + source.from +
-                 "', which it hasn't");
-
-      if (pass == -1 ? !source.from.empty()
-                     : from != static_cast<uint16_t>(pass))
-        continue;
-
-      const uint16_t to = graph.findMotion(animationName(source.to));
-
-      if (to == kNoAnimationIndex)
-      {
-        LOG_WARN("Animator controller '" + std::string(title) +
-                 "': a transition goes to state '" + source.to +
-                 "', which it hasn't");
-        continue;
-      }
-
-      AnimatorGraph::Transition& transition = graph.transitions.emplace_back();
-      transition.canInterrupt = source.canInterrupt;
-      transition.conditionFirst =
-          static_cast<uint16_t>(graph.conditions.size());
-      transition.exitTime = source.exitTime;
-      transition.fade = std::max(source.fade, 0.0f);
-      transition.to = to;
-
-      for (const AnimatorCondition& condition : source.conditions)
-      {
-        const uint16_t parameter =
-            parameterOf(condition.parameter, "a condition");
-
-        if (parameter != kNoAnimationIndex)
-          graph.conditions.push_back(
-              {parameter, condition.test, condition.value});
-      }
-
-      transition.conditionCount = static_cast<uint16_t>(
-          graph.conditions.size() - transition.conditionFirst);
-    }
-
-    const auto count = static_cast<uint16_t>(graph.transitions.size() - first);
-
-    if (pass == -1)
-      graph.anyCount = count;
+  // A layer over it that can't be compiled is left out, the rest kept.
+  for (const AnimatorLayer& layer : controller->layers)
+    if (!compileLayer(
+            graph, set, title, layer.name, layer.states, layer.transitions))
+      LOG_ERROR("Animator controller '" + std::string(title) + "': layer '" +
+                layer.name + "' is left out");
     else
     {
-      graph.motions[static_cast<std::size_t>(pass)].transitionFirst =
-          static_cast<uint16_t>(first);
-      graph.motions[static_cast<std::size_t>(pass)].transitionCount = count;
+      graph.layers.back().joints = layer.joints;
+      graph.layers.back().weight = std::clamp(layer.weight, 0.0f, 1.0f);
     }
-  }
 
   return graph;
 }
@@ -330,40 +405,59 @@ uint64_t fingerprintOf(const AnimatorController& controller)
 
   number(-1.0f);
 
-  for (const AnimatorState& state : controller.states)
+  const auto layer = [&](const std::vector<AnimatorState>& states,
+                         const std::vector<AnimatorTransition>& transitions)
   {
-    text(state.name);
-    text(state.clip);
-    text(state.blendParameter);
-    text(state.speedParameter);
-    number(state.loop ? 1.0f : 0.0f);
-    number(state.speed);
-
-    for (const BlendPoint& point : state.blend)
+    for (const AnimatorState& state : states)
     {
-      text(point.clip);
-      number(point.at);
+      text(state.name);
+      text(state.clip);
+      text(state.blendParameter);
+      text(state.speedParameter);
+      number(state.loop ? 1.0f : 0.0f);
+      number(state.speed);
+
+      for (const BlendPoint& point : state.blend)
+      {
+        text(point.clip);
+        number(point.at);
+      }
+
+      number(-2.0f);
     }
 
-    number(-2.0f);
-  }
-
-  for (const AnimatorTransition& transition : controller.transitions)
-  {
-    text(transition.from);
-    text(transition.to);
-    number(transition.fade);
-    number(transition.exitTime);
-    number(transition.canInterrupt ? 1.0f : 0.0f);
-
-    for (const AnimatorCondition& condition : transition.conditions)
+    for (const AnimatorTransition& transition : transitions)
     {
-      text(condition.parameter);
-      number(static_cast<float>(condition.test));
-      number(condition.value);
-    }
+      text(transition.from);
+      text(transition.to);
+      number(transition.fade);
+      number(transition.exitTime);
+      number(transition.canInterrupt ? 1.0f : 0.0f);
 
-    number(-3.0f);
+      for (const AnimatorCondition& condition : transition.conditions)
+      {
+        text(condition.parameter);
+        number(static_cast<float>(condition.test));
+        number(condition.value);
+      }
+
+      number(-3.0f);
+    }
+  };
+
+  layer(controller.states, controller.transitions);
+
+  for (const AnimatorLayer& over : controller.layers)
+  {
+    number(-4.0f);
+    text(over.name);
+    number(over.weight);
+
+    for (const std::string& joint : over.joints)
+      text(joint);
+
+    number(-5.0f);
+    layer(over.states, over.transitions);
   }
 
   return hash;
@@ -387,11 +481,17 @@ void advanceLayer(const AnimatorGraph& graph,
 }
 
 uint16_t chooseTransition(const AnimatorGraph& graph,
+                          std::size_t layer,
                           const AnimationPlayback::Layer& playing,
                           bool loop,
                           std::span<const float> parameters)
 {
-  for (uint16_t i = 0; i < graph.anyCount; ++i)
+  if (layer >= graph.layers.size())
+    return kNoAnimationIndex;
+
+  const AnimatorGraph::Layer& in = graph.layers[layer];
+
+  for (uint16_t i = in.anyFirst; i < in.anyFirst + in.anyCount; ++i)
   {
     const AnimatorGraph::Transition& transition = graph.transitions[i];
 

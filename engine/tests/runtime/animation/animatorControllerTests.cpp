@@ -22,6 +22,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -106,12 +107,57 @@ void writeModel(const fs::path& file)
   })";
 }
 
+// A .gltf of two joints side by side, "Legs" (with a triangle) and "Arms":
+// "Walk" slides both up glTF's y (the engine's z) over a second, "Swing"
+// both along x (its "hit" marker half way, in its import settings).
+void writeLayeredModel(const fs::path& file)
+{
+  std::vector<uint8_t> buffer;
+  append(buffer, std::vector<float>{0, 0, 0, 1, 0, 0, 0, 1, 0}); // 36 bytes
+  append(buffer, std::vector<uint16_t>{0, 1, 2, 0});             // 8 bytes
+  append(buffer, std::vector<float>{0, 1});                      // 8 bytes
+  append(buffer, std::vector<float>{0, 0, 0, 0, 1, 0});          // 24 bytes
+  append(buffer, std::vector<float>{0, 0, 0, 1, 0, 0});          // 24 bytes
+  std::ofstream(file) << R"({
+    "asset": {"version": "2.0"},
+    "scene": 0,
+    "scenes": [{"nodes": [0, 1]}],
+    "nodes": [{"name": "Legs", "mesh": 0}, {"name": "Arms"}],
+    "meshes": [{"name": "Legs", "primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+    "animations": [
+      {"name": "Walk",
+       "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}},
+                    {"sampler": 0, "target": {"node": 1, "path": "translation"}}],
+       "samplers": [{"input": 2, "output": 3}]},
+      {"name": "Swing",
+       "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}},
+                    {"sampler": 0, "target": {"node": 1, "path": "translation"}}],
+       "samplers": [{"input": 2, "output": 4}]}],
+    "accessors": [
+      {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+      {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"},
+      {"bufferView": 2, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+      {"bufferView": 3, "componentType": 5126, "count": 2, "type": "VEC3"},
+      {"bufferView": 4, "componentType": 5126, "count": 2, "type": "VEC3"}
+    ],
+    "bufferViews": [
+      {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+      {"buffer": 0, "byteOffset": 36, "byteLength": 6},
+      {"buffer": 0, "byteOffset": 44, "byteLength": 8},
+      {"buffer": 0, "byteOffset": 52, "byteLength": 24},
+      {"buffer": 0, "byteOffset": 76, "byteLength": 24}
+    ],
+    "buffers": [{"byteLength": 100, "uri": "data:application/octet-stream;base64,)" +
+                             base64(buffer) + R"("}]
+  })";
+}
+
 // A project with the model (its Attack clip's "hit" marker at half way, in
 // its import settings) and a controller: Idle, and Attack while
 // `attacking`, at `speed` times its pace.
 struct Project
 {
-  Project()
+  explicit Project(float upperWeight = 1.0f)
   {
     fs::remove_all(root);
     fs::create_directories(root / "assets");
@@ -140,6 +186,37 @@ struct Project
             {{{"parameter", "attacking"}, {"test", "IsFalse"}}}}}}}};
     std::ofstream(root / "assets" / "Body.asset")
         << ScriptableObjects::fileContents("AnimatorController", fields)
+               .dump(2);
+
+    // The two-joint model: Walk on the whole body, and an "Upper" layer over
+    // the arms (by `upperWeight`) swinging while `attacking`.
+    writeLayeredModel(root / "assets" / "layered.gltf");
+    std::ofstream(root / "assets" / "layered.gltf.meta") << R"({
+      "formatVersion": 1, "id": "0123456789abcdef0123456789abcd03",
+      "settings": {"markers": {"Swing": [{"time": 0.5, "name": "hit"}]}}})";
+    const nlohmann::json layered = {
+        {"parameters",
+         {{{"name", "attacking"}, {"type", "Bool"}, {"initial", 0.0f}}}},
+        {"states", {{{"name", "Walk"}, {"clip", "Walk"}}}},
+        {"layers",
+         {{{"name", "Upper"},
+           {"joints", {"Arms"}},
+           {"weight", upperWeight},
+           {"states",
+            {{{"name", "None"}}, {{"name", "Swing"}, {"clip", "Swing"}}}},
+           {"transitions",
+            {{{"from", "None"},
+              {"to", "Swing"},
+              {"fade", 0.0f},
+              {"conditions",
+               {{{"parameter", "attacking"}, {"test", "IsTrue"}}}}},
+             {{"from", "Swing"},
+              {"to", "None"},
+              {"fade", 0.0f},
+              {"conditions",
+               {{{"parameter", "attacking"}, {"test", "IsFalse"}}}}}}}}}}};
+    std::ofstream(root / "assets" / "Layered.asset")
+        << ScriptableObjects::fileContents("AnimatorController", layered)
                .dump(2);
     database = std::make_unique<AssetDatabase>(
         root, AssetDatabase::Mode::ReadWrite, std::vector<fs::path>{"assets"});
@@ -183,7 +260,7 @@ public:
 // A scene playing the project's model under the controller (or not).
 struct World
 {
-  explicit World(Project& project, bool controlled = true)
+  explicit World(Project& project, bool controlled = true, bool layered = false)
   {
     store.setDatabase(project.database.get());
     manager.setSceneBackends(&backends);
@@ -193,18 +270,33 @@ struct World
     rig.addComponent<NameComponent>("Rig");
     rig.addComponent<TransformComponent>();
     AnimatorComponent animator;
-    animator.source = "asset:" + project.idOf("box.gltf").toString();
+    animator.source =
+        "asset:" +
+        project.idOf(layered ? "layered.gltf" : "box.gltf").toString();
 
     if (controlled)
-      animator.controller.setAsset(project.idOf("Body.asset"));
+      animator.controller.setAsset(
+          project.idOf(layered ? "Layered.asset" : "Body.asset"));
     else
       animator.clip = "Attack";
 
     rig.addComponent<AnimatorComponent>(animator);
-    Entity box = scene->createEntity();
-    box.addComponent<NameComponent>("Box");
-    box.addComponent<TransformComponent>();
-    hierarchy::setParent(box, rig);
+
+    for (const char* name : layered ? std::vector<const char*>{"Legs", "Arms"}
+                                    : std::vector<const char*>{"Box"})
+    {
+      Entity part = scene->createEntity();
+      part.addComponent<NameComponent>(name);
+      part.addComponent<TransformComponent>();
+      hierarchy::setParent(part, rig);
+      parts.push_back(part);
+    }
+  }
+
+  // Where a part (by its place: Box, or Legs then Arms) is now.
+  glm::vec3 at(std::size_t part) const
+  {
+    return parts[part].getComponent<const TransformComponent>()->position;
   }
 
   const AnimatorComponent& animator() const
@@ -234,6 +326,7 @@ struct World
   SceneBackends backends{.assetStore = store, .renderer = &renderer};
   SceneManager manager;
   MarkerReader* reader = nullptr;
+  std::vector<Entity> parts;
   Entity rig;
   StandardScene* scene = nullptr;
 };
@@ -275,6 +368,63 @@ int main()
     system.setParameter(world.rig, ATTACKING, 1.0f);
     world.run(0.1);
     CHECK(system.inState(world.rig, animationName("Attack")));
+  }
+
+  TEST("a layer should move its joints' branches only, over the base")
+  {
+    Project project;
+    World world(project, true, true);
+    facility::Animation animation = world.scene->animation();
+    world.run(0.25);
+    CHECK(world.at(0).z > 0.1f); // walking
+    CHECK(world.at(1).z > 0.1f);
+    CHECK(std::abs(world.at(1).x) < 1e-4f);
+    animation.setBool(world.rig, animationName("attacking"), true);
+    world.run(0.25);
+    CHECK(animation.inState(world.rig, animationName("Swing")));
+    CHECK(animation.inState(world.rig, animationName("Walk")));
+    CHECK(world.at(0).z > 0.1f); // the legs still walk
+    CHECK(std::abs(world.at(0).x) < 1e-4f);
+    CHECK(world.at(1).x > 0.1f); // the arms swing
+    CHECK(std::abs(world.at(1).z) < 1e-4f);
+    animation.setBool(world.rig, animationName("attacking"), false);
+    world.run(0.1);
+    CHECK(std::abs(world.at(1).x) < 1e-4f); // None: the base shows through
+    CHECK(world.at(1).z > 0.1f);
+  }
+
+  TEST("a layer's weight should mix its pose with the base's")
+  {
+    Project project(0.5f);
+    World world(project, true, true);
+    facility::Animation animation = world.scene->animation();
+    animation.setBool(world.rig, animationName("attacking"), true);
+    world.run(0.5);
+    CHECK(world.at(1).x > 0.1f);
+    CHECK(world.at(1).z > 0.1f);
+    CHECK(std::abs(world.at(1).x - world.at(1).z) < 0.05f);
+  }
+
+  TEST("a layer's markers should come as news, as the base's do")
+  {
+    Project project;
+    World world(project, true, true);
+    facility::Animation animation = world.scene->animation();
+    animation.setBool(world.rig, animationName("attacking"), true);
+    world.run(2.05);
+    CHECK(world.hits() == 2u);
+  }
+
+  TEST("a layer moving a joint the model hasn't should leave the rest alone")
+  {
+    Project project;
+    World world(project, true, true);
+    AnimatorComponent* animator = world.rig.getComponent<AnimatorComponent>();
+    world.run(0.1);
+    CHECK(animator->layerPlayback.size() == 1u);
+    CHECK(animator->binding.layerMasks.size() == 3u); // Rig, Legs, Arms
+    CHECK(animator->binding.layerMasks[2] == 1);
+    CHECK(animator->binding.layerMasks[1] == 0);
   }
 
   TEST("a parameter set before the model loads should be kept")

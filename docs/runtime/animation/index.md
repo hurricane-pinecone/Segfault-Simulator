@@ -131,6 +131,43 @@ clips', weighted.
 its `speedParameter`'s value. Markers (below) come at that pace: an attack
 played twice as fast lands its "hit" twice as often.
 
+**Layers.** A controller's own states and transitions are its *base layer*,
+which moves the whole body. Its `layers` (`AnimatorLayer`, as Unity's
+animator layers with an avatar mask, or Unreal's layered blend per bone) each
+run a state machine of their own on the same parameters, over part of the
+body: an upper body that attacks while the legs walk.
+
+| Layer field | |
+| --- | --- |
+| `name` | What the editor shows |
+| `joints` | The joints (their entities' names) whose branches it moves: each and everything below it. Empty: the whole body |
+| `weight` | How much its pose counts over the layers below (1: it replaces them) |
+| `states`, `transitions` | As the base layer's; the first state is where it starts |
+
+Layers are applied in order, each over what the ones below give the joints
+it moves. A state with no clip lets the layers below show through, so a
+layer that's idle sits in an empty state, and a transition from it into a
+clip fades the layer in (and back out again):
+
+```text
+Base Layer:   Stand <-> Walk (on `moving`)
+Upper Body:   joints [Torso], states None (no clip) <-> Attack (on `attacking`)
+```
+
+Markers come from every layer's state, so the "hit" on an upper-body
+attack is sent as it plays. `inState()` answers for any layer; `clip`,
+`time`, `finished` and `play()` are about the base layer. A layer whose
+state names collide is left out (logged), the rest kept; a joint the model
+hasn't is warned about once.
+
+**Memory and cost.** A controller compiles once per model into one graph
+shared by every animator using it: its layers' states and transitions in the
+same flat lists, by index range. Each animator keeps a small playback per
+layer (its fades) and a byte per joint per layer saying what the layer moves,
+made when it binds. Each update a layer costs its transition test and its
+clips' samples, blended over the joints it moves; a layer in an empty state
+costs nothing to pose.
+
 ## Clip markers
 
 A marker is a named point in a clip: a foot landing, a swing connecting, a

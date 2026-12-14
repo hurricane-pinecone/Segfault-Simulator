@@ -71,6 +71,10 @@ private:
   static board::BoxId boxOf(std::size_t state) { return state + 1; }
   // The canvas with its boxes and arrows.
   void drawBoard(EditorContext& context);
+  // The layer shown's own settings: its name, weight and joints.
+  void drawLayer(EditorContext& context);
+  // A tab for each layer (the base first), and one to add a layer.
+  void drawLayerTabs();
   // Parameters, with their preview values.
   void drawParameters(EditorContext& context);
   // The preview's model picker and its picture (dragged to orbit, scrolled
@@ -91,11 +95,17 @@ private:
   void previewModel(const sfs::AssetId& model);
   // Save the file if the controller changed since it was last saved.
   void saveChanges(EditorContext& context);
+  // Show another layer's states.
+  void showLayer(std::size_t layer);
   // In Play, the selected character using this controller (its animator, or
   // one below it); otherwise the preview's.
   Shown shown(EditorContext& context);
-  // A state's index by name, or -1.
+  // A state's index by name in the layer shown, or -1.
   std::ptrdiff_t stateNamed(const std::string& name) const;
+  // The layer shown's states and transitions.
+  std::vector<sfs::AnimatorState>& states();
+  const std::vector<sfs::AnimatorState>& states() const;
+  std::vector<sfs::AnimatorTransition>& transitions();
 
   // What's selected besides boxes: a transition, by index.
   static constexpr std::ptrdiff_t kNone = -1;
@@ -105,6 +115,7 @@ private:
   sfs::AnimatorController m_asset;
   sfs::AssetId m_controller;
   std::string m_dockBelow;
+  std::size_t m_layer = 0; // the layer shown: 0 the base, then layers[i - 1]
   // Making a transition: from this state (or Any State), to the next one
   // clicked.
   std::optional<std::ptrdiff_t> m_linkFrom;

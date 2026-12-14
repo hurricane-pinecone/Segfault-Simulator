@@ -60,11 +60,11 @@
     "blendParameter": ""
    },
    {
-    "name": "Attack",
-    "clip": "attack",
+    "name": "Stand",
+    "clip": "",
     "loop": true,
     "speed": 1.0,
-    "speedParameter": "attackPace",
+    "speedParameter": "",
     "blend": [],
     "blendParameter": ""
    },
@@ -150,8 +150,13 @@
    },
    {
     "from": "Walk",
-    "to": "Attack",
+    "to": "Stand",
     "conditions": [
+     {
+      "parameter": "moving",
+      "test": "IsFalse",
+      "value": 0.0
+     },
      {
       "parameter": "attacking",
       "test": "IsTrue",
@@ -163,7 +168,21 @@
     "canInterrupt": false
    },
    {
-    "from": "Attack",
+    "from": "Stand",
+    "to": "Walk",
+    "conditions": [
+     {
+      "parameter": "moving",
+      "test": "IsTrue",
+      "value": 0.0
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "Stand",
     "to": "Walk",
     "conditions": [
      {
@@ -184,10 +203,19 @@
       "parameter": "crawling",
       "test": "IsTrue",
       "value": 0.0
-     },
+     }
+    ],
+    "fade": 0.2,
+    "exitTime": -1.0,
+    "canInterrupt": false
+   },
+   {
+    "from": "Stand",
+    "to": "Crawl",
+    "conditions": [
      {
-      "parameter": "attacking",
-      "test": "IsFalse",
+      "parameter": "crawling",
+      "test": "IsTrue",
       "value": 0.0
      }
     ],
@@ -238,6 +266,103 @@
     "fade": 0.2,
     "exitTime": 1.0,
     "canInterrupt": false
+   }
+  ],
+  "layers": [
+   {
+    "name": "Upper Body",
+    "joints": [
+     "Torso"
+    ],
+    "weight": 1.0,
+    "states": [
+     {
+      "name": "None",
+      "clip": "",
+      "loop": true,
+      "speed": 1.0,
+      "speedParameter": "",
+      "blend": [],
+      "blendParameter": ""
+     },
+     {
+      "name": "Attack",
+      "clip": "attack",
+      "loop": true,
+      "speed": 1.0,
+      "speedParameter": "attackPace",
+      "blend": [],
+      "blendParameter": ""
+     }
+    ],
+    "transitions": [
+     {
+      "from": "",
+      "to": "None",
+      "conditions": [
+       {
+        "parameter": "dead",
+        "test": "IsTrue",
+        "value": 0.0
+       }
+      ],
+      "fade": 0.2,
+      "exitTime": -1.0,
+      "canInterrupt": false
+     },
+     {
+      "from": "",
+      "to": "None",
+      "conditions": [
+       {
+        "parameter": "crawling",
+        "test": "IsTrue",
+        "value": 0.0
+       }
+      ],
+      "fade": 0.2,
+      "exitTime": -1.0,
+      "canInterrupt": false
+     },
+     {
+      "from": "None",
+      "to": "Attack",
+      "conditions": [
+       {
+        "parameter": "attacking",
+        "test": "IsTrue",
+        "value": 0.0
+       },
+       {
+        "parameter": "crawling",
+        "test": "IsFalse",
+        "value": 0.0
+       },
+       {
+        "parameter": "dead",
+        "test": "IsFalse",
+        "value": 0.0
+       }
+      ],
+      "fade": 0.2,
+      "exitTime": -1.0,
+      "canInterrupt": false
+     },
+     {
+      "from": "Attack",
+      "to": "None",
+      "conditions": [
+       {
+        "parameter": "attacking",
+        "test": "IsFalse",
+        "value": 0.0
+       }
+      ],
+      "fade": 0.2,
+      "exitTime": -1.0,
+      "canInterrupt": false
+     }
+    ]
    }
   ]
  }

@@ -110,9 +110,10 @@ def way(source, to, *conditions, fade=FADE, exit_time=-1.0, interrupt=False):
 
 def body_controller(name, walk, idle='', crawl='', attack='', falls=False):
     """What a body's model plays, from what BodyAnimationSystem says it's
-    doing: walking (at `walkPace`) or standing, crawling, swinging (at
-    `attackPace`), getting up after a fall (if it `falls`), or dead. Returns
-    its path."""
+    doing: walking (at `walkPace`) or standing, crawling, getting up after a
+    fall (if it `falls`), or dead; and over that, its upper body (the Torso's
+    branch) swinging (at `attackPace`), so it can swing as it walks in.
+    Returns its path."""
     def state(state_name, clip, loop=True, pace=''):
         return {'name': state_name, 'clip': clip, 'loop': loop, 'speed': 1.0,
                 'speedParameter': pace, 'blend': [], 'blendParameter': ''}
@@ -130,14 +131,27 @@ def body_controller(name, walk, idle='', crawl='', attack='', falls=False):
                  way('', 'GetUpFront', when('getUpFront', 'Triggered'), fade=0.0,
                      interrupt=True)]
     feet = ['Walk'] + (['Idle'] if idle else [])
+    layers = []
     if attack:
-        states.append(state('Attack', attack, pace='attackPace'))
-        ways += [way(s, 'Attack', when('attacking', 'IsTrue')) for s in feet]
-        ways.append(way('Attack', rest, when('attacking', 'IsFalse')))
+        # Stopped at its prey, swinging, its legs stand (no clip: its rest
+        # pose) under the upper body's swing.
+        if not idle:
+            states.append(state('Stand', ''))
+            ways += [way('Walk', 'Stand', when('moving', 'IsFalse'), when('attacking', 'IsTrue')),
+                     way('Stand', 'Walk', when('moving', 'IsTrue')),
+                     way('Stand', 'Walk', when('attacking', 'IsFalse'))]
+            feet.append('Stand')
+        swing = [state('None', ''), state('Attack', attack, pace='attackPace')]
+        swing_ways = [way('', 'None', when('dead', 'IsTrue')),
+                      way('', 'None', when('crawling', 'IsTrue')),
+                      way('None', 'Attack', when('attacking', 'IsTrue'),
+                          when('crawling', 'IsFalse'), when('dead', 'IsFalse')),
+                      way('Attack', 'None', when('attacking', 'IsFalse'))]
+        layers.append({'name': 'Upper Body', 'joints': ['Torso'], 'weight': 1.0,
+                       'states': swing, 'transitions': swing_ways})
     if crawl:
         states.append(state('Crawl', crawl, pace='crawlPace'))
-        ways += [way(s, 'Crawl', when('crawling', 'IsTrue'), when('attacking', 'IsFalse'))
-                 for s in feet]
+        ways += [way(s, 'Crawl', when('crawling', 'IsTrue')) for s in feet]
         ways.append(way('Crawl', 'Walk', when('crawling', 'IsFalse')))
     if idle:
         ways += [way('Walk', 'Idle', when('moving', 'IsFalse')),
@@ -151,7 +165,8 @@ def body_controller(name, walk, idle='', crawl='', attack='', falls=False):
                  way('GetUpFront', rest, exit_time=1.0)]
     relative = CONTROLLER % name
     scriptable(relative, 'AnimatorController',
-               {'parameters': parameters, 'states': states, 'transitions': ways})
+               {'parameters': parameters, 'states': states, 'transitions': ways,
+                'layers': layers})
     return relative
 
 

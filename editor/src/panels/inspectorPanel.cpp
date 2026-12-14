@@ -5391,7 +5391,8 @@ InspectorPanel::modelNodesOf(EditorContext& context, const sfs::Entity& entity)
 
 bool drawReflectedFields(EditorContext& context,
                          std::string_view typeName,
-                         void* object)
+                         void* object,
+                         std::initializer_list<std::string_view> skip)
 {
   const TypeInfo* type = sfs::reflect::types().find(std::string(typeName));
 
@@ -5406,6 +5407,9 @@ bool drawReflectedFields(EditorContext& context,
 
   for (const FieldInfo& field : type->fields)
   {
+    if (std::find(skip.begin(), skip.end(), field.name) != skip.end())
+      continue;
+
     ImGui::PushID(field.name.c_str());
     fieldWidget(field,
                 object,

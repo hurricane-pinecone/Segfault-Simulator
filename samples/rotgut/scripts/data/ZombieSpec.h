@@ -26,6 +26,9 @@ struct ZombieSpec : sfs::ScriptableObject
   [[sfs::range(0.1, 5)]] float attackInterval = 1.1f;
   /** How near it must be to hit, in metres from the player's middle. */
   [[sfs::range(0.2, 3)]] float attackReach = 1.05f;
+  /** How near it starts swinging, in metres, still walking in: a blow that
+   *  lands before it's in reach misses. */
+  [[sfs::range(0.2, 6)]] float swingReach = 2.0f;
   /** How hard it is to shove: 1 a body's weight, more resists blows and
    *  blasts (a brute), less is thrown further (a runner). */
   [[sfs::range(0.1, 10)]] float heft = 1.0f;

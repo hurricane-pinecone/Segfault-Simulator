@@ -3423,6 +3423,21 @@ void sfsRegisterModule(sfs::reflect::TypeRegistry& registry)
       type.fields.push_back(std::move(field));
     }
     {
+      static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::ZombieSpec&>().swingReach)>, float>,
+                    "ZombieSpec::swingReach must be float");
+      FieldInfo field;
+      field.name = "swingReach";
+      field.displayName = "Swing Reach";
+      field.kind = FieldKind::Float;
+      field.attributes.hasRange = true;
+      field.attributes.min = static_cast<float>(0.2);
+      field.attributes.max = static_cast<float>(6);
+      field.address = [](void* object) -> void* {
+        return &objectAs<rotgut::ZombieSpec>(object)->swingReach;
+      };
+      type.fields.push_back(std::move(field));
+    }
+    {
       static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<rotgut::ZombieSpec&>().heft)>, float>,
                     "ZombieSpec::heft must be float");
       FieldInfo field;

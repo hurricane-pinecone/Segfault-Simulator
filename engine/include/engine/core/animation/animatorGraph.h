@@ -5,6 +5,7 @@
 #include "engine/core/animation/animatorController.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -20,10 +21,12 @@ inline constexpr uint16_t kNoAnimationIndex = 0xFFFF;
 /**
  * What an animator runs, compiled for one clip set: an AnimatorController's
  * states (its motions), transitions and parameters, referring to each other
- * and to the set's clips by index, names hashed. Without a controller, each
- * of the set's clips is a motion of its own, with no transitions. Plain data,
- * shared by every animator playing that controller on that set; made once,
- * never changed after.
+ * and to the set's clips by index, names hashed. Its layers' motions and
+ * transitions are in the same lists, each layer's together (the base layer
+ * first). Without a controller, each of the set's clips is a motion of its
+ * own in one layer, with no transitions. Plain data, shared by every
+ * animator playing that controller on that set; made once, never changed
+ * after.
  */
 struct AnimatorGraph
 {
@@ -45,6 +48,26 @@ struct AnimatorGraph
     ConditionTest test = ConditionTest::IsTrue;
     /** What Greater and Less compare with. */
     float value = 0.0f;
+  };
+
+  /** A layer: its motions and its transitions from any state, by range. */
+  struct Layer
+  {
+    /** Its transitions from any state: the first in `transitions`, and how
+     * many. */
+    uint16_t anyCount = 0;
+    uint16_t anyFirst = 0;
+    /** The motion it starts in. */
+    uint16_t entry = 0;
+    /** The joints (by name) whose branches it moves; empty: all of them. */
+    std::vector<std::string> joints;
+    /** Its motions: the first in `motions`, and how many. */
+    uint16_t motionCount = 0;
+    uint16_t motionFirst = 0;
+    /** Its name. */
+    std::string name;
+    /** How much its pose counts over the layers below. */
+    float weight = 1.0f;
   };
 
   /** A state: a clip, or clips blended by a parameter. */
@@ -101,30 +124,36 @@ struct AnimatorGraph
     uint16_t to = 0;
   };
 
-  /** @return the motion with this name, or kNoAnimationIndex */
-  uint16_t findMotion(std::string_view name) const;
+  /**
+   * @param name the motion's name
+   * @param layer the layer it's in (0: the base)
+   * @return the motion with this name in that layer, or kNoAnimationIndex
+   */
+  uint16_t findMotion(std::string_view name, std::size_t layer = 0) const;
 
-  /** @return the motion with this name, or kNoAnimationIndex */
-  uint16_t findMotion(AnimationName id) const;
+  /**
+   * @param id the motion's name, hashed
+   * @param layer the layer it's in (0: the base)
+   * @return the motion with this name in that layer, or kNoAnimationIndex
+   */
+  uint16_t findMotion(AnimationName id, std::size_t layer = 0) const;
 
   /** @return the parameter with this name, or kNoAnimationIndex */
   uint16_t findParameter(AnimationName id) const;
 
-  /** How many of `transitions` (the first ones) are from any state. */
-  uint16_t anyCount = 0;
   /** Every blend space's clips, each motion's by `at`. */
   std::vector<BlendClip> blendClips;
   /** Every transition's conditions. */
   std::vector<Condition> conditions;
   /** Whether it was made from a controller (else from clips alone). */
   bool controlled = false;
-  /** The motion it starts in. */
-  uint16_t entry = 0;
-  /** Its motions. */
+  /** Its layers, the base first: there's always one. */
+  std::vector<Layer> layers;
+  /** Its motions, each layer's together. */
   std::vector<Motion> motions;
   /** Its parameters. */
   std::vector<Parameter> parameters;
-  /** The from-any ones, then each motion's own, in order. */
+  /** Each layer's: its from-any ones, then each motion's own, in order. */
   std::vector<Transition> transitions;
 };
 
@@ -208,16 +237,18 @@ bool transitionHolds(const AnimatorGraph& graph,
                      std::span<const float> parameters);
 
 /**
- * The transition to take now, if any: from any state first, then the
- * current motion's own, each in order; a from-any one into the motion
- * playing is skipped unless it can interrupt.
+ * The transition to take now in a layer, if any: its from-any ones first,
+ * then the current motion's own, each in order; a from-any one into the
+ * motion playing is skipped unless it can interrupt.
  * @param graph the graph
- * @param playing the newest layer
+ * @param layer the layer (an index in graph.layers)
+ * @param playing the layer's newest fade
  * @param loop whether its motion loops
  * @param parameters the animator's parameter values
  * @return its index in graph.transitions, or kNoAnimationIndex
  */
 uint16_t chooseTransition(const AnimatorGraph& graph,
+                          std::size_t layer,
                           const AnimationPlayback::Layer& playing,
                           bool loop,
                           std::span<const float> parameters);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <initializer_list>
 #include <string_view>
 
 struct EditorContext;
@@ -13,9 +14,11 @@ struct EditorContext;
  *        objects, which some fields pick from)
  * @param typeName the object's reflected type's name
  * @param object the object
+ * @param skip fields (by name) not drawn, which the panel shows its own way
  * @return whether it was found: false (and nothing drawn) for a type that
  *         isn't registered
  */
 bool drawReflectedFields(EditorContext& context,
                          std::string_view typeName,
-                         void* object);
+                         void* object,
+                         std::initializer_list<std::string_view> skip = {});

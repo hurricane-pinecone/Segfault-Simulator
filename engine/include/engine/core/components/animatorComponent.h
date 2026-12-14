@@ -48,6 +48,11 @@ struct AnimatorBinding
   std::shared_ptr<const AnimatorGraph> graph;
   /** Whether every mesh below it had loaded when it was bound. */
   bool complete = true;
+  /**
+   * For each of its graph's layers over the base, whether it moves each node
+   * (layer by layer, `nodes.size()` each): what the layer's joints hold.
+   */
+  std::vector<char> layerMasks;
   /** Updates since it was bound. */
   uint32_t framesSinceBind = 0;
   /**
@@ -112,7 +117,9 @@ struct AnimatorBinding
  * the facility (setFloat(), setBool(), trigger()), each state with its own
  * looping and speed (times this animator's). `clip` is then the state it's
  * in, and writing it (or play()) jumps there. Each clip marker its state
- * passes is sent as an AnimationMarkerEvent about it.
+ * passes is sent as an AnimationMarkerEvent about it. A controller's layers
+ * (AnimatorLayer) each run a state of their own over the joints they move;
+ * `clip`, `time` and `finished` are about its base layer.
  *
  * @param std::string clip - the clip it plays, by name, or with a
  *        controller its state (empty: none, its model as bound)
@@ -144,8 +151,14 @@ struct [[sfs::component]] AnimatorComponent
 
   /** Its controller's parameters' values, in the controller's order. */
   [[sfs::hide]] std::vector<float> parameters;
-  /** Its motions' layers as they play (AnimationSystem's). */
+  /** Its base layer's motions as they play, with their fades
+   * (AnimationSystem's). */
   [[sfs::hide]] AnimationPlayback playback;
+  /**
+   * Its controller's layers' motions as they play, the layers over the base
+   * in order (AnimationSystem's).
+   */
+  [[sfs::hide]] std::vector<AnimationPlayback> layerPlayback;
   /** Whether it has been updated once. */
   [[sfs::hide]] bool started = false;
   /** Whether a state or clip that doesn't loop has reached its end. */
