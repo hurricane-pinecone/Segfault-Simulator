@@ -76,8 +76,8 @@ public:
   static Animation in(Registry* registry);
 
   /**
-   * Whether an animator's controller is in a state (the one playing, fading
-   * in or not).
+   * Whether an animator's controller is in a state, in any of its layers
+   * (the one playing, fading in or not).
    * @param animator the entity with the AnimatorComponent
    * @param state the state, by its name's hash
    * @return whether it is; false without a controller, or before its model
@@ -86,7 +86,8 @@ public:
   bool inState(const EntityView& animator, AnimationName state) const;
 
   /**
-   * A clip's length (or, with a controller, a state's, as it plays now).
+   * A clip's length (or, with a controller, a state's in any of its layers,
+   * as it plays now).
    * @param animator the entity with the AnimatorComponent
    * @param clip the clip (empty: the one playing)
    * @return seconds; 0 for no such clip, or before its model has loaded
