@@ -85,9 +85,9 @@ public:
   /**
    * The room round a point, for Kind::Room: how far it is from the nearest
    * footprint, and from the nearest edge of their Voronoi diagram. The
-   * footprint is the one nearest the middle of the point's cell, measured
-   * exactly from the point, so it may be up to a cell's diagonal further than
-   * the nearest one; the field is a distance field to that precision.
+   * footprint is the nearest of those nearest the middles of the four cells
+   * round the point, measured exactly from the point: the nearest one but
+   * where a third's region reaches between those middles.
    * @param p the point
    * @return the distances: off the tiles a lower bound; 12 m with none within
    *   that; the edge's infinite with no edge near

@@ -184,7 +184,34 @@ Clearance ClearanceField::room(glm::vec2 p) const
   if (s.nearest == NONE)
     return {REACH};
 
-  const float near = to(s.nearest, p);
+  // Each cell knows the footprint nearest its middle, which near where two
+  // footprints' regions meet may not be the point's: the nearest of the four
+  // cells whose middles surround the point is.
+  float near = to(s.nearest, p);
+  const int x0 = std::clamp(
+      static_cast<int>(std::floor(fx - 0.5f)), 0, static_cast<int>(lastX) - 2);
+  const int y0 = std::clamp(
+      static_cast<int>(std::floor(fy - 0.5f)), 0, static_cast<int>(lastY) - 2);
+  uint32_t seen[4] = {s.nearest, NONE, NONE, NONE};
+  int count = 1;
+
+  for (int y = y0; y <= y0 + 1; ++y)
+    for (int x = x0; x <= x0 + 1; ++x)
+    {
+      const std::vector<Site>& other = m_sites[tileAt(x, y)];
+
+      if (other.empty())
+        continue;
+
+      const uint32_t k =
+          other[static_cast<std::size_t>(y % TILE) * TILE + x % TILE].nearest;
+
+      if (k == NONE || std::find(seen, seen + count, k) != seen + count)
+        continue;
+
+      seen[count++] = k;
+      near = std::min(near, to(k, p));
+    }
 
   if (s.a == NONE)
     return {std::max(near, 0.0f)};
