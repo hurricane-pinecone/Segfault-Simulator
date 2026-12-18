@@ -47,7 +47,7 @@ worker may take another job's task, so a long job never blocks a short one.
 nav::PlanScheduler& s = nav->scheduler();
 nav::PlanScheduler::Request r;
 r.owner = agentId;                 // the fair turn is per owner
-r.label = "Sweeper 1: area 3";     // for the log
+r.label = "Sweeper 1: sweeping";   // for the log; its kind, "sweeping", for the profiler
 r.deadline = nav::PlanScheduler::Deadline::in(gameSecondsOfPathLeft);
 r.step = [state](nav::PlanScheduler::Context& ctx) {
   ctx.publish(planNextPass(*state)); // a leg: streamed, never changed
@@ -73,6 +73,12 @@ for (const std::any& leg : c.legs)
   `Settings::slowestPace`), or a moment on the scheduler's clock (a
   `Clock::time_point` converts). Game code never turns game time into real
   time itself.
+- **Labels.** `Request::label` names a job in the log ("Sweeper 1:
+  sweeping"). What follows its last `": "`, or all of it without one, is the
+  job's kind: the [profiler](../profiling/index.md) times its tasks, forks
+  included, as `job/<kind>` (`job/sweeping`), so each kind of planning shows
+  as a row of its own; a job with an empty label is timed as
+  `job/nav::PlanScheduler`.
 - **One-step jobs.** `submitOne(owner, label, deadline, work)` publishes the
   one result of `work`. `nav::vehicle::submitPlan(scheduler, owner, label,
   deadline, PlanRequest)` is one vehicle plan: its leg is the `PlanResult`

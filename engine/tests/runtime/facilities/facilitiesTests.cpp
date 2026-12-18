@@ -1,5 +1,6 @@
 #include "../../testHarness.h"
 #include "../rendering/mockRenderer.h"
+#include "engine/core/assets/assetId.h"
 #include "engine/core/components/boxCollider3DComponent.h"
 #include "engine/core/components/cameraComponent.h"
 #include "engine/core/components/cameraFollowComponent.h"
@@ -11,8 +12,10 @@
 #include "engine/core/events/events.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/rendering/camera.h"
+#include "engine/core/rendering/mesh.h"
 #include "engine/core/util/debugFeatures.h"
 #include "engine/runtime/assetStore/assetStore.h"
+#include "engine/runtime/assetStore/modelData.h"
 #include "engine/runtime/facilities/animation.h"
 #include "engine/runtime/facilities/assets.h"
 #include "engine/runtime/facilities/cameras.h"
@@ -25,6 +28,8 @@
 #include "engine/runtime/facilities/physics3D.h"
 #include "engine/runtime/facilities/prefabs.h"
 #include "engine/runtime/game/gameObject.h"
+#include "engine/runtime/navigation/agentState.h"
+#include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/rendering/modules/decalModule.h"
 #include "engine/runtime/rendering/modules/particleModule.h"
 #include "engine/runtime/rendering/picking.h"
@@ -38,6 +43,7 @@
 #include "engine/runtime/systems/physicsSystem3D.h"
 #include "engine/runtime/systems/raycastHit3D.h"
 
+#include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/ext/vector_float4.hpp>
@@ -242,7 +248,7 @@ int main()
       CHECK(!navigation.available());
       CHECK(!navigation.isAgent(entity));
       CHECK(navigation.path(entity) == nullptr);
-      CHECK(navigation.state(entity) == nav::Fleet::State::Idle);
+      CHECK(navigation.state(entity) == nav::AgentStatus::Idle);
       CHECK(!navigation.scheduler());
       CHECK(navigation.requestGoal(entity, {}) == 0u);
       CHECK(navigation.settings().parkedAfter ==

@@ -1,13 +1,17 @@
 #include "../../testHarness.h"
 #include "engine/runtime/navigation/collisionSpace.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/ground.h"
 #include "engine/runtime/navigation/space.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
 
+#include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/quaternion_trigonometric.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
+#include <glm/glm/gtc/quaternion.hpp>
+#include <glm/glm/matrix.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +19,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <span>
 #include <vector>
@@ -72,7 +77,8 @@ int main()
         box(3, {0.0f, 9.0f, 1.0f}, {1.0f, 1.0f, 2.0f}, 0.0f, 3)};
     const CollisionWorld3D world(bodies);
     // The ground is 0.1 m up everywhere, and heights are over it.
-    const auto all = footprints(world, ~0u, {}, [](glm::vec2) { return 0.1f; });
+    const LevelGround raised(0.1f);
+    const auto all = footprints(world, ~0u, {}, &raised);
     CHECK(all.size() == 3u);
     const SolidOutline* rock = find(all, 1);
     CHECK(rock != nullptr);
@@ -225,8 +231,10 @@ int main()
     options.layers = ~(1u << 2);
     options.ignore = {7, 8, 501};
     // Rolling ground: the boxes tilt as they stand.
-    options.ground = [](glm::vec2 p)
-    { return 0.08f * p.x + 0.6f * std::sin(0.15f * p.y); };
+    // Its steepest is where both rise at once: |(0.08, 0.6 * 0.15)|.
+    options.ground = std::make_shared<FunctionGround>(
+        [](glm::vec2 p) { return 0.08f * p.x + 0.6f * std::sin(0.15f * p.y); },
+        0.1205f);
     const CollisionSpace broad({world, other}, options);
     CollisionSpace::Options plain = options;
     plain.broadPhase = false;
@@ -591,7 +599,8 @@ int main()
     const auto spaceOn = [&](float lift, uint64_t key)
     {
       CollisionSpace::Options options;
-      options.ground = [lift](glm::vec2 p) { return p.y > 1.0f ? lift : 0.0f; };
+      options.ground = std::make_shared<FunctionGround>(
+          [lift](glm::vec2 p) { return p.y > 1.0f ? lift : 0.0f; });
       options.groundKey = key;
       return CollisionSpace({world}, options);
     };
@@ -645,6 +654,118 @@ int main()
 
     world.overlapAll(probe, {20.0f, 0.0f, 0.0f}, upright, ~0u, {}, all);
     CHECK(all.empty());
+  }
+
+  TEST("the ground's relief should bound the tilt a stance takes on it")
+  {
+    const LevelGround level(2.0f);
+    const GroundRelief flat = level.reliefIn({{-5.0f, -5.0f}, {5.0f, 5.0f}});
+    CHECK(flat.high == 2.0f && flat.low == 2.0f && flat.slope == 0.0f);
+    const BoxBounds span{.back = -3.0f, .front = 1.0f, .half = 1.0f};
+    const Tilt none = tiltIn(flat, span);
+    CHECK(none.pitch == 0.0f && none.roll == 0.0f);
+    CHECK(stanceReach(span) == 3.0f);
+
+    // A plane rising 0.25 m a metre along (1, 1) / sqrt(2), and a range
+    // that binds first.
+    const FunctionGround plane(
+        [](glm::vec2 p) { return 0.25f * (p.x + p.y) / std::sqrt(2.0f); },
+        0.25f);
+    const Tilt steep = tiltIn(plane.reliefIn({}), span);
+    CHECK(testing::approx(steep.pitch, std::atan(0.25f), 1e-5f));
+    CHECK(testing::approx(steep.roll, std::atan(0.25f), 1e-5f));
+    const Tilt ranged =
+        tiltIn({.high = 0.2f, .low = 0.0f, .slope = 1.0f}, span);
+    CHECK(testing::approx(ranged.pitch, std::atan2(0.2f, 4.0f), 1e-5f));
+    CHECK(testing::approx(ranged.roll, std::atan2(0.2f, 2.0f), 1e-5f));
+
+    // Every stance on the plane is tilted no further than the bound.
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> unit01(0.0f, 1.0f);
+    bool within = true;
+
+    for (int i = 0; i < 200; ++i)
+    {
+      const Pose2 pose{
+          {20.0f * unit01(rng) - 10.0f, 20.0f * unit01(rng) - 10.0f},
+          6.2832f * unit01(rng)};
+      const Stance at = stanceOf(pose, span, &plane);
+      // The tilt alone: the yaw taken back off.
+      const glm::quat tilt =
+          glm::inverse(yawRotation(pose.heading)) * at.rotation;
+      const glm::vec3 up = tilt * glm::vec3(0.0f, 0.0f, 1.0f);
+      const float pitch = std::abs(std::asin(std::clamp(up.x, -1.0f, 1.0f)));
+      within = within && pitch <= steep.pitch + 1e-4f;
+    }
+
+    CHECK(within);
+  }
+
+  TEST("the broad phase should never clear a tall box the ground leans into "
+       "a wall, which stands clear of it upright, and should clear one its "
+       "stance keeps upright")
+  {
+    // A wall 0.25 m beside a box 4 m tall. On ground falling to the box's
+    // right, its left side is the higher, so its top leans away; on ground
+    // falling to its left, its top leans into the wall.
+    const auto world = std::make_shared<const CollisionWorld3D>(
+        std::vector<CollisionWorld3D::Body>{
+            box(1, {0.0f, 1.35f, 2.5f}, {10.0f, 0.2f, 5.0f}, 0.0f)});
+    const Box3 tall{.back = -2.0f, .front = 2.0f, .half = 1.0f, .top = 4.0f};
+    const auto spaceOn = [&](float fall, bool broad)
+    {
+      CollisionSpace::Options options;
+      options.broadPhase = broad;
+      options.ground = std::make_shared<FunctionGround>(
+          [fall](glm::vec2 p) { return -fall * p.y; }, std::abs(fall));
+      return std::make_shared<CollisionSpace>(
+          std::vector<std::shared_ptr<const CollisionWorld3D>>{world}, options);
+    };
+    const Pose2 at{{0.0f, 0.0f}, 0.0f};
+    bool same = true;
+
+    for (const float fall : {0.0f, 0.3f, -0.3f})
+    {
+      const auto broad = spaceOn(fall, true);
+      const auto exact = spaceOn(fall, false);
+      const auto pb = broad->prepare(std::span(&tall, 1), 0.0f, 0.0f, 0.0f);
+      const auto pe = exact->prepare(std::span(&tall, 1), 0.0f, 0.0f, 0.0f);
+      same = same && broad->fits(pb.get(), at) == exact->fits(pe.get(), at);
+
+      if (fall > 0.0f)
+        CHECK(!broad->fits(pb.get(), at));
+
+      if (fall <= 0.0f)
+        CHECK(broad->fits(pb.get(), at));
+    }
+
+    CHECK(same);
+
+    // On level ground the broad phase settles it with no exact query.
+    const auto level = spaceOn(0.0f, true);
+    const auto p = level->prepare(std::span(&tall, 1), 0.0f, 0.0f, 0.0f);
+    const CheckStats before = checkStats();
+    CHECK(level->fits(p.get(), {{0.0f, -1.0f}, 0.0f}));
+    CHECK(checkStats().since(before).broad == 1);
+
+    // A metre further from the wall, a rise just past its front end
+    // steepens the ground near it, so the most the ground could lean it
+    // reaches the wall; it stands all but level, and the broad phase settles
+    // it by the lean its stance has.
+    CollisionSpace::Options rising;
+    rising.ground = std::make_shared<FunctionGround>(
+        [](glm::vec2 q) { return std::max(0.0f, q.x - 2.05f); }, 1.0f);
+    const CollisionSpace nearRise({world}, rising);
+    const auto pr = nearRise.prepare(std::span(&tall, 1), 0.0f, 0.0f, 0.0f);
+    rising.broadPhase = false;
+    const CollisionSpace nearRiseExact({world}, rising);
+    const auto pre =
+        nearRiseExact.prepare(std::span(&tall, 1), 0.0f, 0.0f, 0.0f);
+    const CheckStats beforeRise = checkStats();
+    const Pose2 away{{0.0f, -1.0f}, 0.0f};
+    CHECK(nearRise.fits(pr.get(), away));
+    CHECK(checkStats().since(beforeRise).broad == 1);
+    CHECK(nearRiseExact.fits(pre.get(), away));
   }
 
   return testing::report("collisionSpaceTests");

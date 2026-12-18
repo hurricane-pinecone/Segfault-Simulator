@@ -2,6 +2,7 @@
 
 #include "engine/runtime/navigation/distanceField.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/grid.h"
 #include "engine/runtime/navigation/space.h"
 
 #include <glm/glm/common.hpp>
@@ -24,45 +25,46 @@
 namespace sfs::nav
 {
 
-ClearanceField::ClearanceField(std::vector<SolidOutline> foot, Kind kind)
-    : m_kind(kind)
+namespace
 {
-  if (foot.empty())
-    return;
+/**
+ * A hair over a cell's diagonal, in cells: a point in a cell and a surface in
+ * a marked cell are each within half a diagonal of their cells' middles.
+ */
+constexpr float DIAGONAL_SLACK = 1.415f;
+} // namespace
 
-  m_all = {glm::vec2(std::numeric_limits<float>::max()),
-           glm::vec2(std::numeric_limits<float>::lowest())};
+ClearanceField::ClearanceField(std::vector<SolidOutline> foot, Kind kind)
+    : ClearanceField(std::move(foot), kind, Options{})
+{
+}
 
-  for (const SolidOutline& f : foot)
+ClearanceField::ClearanceField(std::vector<SolidOutline> foot,
+                               Kind kind,
+                               const Options& options)
+    : m_all(boundsOf(foot)), m_foot(std::move(foot)), m_kind(kind),
+      m_options(options), m_scan(m_foot), m_slack(DIAGONAL_SLACK * options.cell)
+{
+  if (m_foot.empty())
   {
-    m_all.lo = glm::min(m_all.lo, f.centre - reachOf(f));
-    m_all.hi = glm::max(m_all.hi, f.centre + reachOf(f));
+    m_all = {glm::vec2(1.0f), glm::vec2(-1.0f)};
+    return;
   }
 
-  if (kind == Kind::Bound && foot.size() <= FEW)
-  {
-    m_few.reserve(foot.size());
+  m_few = kind == Kind::Bound && m_foot.size() <= options.few;
 
-    for (const SolidOutline& f : foot)
-      m_few.push_back(
-          {.axis = math::directionOf(f.yaw), .reach = reachOf(f), .solid = f});
-
+  if (m_few)
     return;
-  }
 
-  m_foot = std::move(foot);
-  m_axes.reserve(m_foot.size());
-
-  for (const SolidOutline& f : m_foot)
-    m_axes.push_back(math::directionOf(f.yaw));
-
-  m_origin = m_all.lo - REACH;
-  const float side = CELL * static_cast<float>(TILE);
+  const float reach = options.reach;
+  m_origin = m_all.lo - reach;
+  const float side = options.cell * static_cast<float>(options.tile);
   m_tw = std::max(
-      1, static_cast<int>(std::ceil((m_all.hi.x + REACH - m_origin.x) / side)));
+      1, static_cast<int>(std::ceil((m_all.hi.x + reach - m_origin.x) / side)));
   m_th = std::max(
-      1, static_cast<int>(std::ceil((m_all.hi.y + REACH - m_origin.y) / side)));
-  const std::size_t tiles = static_cast<std::size_t>(m_tw) * m_th;
+      1, static_cast<int>(std::ceil((m_all.hi.y + reach - m_origin.y) / side)));
+  const Grid2 grid{.cell = side, .h = m_th, .origin = m_origin, .w = m_tw};
+  const std::size_t tiles = grid.cells();
 
   if (kind == Kind::Bound)
     m_bounds.resize(tiles);
@@ -70,21 +72,18 @@ ClearanceField::ClearanceField(std::vector<SolidOutline> foot, Kind kind)
     m_sites.resize(tiles);
 
   m_made = std::make_unique<std::atomic<bool>[]>(tiles);
-  // Which footprints each tile's cells see: those within REACH of it.
+  // Which footprints each tile's cells see: those within the reach of it.
   m_near.resize(tiles);
 
   for (uint32_t k = 0; k < m_foot.size(); ++k)
   {
     const SolidOutline& f = m_foot[k];
-    const float r = reachOf(f) + REACH + CELL;
-    const glm::ivec2 lo =
-        glm::ivec2(glm::floor((f.centre - r - m_origin) / side));
-    const glm::ivec2 hi =
-        glm::ivec2(glm::floor((f.centre + r - m_origin) / side));
+    const float r = reachOf(f) + reach + options.cell;
+    const CellRange near = grid.rangeOf(f.centre - r, f.centre + r);
 
-    for (int y = std::max(lo.y, 0); y <= std::min(hi.y, m_th - 1); ++y)
-      for (int x = std::max(lo.x, 0); x <= std::min(hi.x, m_tw - 1); ++x)
-        m_near[static_cast<std::size_t>(y) * m_tw + x].push_back(k);
+    for (int y = near.lo.y; y <= near.hi.y; ++y)
+      for (int x = near.lo.x; x <= near.hi.x; ++x)
+        m_near[grid.index(x, y)].push_back(k);
   }
 }
 
@@ -93,26 +92,14 @@ float ClearanceField::at(glm::vec2 p) const
   if (m_all.lo.x > m_all.hi.x)
     return std::numeric_limits<float>::infinity();
 
-  if (!m_few.empty())
-  {
-    float least = std::numeric_limits<float>::infinity();
+  if (m_few)
+    return std::max(
+        m_scan.nearest(p, [](std::size_t) { return false; }).distance, 0.0f);
 
-    // Each one's circle first: one further than the nearest so far by its
-    // reach is no nearer.
-    for (const Few& f : m_few)
-    {
-      const glm::vec2 d = p - f.solid.centre;
-      const float out = least + f.reach;
-
-      if (glm::dot(d, d) <= out * out)
-        least = std::min(least, distanceTo(f.solid, f.axis, p));
-    }
-
-    return std::max(least, 0.0f);
-  }
-
-  const float fx = (p.x - m_origin.x) / CELL;
-  const float fy = (p.y - m_origin.y) / CELL;
+  const float cell = m_options.cell;
+  const int tile = m_options.tile;
+  const float fx = (p.x - m_origin.x) / cell;
+  const float fy = (p.y - m_origin.y) / cell;
 
   if (!(fx >= 0.0f && fy >= 0.0f))
     return glm::length(p - glm::clamp(p, m_all.lo, m_all.hi));
@@ -121,13 +108,13 @@ float ClearanceField::at(glm::vec2 p) const
   const int cy = static_cast<int>(fy);
 
   // Off the tiles: every footprint's within the box round them all.
-  if (cx > m_tw * TILE - 1 || cy > m_th * TILE - 1)
+  if (cx > m_tw * tile - 1 || cy > m_th * tile - 1)
     return glm::length(p - glm::clamp(p, m_all.lo, m_all.hi));
 
   const std::size_t t = tileAt(cx, cy);
-  const float cell =
-      m_bounds[t][static_cast<std::size_t>(cy % TILE) * TILE + cx % TILE];
-  return std::max(0.0f, cell - SLACK);
+  const float near = m_bounds[t][static_cast<std::size_t>(cy % tile) * tile +
+                                 static_cast<std::size_t>(cx % tile)];
+  return std::max(0.0f, near - m_slack);
 }
 
 bool ClearanceField::clear(glm::vec2 p, float r) const
@@ -135,24 +122,8 @@ bool ClearanceField::clear(glm::vec2 p, float r) const
   if (m_all.lo.x > m_all.hi.x)
     return true;
 
-  if (!m_few.empty())
-  {
-    // A world of a few: each one's circle first, which needs no trig, and its
-    // exact outline only when the circle's within reach.
-    for (const Few& f : m_few)
-    {
-      const glm::vec2 d = p - f.solid.centre;
-      const float out = f.reach + r;
-
-      if (glm::dot(d, d) > out * out)
-        continue;
-
-      if (distanceTo(f.solid, f.axis, p) <= r)
-        return false;
-    }
-
-    return true;
-  }
+  if (m_few)
+    return !m_scan.anyWithin(p, r);
 
   return at(p) > r;
 }
@@ -162,10 +133,13 @@ Clearance ClearanceField::room(glm::vec2 p) const
   if (m_foot.empty())
     return {};
 
-  const float fx = (p.x - m_origin.x) / CELL;
-  const float fy = (p.y - m_origin.y) / CELL;
-  const float lastX = static_cast<float>(m_tw * TILE),
-              lastY = static_cast<float>(m_th * TILE);
+  const float cell = m_options.cell;
+  const int tile = m_options.tile;
+  const float reach = m_options.reach;
+  const float fx = (p.x - m_origin.x) / cell;
+  const float fy = (p.y - m_origin.y) / cell;
+  const float lastX = static_cast<float>(m_tw * tile);
+  const float lastY = static_cast<float>(m_th * tile);
 
   // Off the tiles: every footprint's within the box round them all.
   if (!(fx >= 0.0f && fy >= 0.0f && fx < lastX && fy < lastY))
@@ -174,20 +148,21 @@ Clearance ClearanceField::room(glm::vec2 p) const
   const int cx = static_cast<int>(fx);
   const int cy = static_cast<int>(fy);
 
-  const std::vector<Site>& tile = m_sites[tileAt(cx, cy)];
+  const std::vector<Site>& sites = m_sites[tileAt(cx, cy)];
 
-  if (tile.empty())
-    return {REACH};
+  if (sites.empty())
+    return {reach};
 
-  const Site& s = tile[static_cast<std::size_t>(cy % TILE) * TILE + cx % TILE];
+  const Site& s = sites[static_cast<std::size_t>(cy % tile) * tile +
+                        static_cast<std::size_t>(cx % tile)];
 
   if (s.nearest == NONE)
-    return {REACH};
+    return {reach};
 
   // Each cell knows the footprint nearest its middle, which near where two
   // footprints' regions meet may not be the point's: the nearest of the four
   // cells whose middles surround the point is.
-  float near = to(s.nearest, p);
+  float near = m_scan.distance(s.nearest, p);
   const int x0 = std::clamp(
       static_cast<int>(std::floor(fx - 0.5f)), 0, static_cast<int>(lastX) - 2);
   const int y0 = std::clamp(
@@ -203,14 +178,15 @@ Clearance ClearanceField::room(glm::vec2 p) const
       if (other.empty())
         continue;
 
-      const uint32_t k =
-          other[static_cast<std::size_t>(y % TILE) * TILE + x % TILE].nearest;
+      const uint32_t k = other[static_cast<std::size_t>(y % tile) * tile +
+                               static_cast<std::size_t>(x % tile)]
+                             .nearest;
 
       if (k == NONE || std::find(seen, seen + count, k) != seen + count)
         continue;
 
       seen[count++] = k;
-      near = std::min(near, to(k, p));
+      near = std::min(near, m_scan.distance(k, p));
     }
 
   if (s.a == NONE)
@@ -220,21 +196,23 @@ Clearance ClearanceField::room(glm::vec2 p) const
   // the distances to them is the distance to it, to sub-cell precision; off
   // the edge's cell the grid's distance to it, less what the cells' middles
   // may be off, is a bound too.
-  const float a = to(s.a, p);
-  const float b = to(s.b, p);
+  const float a = m_scan.distance(s.a, p);
+  const float b = m_scan.distance(s.b, p);
   return {std::max(0.0f, std::min({near, a, b})),
-          std::max(s.edge - SLACK, 0.5f * std::abs(a - b))};
+          std::max(s.edge - m_slack, 0.5f * std::abs(a - b))};
 }
 
 void ClearanceField::make(int tx, int ty) const
 {
-  const int pad = static_cast<int>(std::ceil(REACH / CELL)) + 1;
-  const int n = TILE + 2 * pad;
+  const float cell = m_options.cell;
+  const int tile = m_options.tile;
+  const int pad = static_cast<int>(std::ceil(m_options.reach / cell)) + 1;
+  const int n = tile + 2 * pad;
   const glm::vec2 lo =
       m_origin + (glm::vec2(static_cast<float>(tx), static_cast<float>(ty)) *
-                      static_cast<float>(TILE) -
+                      static_cast<float>(tile) -
                   static_cast<float>(pad)) *
-                     CELL;
+                     cell;
   const std::size_t t = static_cast<std::size_t>(ty) * m_tw + tx;
 
   if (m_kind == Kind::Bound)
@@ -257,32 +235,38 @@ void ClearanceField::makeBound(std::size_t t,
 
   // Every cell any of them touches: a point of one lies within half a cell's
   // diagonal of its own cell's middle, so its cell is marked.
+  const float cell = m_options.cell;
+  const int side = m_options.tile;
   rasterOf(near,
            std::numeric_limits<float>::lowest(),
            std::numeric_limits<float>::max(),
            lo,
-           CELL,
+           cell,
            n,
            n,
-           0.71f * CELL,
+           HALF_DIAGONAL * cell,
            solid);
-  const std::vector<float> field = distanceField(solid, n, n, CELL);
+  thread_local std::vector<float> field;
+  distanceField(solid, n, n, cell, field);
   std::vector<float>& tile = m_bounds[t];
-  tile.resize(static_cast<std::size_t>(TILE) * TILE);
+  tile.resize(static_cast<std::size_t>(side) * side);
 
-  for (int y = 0; y < TILE; ++y)
-    for (int x = 0; x < TILE; ++x)
-      tile[static_cast<std::size_t>(y) * TILE + x] = std::min(
-          field[static_cast<std::size_t>(y + pad) * n + x + pad], REACH);
+  for (int y = 0; y < side; ++y)
+    for (int x = 0; x < side; ++x)
+      tile[static_cast<std::size_t>(y) * side + x] =
+          std::min(field[static_cast<std::size_t>(y + pad) * n + x + pad],
+                   m_options.reach);
 }
 
 void ClearanceField::makeRoom(std::size_t t, int pad, int n, glm::vec2 lo) const
 {
-  // A tile with no footprint within REACH stays empty: every read in it is
-  // REACH from one, with no edge.
+  // A tile with no footprint within the reach stays empty: every read in it
+  // is the reach from one, with no edge.
   if (m_near[t].empty())
     return;
 
+  const float cell = m_options.cell;
+  const int side = m_options.tile;
   const std::size_t cells = static_cast<std::size_t>(n) * n;
   thread_local std::vector<uint8_t> edges;
   thread_local std::vector<uint32_t> labels;
@@ -291,18 +275,20 @@ void ClearanceField::makeRoom(std::size_t t, int pad, int n, glm::vec2 lo) const
   thread_local std::vector<uint32_t> sideA;
   thread_local std::vector<uint32_t> sideB;
   thread_local std::vector<uint8_t> solid;
+  thread_local std::vector<float> toEdge;
+  thread_local std::vector<float> toSolid;
   labels.assign(cells, NONE);
   solid.assign(cells, 0);
 
   // Each cell a footprint touches, labelled with the first to come.
   for (uint32_t k : m_near[t])
     forCellsNear(m_foot[k],
-                 m_axes[k],
+                 math::directionOf(m_foot[k].yaw),
                  lo,
-                 CELL,
+                 cell,
                  n,
                  n,
-                 0.71f * CELL,
+                 HALF_DIAGONAL * cell,
                  [&](std::size_t i)
                  {
                    if (labels[i] == NONE)
@@ -311,15 +297,15 @@ void ClearanceField::makeRoom(std::size_t t, int pad, int n, glm::vec2 lo) const
                    solid[i] = 1;
                  });
 
-  distanceField(solid, n, n, CELL, &nearest);
+  distanceField(solid, n, n, cell, toSolid, &nearest);
   edges.assign(cells, 0);
   sideA.assign(cells, NONE);
   sideB.assign(cells, NONE);
-  const float join = JOIN / CELL;
+  const float join = m_options.join / cell;
   const auto square = [](int dx, int dy) { return dx * dx + dy * dy; };
 
   // The integer medial axis: of two neighbouring free cells whose nearest
-  // solid cells are more than JOIN apart, the one nearer the middle between
+  // solid cells are more than the join apart, the one nearer the middle between
   // those is on an edge. Only where the window holds every solid nearer than
   // its border, so a solid off it can't be nearer.
   for (int y = 0; y < n; ++y)
@@ -372,16 +358,15 @@ void ClearanceField::makeRoom(std::size_t t, int pad, int n, glm::vec2 lo) const
       }
     }
 
-  const std::vector<float> toEdge =
-      distanceField(edges, n, n, CELL, &nearestEdge);
+  distanceField(edges, n, n, cell, toEdge, &nearestEdge);
   std::vector<Site>& tile = m_sites[t];
-  tile.resize(static_cast<std::size_t>(TILE) * TILE);
+  tile.resize(static_cast<std::size_t>(side) * side);
 
-  for (int y = 0; y < TILE; ++y)
-    for (int x = 0; x < TILE; ++x)
+  for (int y = 0; y < side; ++y)
+    for (int x = 0; x < side; ++x)
     {
       const std::size_t i = static_cast<std::size_t>(y + pad) * n + x + pad;
-      Site& s = tile[static_cast<std::size_t>(y) * TILE + x];
+      Site& s = tile[static_cast<std::size_t>(y) * side + x];
       s = Site{};
 
       if (nearest[i] >= 0)
@@ -399,8 +384,8 @@ void ClearanceField::makeRoom(std::size_t t, int pad, int n, glm::vec2 lo) const
 
 std::size_t ClearanceField::tileAt(int cx, int cy) const
 {
-  const int tx = cx / TILE;
-  const int ty = cy / TILE;
+  const int tx = cx / m_options.tile;
+  const int ty = cy / m_options.tile;
   const std::size_t t = static_cast<std::size_t>(ty) * m_tw + tx;
 
   // Made once, by whichever read comes first; never a lock once made:
@@ -417,11 +402,6 @@ std::size_t ClearanceField::tileAt(int cx, int cy) const
   }
 
   return t;
-}
-
-float ClearanceField::to(uint32_t k, glm::vec2 p) const
-{
-  return distanceTo(m_foot[k], m_axes[k], p);
 }
 
 } // namespace sfs::nav

@@ -56,11 +56,36 @@ int main()
       const StepClock::Steps steps = clock.beginFrame(1.0 / 60.0, true);
 
       for (int i = 0; i < steps.count; ++i)
-        clock.advanceGameTime(steps.step);
+        clock.beginStep(steps.step);
     }
 
     CHECK(std::abs(clock.gameTime() - 1.0) < 1e-9);
     CHECK(clock.frame() == 60);
+  }
+
+  TEST("the step count should count every step of every frame, and none "
+       "before the first")
+  {
+    StepClock clock;
+    CHECK(clock.step() == 0);
+    clock.setMaxTimeStep(0.02, 4);
+    uint64_t begun = 0;
+
+    for (const double frame : {0.05, 0.01, 1.0})
+    {
+      const StepClock::Steps steps = clock.beginFrame(frame, true);
+
+      for (int i = 0; i < steps.count; ++i)
+      {
+        clock.beginStep(steps.step);
+        ++begun;
+        CHECK(clock.step() == begun);
+      }
+    }
+
+    // Three steps, one, then four at the cap.
+    CHECK(clock.step() == 8);
+    CHECK(clock.frame() == 3);
   }
 
   TEST("under fixed frames the pace should be the time scale at once, and "

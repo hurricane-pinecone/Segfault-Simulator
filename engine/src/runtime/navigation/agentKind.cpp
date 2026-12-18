@@ -1,38 +1,34 @@
 #include "engine/runtime/navigation/agentKind.h"
 
-#include <memory>
-#include <mutex>
-#include <string>
-#include <string_view>
-#include <utility>
+#include "engine/runtime/navigation/geometry.h"
+
+#include <optional>
 #include <vector>
 
 namespace sfs::nav
 {
 
-namespace
-{
+void AgentMotion::handBack() {}
 
-/** The agent kinds added, by name. */
-struct Kinds
-{
-  /** Guards the list. */
-  std::mutex mutex;
-  /** Each kind with its name, in the order they were added. */
-  std::vector<std::pair<std::string, std::shared_ptr<const AgentKind>>> list;
-};
+bool AgentMotion::handDriven() const { return false; }
 
-/**
- * THE list of agent kinds, made the first time it's asked for.
- * @return the list
- */
-Kinds& kinds()
+void AgentMotion::setControls(const Controls& controls) { (void)controls; }
+
+void AgentMotion::setSpec(const AgentSpec& spec) { (void)spec; }
+
+float AgentMotion::stoppingDistance(float deltaTime) const
 {
-  static Kinds k;
-  return k;
+  (void)deltaTime;
+  return 0.0f;
 }
 
-} // namespace
+bool AgentMotion::takeWheel(Pose2 pose, float hitch, float speed)
+{
+  (void)pose;
+  (void)hitch;
+  (void)speed;
+  return false;
+}
 
 std::vector<Footprint>
 AgentKind::footprint(const AgentSpec& agent, Pose2 pose, float hitch) const
@@ -42,44 +38,13 @@ AgentKind::footprint(const AgentSpec& agent, Pose2 pose, float hitch) const
   return out;
 }
 
-void AgentKinds::add(std::string name, std::shared_ptr<const AgentKind> kind)
+std::optional<Pose2>
+AgentKind::towedPose(const AgentSpec& agent, Pose2 pose, float hitch) const
 {
-  Kinds& k = kinds();
-  std::lock_guard lock(k.mutex);
-
-  for (auto& [n, f] : k.list)
-    if (n == name)
-    {
-      f = std::move(kind);
-      return;
-    }
-
-  k.list.emplace_back(std::move(name), std::move(kind));
-}
-
-std::shared_ptr<const AgentKind> AgentKinds::find(std::string_view name)
-{
-  Kinds& k = kinds();
-  std::lock_guard lock(k.mutex);
-
-  for (const auto& [n, f] : k.list)
-    if (n == name)
-      return f;
-
-  return nullptr;
-}
-
-std::vector<std::string> AgentKinds::names()
-{
-  Kinds& k = kinds();
-  std::lock_guard lock(k.mutex);
-  std::vector<std::string> out;
-  out.reserve(k.list.size());
-
-  for (const auto& [n, f] : k.list)
-    out.push_back(n);
-
-  return out;
+  (void)agent;
+  (void)pose;
+  (void)hitch;
+  return std::nullopt;
 }
 
 } // namespace sfs::nav

@@ -1,17 +1,22 @@
 #include "engine/runtime/facilities/navigation.h"
 
 #include "absentBackend.h"
+#include "engine/core/components/navAgentComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/registry.h"
+#include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
+#include "engine/runtime/navigation/agentState.h"
 #include "engine/runtime/navigation/coarseGraph.h"
 #include "engine/runtime/navigation/costLayer.h"
 #include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/ground.h"
 #include "engine/runtime/navigation/laneGraph.h"
 #include "engine/runtime/navigation/planScheduler.h"
 #include "engine/runtime/navigation/space.h"
 #include "engine/runtime/navigation/traffic.h"
+#include "engine/runtime/navigation/trafficState.h"
 #include "engine/runtime/navigation/vehicle/vehicleKind.h"
 #include "engine/runtime/systems/navigationSystem.h"
 
@@ -22,6 +27,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,8 +49,8 @@ std::optional<nav::AgentPlan> Navigation::ahead(const Entity& agent) const
 
 float Navigation::along(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->fleet().along(idOf(agent)) : 0.0f;
+  const NavAgentState* state = agent.getComponent<const NavAgentState>();
+  return state ? state->along() : 0.0f;
 }
 
 void Navigation::cancel(const Entity& agent) const
@@ -68,28 +74,35 @@ std::shared_ptr<const nav::CoarseGraph> Navigation::coarseGraph() const
 
 void Navigation::cooperate(const Entity& a, const Entity& b, bool on) const
 {
-  if (NavigationSystem* navigation = backend())
-    navigation->cooperate(a, b, on);
+  if (on)
+  {
+    a.addRelation<NavPairedWith>(b);
+    return;
+  }
+
+  if (a.target<NavPairedWith>() == b)
+    a.removeRelation<NavPairedWith>();
+
+  if (b.target<NavPairedWith>() == a)
+    b.removeRelation<NavPairedWith>();
 }
 
-nav::Fleet::Counters Navigation::counters(const EntityView& agent) const
+nav::AgentCounters Navigation::counters(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->fleet().counters(idOf(agent))
-                    : nav::Fleet::Counters{};
+  const NavAgentState* state = agent.getComponent<const NavAgentState>();
+  return state ? state->counters : nav::AgentCounters{};
 }
 
 float Navigation::curvature(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->fleet().curvature(idOf(agent)) : 0.0f;
+  const NavAgentState* state = agent.getComponent<const NavAgentState>();
+  return state ? state->curvature() : 0.0f;
 }
 
 std::vector<nav::Footprint> Navigation::footprint(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->fleet().footprint(idOf(agent))
-                    : std::vector<nav::Footprint>{};
+  const NavAgentState* state = agent.getComponent<const NavAgentState>();
+  return state ? state->footprint() : std::vector<nav::Footprint>{};
 }
 
 void Navigation::handBack(const Entity& agent) const
@@ -100,15 +113,14 @@ void Navigation::handBack(const Entity& agent) const
 
 bool Navigation::handDriven(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation &&
-         navigation->handDriven(detail::EntityAccess::entity(agent));
+  const NavAgentState* state = agent.getComponent<const NavAgentState>();
+  return state && state->handDriven();
 }
 
 float Navigation::hitchAngle(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->fleet().hitch(idOf(agent)) : 0.0f;
+  const NavAgentState* state = agent.getComponent<const NavAgentState>();
+  return state ? state->hitchNow() : 0.0f;
 }
 
 Navigation Navigation::in(Registry* registry)
@@ -119,8 +131,7 @@ Navigation Navigation::in(Registry* registry)
 
 bool Navigation::isAgent(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation && navigation->fleet().has(idOf(agent));
+  return agent.getComponent<const NavAgentState>() != nullptr;
 }
 
 std::shared_ptr<const nav::LaneGraph>
@@ -132,14 +143,20 @@ Navigation::laneGraph(const std::string& name) const
 
 const nav::AgentPath* Navigation::path(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->fleet().path(idOf(agent)) : nullptr;
+  const NavAgentState* state = agent.getComponent<const NavAgentState>();
+  return state ? state->path() : nullptr;
 }
 
 bool Navigation::planAhead(const Entity& agent, nav::PlanAsk ask) const
 {
   NavigationSystem* navigation = backend();
   return navigation && navigation->planAhead(agent, std::move(ask));
+}
+
+std::shared_ptr<nav::PlanningState> Navigation::planningState() const
+{
+  const NavigationSystem* navigation = backend();
+  return navigation ? navigation->planningState() : nullptr;
 }
 
 nav::AgentPlan Navigation::planNow(const Entity& agent, nav::PlanAsk ask) const
@@ -151,8 +168,8 @@ nav::AgentPlan Navigation::planNow(const Entity& agent, nav::PlanAsk ask) const
 
 nav::Pose2 Navigation::pose(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->fleet().pose(idOf(agent)) : nav::Pose2{};
+  const NavAgentState* state = agent.getComponent<const NavAgentState>();
+  return state ? state->where() : nav::Pose2{};
 }
 
 bool Navigation::ranksAbove(const EntityView& a, const EntityView& b) const
@@ -186,11 +203,10 @@ Navigation::requestGoals(const Entity& agent,
                     : 0;
 }
 
-nav::Traffic::Schedule Navigation::schedule(const EntityView& agent) const
+nav::TrafficSchedule Navigation::schedule(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->fleet().traffic().scheduleOf(idOf(agent))
-                    : nav::Traffic::Schedule{};
+  const NavTrafficState* state = agent.getComponent<const NavTrafficState>();
+  return state ? state->schedule : nav::TrafficSchedule{};
 }
 
 std::shared_ptr<nav::PlanScheduler> Navigation::scheduler() const
@@ -219,7 +235,7 @@ void Navigation::setCostLayer(const std::string& name,
     navigation->setCostLayer(name, std::move(layer));
 }
 
-void Navigation::setGround(std::function<float(glm::vec2)> ground) const
+void Navigation::setGround(std::shared_ptr<const nav::Ground> ground) const
 {
   if (NavigationSystem* navigation = backend())
     navigation->setGround(std::move(ground));
@@ -245,13 +261,6 @@ void Navigation::setPlanning(const Entity& agent, bool planning) const
     navigation->setPlanning(agent, planning);
 }
 
-void Navigation::setPriorityProvider(
-    std::function<int(const Entity&)> priority) const
-{
-  if (NavigationSystem* navigation = backend())
-    navigation->setPriorityProvider(std::move(priority));
-}
-
 void Navigation::setRigProvider(
     std::function<nav::vehicle::Rig(const Entity&)> rig) const
 {
@@ -275,32 +284,89 @@ const nav::Fleet::Settings& Navigation::settings() const
 bool Navigation::solid(const EntityView& agent) const
 {
   const NavigationSystem* navigation = backend();
-  return navigation && navigation->solid(detail::EntityAccess::entity(agent));
+  return navigation && navigation->fleet().solid(idOf(agent));
 }
 
 const nav::AgentSpec* Navigation::spec(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->fleet().spec(idOf(agent)) : nullptr;
+  const NavAgentState* state = agent.getComponent<const NavAgentState>();
+  return state ? &state->spec : nullptr;
 }
 
 float Navigation::speed(const EntityView& agent) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->fleet().speed(idOf(agent)) : 0.0f;
+  const NavAgentState* state = agent.getComponent<const NavAgentState>();
+  return state ? state->speed() : 0.0f;
 }
 
-nav::Fleet::State Navigation::state(const EntityView& agent) const
+nav::StandCheck Navigation::standCheck(const Entity& agent,
+                                       nav::StandAsk ask) const
 {
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->state(detail::EntityAccess::entity(agent))
-                    : nav::Fleet::State::Idle;
+  NavigationSystem* navigation = backend();
+
+  if (!navigation)
+    return [](nav::Pose2) { return true; };
+
+  return navigation->standCheck(agent, std::move(ask));
+}
+
+std::optional<nav::Space::Hit>
+Navigation::standHit(const Entity& agent,
+                     nav::Pose2 pose,
+                     const nav::StandAsk& ask) const
+{
+  NavigationSystem* navigation = backend();
+  return navigation ? navigation->standHit(agent, pose, ask) : std::nullopt;
+}
+
+bool Navigation::standsClear(const Entity& agent,
+                             nav::Pose2 pose,
+                             const nav::StandAsk& ask) const
+{
+  return !standHit(agent, pose, ask);
+}
+
+nav::AgentStatus Navigation::state(const EntityView& agent) const
+{
+  const NavAgentState* state = agent.getComponent<const NavAgentState>();
+  return state ? state->status : nav::AgentStatus::Idle;
 }
 
 bool Navigation::takeWheel(const Entity& agent) const
 {
   NavigationSystem* navigation = backend();
   return navigation && navigation->takeWheel(agent);
+}
+
+std::optional<float>
+Navigation::touchesAlong(const Entity& agent,
+                         nav::Pose2 from,
+                         float hitch,
+                         std::span<const nav::vehicle::Segment> segments,
+                         std::span<const uint64_t> endAgainst,
+                         int mode,
+                         const nav::AgentSpec* spec) const
+{
+  NavigationSystem* navigation = backend();
+
+  if (!navigation)
+    return std::nullopt;
+
+  return navigation->touchesAlong(
+      agent, spec, mode, from, hitch, segments, endAgainst);
+}
+
+nav::World Navigation::world() const
+{
+  NavigationSystem* navigation = backend();
+  return navigation ? navigation->world() : nav::World{};
+}
+
+nav::World Navigation::worldFor(const Entity& agent,
+                                const nav::WorldAsk& ask) const
+{
+  NavigationSystem* navigation = backend();
+  return navigation ? navigation->worldFor(agent, ask) : nav::World{};
 }
 
 NavigationSystem* Navigation::backend() const
@@ -311,9 +377,9 @@ NavigationSystem* Navigation::backend() const
   return m_navigation;
 }
 
-nav::Fleet::AgentId Navigation::idOf(const EntityView& agent)
+nav::AgentId Navigation::idOf(const EntityView& agent)
 {
-  return static_cast<nav::Fleet::AgentId>(agent.getId());
+  return static_cast<nav::AgentId>(agent.getId());
 }
 
 } // namespace sfs::facility

@@ -1,16 +1,15 @@
 #include "engine/runtime/navigation/vehicle/follower.h"
 
 #include "engine/runtime/navigation/agentKind.h"
-#include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
+#include "engine/runtime/navigation/vehicleParams.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <limits>
 #include <utility>
 #include <vector>
 
@@ -37,11 +36,6 @@ void Follower::setPath(VehiclePath path, float speed)
   m_dwell = 0.0f;
   m_index = 0;
   m_gear = m_path.points.empty() ? 1 : m_path.points.front().gear;
-}
-
-float Follower::steerAngle(float wheelbase) const
-{
-  return std::atan(curvature() * wheelbase);
 }
 
 Follower::State Follower::step(float dt, float speedCap, float stopAt)
@@ -76,8 +70,8 @@ Follower::State Follower::step(float dt, float speedCap, float stopAt)
   // at its stops.)
   const float left = standAt - m_s;
   // (Its own braking and pulling away: derived from its spec and load.)
-  const float brake = std::max(m_drive.brake, kLeastRate);
-  const float accel = std::max(m_drive.accel, kLeastRate);
+  const float brake = std::max(m_vehicle.brake, LEAST_RATE);
+  const float accel = std::max(m_vehicle.accel, LEAST_RATE);
   // (The fastest it may go this step and still stand at the stop braking at
   // its rate: stoppingDistance(v, brake, dt) = left, so the step itself
   // counts and it never falls behind its brakes.)
@@ -86,11 +80,11 @@ Follower::State Follower::step(float dt, float speedCap, float stopAt)
   target = std::min(target, stopSpeed);
 
   if (left > AT_STOP && speedCap > 0.0f)
-    target = std::max(target, std::min(kCreep, speedCap));
+    target = std::max(target, std::min(CREEP, speedCap));
 
   // (A stop already nearer than its brakes reach from the speed it's going:
   // one it can't brake for.)
-  const bool late = m_speed > stopSpeed + bt + kCreep;
+  const bool late = m_speed > stopSpeed + bt + CREEP;
   const float was = m_speed;
   // (At its derived rate, the one its speed profile was priced with.)
   m_speed = target < m_speed ? std::max(target, m_speed - brake * dt)
@@ -116,7 +110,7 @@ Follower::State Follower::step(float dt, float speedCap, float stopAt)
   if (m_s >= p[i].s && i + 1 < p.size() && p[i].s <= stopAt)
   {
     m_index = i + 1; // (the cusp's second point: the same place, the new gear)
-    m_dwell = std::max(m_drive.shuttle, 0.0f);
+    m_dwell = std::max(m_vehicle.shuttleSeconds, 0.0f);
     m_speed = 0.0f;
   }
 
@@ -127,12 +121,12 @@ Follower::State Follower::step(float dt, float speedCap, float stopAt)
 float Follower::stoppingDistance(float speed, float brake, float dt)
 {
   const float v = std::abs(speed);
-  return v * std::max(dt, 0.0f) + v * v / (2.0f * std::max(brake, kLeastRate));
+  return v * std::max(dt, 0.0f) + v * v / (2.0f * std::max(brake, LEAST_RATE));
 }
 
 float Follower::stopSpeed(float distance, float brake, float dt)
 {
-  const float b = std::max(brake, kLeastRate);
+  const float b = std::max(brake, LEAST_RATE);
   const float bt = b * std::max(dt, 0.0f);
   return -bt + std::sqrt(bt * bt + 2.0f * b * std::max(distance, 0.0f));
 }
@@ -173,36 +167,15 @@ const PathPoint& Follower::here() const
   return m_path.points.empty() ? none : m_path.points[m_index];
 }
 
-float Bicycle::radius(float steer, float wheelbase)
-{
-  return std::abs(steer) < 1.0e-6f ? std::numeric_limits<float>::infinity()
-                                   : wheelbase / std::tan(std::abs(steer));
-}
-
-Pose2 Bicycle::step(Pose2 rear, float distance, float steer, float wheelbase)
-{
-  const float k = std::tan(steer) / wheelbase;
-
-  if (std::abs(k) < 1.0e-7f)
-    return {rear.position + distance * math::directionOf(rear.heading),
-            rear.heading};
-
-  const float h = rear.heading + k * distance;
-  return {rear.position + glm::vec2(std::sin(h) - std::sin(rear.heading),
-                                    std::cos(rear.heading) - std::cos(h)) /
-                              k,
-          h};
-}
-
 float HandDrive::curvature() const
 {
-  return std::tan(m_steer) / std::max(m_model.wheelbase, 0.05f);
+  return curvatureOf(m_steer, std::max(m_model.wheelbase, 0.05f));
 }
 
 float HandDrive::fullLock() const
 {
-  return std::atan(std::max(m_model.wheelbase, 0.05f) /
-                   std::max(m_model.minRadius, 0.01f));
+  return steerFor(
+      std::max(m_model.minRadius, 0.01f), std::max(m_model.wheelbase, 0.05f));
 }
 
 void HandDrive::start(Pose2 pose, float hitch, float speed)
@@ -229,8 +202,8 @@ void HandDrive::step(const Controls& controls, float dt, float speedCap)
   const int gear = controls.gear < 0 && m_model.mayReverse ? -1 : 1;
   const float throttle = std::clamp(controls.throttle, 0.0f, 1.0f);
   const float braking = std::clamp(controls.brake, 0.0f, 1.0f);
-  const float accel = std::max(m_model.accel, Follower::kLeastRate);
-  const float brake = std::max(m_model.brake, Follower::kLeastRate);
+  const float accel = std::max(m_model.accel, Follower::LEAST_RATE);
+  const float brake = std::max(m_model.brake, Follower::LEAST_RATE);
   float v = std::abs(m_speed);
 
   if (m_dwell > 0.0f)
@@ -273,11 +246,11 @@ void HandDrive::step(const Controls& controls, float dt, float speedCap)
     return;
 
   const float k = curvature();
-  m_pose = Bicycle::step(m_pose, ds, m_steer, m_model.wheelbase);
+  m_pose = advance(m_pose, {.gear = 1, .length = ds, .k0 = k, .k1 = k}, ds);
 
   if (m_model.trailer)
   {
-    const Trailer& t = *m_model.trailer;
+    const Towed& t = *m_model.trailer;
     const float limit = ds < 0.0f ? t.reverseLimit : t.forwardLimit;
     m_hitch = std::clamp(hitchStep(t, m_hitch, ds, k), -limit, limit);
   }

@@ -1,7 +1,12 @@
 #include "engine/runtime/navigation/traffic.h"
 
+#include "engine/core/components/navAgentComponent.h"
+#include "engine/core/ecs/entity.h"
+#include "engine/core/ecs/registry.h"
+#include "engine/core/logger/logger.h"
+#include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/geometry.h"
-#include "engine/runtime/navigation/vehicle/vehicleModel.h"
+#include "engine/runtime/navigation/trafficState.h"
 
 #include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
@@ -9,13 +14,12 @@
 #include <glm/glm/vector_relational.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <functional>
-#include <limits>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -24,78 +28,79 @@ namespace sfs::nav
 
 namespace
 {
-constexpr float FOREVER = std::numeric_limits<float>::infinity();
-// Seconds either side of a meeting that still count.
-constexpr float TIME_SLACK = 1.0f;
-// Metres short of its stop it stands there for traffic, rather than just
-// slowing.
-constexpr float AT_STOP = 0.5f;
-// Metres round one standing still: the planners' own gap round exact boxes,
-// vehicle::Tunables::gap, never less.
-constexpr float STANDING_MARGIN = vehicle::Tunables{}.gap;
-// Metres a way out of a touch it stands in isn't held by what it touches.
-// This is the planner's own let-off, as the way was planned out of the touch
-// within this.
-constexpr float ESCAPE = vehicle::ESCAPE_REACH;
-// m/s: easing off slower than this, a walking pace, it just stands at its
-// stop and waits. A behaviour setting, not physics.
-constexpr float EASE_LEAST = 1.0f;
-
-using Why = Traffic::Schedule::Why;
+using Why = TrafficSchedule::Why;
 } // namespace
+
+Traffic::Traffic(Registry& registry) : Traffic(registry, Settings{}) {}
+
+Traffic::Traffic(Registry& registry, Settings settings)
+    : m_registry(registry), m_settings(settings)
+{
+}
 
 std::span<const Footprint> Traffic::bodyOf(AgentId id) const
 {
-  const auto it = m_agents.find(id);
-  return it == m_agents.end() ? std::span<const Footprint>()
-                              : it->second.claim.body;
+  const NavTrafficState* const it = stateOf(id);
+  return !it ? std::span<const Footprint>() : it->claim.body;
+}
+
+TrafficClaim& Traffic::claim(AgentId id)
+{
+  if (NavTrafficState* state = stateOf(id))
+    return state->claim;
+
+  const Entity entity = m_registry.getEntity(id);
+
+  if (!entity.isValid())
+  {
+    LOG_ERROR("Traffic: no living entity " + std::to_string(id) +
+              " for a claim: it claims nothing");
+    m_lostClaim = TrafficClaim{};
+    return m_lostClaim;
+  }
+
+  entity.addComponent<NavTrafficState>();
+  return entity.getComponent<NavTrafficState>()->claim;
 }
 
 std::vector<Footprint> Traffic::claimed(AgentId id) const
 {
   std::vector<Footprint> out;
-  const auto it = m_agents.find(id);
+  const NavTrafficState* const it = stateOf(id);
 
-  if (it == m_agents.end())
+  if (!it)
     return out;
 
-  const Claim& c = it->second.claim;
+  const TrafficClaim& c = it->claim;
   out = c.body;
 
-  for (const Sample& t : c.ahead)
+  for (const TrafficSample& t : c.ahead)
     out.insert(out.end(), t.boxes.begin(), t.boxes.end());
 
   out.insert(out.end(), c.way.begin(), c.way.end());
   return out;
 }
 
-void Traffic::cooperate(AgentId a, AgentId b, bool on)
-{
-  const auto key = std::minmax(a, b);
-
-  if (on)
-    m_cooperating.insert(key);
-  else
-    m_cooperating.erase(key);
-}
-
 Traffic::Crossing
-Traffic::crossing(AgentId id, const Claim& way, bool onTheWay) const
+Traffic::crossing(AgentId id, TrafficClaim& way, bool onTheWay)
 {
-  std::vector<std::pair<AgentId, const Agent*>> above;
+  for (TrafficSample& t : way.ahead)
+    t.bounds = boundsOf(t.boxes);
 
-  for (const auto& [oid, h] : m_agents)
-    if (oid != id && !cooperating(id, oid) && ranksAbove(oid, id) &&
-        !h.claim.solid)
-      above.push_back({oid, &h});
+  m_crossing.clear();
 
-  std::vector<std::size_t> out(above.size());
-  std::vector<char> hereOnly(above.size());
-
-  for (std::size_t k = 0; k < above.size(); ++k)
+  for (const auto [entity, h] : agents())
   {
-    out[k] = wayOut(way, above[k].first, above[k].second->claim);
-    hereOnly[k] = inStretchAhead(way, above[k].second->claim);
+    const AgentId oid = entity.getId();
+
+    if (oid == id || cooperating(id, oid) || !ranksAbove(oid, id) ||
+        h.claim.solid)
+      continue;
+
+    m_crossing.push_back({.agent = &h,
+                          .hereOnly = inStretchAhead(way, h.claim),
+                          .id = oid,
+                          .out = wayOut(way, oid, h.claim)});
   }
 
   // Clear of them all, the narrow ground others hold, and not a no-wait
@@ -105,15 +110,21 @@ Traffic::crossing(AgentId id, const Claim& way, bool onTheWay) const
     if (boxes.empty() || inNoWait(boxes, m_noWait))
       return false;
 
-    for (const auto& [oid, h] : above)
-      if (inGround(boxes, h->claim))
+    for (const Above& h : m_crossing)
+      if (inGround(boxes, h.agent->claim))
         return false;
 
-    for (const auto& [oid, o] : m_agents)
-      if (oid != id && !cooperating(id, oid))
-        for (std::size_t i = 0; i < o.held.areas.size(); ++i)
-          if (hits(boxes, o.held.area(i)))
-            return false;
+    for (const auto [entity, o] : agents())
+    {
+      const AgentId oid = entity.getId();
+
+      if (oid == id || cooperating(id, oid))
+        continue;
+
+      for (std::size_t i = 0; i < o.held.areas.size(); ++i)
+        if (footprintsMeet(boxes, o.held.area(i)))
+          return false;
+    }
 
     return true;
   };
@@ -121,33 +132,32 @@ Traffic::crossing(AgentId id, const Claim& way, bool onTheWay) const
   // once that one's gone: its reservation as it stands now, up to its stop.
   // One on its way, or standing for this one, goes on once this one's out of
   // its way: its reservation is all of it, as planned.
-  const auto meetsAbove = [&](const Sample& s, const Agent& h, bool here)
+  const auto meetsAbove = [&](const TrafficSample& s, const Above& h)
   {
-    const Schedule& hs = h.schedule;
-    return hs.why != Why::None && hs.by != id && std::isfinite(h.reservedTo)
-               ? meets(s, h, true, here)
-               : meetsPlanned(s, h.claim, here);
+    const TrafficSchedule& hs = h.agent->schedule;
+    return hs.why != Why::None && hs.by != id &&
+                   std::isfinite(h.agent->reservedTo)
+               ? meets(s, *h.agent, true, h.hereOnly)
+               : meetsPlanned(s, h.agent->claim, h.hereOnly);
   };
 
   for (std::size_t i = 0; i < way.ahead.size(); ++i)
-    for (std::size_t k = 0; k < above.size(); ++k)
+    for (const Above& h : m_crossing)
     {
-      if (i < out[k] ||
-          !meetsAbove(way.ahead[i], *above[k].second, hereOnly[k] != 0))
+      if (i < h.out || !meetsAbove(way.ahead[i], h))
         continue;
 
       for (std::size_t j = i; j-- > 0;)
         if ((onTheWay || j == 0) && clear(way.ahead[j].boxes))
           return {};
 
-      return {static_cast<int>(i), above[k].first};
+      return {static_cast<int>(i), h.id};
     }
 
   return {};
 }
 
-std::vector<std::vector<Traffic::AgentId>>
-Traffic::cycles(const WaitGraph& waitsOn)
+std::vector<std::vector<AgentId>> Traffic::cycles(const WaitGraph& waitsOn)
 {
   // Each waits on at most one: follow each chain; a chain coming back on
   // itself is a cycle, found once, from its lowest id. Each waiter is marked
@@ -221,39 +231,49 @@ Traffic::heldBesides(AgentId id, const std::vector<Footprint>& in) const
 {
   std::vector<Footprint> out;
 
-  for (const auto& [oid, o] : m_agents)
-    if (oid != id && !cooperating(id, oid))
-      for (std::size_t i = 0; i < o.held.areas.size(); ++i)
-      {
-        const std::span<const Footprint> area = o.held.area(i);
+  for (const auto [entity, o] : agents())
+  {
+    const AgentId oid = entity.getId();
 
-        if (in.empty() || !hits(in, area))
-          out.insert(out.end(), area.begin(), area.end());
-      }
+    if (oid == id || cooperating(id, oid))
+      continue;
+
+    for (std::size_t i = 0; i < o.held.areas.size(); ++i)
+    {
+      const std::span<const Footprint> area = o.held.area(i);
+
+      if (in.empty() || !footprintsMeet(in, area))
+        out.insert(out.end(), area.begin(), area.end());
+    }
+  }
 
   return out;
 }
 
 bool Traffic::holdsZone(AgentId id) const
 {
-  const auto it = m_agents.find(id);
-  return it != m_agents.end() && !it->second.held.areas.empty();
+  const NavTrafficState* const it = stateOf(id);
+  return it != nullptr && !it->held.areas.empty();
 }
 
 bool Traffic::ranksAbove(AgentId a, AgentId b) const
 {
-  const auto x = m_agents.find(a);
-  const auto y = m_agents.find(b);
+  const NavTrafficState* const x = stateOf(a);
+  const NavTrafficState* const y = stateOf(b);
 
-  if (x == m_agents.end() || y == m_agents.end())
-    return x != m_agents.end();
+  if (!x || !y)
+    return x != nullptr;
 
-  const int pa = x->second.claim.priority;
-  const int pb = y->second.claim.priority;
+  const int pa = x->claim.priority;
+  const int pb = y->claim.priority;
   return pa != pb ? pa > pb : a < b;
 }
 
-void Traffic::remove(AgentId id) { m_agents.erase(id); }
+void Traffic::remove(AgentId id)
+{
+  if (const Entity entity = m_registry.getEntity(id); entity.isValid())
+    entity.removeComponent<NavTrafficState>();
+}
 
 // A wait spot is clear of all the way each higher one has yet to go, not
 // just up to where it stands for now: never where one's still to come, its
@@ -262,8 +282,10 @@ std::vector<Footprint> Traffic::reservedAbove(AgentId id) const
 {
   std::vector<Footprint> out;
 
-  for (const auto& [oid, h] : m_agents)
+  for (const auto [entity, h] : agents())
   {
+    const AgentId oid = entity.getId();
+
     if (oid == id || cooperating(id, oid))
       continue;
 
@@ -277,7 +299,7 @@ std::vector<Footprint> Traffic::reservedAbove(AgentId id) const
     if (h.claim.standing)
       continue;
 
-    for (const Sample& t : h.claim.ahead)
+    for (const TrafficSample& t : h.claim.ahead)
       out.insert(out.end(), t.boxes.begin(), t.boxes.end());
 
     out.insert(out.end(), h.claim.way.begin(), h.claim.way.end());
@@ -290,8 +312,13 @@ void Traffic::schedule()
 {
   m_order.clear();
 
-  for (const auto& [id, a] : m_agents)
-    m_order.push_back(id);
+  for (auto [entity, a] : agents())
+  {
+    m_order.push_back(entity.getId());
+
+    for (TrafficSample& t : a.claim.ahead)
+      t.bounds = boundsOf(t.boxes);
+  }
 
   std::sort(m_order.begin(),
             m_order.end(),
@@ -303,25 +330,19 @@ void Traffic::schedule()
 
   for (std::size_t k = 0; k < m_order.size(); ++k)
   {
-    const Claim& c = m_agents.at(m_order[k]).claim;
-    glm::vec2 lo(FOREVER);
-    glm::vec2 hi(-FOREVER);
-    const auto grow = [&](const std::vector<Footprint>& boxes)
+    const TrafficClaim& c = stateOf(m_order[k])->claim;
+    Rect& bounds = m_bounds[k];
+    bounds = boundsOf(c.body);
+
+    for (const TrafficSample& t : c.ahead)
     {
-      for (const Footprint& f : boxes)
-      {
-        const float r = glm::length(f.half) + m_margin;
-        lo = glm::min(lo, f.centre - r);
-        hi = glm::max(hi, f.centre + r);
-      }
-    };
-    grow(c.body);
+      bounds.lo = glm::min(bounds.lo, t.bounds.lo);
+      bounds.hi = glm::max(bounds.hi, t.bounds.hi);
+    }
 
-    for (const Sample& t : c.ahead)
-      grow(t.boxes);
-
-    grow(c.way);
-    m_bounds[k] = {lo, hi};
+    const Rect way = boundsOf(c.way);
+    bounds.lo = glm::min(bounds.lo, way.lo);
+    bounds.hi = glm::max(bounds.hi, way.hi);
   }
 
   for (std::size_t lo = 0; lo < m_order.size(); ++lo)
@@ -330,13 +351,11 @@ void Traffic::schedule()
       const AgentId o = m_order[lo];
       const AgentId h = m_order[hi];
 
-      if (cooperating(o, h) || m_agents.at(h).claim.solid ||
-          glm::any(glm::lessThan(m_bounds[lo].second, m_bounds[hi].first)) ||
-          glm::any(glm::lessThan(m_bounds[hi].second, m_bounds[lo].first)))
+      if (cooperating(o, h) || stateOf(h)->claim.solid ||
+          !footprintBoundsNear(m_bounds[lo], m_bounds[hi], m_settings.margin))
         continue;
 
-      if (const std::size_t n =
-              wayOut(m_agents.at(o).claim, h, m_agents.at(h).claim))
+      if (const std::size_t n = wayOut(stateOf(o)->claim, h, stateOf(h)->claim))
         m_wayOut.push_back({.higher = h, .lower = o, .samples = n});
     }
 
@@ -345,7 +364,7 @@ void Traffic::schedule()
 
   for (const AgentId id : m_order)
   {
-    Agent& a = m_agents.at(id);
+    NavTrafficState& a = *stateOf(id);
     scheduleOne(id, a, m_above);
     // It reserves only up to where it will stand.
     a.reservedTo = a.schedule.why == Why::None ? FOREVER : a.schedule.stopAt;
@@ -353,21 +372,21 @@ void Traffic::schedule()
   }
 }
 
-Traffic::Schedule Traffic::scheduleOf(AgentId id) const
+TrafficSchedule Traffic::scheduleOf(AgentId id) const
 {
-  const auto it = m_agents.find(id);
-  return it == m_agents.end() ? Schedule{} : it->second.schedule;
+  const NavTrafficState* const it = stateOf(id);
+  return !it ? TrafficSchedule{} : it->schedule;
 }
 
-Traffic::AgentId Traffic::waitsOn(AgentId id) const
+AgentId Traffic::waitsOn(AgentId id) const
 {
-  const auto it = m_agents.find(id);
+  const NavTrafficState* const it = stateOf(id);
 
-  if (it == m_agents.end())
+  if (!it)
     return 0;
 
-  const Agent& a = it->second;
-  const Schedule& sc = a.schedule;
+  const NavTrafficState& a = *it;
+  const TrafficSchedule& sc = a.schedule;
 
   if (a.claim.standing || !a.claim.still || !sc.by || !has(sc.by))
     return 0;
@@ -375,19 +394,19 @@ Traffic::AgentId Traffic::waitsOn(AgentId id) const
   if (sc.why != Why::Reserved && sc.why != Why::Zone && sc.why != Why::Body)
     return 0;
 
-  return sc.stopAt <= a.claim.s + AT_STOP || sc.inTheWay ? sc.by : 0;
+  return sc.stopAt <= a.claim.s + m_settings.atStop || sc.inTheWay ? sc.by : 0;
 }
 
 // One standing still, or a static obstacle, is passed as close as its exact
 // boxes allow: planners keep clear of it already. One not moving too: a
 // wait spot planned past it at the planners' gap is never stood short of.
-float Traffic::bodyMargin(const Claim& c) const
+float Traffic::bodyMargin(const TrafficClaim& c) const
 {
-  return c.standing || c.solid || c.still ? STANDING_MARGIN : m_margin;
+  return c.standing || c.solid || c.still ? c.gap : m_settings.margin;
 }
 
 float Traffic::clearIn(AgentId id,
-                       const Claim& c,
+                       const TrafficClaim& c,
                        std::size_t first,
                        const std::vector<AgentId>& above) const
 {
@@ -395,8 +414,8 @@ float Traffic::clearIn(AgentId id,
 
   for (const AgentId hid : above)
   {
-    const Agent& h = m_agents.at(hid);
-    const Claim& hc = h.claim;
+    const NavTrafficState& h = *stateOf(hid);
+    const TrafficClaim& hc = h.claim;
 
     if (cooperating(id, hid) || hc.solid)
       continue;
@@ -417,17 +436,18 @@ float Traffic::clearIn(AgentId id,
 
     for (std::size_t j = first; j < c.ahead.size(); ++j)
     {
-      const std::vector<Footprint>& boxes = c.ahead[j].boxes;
+      const TrafficSample& s = c.ahead[j];
 
-      if (hits(boxes, hc.way, m_margin))
+      if (footprintsMeet(s.boxes, hc.way, m_settings.margin))
         return FOREVER;
 
-      if (hits(boxes, hc.body, bodyMargin(hc)))
-        clear = std::max(clear, hc.ahead.front().exit + TIME_SLACK);
+      if (footprintsMeet(s.boxes, hc.body, bodyMargin(hc)))
+        clear = std::max(clear, hc.ahead.front().exit + m_settings.timeSlack);
 
-      for (const Sample& t : hc.ahead)
-        if (hits(boxes, t.boxes, m_margin))
-          clear = std::max(clear, t.exit + TIME_SLACK);
+      for (const TrafficSample& t : hc.ahead)
+        if (footprintsMeet(
+                s.bounds, s.boxes, t.bounds, t.boxes, m_settings.margin))
+          clear = std::max(clear, t.exit + m_settings.timeSlack);
     }
   }
 
@@ -438,29 +458,34 @@ bool Traffic::clearOfAbove(AgentId id,
                            const std::vector<Footprint>& boxes,
                            AgentId meeting) const
 {
-  for (const auto& [oid, h] : m_agents)
+  const Rect bounds = boundsOf(boxes);
+
+  for (const auto [entity, h] : agents())
   {
+    const AgentId oid = entity.getId();
+
     if (oid == id || cooperating(id, oid))
       continue;
 
     for (std::size_t i = 0; i < h.held.areas.size(); ++i)
-      if (hits(boxes, h.held.area(i)))
+      if (footprintsMeet(boxes, h.held.area(i)))
         return false;
 
     if (!ranksAbove(oid, id) || h.claim.solid)
       continue;
 
-    if (hits(boxes, h.claim.body, m_margin))
+    if (footprintsMeet(boxes, h.claim.body, m_settings.margin))
       return false;
 
     if (h.claim.standing)
       continue;
 
-    for (const Sample& t : h.claim.ahead)
-      if (t.s <= h.reservedTo && hits(boxes, t.boxes, m_margin))
+    for (const TrafficSample& t : h.claim.ahead)
+      if (t.s <= h.reservedTo &&
+          footprintsMeet(bounds, boxes, t.bounds, t.boxes, m_settings.margin))
         return false;
 
-    if (oid == meeting && hits(boxes, h.claim.way, m_margin))
+    if (oid == meeting && footprintsMeet(boxes, h.claim.way, m_settings.margin))
       return false;
   }
 
@@ -469,20 +494,67 @@ bool Traffic::clearOfAbove(AgentId id,
 
 bool Traffic::cooperating(AgentId a, AgentId b) const
 {
-  return m_cooperating.contains(std::minmax(a, b));
+  const Entity x = m_registry.getEntity(a);
+  const Entity y = m_registry.getEntity(b);
+  return x.isValid() && y.isValid() &&
+         (x.target<NavPairedWith>() == y || y.target<NavPairedWith>() == x);
 }
 
 // Standing still touching the body of one standing still too, its way
-// starting in that touch: its way out isn't held by that body over its first
-// ESCAPE metres, only past them, as the planner lets any way out of a touch
-// off within ESCAPE_REACH of its start. A way that only came into the touch,
+// starting in that touch: its way out isn't held by that body over its
+// escape reach, only past it, as the planner lets any way out of a touch off
+// within that reach of its start. A way that only came into the touch,
 // standing at once there, isn't let off: it would drive on deeper. One moving
 // never is, as it's passed at the moving margin.
-bool Traffic::escaping(const Claim& c, const Claim& o) const
+bool Traffic::escaping(const TrafficClaim& c, const TrafficClaim& o) const
 {
   return c.still && (o.standing || o.solid || o.still) &&
-         hits(c.body, o.body, STANDING_MARGIN) &&
-         hits(c.start, o.body, STANDING_MARGIN);
+         footprintsMeet(c.body, o.body, c.gap) &&
+         footprintsMeet(c.start, o.body, c.gap);
+}
+
+Traffic::Meeting Traffic::firstMeeting(AgentId id,
+                                       const TrafficClaim& c,
+                                       const std::vector<AgentId>& above) const
+{
+  // The first sample any of them meets; at the same sample, the one ranked
+  // highest. One that stands for its body, or for the narrow place it holds,
+  // doesn't count: that one waits for it to go on, so it goes first.
+  Meeting m{.by = 0, .first = c.ahead.size()};
+
+  for (const AgentId h : above)
+  {
+    const NavTrafficState& ha = *stateOf(h);
+
+    if (cooperating(id, h) || ha.claim.solid || waitsFor(ha, id) ||
+        wayOutOf(id, h))
+      continue;
+
+    const bool escapes = escaping(c, ha.claim);
+    const bool hereOnly = inStretchAhead(c, ha.claim);
+
+    for (std::size_t i = 0; i < m.first; ++i)
+      if (meets(c.ahead[i],
+                ha,
+                !(escapes && c.ahead[i].s <= c.escapeReach),
+                hereOnly))
+      {
+        m.first = i;
+        m.by = h;
+        break;
+      }
+  }
+
+  return m;
+}
+
+void Traffic::hold(HeldGround& held,
+                   std::span<const Footprint> area,
+                   float from)
+{
+  held.areas.push_back(
+      {.count = area.size(), .first = held.boxes.size(), .from = from});
+  held.boxes.insert(held.boxes.end(), area.begin(), area.end());
 }
 
 // Its narrow ground: what it holds, granted or still under its body, and, in
@@ -490,21 +562,35 @@ bool Traffic::escaping(const Claim& c, const Claim& o) const
 // nobody keeps ground it overlaps. Zones go by rank as reservations do. One
 // ranked below that holds such ground but isn't committed to it yet, its body
 // and stopping stretch not in it, gives it up to this one; only one ranked
-// above, or one that can't stop short of it, keeps it.
-void Traffic::holdZones(AgentId id, Agent& a)
+// above, or one that can't stop short of it, keeps it. A static obstacle
+// holds none: it has no way out of the narrow place it stands in, so one
+// waiting for it to leave would wait for ever. Its body holds the others, who
+// plan round it.
+void Traffic::holdZones(AgentId id, NavTrafficState& a)
 {
-  const Claim& c = a.claim;
+  const TrafficClaim& c = a.claim;
+
+  if (c.solid)
+  {
+    a.held.areas.clear();
+    a.held.boxes.clear();
+    return;
+  }
+
   const float reach = c.ahead.empty() ? c.s : c.ahead.back().s;
   const auto keptFrom = [&](const std::vector<Footprint>& area)
   {
-    for (const auto& [oid, o] : m_agents)
+    for (const auto [entity, o] : agents())
     {
+      const AgentId oid = entity.getId();
+
       if (oid == id || cooperating(id, oid))
         continue;
 
       for (std::size_t i = 0; i < o.held.areas.size(); ++i)
-        if (hits(area, o.held.area(i)) &&
-            (ranksAbove(oid, id) || hits(o.claim.body, o.held.area(i))))
+        if (footprintsMeet(area, o.held.area(i)) &&
+            (ranksAbove(oid, id) ||
+             footprintsMeet(o.claim.body, o.held.area(i))))
           return true;
     }
 
@@ -512,35 +598,38 @@ void Traffic::holdZones(AgentId id, Agent& a)
   };
   const auto takeFromBelow = [&](const std::vector<Footprint>& area)
   {
-    for (auto& [oid, o] : m_agents)
+    for (auto [entity, o] : agents())
     {
+      const AgentId oid = entity.getId();
+
       if (oid == id || cooperating(id, oid))
         continue;
 
       for (std::size_t i = o.held.areas.size(); i-- > 0;)
-        if (hits(area, o.held.area(i)))
-          o.held.erase(i);
+        if (footprintsMeet(area, o.held.area(i)))
+          release(o.held, i);
     }
   };
-  const auto holds = [](const Held& held, std::span<const Footprint> area)
+  const auto holds = [](const HeldGround& held, std::span<const Footprint> area)
   {
     for (std::size_t i = 0; i < held.areas.size(); ++i)
-      if (hits(area, held.area(i)))
+      if (footprintsMeet(area, held.area(i)))
         return true;
 
     return false;
   };
-  Held& next = m_heldScratch;
-  next.clear();
+  HeldGround& next = m_heldScratch;
+  next.areas.clear();
+  next.boxes.clear();
 
   if (!c.standing)
-    for (const Zone& z : c.zones)
+    for (const TrafficZone& z : c.zones)
     {
       // Reached once its claim comes into the stretch's ground: its body
       // gets there before the point it's on does.
       if (z.area.empty() ||
           (z.from > reach &&
-           (c.ahead.empty() || !hits(c.ahead.back().boxes, z.area))))
+           (c.ahead.empty() || !footprintsMeet(c.ahead.back().boxes, z.area))))
         break;
 
       if (!holds(a.held, z.area))
@@ -551,44 +640,48 @@ void Traffic::holdZones(AgentId id, Agent& a)
         takeFromBelow(z.area);
       }
 
-      next.add(z.area, hits(c.body, z.area) ? -FOREVER : z.from);
+      hold(next, z.area, footprintsMeet(c.body, z.area) ? -FOREVER : z.from);
     }
 
   // Still in it: held till it's out.
   for (std::size_t i = 0; i < a.held.areas.size(); ++i)
-    if (hits(c.body, a.held.area(i)) && !holds(next, a.held.area(i)))
-      next.add(a.held.area(i), -FOREVER);
+    if (footprintsMeet(c.body, a.held.area(i)) && !holds(next, a.held.area(i)))
+      hold(next, a.held.area(i), -FOREVER);
 
   std::swap(a.held, next);
 }
 
-bool Traffic::inGround(std::span<const Footprint> boxes, const Claim& h) const
+bool Traffic::inGround(std::span<const Footprint> boxes,
+                       const TrafficClaim& h) const
 {
-  if (hits(boxes, h.body, m_margin))
+  if (footprintsMeet(boxes, h.body, m_settings.margin))
     return true;
 
   if (h.standing)
     return false;
 
-  for (const Sample& t : h.ahead)
-    if (hits(boxes, t.boxes, m_margin))
+  const Rect bounds = boundsOf(boxes);
+
+  for (const TrafficSample& t : h.ahead)
+    if (footprintsMeet(bounds, boxes, t.bounds, t.boxes, m_settings.margin))
       return true;
 
-  return hits(boxes, h.way, m_margin);
+  return footprintsMeet(boxes, h.way, m_settings.margin);
 }
 
-bool Traffic::inStretchAhead(const Claim& c, const Claim& o) const
+bool Traffic::inStretchAhead(const TrafficClaim& c, const TrafficClaim& o) const
 {
   const std::span<const Footprint> here = c.bodyHere();
 
-  if (here.empty() || o.body.empty() || !hits(here, o.stretch(), bodyMargin(o)))
+  if (here.empty() || o.body.empty() ||
+      !footprintsMeet(here, o.stretch(), bodyMargin(o)))
     return false;
 
   // Going away: the first of its samples past where it is takes its front
   // further from that one's.
   const glm::vec2 apart = here.front().centre - o.body.front().centre;
 
-  for (const Sample& t : c.ahead)
+  for (const TrafficSample& t : c.ahead)
     if (t.s > c.s && !t.boxes.empty())
       return glm::dot(t.boxes.front().centre - here.front().centre, apart) >
              0.0f;
@@ -596,82 +689,91 @@ bool Traffic::inStretchAhead(const Claim& c, const Claim& o) const
   return false;
 }
 
-// Its reservation: its body, till it moves on or for good while it stands,
-// and its next seconds up to where it will stand, each in its time window.
-bool Traffic::meets(const Sample& s,
-                    const Agent& h,
+bool Traffic::meets(const TrafficSample& s,
+                    const NavTrafficState& h,
                     bool body,
                     bool hereOnly) const
 {
-  const Claim& c = h.claim;
+  return meetsUpTo(s, h.claim, h.reservedTo, body, hereOnly);
+}
+
+bool Traffic::meetsPlanned(const TrafficSample& s,
+                           const TrafficClaim& h,
+                           bool hereOnly) const
+{
+  if (meetsUpTo(s, h, FOREVER, true, hereOnly))
+    return true;
+
+  if (h.standing || h.ahead.empty())
+    return false;
+
+  // Its way on past its next seconds: there from when they end.
+  return s.exit + m_settings.timeSlack >= h.ahead.back().enter &&
+         footprintsMeet(s.boxes, h.way, m_settings.margin);
+}
+
+// Its reservation: its body, till it moves on or for good while it stands,
+// and its next seconds up to where it will stand, each in its time window.
+bool Traffic::meetsUpTo(const TrafficSample& s,
+                        const TrafficClaim& c,
+                        float upTo,
+                        bool body,
+                        bool hereOnly) const
+{
   const bool stands =
-      c.standing || c.ahead.empty() || h.reservedTo <= c.s + AT_STOP;
+      c.standing || c.ahead.empty() || upTo <= c.s + m_settings.atStop;
   const float bodyUntil = stands ? FOREVER : c.ahead.front().exit;
   const std::span<const Footprint> holding =
       hereOnly ? c.bodyHere() : std::span<const Footprint>(c.body);
 
-  if (body && s.enter <= bodyUntil + TIME_SLACK &&
-      hits(s.boxes, holding, bodyMargin(c)))
+  if (body && s.enter <= bodyUntil + m_settings.timeSlack &&
+      footprintsMeet(s.boxes, holding, bodyMargin(c)))
     return true;
 
   if (stands)
     return false;
 
-  for (const Sample& t : c.ahead)
+  for (const TrafficSample& t : c.ahead)
   {
-    if (t.s > h.reservedTo)
+    if (t.s > upTo)
       break;
 
-    if (s.enter > t.exit + TIME_SLACK || t.enter > s.exit + TIME_SLACK)
-      continue;
-
-    if (hits(s.boxes, t.boxes, m_margin))
+    if (windowsMeet(s, t) &&
+        footprintsMeet(s.bounds, s.boxes, t.bounds, t.boxes, m_settings.margin))
       return true;
   }
 
   return false;
 }
 
-bool Traffic::meetsPlanned(const Sample& s, const Claim& h, bool hereOnly) const
+void Traffic::release(HeldGround& held, std::size_t i)
 {
-  const bool stands = h.standing || h.ahead.empty();
-  const float bodyUntil = stands ? FOREVER : h.ahead.front().exit;
-  const std::span<const Footprint> holding =
-      hereOnly ? h.bodyHere() : std::span<const Footprint>(h.body);
+  const HeldGround::Area gone = held.areas[i];
+  const auto begin =
+      held.boxes.begin() + static_cast<std::ptrdiff_t>(gone.first);
+  held.boxes.erase(begin, begin + static_cast<std::ptrdiff_t>(gone.count));
+  held.areas.erase(held.areas.begin() + static_cast<std::ptrdiff_t>(i));
 
-  if (s.enter <= bodyUntil + TIME_SLACK &&
-      hits(s.boxes, holding, bodyMargin(h)))
-    return true;
-
-  if (stands)
-    return false;
-
-  for (const Sample& t : h.ahead)
-    if (s.enter <= t.exit + TIME_SLACK && t.enter <= s.exit + TIME_SLACK &&
-        hits(s.boxes, t.boxes, m_margin))
-      return true;
-
-  // Its way on past its next seconds: there from when they end.
-  return s.exit + TIME_SLACK >= h.ahead.back().enter &&
-         hits(s.boxes, h.way, m_margin);
+  for (std::size_t k = i; k < held.areas.size(); ++k)
+    held.areas[k].first -= gone.count;
 }
 
 // Never hold-and-wait: the narrow ground it isn't in yet, beyond where it
 // stands, is given up, to be granted again once it can go on to it.
-void Traffic::releaseShort(Agent& a, float stopAt)
+void Traffic::releaseShort(NavTrafficState& a, float stopAt)
 {
   for (std::size_t i = a.held.areas.size(); i-- > 0;)
     if (a.held.areas[i].from > stopAt)
-      a.held.erase(i);
+      release(a.held, i);
 }
 
 void Traffic::scheduleOne(AgentId id,
-                          Agent& a,
+                          NavTrafficState& a,
                           const std::vector<AgentId>& above)
 {
-  Schedule out;
+  TrafficSchedule out;
   holdZones(id, a);
-  const Claim& c = a.claim;
+  const TrafficClaim& c = a.claim;
 
   if (c.standing)
   {
@@ -679,223 +781,44 @@ void Traffic::scheduleOne(AgentId id,
     return;
   }
 
-  const auto rank = [](Why w)
-  {
-    switch (w)
-    {
-    case Why::Solid:
-      return 4;
-    case Why::Reserved:
-      return 3;
-    case Why::Zone:
-      return 2;
-    case Why::Body:
-      return 1;
-    default:
-      return 0;
-    }
-  };
-  const auto take = [&](Why why, float s, AgentId by)
-  {
-    if (s < out.stopAt || (s == out.stopAt && rank(why) > rank(out.why)))
-    {
-      out.why = why;
-      out.stopAt = s;
-      out.by = by;
-    }
-  };
-  const auto before = [&](std::size_t i)
-  { return i > 0 ? c.ahead[i - 1].s : c.s; };
   // Whose narrow ground it waits for standing in that one's way out.
   AgentId inHoldersWay = 0;
 
-  for (const auto& [oid, o] : m_agents)
+  for (const auto [entity, o] : agents())
   {
+    const AgentId oid = entity.getId();
+
     if (oid == id || cooperating(id, oid))
       continue;
 
-    // Never on into another's body, whatever the ranks; a static obstacle
-    // on its way is planned round. Already in its stopping stretch, going on
-    // away from it, only where it is now holds it: that one stands short of
-    // this one's body, never this one for that one's stretch.
-    const bool escapes = escaping(c, o.claim);
-    const std::span<const Footprint> holding =
-        inStretchAhead(c, o.claim) ? o.claim.bodyHere()
-                                   : std::span<const Footprint>(o.claim.body);
+    stopForBody(c, oid, o.claim, out);
+    stopForWayOut(id, c, oid, o.claim, out);
 
-    for (std::size_t i = 0; i < c.ahead.size(); ++i)
-    {
-      if (escapes && c.ahead[i].s <= ESCAPE)
-        continue;
-
-      if (hits(c.ahead[i].boxes, holding, bodyMargin(o.claim)))
-      {
-        take(o.claim.solid ? Why::Solid : Why::Body, before(i), oid);
-        break;
-      }
-    }
-
-    // One below on its way out of its way: it stands short of that way out
-    // where they'd meet in time, as for a body.
-    // Not where it's on that way out already: it can't stand short of
-    // that; it goes on, as its own way says.
-    const std::size_t out = wayOutOf(oid, id);
-    const auto onIt = [&]
-    {
-      for (std::size_t j = 0; j < out; ++j)
-        if (hits(c.body, o.claim.ahead[j].boxes, m_margin))
-          return true;
-
-      return false;
-    };
-
-    if (out && !onIt())
-    {
-      const Claim& oc = o.claim;
-      bool met = false;
-
-      for (std::size_t i = 0; i < c.ahead.size() && !met; ++i)
-        for (std::size_t j = 0; j < out && !met; ++j)
-        {
-          const Sample& t = oc.ahead[j];
-
-          if (c.ahead[i].enter > t.exit + TIME_SLACK ||
-              t.enter > c.ahead[i].exit + TIME_SLACK ||
-              !hits(c.ahead[i].boxes, t.boxes, bodyMargin(oc)))
-            continue;
-
-          take(Why::Body, before(i), oid);
-          met = true;
-        }
-    }
-
-    // Never into narrow ground another holds; once in it, on through.
-    // Waiting for it, never in that one's way out of it nor in a no-wait
-    // place; already in its way with nowhere clear short of it, it moves
-    // off.
-    for (std::size_t k = 0; k < o.held.areas.size(); ++k)
-    {
-      const std::span<const Footprint> area = o.held.area(k);
-
-      if (c.leavingAll || c.leaving == oid || hits(c.body, area))
-        continue;
-
-      for (std::size_t i = 0; i < c.ahead.size(); ++i)
-        if (hits(c.ahead[i].boxes, area))
-        {
-          const std::optional<float> stop = waitShortOf(c, i, o.claim);
-          take(Why::Zone, stop.value_or(before(i)), oid);
-
-          if (!stop && inGround(c.bodyHere(), o.claim))
-            inHoldersWay = oid;
-
-          break;
-        }
-    }
+    if (stopForZones(c, oid, o, out))
+      inHoldersWay = oid;
   }
 
-  // Out of every higher reservation: where its way first meets one, it
-  // stands at the last point before that clear of them all. One that stands
-  // for its body, or for the narrow place it holds, doesn't count: that one
-  // waits for it to go on, so it goes first.
-  const auto waitsForMe = [&](const Agent& h)
-  {
-    const Schedule& hs = h.schedule;
-    return (hs.why == Why::Body || hs.why == Why::Zone) && hs.by == id;
-  };
-  // The first sample any of them meets; at the same sample, the one
-  // ranked highest.
-  std::size_t first = c.ahead.size();
-  AgentId by = 0;
-
-  for (const AgentId h : above)
-  {
-    const Agent& ha = m_agents.at(h);
-
-    if (cooperating(id, h) || ha.claim.solid || waitsForMe(ha) ||
-        wayOutOf(id, h))
-      continue;
-
-    const bool escapes = escaping(c, ha.claim);
-    const bool hereOnly = inStretchAhead(c, ha.claim);
-
-    for (std::size_t i = 0; i < first; ++i)
-      if (meets(c.ahead[i], ha, !(escapes && c.ahead[i].s <= ESCAPE), hereOnly))
-      {
-        first = i;
-        by = h;
-        break;
-      }
-  }
-
-  bool nowhere = false;
-
-  if (by)
-  {
-    bool held = false;
-
-    for (std::size_t j = first; j-- > 0;)
-    {
-      const Sample& s = c.ahead[j];
-
-      if (s.boxes.empty() || !clearOfAbove(id, s.boxes, by) ||
-          inNoWait(s.boxes, m_noWait))
-        continue;
-
-      take(Why::Reserved, s.s, by);
-      held = true;
-      break;
-    }
-
-    if (!held)
-    {
-      take(Why::Reserved, c.s, by);
-      nowhere =
-          !clearOfAbove(id, c.body, by) || inNoWait(c.bodyHere(), m_noWait);
-    }
-  }
+  const Meeting meeting = firstMeeting(id, c, above);
+  bool nowhere = meeting.by && stopForReserved(id, c, meeting, out);
 
   if (out.why == Why::Zone && out.by == inHoldersWay)
     nowhere = true;
 
-  // Standing for traffic, or for its body head-on, in the way of a higher one
-  // that stands for its body, or held by the body of one that waits for its
-  // narrow place: it must move off, or each waits on the other. Not when that
-  // one is moving off already, as one in the way that can move off is sent
-  // to a wait spot by its fleet.
-  const bool standsHere = out.why != Why::None && out.stopAt <= c.s + AT_STOP;
-
-  for (const AgentId h : above)
-  {
-    const Agent& ha = m_agents.at(h);
-    const Schedule& hs = ha.schedule;
-    const bool forBody = hs.why == Why::Body && hs.by == id;
-    const bool movingOff = hs.inTheWay && !ha.claim.cantMoveOff;
-
-    if (waitsForMe(ha) && !movingOff && !cooperating(id, h) &&
-        ((forBody && standsHere) || (out.why == Why::Body && out.by == h)))
-    {
-      nowhere = true;
-
-      if (out.why != Why::Reserved)
-        out.by = h;
-
-      break;
-    }
-  }
+  if (standsInHigherWay(id, c, above, out))
+    nowhere = true;
 
   // Its stop short of a crossing the higher ones will have cleared in time:
   // it eases off to get there as it clears, rather than braking to a stand.
-  if (by && !nowhere && out.why == Why::Reserved && out.by == by &&
-      out.stopAt > c.s + AT_STOP)
+  if (meeting.by && !nowhere && out.why == Why::Reserved &&
+      out.by == meeting.by && out.stopAt > c.s + m_settings.atStop)
   {
-    const float clear = clearIn(id, c, first, above);
+    const float clear = clearIn(id, c, meeting.first, above);
 
     if (std::isfinite(clear) && clear > 0.0f)
     {
       const float v = (out.stopAt - c.s) / clear;
 
-      if (v >= EASE_LEAST)
+      if (v >= m_settings.easeLeast)
         out.easeTo = v;
     }
   }
@@ -907,8 +830,196 @@ void Traffic::scheduleOne(AgentId id,
     releaseShort(a, out.stopAt);
 }
 
-std::optional<float>
-Traffic::waitShortOf(const Claim& c, std::size_t i, const Claim& h) const
+float Traffic::standBefore(const TrafficClaim& c, std::size_t i)
+{
+  return i > 0 ? c.ahead[i - 1].s : c.s;
+}
+
+// Standing for traffic, or for its body head-on, in the way of a higher one
+// that stands for its body, or held by the body of one that waits for its
+// narrow place: it must move off, or each waits on the other. Not when that
+// one is moving off already, as one in the way that can move off is sent to a
+// wait spot by its fleet.
+bool Traffic::standsInHigherWay(AgentId id,
+                                const TrafficClaim& c,
+                                const std::vector<AgentId>& above,
+                                TrafficSchedule& out) const
+{
+  const bool standsHere =
+      out.why != Why::None && out.stopAt <= c.s + m_settings.atStop;
+
+  for (const AgentId h : above)
+  {
+    const NavTrafficState& ha = *stateOf(h);
+    const TrafficSchedule& hs = ha.schedule;
+    const bool forBody = hs.why == Why::Body && hs.by == id;
+    const bool movingOff = hs.inTheWay && !ha.claim.cantMoveOff;
+
+    if (!waitsFor(ha, id) || movingOff || cooperating(id, h) ||
+        !((forBody && standsHere) || (out.why == Why::Body && out.by == h)))
+      continue;
+
+    if (out.why != Why::Reserved)
+      out.by = h;
+
+    return true;
+  }
+
+  return false;
+}
+
+const NavTrafficState* Traffic::stateOf(AgentId id) const
+{
+  return m_registry.getEntity(id).getComponent<const NavTrafficState>();
+}
+
+NavTrafficState* Traffic::stateOf(AgentId id)
+{
+  return m_registry.getEntity(id).getComponent<NavTrafficState>();
+}
+
+// Never on into another's body, whatever the ranks; a static obstacle on its
+// way is planned round. Already in its stopping stretch, going on away from
+// it, only where it is now holds it: that one stands short of this one's
+// body, never this one for that one's stretch.
+void Traffic::stopForBody(const TrafficClaim& c,
+                          AgentId oid,
+                          const TrafficClaim& o,
+                          TrafficSchedule& out) const
+{
+  const bool escapes = escaping(c, o);
+  const std::span<const Footprint> holding =
+      inStretchAhead(c, o) ? o.bodyHere() : std::span<const Footprint>(o.body);
+  const Rect bounds = boundsOf(holding);
+  const float margin = bodyMargin(o);
+
+  for (std::size_t i = 0; i < c.ahead.size(); ++i)
+  {
+    if (escapes && c.ahead[i].s <= c.escapeReach)
+      continue;
+
+    if (footprintsMeet(
+            c.ahead[i].bounds, c.ahead[i].boxes, bounds, holding, margin))
+    {
+      takeStop(out, o.solid ? Why::Solid : Why::Body, standBefore(c, i), oid);
+      return;
+    }
+  }
+}
+
+// Out of every higher reservation: where its way first meets one, it stands
+// at the last point before that clear of them all.
+bool Traffic::stopForReserved(AgentId id,
+                              const TrafficClaim& c,
+                              const Meeting& m,
+                              TrafficSchedule& out) const
+{
+  for (std::size_t j = m.first; j-- > 0;)
+  {
+    const TrafficSample& s = c.ahead[j];
+
+    if (s.boxes.empty() || !clearOfAbove(id, s.boxes, m.by) ||
+        inNoWait(s.boxes, m_noWait))
+      continue;
+
+    takeStop(out, Why::Reserved, s.s, m.by);
+    return false;
+  }
+
+  takeStop(out, Why::Reserved, c.s, m.by);
+  return !clearOfAbove(id, c.body, m.by) || inNoWait(c.bodyHere(), m_noWait);
+}
+
+// One below on its way out of its way: it stands short of that way out where
+// they'd meet in time, as for a body. Not where it's on that way out already:
+// it can't stand short of that; it goes on, as its own way says.
+void Traffic::stopForWayOut(AgentId id,
+                            const TrafficClaim& c,
+                            AgentId oid,
+                            const TrafficClaim& o,
+                            TrafficSchedule& out) const
+{
+  const std::size_t n = wayOutOf(oid, id);
+
+  for (std::size_t j = 0; j < n; ++j)
+    if (footprintsMeet(c.body, o.ahead[j].boxes, m_settings.margin))
+      return;
+
+  const float margin = bodyMargin(o);
+
+  for (std::size_t i = 0; i < c.ahead.size(); ++i)
+    for (std::size_t j = 0; j < n; ++j)
+    {
+      const TrafficSample& s = c.ahead[i];
+      const TrafficSample& t = o.ahead[j];
+
+      if (windowsMeet(s, t) &&
+          footprintsMeet(s.bounds, s.boxes, t.bounds, t.boxes, margin))
+      {
+        takeStop(out, Why::Body, standBefore(c, i), oid);
+        return;
+      }
+    }
+}
+
+// Never into narrow ground another holds; once in it, on through. Waiting
+// for it, never in that one's way out of it nor in a no-wait place; already
+// in its way with nowhere clear short of it, it moves off.
+bool Traffic::stopForZones(const TrafficClaim& c,
+                           AgentId oid,
+                           const NavTrafficState& o,
+                           TrafficSchedule& out) const
+{
+  if (c.leavingAll || c.leaving == oid)
+    return false;
+
+  bool inTheWay = false;
+
+  for (std::size_t k = 0; k < o.held.areas.size(); ++k)
+  {
+    const std::span<const Footprint> area = o.held.area(k);
+
+    if (footprintsMeet(c.body, area))
+      continue;
+
+    for (std::size_t i = 0; i < c.ahead.size(); ++i)
+    {
+      if (!footprintsMeet(c.ahead[i].boxes, area))
+        continue;
+
+      const std::optional<float> stop = waitShortOf(c, i, o.claim);
+      takeStop(out, Why::Zone, stop.value_or(standBefore(c, i)), oid);
+      inTheWay = inTheWay || (!stop && inGround(c.bodyHere(), o.claim));
+      break;
+    }
+  }
+
+  return inTheWay;
+}
+
+// The nearest stop wins; at the same stop, the reason that ranks first.
+void Traffic::takeStop(TrafficSchedule& out,
+                       TrafficSchedule::Why why,
+                       float s,
+                       AgentId by)
+{
+  if (s < out.stopAt || (s == out.stopAt && whyRank(why) > whyRank(out.why)))
+  {
+    out.why = why;
+    out.stopAt = s;
+    out.by = by;
+  }
+}
+
+bool Traffic::waitsFor(const NavTrafficState& h, AgentId id)
+{
+  const TrafficSchedule& hs = h.schedule;
+  return (hs.why == Why::Body || hs.why == Why::Zone) && hs.by == id;
+}
+
+std::optional<float> Traffic::waitShortOf(const TrafficClaim& c,
+                                          std::size_t i,
+                                          const TrafficClaim& h) const
 {
   const auto clear = [&](std::span<const Footprint> boxes) {
     return !boxes.empty() && !inGround(boxes, h) && !inNoWait(boxes, m_noWait);
@@ -926,7 +1037,8 @@ Traffic::waitShortOf(const Claim& c, std::size_t i, const Claim& h) const
 
 // Moving through it, or leaving it for a wait spot: committed to getting
 // out; held standing there it would only be in that one's way.
-std::size_t Traffic::wayOut(const Claim& c, AgentId hid, const Claim& h) const
+std::size_t
+Traffic::wayOut(const TrafficClaim& c, AgentId hid, const TrafficClaim& h) const
 {
   if (h.standing || h.solid || c.standing || c.ahead.empty())
     return 0;
@@ -973,39 +1085,27 @@ std::size_t Traffic::wayOutOf(AgentId lower, AgentId higher) const
              : 0;
 }
 
-void Traffic::Held::add(std::span<const Footprint> area, float from)
+int Traffic::whyRank(TrafficSchedule::Why why)
 {
-  areas.push_back({.count = area.size(), .first = boxes.size(), .from = from});
-  boxes.insert(boxes.end(), area.begin(), area.end());
+  switch (why)
+  {
+  case Why::Solid:
+    return 4;
+  case Why::Reserved:
+    return 3;
+  case Why::Zone:
+    return 2;
+  case Why::Body:
+    return 1;
+  default:
+    return 0;
+  }
 }
 
-void Traffic::Held::clear()
+bool Traffic::windowsMeet(const TrafficSample& a, const TrafficSample& b) const
 {
-  areas.clear();
-  boxes.clear();
-}
-
-void Traffic::Held::erase(std::size_t i)
-{
-  const Area gone = areas[i];
-  const auto begin = boxes.begin() + static_cast<std::ptrdiff_t>(gone.first);
-  boxes.erase(begin, begin + static_cast<std::ptrdiff_t>(gone.count));
-  areas.erase(areas.begin() + static_cast<std::ptrdiff_t>(i));
-
-  for (std::size_t k = i; k < areas.size(); ++k)
-    areas[k].first -= gone.count;
-}
-
-bool hits(std::span<const Footprint> a,
-          std::span<const Footprint> b,
-          float margin)
-{
-  for (const Footprint& p : a)
-    for (const Footprint& q : b)
-      if (overlaps(p, q, margin))
-        return true;
-
-  return false;
+  return a.enter <= b.exit + m_settings.timeSlack &&
+         b.enter <= a.exit + m_settings.timeSlack;
 }
 
 bool inNoWait(std::span<const Footprint> boxes,
@@ -1016,41 +1116,15 @@ bool inNoWait(std::span<const Footprint> boxes,
 
   for (const Footprint& f : boxes)
   {
-    const glm::vec2 x = f.half.x * math::directionOf(f.heading);
-    const glm::vec2 y = f.half.y * math::leftOf(math::directionOf(f.heading));
-
-    if (noWait(f.centre) || noWait(f.centre + x + y) ||
-        noWait(f.centre + x - y) || noWait(f.centre - x + y) ||
-        noWait(f.centre - x - y))
+    if (noWait(f.centre))
       return true;
+
+    for (const glm::vec2& corner : cornersOf(f))
+      if (noWait(corner))
+        return true;
   }
 
   return false;
-}
-
-bool overlaps(const Footprint& a, const Footprint& b, float margin)
-{
-  const glm::vec2 fa = math::directionOf(a.heading);
-  const glm::vec2 fb = math::directionOf(b.heading);
-  const std::array<glm::vec2, 4> axes{
-      fa, math::leftOf(fa), fb, math::leftOf(fb)};
-  const glm::vec2 d = b.centre - a.centre;
-  // Both grown by half the margin: the same answer either way round.
-  const glm::vec2 ha = a.half + 0.5f * margin;
-  const glm::vec2 hb = b.half + 0.5f * margin;
-
-  for (const glm::vec2& ax : axes)
-  {
-    const float ra = ha.x * std::abs(glm::dot(fa, ax)) +
-                     ha.y * std::abs(glm::dot(math::leftOf(fa), ax));
-    const float rb = hb.x * std::abs(glm::dot(fb, ax)) +
-                     hb.y * std::abs(glm::dot(math::leftOf(fb), ax));
-
-    if (std::abs(glm::dot(d, ax)) > ra + rb)
-      return false;
-  }
-
-  return true;
 }
 
 } // namespace sfs::nav

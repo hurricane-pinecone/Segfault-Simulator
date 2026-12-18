@@ -23,6 +23,18 @@
 namespace sfs::nav
 {
 
+CheckStats CheckStats::since(const CheckStats& before) const
+{
+  return {.broad = broad - before.broad,
+          .costMs = costMs - before.costMs,
+          .costs = costs - before.costs,
+          .exact = exact - before.exact,
+          .ms = ms - before.ms,
+          .roomMs = roomMs - before.roomMs,
+          .roomPoses = roomPoses - before.roomPoses,
+          .rooms = rooms - before.rooms};
+}
+
 Clearance Space::clearance(const void*, glm::vec2) const { return {}; }
 
 std::vector<SolidOutline> Space::outlines() const { return {}; }
@@ -30,6 +42,37 @@ std::vector<SolidOutline> Space::outlines() const { return {}; }
 std::shared_ptr<const void> Space::prepareClearance(std::span<const Box3>) const
 {
   return nullptr;
+}
+
+SolidScan::SolidScan(std::span<const SolidOutline> solids) : m_solids(solids)
+{
+  m_axes.reserve(solids.size());
+  m_reaches.reserve(solids.size());
+
+  for (const SolidOutline& s : solids)
+  {
+    m_axes.push_back(math::directionOf(s.yaw));
+    m_reaches.push_back(reachOf(s));
+  }
+}
+
+bool SolidScan::anyWithin(glm::vec2 point, float r) const
+{
+  // Each one's circle first, which needs no trig, and its exact outline only
+  // when the circle's within reach.
+  for (std::size_t i = 0; i < m_solids.size(); ++i)
+  {
+    const glm::vec2 d = point - m_solids[i].centre;
+    const float out = m_reaches[i] + r;
+
+    if (glm::dot(d, d) > out * out)
+      continue;
+
+    if (distance(i, point) <= r)
+      return true;
+  }
+
+  return false;
 }
 
 CheckStats& checkStats()
@@ -40,18 +83,8 @@ CheckStats& checkStats()
 
 HeightBand bandOf(std::span<const Box3> boxes)
 {
-  if (boxes.empty())
-    return {};
-
-  HeightBand band{boxes.front().bottom, boxes.front().top};
-
-  for (const Box3& b : boxes)
-  {
-    band.bottom = std::min(band.bottom, b.bottom);
-    band.top = std::max(band.top, b.top);
-  }
-
-  return band;
+  const BoxBounds all = boundsOf(boxes);
+  return {.bottom = all.bottom, .top = all.top};
 }
 
 Clearance nearerOf(const Clearance& a, const Clearance& b)
@@ -90,6 +123,21 @@ void rasterOf(std::span<const SolidOutline> solids,
   }
 }
 
+Rect boundsOf(std::span<const SolidOutline> solids)
+{
+  Rect out{glm::vec2(std::numeric_limits<float>::max()),
+           glm::vec2(std::numeric_limits<float>::lowest())};
+
+  for (const SolidOutline& s : solids)
+  {
+    const float r = reachOf(s);
+    out.lo = glm::min(out.lo, s.centre - r);
+    out.hi = glm::max(out.hi, s.centre + r);
+  }
+
+  return out;
+}
+
 float distanceTo(const SolidOutline& solid, glm::vec2 axis, glm::vec2 point)
 {
   const glm::vec2 d = point - solid.centre;
@@ -104,68 +152,38 @@ float distanceTo(const SolidOutline& solid, glm::vec2 axis, glm::vec2 point)
 
 namespace
 {
-// A box placed on the ground: its middle, half sizes along and across its yaw,
-// and its height band.
-struct Obb
-{
-  float bottom;
-  glm::vec2 c;
-  glm::vec2 half;
-  float top;
-  float yaw;
-};
-
 struct Prepared
 {
   std::vector<Box3> boxes;
 };
 
-// How far two placed boxes overlap, by the separating axis test on their four
-// edge directions: the least overlap along any of them, the least distance
-// that would part them. Nothing when they're apart.
-std::optional<float> depthOf(const Obb& a, const Obb& b)
+// A box placed at a pose, worked out once for a check against every solid:
+// its footprint, its frame and its height band.
+struct Placed
 {
-  if (a.top <= b.bottom || b.top <= a.bottom)
-    return std::nullopt;
+  HeightBand band;
+  Footprint foot;
+  Frame2 frame;
+};
 
-  const glm::vec2 fa = math::directionOf(a.yaw);
-  const glm::vec2 fb = math::directionOf(b.yaw);
-  const std::array<glm::vec2, 4> axes{
-      fa, math::leftOf(fa), fb, math::leftOf(fb)};
-  const glm::vec2 d = b.c - a.c;
-  float least = std::numeric_limits<float>::infinity();
-
-  for (const glm::vec2& ax : axes)
-  {
-    const float ra = a.half.x * std::abs(glm::dot(fa, ax)) +
-                     a.half.y * std::abs(glm::dot(math::leftOf(fa), ax));
-    const float rb = b.half.x * std::abs(glm::dot(fb, ax)) +
-                     b.half.y * std::abs(glm::dot(math::leftOf(fb), ax));
-    const float over = ra + rb - std::abs(glm::dot(d, ax));
-
-    if (over < 0.0f)
-      return std::nullopt;
-
-    least = std::min(least, over);
-  }
-
-  return least;
+Placed placedAt(const Box3& box, Pose2 pose)
+{
+  return {.band = {box.bottom, box.top},
+          .foot = footprintOf(box, pose),
+          .frame = frameOf(pose.heading)};
 }
 
-// How far a placed box and a circle overlap: its radius less how far its
+// How far a placed box and a round solid overlap: its radius less how far its
 // middle is outside the box, or its radius and how far its middle is inside.
 // Nothing when they're apart.
-std::optional<float>
-depthOfCircle(const Obb& a, glm::vec2 c, float r, float bottom, float top)
+std::optional<float> depthOfCircle(const Placed& a, const SolidOutline& s)
 {
-  if (a.top <= bottom || top <= a.bottom)
-    return std::nullopt;
-
-  const glm::vec2 f = math::directionOf(a.yaw);
-  const glm::vec2 l = math::leftOf(f);
-  const glm::vec2 d = c - a.c;
-  const glm::vec2 local{glm::dot(d, f), glm::dot(d, l)};
-  const float out = glm::length(local - glm::clamp(local, -a.half, a.half));
+  const float r = s.half.x;
+  const Footprint& f = a.foot;
+  const glm::vec2 d = s.centre - f.centre;
+  const glm::vec2 local{
+      glm::dot(d, a.frame.forward), glm::dot(d, a.frame.left)};
+  const float out = glm::length(local - glm::clamp(local, -f.half, f.half));
 
   if (out >= r)
     return std::nullopt;
@@ -174,35 +192,26 @@ depthOfCircle(const Obb& a, glm::vec2 c, float r, float bottom, float top)
     return r - out;
 
   return r +
-         std::min(a.half.x - std::abs(local.x), a.half.y - std::abs(local.y));
+         std::min(f.half.x - std::abs(local.x), f.half.y - std::abs(local.y));
 }
 
-// How far a placed box and a solid's outline overlap; nothing when they're
-// apart.
-std::optional<float> depthOf(const Obb& a, const SolidOutline& s)
+// How far a placed box and a solid's outline, its frame given, overlap;
+// nothing when they're apart.
+std::optional<float>
+depthOf(const Placed& a, const SolidOutline& s, const Frame2& frame)
 {
+  if (!a.band.meets(s))
+    return std::nullopt;
+
   if (s.circle)
-    return depthOfCircle(a, s.centre, s.half.x, s.bottom, s.top);
+    return depthOfCircle(a, s);
 
-  return depthOf(a,
-                 {.bottom = s.bottom,
-                  .c = s.centre,
-                  .half = s.half,
-                  .top = s.top,
-                  .yaw = s.yaw});
+  return overlapDepth(a.foot,
+                      a.frame,
+                      {.centre = s.centre, .half = s.half, .heading = s.yaw},
+                      frame);
 }
 
-Obb place(const Box3& b, Pose2 pose)
-{
-  const glm::vec2 f = math::directionOf(pose.heading);
-  const glm::vec2 mid = pose.position + f * (0.5f * (b.back + b.front)) +
-                        math::leftOf(f) * b.shift;
-  return {.bottom = b.bottom,
-          .c = mid,
-          .half = {0.5f * (b.front - b.back), b.half},
-          .top = b.top,
-          .yaw = pose.heading};
-}
 } // namespace
 
 // A BoxSpace's clearance fields, one per band, kept while it or a copy lives.
@@ -214,19 +223,16 @@ struct BoxSpace::Fields
 };
 
 BoxSpace::BoxSpace(std::vector<SolidOutline> solids)
-    : m_fields(std::make_shared<Fields>()), m_solids(std::move(solids))
+    : m_bounds(boundsOf(solids)), m_fields(std::make_shared<Fields>()),
+      m_solids(std::move(solids))
 {
-  m_bounds = {glm::vec2(1e9f), glm::vec2(-1e9f)};
-
-  for (const SolidOutline& s : m_solids)
-  {
-    const float r = reachOf(s);
-    m_bounds.lo = glm::min(m_bounds.lo, s.centre - r);
-    m_bounds.hi = glm::max(m_bounds.hi, s.centre + r);
-  }
-
   if (m_solids.empty())
     m_bounds = {glm::vec2(-1.0f), glm::vec2(1.0f)};
+
+  m_frames.reserve(m_solids.size());
+
+  for (const SolidOutline& s : m_solids)
+    m_frames.push_back(frameOf(s.yaw));
 }
 
 Clearance BoxSpace::clearance(const void* prepared, glm::vec2 point) const
@@ -253,14 +259,20 @@ BoxSpace::hitExcept(const void* prepared,
   const auto* p = static_cast<const Prepared*>(prepared);
 
   for (const Box3& b : p->boxes)
-    for (const SolidOutline& s : m_solids)
+  {
+    const Placed a = placedAt(b, pose);
+
+    for (std::size_t i = 0; i < m_solids.size(); ++i)
     {
+      const SolidOutline& s = m_solids[i];
+
       if (std::find(ignore.begin(), ignore.end(), s.id) != ignore.end())
         continue;
 
-      if (depthIn(b, pose, s))
+      if (depthOf(a, s, m_frames[i]))
         return Hit{.id = s.id, .point = s.centre};
     }
+  }
 
   return std::nullopt;
 }
@@ -275,6 +287,8 @@ void BoxSpace::overlaps(const void* prepared,
 
   for (const Box3& b : p->boxes)
   {
+    const Placed a = placedAt(b, pose);
+
     for (std::size_t i = 0; i < m_solids.size(); ++i)
     {
       const SolidOutline& s = m_solids[i];
@@ -282,7 +296,7 @@ void BoxSpace::overlaps(const void* prepared,
       if (std::find(ignore.begin(), ignore.end(), s.id) != ignore.end())
         continue;
 
-      const std::optional<float> depth = depthIn(b, pose, s);
+      const std::optional<float> depth = depthOf(a, s, m_frames[i]);
 
       if (!depth)
         continue;
@@ -365,7 +379,7 @@ void BoxSpace::raster(glm::vec2 origin,
 std::optional<float>
 depthIn(const Box3& box, Pose2 pose, const SolidOutline& solid)
 {
-  return depthOf(place(box, pose), solid);
+  return depthOf(placedAt(box, pose), solid, frameOf(solid.yaw));
 }
 
 namespace
@@ -384,6 +398,7 @@ struct RoomPrepared
   std::shared_ptr<const void> base;
   HeightBand band;
 };
+
 } // namespace
 
 SpaceWithSolids::SpaceWithSolids(std::shared_ptr<const Space> base,
@@ -391,10 +406,7 @@ SpaceWithSolids::SpaceWithSolids(std::shared_ptr<const Space> base,
     : m_base(std::move(base)), m_none(solids.empty()),
       m_solids(std::move(solids))
 {
-  m_axes.reserve(m_solids.solids().size());
-
-  for (const SolidOutline& s : m_solids.solids())
-    m_axes.push_back(math::directionOf(s.yaw));
+  m_scan = SolidScan(m_solids.solids());
 }
 
 Rect SpaceWithSolids::bounds() const
@@ -420,41 +432,22 @@ Clearance SpaceWithSolids::clearance(const void* prepared,
   if (m_none)
     return base;
 
-  // The nearest of its solids, then the nearest of another id. A solid whose
-  // reach can't bring it nearer than the nearest so far is skipped before its
-  // exact distance is worked out.
+  // The nearest of its solids, then the nearest of another id.
   const std::vector<SolidOutline>& solids = m_solids.solids();
-  const auto nearest = [&](std::optional<uint64_t> other)
-  {
-    std::pair<float, uint64_t> best{std::numeric_limits<float>::infinity(), 0};
+  const NearestSolid nearest = m_scan.nearest(
+      point, [&](std::size_t i) { return !p->band.meets(solids[i]); });
 
-    for (std::size_t i = 0; i < solids.size(); ++i)
-    {
-      const SolidOutline& s = solids[i];
-
-      if (!p->band.meets(s) || (other && s.id == *other))
-        continue;
-
-      const glm::vec2 d = point - s.centre;
-      const float out = best.first + reachOf(s);
-
-      if (glm::dot(d, d) > out * out)
-        continue;
-
-      const float at = distanceTo(s, m_axes[i], point);
-
-      if (at < best.first)
-        best = {at, s.id};
-    }
-
-    return best;
-  };
-  const auto [first, id] = nearest(std::nullopt);
-
-  if (std::isinf(first))
+  if (nearest.index == NearestSolid::NONE)
     return base;
 
-  const float second = nearest(id).first;
+  const float first = nearest.distance;
+  const uint64_t id = solids[nearest.index].id;
+  const float second =
+      m_scan
+          .nearest(point,
+                   [&](std::size_t i)
+                   { return !p->band.meets(solids[i]) || solids[i].id == id; })
+          .distance;
   const Clearance own{std::max(first, 0.0f),
                       std::isinf(second) ? second : 0.5f * (second - first)};
   return nearerOf(base, own);

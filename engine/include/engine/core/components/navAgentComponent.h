@@ -46,6 +46,8 @@ namespace sfs
  */
 struct NavHitch
 {
+  bool operator==(const NavHitch&) const = default;
+
   Entity towed;
   float hitchBehind = 1.0f; // m, the hitch behind the agent's axle
   float drawbar = 4.0f;     // m, the towed thing's axle behind the hitch
@@ -79,16 +81,16 @@ struct [[sfs::component]] NavAgentComponent
   /** What it tows (none: nothing); changing it re-measures its boxes. */
   [[sfs::hide]] std::optional<NavHitch> hitch;
   /**
-   * The fastest it may drive, the game's live limit (a working pace, a held
-   * pace): m/s; 0 stands it, braking; infinity: no cap. Also read by every
-   * order that plans, so a cap written just before one counts.
+   * The fastest it may drive, the game's live limit (a careful pace through
+   * a crowd, a held pace): m/s; 0 stands it, braking; infinity: no cap. Also
+   * read by every order that plans, so a cap written just before one counts.
    */
   [[sfs::hide]] float speedCap = std::numeric_limits<float>::infinity();
   /**
    * Metres it keeps off solids where there's room, the game's live setting
    * for what it's doing now (nav::AgentSpec::room): every plan made for it
    * after a change keeps it. Nothing: its kind's default; 0: none kept, for
-   * tight work.
+   * close manoeuvres.
    */
   [[sfs::hide]] std::optional<float> room;
   /**
@@ -104,6 +106,17 @@ struct [[sfs::component]] NavAgentComponent
   [[sfs::hide]] std::optional<NavHitch> givenHitch;
   [[sfs::hide]] uint32_t givenLayers = 0;
   [[sfs::hide]] std::string complaint;
+};
+
+/**
+ * Two agents that keep their own spacing, such as one loading another
+ * alongside it or a vehicle escorting another: traffic never holds either
+ * for the other. From either agent to the other, read from both ends; one
+ * agent pairs with one other at a time as the source, and is paired with any
+ * number as the target. It ends when either goes. Runtime only.
+ */
+struct [[sfs::relationship(hidden)]] NavPairedWith
+{
 };
 
 } // namespace sfs

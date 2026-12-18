@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/grid.h"
 
 #include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
@@ -28,6 +29,13 @@ namespace sfs::nav
  */
 struct CheckStats
 {
+  /**
+   * What's been counted since an earlier reading of the same thread's.
+   * @param before the earlier reading
+   * @return each count and time less the earlier's
+   */
+  CheckStats since(const CheckStats& before) const;
+
   /** Queries a Space's broad phase settled without an exact one. */
   uint64_t broad = 0;
   /** Milliseconds in the cost layer's prices and rasters. */
@@ -339,8 +347,13 @@ private:
   /** Its clearance fields, one per band, made as they're asked for. */
   struct Fields;
 
+  /** Where its solids are, at most. */
   Rect m_bounds;
+  /** Its clearance fields, shared with its copies. */
   std::shared_ptr<Fields> m_fields;
+  /** Each solid's frame, frameOf() its yaw, worked out once for every check. */
+  std::vector<Frame2> m_frames;
+  /** Its solids. */
   std::vector<SolidOutline> m_solids;
 };
 
@@ -409,6 +422,108 @@ inline float reachOf(const SolidOutline& solid)
 }
 
 /**
+ * The box round footprints: every point of each is within it.
+ * @param solids the footprints
+ * @return the box; with none, one whose lo is above its hi
+ */
+Rect boundsOf(std::span<const SolidOutline> solids);
+
+/** The nearest footprint SolidScan::nearest() found. */
+struct NearestSolid
+{
+  /** Metres to it, as distanceTo() measures; infinite with none. */
+  float distance = std::numeric_limits<float>::infinity();
+  /** Its index in the scan's footprints; NONE with none. */
+  std::size_t index = NONE;
+
+  /** The index of no footprint. */
+  static constexpr std::size_t NONE = ~std::size_t{0};
+};
+
+/**
+ * Footprints measured from points one at a time, THE scan for the nearest
+ * and for any within reach: each one's axis and reach are worked out once,
+ * and one whose circle round it can't come near enough is passed over before
+ * its exact distance is worked out. It reads the footprints it's given in
+ * place, so they must outlive it, unmoved.
+ */
+class SolidScan
+{
+public:
+  SolidScan() = default;
+  /**
+   * A scan of footprints.
+   * @param solids the footprints, read in place
+   */
+  explicit SolidScan(std::span<const SolidOutline> solids);
+
+  /**
+   * Whether any footprint is within `r` of a point.
+   * @param point where from
+   * @param r metres
+   * @return true when one is at most `r` from it
+   */
+  bool anyWithin(glm::vec2 point, float r) const;
+
+  /**
+   * How far a point is from one of the footprints, exactly.
+   * @param index its index
+   * @param point where from
+   * @return metres, distanceTo()'s
+   */
+  inline float distance(std::size_t index, glm::vec2 point) const
+  {
+    return distanceTo(m_solids[index], m_axes[index], point);
+  }
+
+  /**
+   * The nearest footprint to a point, of those `skip` keeps; of two as near,
+   * the first.
+   * @param point where from
+   * @param skip a bool(std::size_t) of a footprint's index, true to leave it
+   *   out
+   * @return the nearest; none when every one is left out
+   */
+  template <typename Skip>
+  NearestSolid nearest(glm::vec2 point, Skip&& skip) const
+  {
+    NearestSolid best;
+
+    for (std::size_t i = 0; i < m_solids.size(); ++i)
+    {
+      if (skip(i))
+        continue;
+
+      const glm::vec2 d = point - m_solids[i].centre;
+      const float out = best.distance + m_reaches[i];
+
+      if (glm::dot(d, d) > out * out)
+        continue;
+
+      const float at = distance(i, point);
+
+      if (at < best.distance)
+        best = {at, i};
+    }
+
+    return best;
+  }
+
+  /**
+   * The footprints it scans.
+   * @return them, as given
+   */
+  inline std::span<const SolidOutline> solids() const { return m_solids; }
+
+private:
+  /** Each footprint's math::directionOf(yaw), in their order. */
+  std::vector<glm::vec2> m_axes;
+  /** Each footprint's reachOf(), in their order. */
+  std::vector<float> m_reaches;
+  std::span<const SolidOutline> m_solids;
+};
+
+/**
  * Each cell of a raster whose middle a footprint comes within `inflate` of,
  * handed to `f` by its row-major index. THE one way a footprint is rastered.
  * @param solid the footprint
@@ -430,21 +545,15 @@ void forCellsNear(const SolidOutline& solid,
                   float inflate,
                   F&& f)
 {
+  const Grid2 grid{.cell = cell, .h = height, .origin = origin, .w = width};
   const float reach = reachOf(solid) + inflate;
-  const glm::ivec2 lo =
-      glm::ivec2(glm::floor((solid.centre - reach - origin) / cell));
-  const glm::ivec2 hi =
-      glm::ivec2(glm::floor((solid.centre + reach - origin) / cell));
+  const CellRange cells =
+      grid.rangeOf(solid.centre - reach, solid.centre + reach);
 
-  for (int y = std::max(lo.y, 0); y <= std::min(hi.y, height - 1); ++y)
-    for (int x = std::max(lo.x, 0); x <= std::min(hi.x, width - 1); ++x)
-    {
-      const glm::vec2 c = origin + (glm::vec2(x, y) + 0.5f) * cell;
-
-      if (distanceTo(solid, axis, c) <= inflate)
-        f(static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
-          static_cast<std::size_t>(x));
-    }
+  for (int y = cells.lo.y; y <= cells.hi.y; ++y)
+    for (int x = cells.lo.x; x <= cells.hi.x; ++x)
+      if (distanceTo(solid, axis, grid.centreOf(x, y)) <= inflate)
+        f(grid.index(x, y));
 }
 
 /**
@@ -485,6 +594,8 @@ public:
    */
   SpaceWithSolids(std::shared_ptr<const Space> base,
                   std::vector<SolidOutline> solids);
+  SpaceWithSolids(const SpaceWithSolids&) = delete;
+  SpaceWithSolids& operator=(const SpaceWithSolids&) = delete;
   Rect bounds() const override;
   /**
    * Its base's and its solids' together, by nearerOf(). Its solids are read
@@ -536,10 +647,10 @@ public:
   static constexpr uint32_t OWN_PART = 1u << 31;
 
 private:
-  /** Each of its solids' math::directionOf(yaw), in their order. */
-  std::vector<glm::vec2> m_axes;
   std::shared_ptr<const Space> m_base;
   bool m_none = true;
+  /** Its solids' scan, over m_solids' own list. */
+  SolidScan m_scan;
   BoxSpace m_solids;
 };
 

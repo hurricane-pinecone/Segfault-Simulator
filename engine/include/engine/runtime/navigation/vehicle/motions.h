@@ -1,6 +1,5 @@
 #pragma once
 
-#include "engine/core/util/stopwatch.h"
 #include "engine/runtime/navigation/costLayer.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/space.h"
@@ -10,6 +9,7 @@
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_int2.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -31,16 +32,29 @@ namespace sfs::nav::vehicle
 constexpr float INF = std::numeric_limits<float>::infinity();
 
 /**
+ * The least m/s a way is ever priced at, so a vehicle authored with no speed
+ * still has a finite time.
+ */
+constexpr float LEAST_SPEED = 0.1f;
+
+/** Metres a word may end off where it was aimed and still arrive. */
+constexpr float ARRIVES_METRES = 0.01f;
+
+/** Radians a word may end off the heading it was aimed at and still arrive. */
+constexpr float ARRIVES_RADIANS = 0.005f;
+
+/**
  * Whether a word really got where it was aimed: a degenerate one may not, and
  * is dropped.
  * @param end where the word ends
  * @param target where it was aimed
- * @return true within a centimetre and a third of a degree
+ * @return true within ARRIVES_METRES and ARRIVES_RADIANS
  */
 inline bool arrives(Pose2 end, Pose2 target)
 {
-  return glm::length(end.position - target.position) < 0.01f &&
-         std::abs(math::wrapAngle(end.heading - target.heading)) < 0.005f;
+  return glm::length(end.position - target.position) < ARRIVES_METRES &&
+         std::abs(math::wrapAngle(end.heading - target.heading)) <
+             ARRIVES_RADIANS;
 }
 
 /**
@@ -55,24 +69,6 @@ inline float bendSpeed(const VehicleModel& v, float k)
 }
 
 /**
- * The cost layer's factor at a pose, counted and timed into this thread's
- * CheckStats, for diagnostics: how much of a plan the ground's costs take.
- * One call in 8 is timed and counted for 8, as reading the clock twice a call
- * cost about as much as a cheap price. A way's whole price is
- * Motions::priceSteps().
- * @param cost the cost layer
- * @param at the pose
- * @param mode the vehicle's mode it's driven in
- * @return the factor; infinite where the ground is barred
- */
-inline float groundAt(const CostLayer& cost, Pose2 at, int mode)
-{
-  CheckStats& stats = checkStats();
-  const StopwatchScope<8> timed(stats.costMs, stats.costs++);
-  return cost.factor(at, mode);
-}
-
-/**
  * The vehicle in the mode it's driven in, its probes, and the one walk along
  * segments that checks and prices them: the search's, the smoother's and the
  * final check's alike. A Motions serves one thread.
@@ -82,7 +78,9 @@ class Motions
 public:
   /**
    * One step of a segment as walk() drives it: where it ends, the curvature
-   * over it, its length and the seconds it takes on ground of factor 1.
+   * over it, its length, the seconds it takes on ground of factor 1, and
+   * which of the segment's equal steps it is, for THE trailer along it
+   * (TrailerAlong::to()).
    */
   struct Step
   {
@@ -94,6 +92,10 @@ public:
     float dt = 0.0f;
     /** The curvature over the step, its middle's. */
     float km = 0.0f;
+    /** Which step it is, from 1. */
+    int part = 1;
+    /** How many equal steps the segment is driven in. */
+    int parts = 1;
   };
 
   /** A walk along segments, carried on from one call to the next. */
@@ -139,10 +141,10 @@ public:
     /** That stretch's metres. */
     float roomRun = 0.0f;
     /**
-     * Radians a trailer may pass its limits by: the search keeps a little
-     * short, its poses being further apart than the final check's.
+     * m/s it goes at the end of the steps so far, as the speed profile changes
+     * speed: changing from it costs time (priceSteps()).
      */
-    float slack = -0.03f;
+    float speed = 0.0f;
     /**
      * The shapes the way stood touching where it started getting out of a
      * touch, and how deep it stood in each (letOffAt()), shared and never
@@ -215,6 +217,13 @@ public:
    * (touches(), touchesAlong(), priceOf(): walk() only) needs none
    */
   explicit Motions(const PlanRequest& request, bool search = true);
+
+  Motions(const Motions&) = delete;
+
+  /** Gives its walks' scratch back to its thread, for the next Motions. */
+  ~Motions();
+
+  Motions& operator=(const Motions&) = delete;
 
   /**
    * Whether the rig, moving from one pose to the next, touches nothing but
@@ -297,11 +306,23 @@ public:
                     std::optional<Space::Hit>* touched = nullptr) const;
 
   /**
-   * A rough time for a word, no ground sampled, for sorting candidates.
+   * A rough time for a word, no ground sampled, for sorting candidates: each
+   * segment at the speed its middle allows, priced in the gear it's driven in
+   * (gearCost()), and each cusp VehicleModel::cuspSeconds() and its
+   * VehicleModel::cuspPenalty, on the cheapest ground.
    * @param segs the word
    * @return seconds
    */
   float estimate(std::span<const Segment> segs) const;
+
+  /**
+   * startWalk() set up for a finished way's final exact check: its price
+   * unused, so the room isn't measured.
+   * @param from where the way starts
+   * @param hitch its trailer's angle there
+   * @return the walk
+   */
+  Walk finalCheck(Pose2 from, float hitch) const;
 
   /**
    * Whether prepared shapes at a pose touch nothing but `ignore`.
@@ -318,6 +339,70 @@ public:
   }
 
   /**
+   * Whether the rig may change direction with its trailer at an angle: only
+   * within the limit of the gear it changes to, as a driver never backs a
+   * trailer that stands past its reversing limit. Only a way's start may
+   * stand past its limit, and the way then only brings it back towards it
+   * (hitchKept()). Always true without a trailer or a change of gear.
+   * @param from the gear before; 0 at a way's start
+   * @param to the gear after
+   * @param hitch the trailer's angle where it changes
+   * @return true when it may
+   */
+  inline bool gearChangeKept(int from, int to, float hitch) const
+  {
+    if (!request.vehicle.trailer || from == 0 || from == to)
+      return true;
+
+    return std::abs(hitch) <= hitchLimit(to);
+  }
+
+  /**
+   * What a second driven in a gear is priced at, VehicleModel::gearCost().
+   * @param gear 1 forward, -1 backing
+   * @return the factor
+   */
+  inline float gearCost(int gear) const
+  {
+    return request.vehicle.gearCost(gear);
+  }
+
+  /**
+   * THE price of the ground under the rig standing at a pose, Nav2's
+   * footprint cost: the cost layer's factor() there times its cells' factor
+   * where the reference point is, and infinite where any of the rig's ground
+   * samples (groundSamples(): its boxes', its reference point and, given its
+   * trailer's angle, its trailer's) is over a cell the layer bars. A
+   * footprint that starts over barred cells gets off them by the escape rule
+   * (CostCells::escape), from where the way starts (`wayFrom`); an
+   * overhanging box (PlanRequest::overhangs) over them pays
+   * CostCells::overhang. Counted and timed into this thread's CheckStats,
+   * one call in 8, for diagnostics.
+   * @param pose where the reference point stands
+   * @param hitch the trailer's angle there; none to judge the rig without
+   * its trailer
+   * @return the factor on time; 1 with no cost layer, infinite where barred
+   */
+  float groundAt(Pose2 pose, std::optional<float> hitch) const;
+
+  /**
+   * Lower bounds of groundAt() over a raster's cells, for the 2D heuristic:
+   * the cost layer's raster() of its factor() times the least of its cells
+   * each raster cell overlaps, so infinity only where every one is barred,
+   * but within the escape rule's reach of where the way starts.
+   * @param origin the raster's lowest corner
+   * @param cell a cell's size in metres
+   * @param width cells across
+   * @param height cells up
+   * @param out the bounds, row by row, resized to fit
+   */
+  void groundBounds(glm::vec2 origin,
+                    float cell,
+                    int width,
+                    int height,
+                    std::vector<float>& out) const;
+
+  /**
    * A trailer's angle on its hitch after a step; the same without a trailer.
    * @param hitch its angle before
    * @param signedDs metres along, less than 0 backing
@@ -326,34 +411,72 @@ public:
    */
   inline float hitchAfter(float hitch, float signedDs, float km) const
   {
-    return q.vehicle.trailer
-               ? hitchStep(*q.vehicle.trailer, hitch, signedDs, km)
+    return request.vehicle.trailer
+               ? hitchStep(*request.vehicle.trailer, hitch, signedDs, km)
                : hitch;
   }
 
   /**
-   * Whether a trailer's angle keeps within its gear's limit, by `slack`, or
-   * comes back towards it over a step. Always true without a trailer.
+   * A trailer's angle walked back along a motion from its end, for every
+   * angle it may end at: laid every `spacing` radians from -most to most,
+   * each one's row holds the angle at `samples` points evenly back from the
+   * motion's end, the last its start. Each is walked back in steps of at most
+   * Tunables::checkStep and kept where the search would keep it walking
+   * forward (hitchKept()); from where it isn't, the row holds not a number.
+   * Without a trailer each angle stays as it is.
+   * @param gear the motion's gear, as it's laid
+   * @param k its curvature
+   * @param length its metres
+   * @param samples the points back from its end the angle is given at
+   * @param most the largest angle it may end at, either way
+   * @param spacing radians between the angles laid
+   * @param out the angles are added to its end, `samples` to a row, row by
+   * row
+   */
+  void hitchesBack(int gear,
+                   float k,
+                   float length,
+                   int samples,
+                   float most,
+                   float spacing,
+                   std::vector<float>& out) const;
+
+  /**
+   * Whether a trailer's angle keeps within its gear's limit, or comes back
+   * towards it, over a step of THE motion model's grid (TrailerAlong). Always
+   * true without a trailer.
    * @param was its angle before the step
    * @param now its angle after it
    * @param gear the step's gear
-   * @param slack radians it may pass the limit by
    * @return true when it's kept
    */
-  inline bool hitchKept(float was, float now, int gear, float slack) const
+  inline bool hitchKept(float was, float now, int gear) const
   {
-    if (!q.vehicle.trailer)
+    if (!request.vehicle.trailer)
       return true;
 
-    const float limit = gear > 0 ? q.vehicle.trailer->forwardLimit
-                                 : q.vehicle.trailer->reverseLimit;
-    return !(std::abs(now) > limit + slack && std::abs(now) > std::abs(was));
+    return !(std::abs(now) > hitchLimit(gear) && std::abs(now) > std::abs(was));
   }
 
   /**
-   * At least the time walk() can price a word at, ground and all: each
-   * segment at the fastest it may go anywhere along it, its least curvature,
-   * on the cheapest ground; no cusps or pulling away counted. A shot that
+   * A trailer's angle limit in a gear: its forward one driving ahead, its
+   * reverse one backing. 0 without a trailer.
+   * @param gear 1 forward, -1 backing
+   * @return radians either way
+   */
+  inline float hitchLimit(int gear) const
+  {
+    if (!request.vehicle.trailer)
+      return 0.0f;
+
+    return gear > 0 ? request.vehicle.trailer->forwardLimit
+                    : request.vehicle.trailer->reverseLimit;
+  }
+
+  /**
+   * At least the time walk() can price a word at, ground and all:
+   * wordSeconds() on the cheapest ground, never dearer than ordinary ground,
+   * as a walk prices its stands and speed changes off the ground. A shot that
    * can't beat the best way found by this isn't walked.
    * @param segs the word
    * @return seconds
@@ -362,12 +485,23 @@ public:
 
   /**
    * At least the time any way between two points takes: straight, flat out in
-   * its faster gear, on the cheapest ground.
+   * the gear it's priced cheapest in (gearCost()), on the cheapest ground.
    * @param a one point
    * @param b the other
    * @return seconds
    */
   float leastTime(glm::vec2 a, glm::vec2 b) const;
+
+  /**
+   * At least the time any way between two points takes over ground that
+   * costs at least a factor: straight, flat out in the gear it's priced
+   * cheapest in (gearCost()).
+   * @param a one point
+   * @param b the other
+   * @param factor the least the ground it may cross costs
+   * @return seconds
+   */
+  float leastTime(glm::vec2 a, glm::vec2 b, float factor) const;
 
   /**
    * Where a way out of a touch starts: every shape the rig standing at a pose
@@ -385,8 +519,22 @@ public:
                 std::vector<Space::Overlap>& out) const;
 
   /**
+   * Whether the motions may be driven in a gear: either, unless the rig is
+   * forward only, when only forward is.
+   * @param gear 1 forward, -1 backing
+   * @return true when it may
+   */
+  inline bool mayDrive(int gear) const { return !forwardOnly || gear > 0; }
+
+  /**
    * THE pricing of steps, in order: each one's seconds on ground of factor 1
-   * times the cost layer's factor where it ends, added to `w.cost`; and,
+   * times the cost layer's factor where it ends, added to `w.cost`, with
+   * the time lost changing speed between steps as the speed profile does it
+   * (VehicleModel::speedChangeSeconds(), from `w.speed`): getting up to a
+   * step's speed from a slower one before it, and braking to a slower step,
+   * so a way that pulls away on a slow turn and then runs straight pays for
+   * getting up to speed as one that pulls away straight does, and one that
+   * runs fast into a tight turn pays for braking to it; and,
    * keeping room, times the room's factor too, read once a stretch of
    * Tunables::roomStep metres where it ends, over the shape the rig sweeps
    * along the stretch's arc (roomAt()): Dolgov's Voronoi field, priced once a
@@ -426,11 +574,19 @@ public:
    * point there with no heading known: as priceSteps() prices a pose, read
    * from the same field, the rig taken as the disc of radius `inscribed`
    * round its reference point that it surely covers. That can be more than a
-   * pose there pays: Nav2 Smac's cost-aware obstacle heuristic.
-   * @param point the reference point
+   * pose there pays: Nav2 Smac's cost-aware obstacle heuristic. Asked for
+   * the trailer, it's the disc of the trailer's half width, in the trailer's
+   * band. Given some slack, it's the least such a disc pays with its middle
+   * anywhere within that of the point, its clearance read that much further
+   * from what's solid and that much nearer the middle between two. It may be
+   * asked from any thread.
+   * @param point the disc's middle
+   * @param trailer whether it's the trailer's disc
+   * @param slack metres the disc's middle may be from the point
    * @return 1 and up
    */
-  float roomAround(glm::vec2 point) const;
+  float
+  roomAround(glm::vec2 point, bool trailer = false, float slack = 0.0f) const;
 
   /**
    * How short of room the rig is over a stretch, 0..1: Dolgov et al.'s
@@ -447,6 +603,16 @@ public:
    */
   float
   roomAt(Pose2 from, float fromHitch, Pose2 at, float hitch, int gear) const;
+
+  /**
+   * The middles of the discs priceSteps() reads the room round with the rig
+   * standing at one pose, in its own frame (the trailer's, asked for it),
+   * those at least as wide as the disc roomAround() reads: so a disc of
+   * roomAround() at each of them pays no more than the room's price there.
+   * @param trailer whether they're the trailer's
+   * @param out given the middles
+   */
+  void roomDiscs(bool trailer, std::vector<glm::vec2>& out) const;
 
   /**
    * Adds the room's price of the stretch `w` holds (priceSteps()), read where
@@ -469,7 +635,8 @@ public:
   inline float speedFor(int gear, float k, float dkds) const
   {
     return std::max(
-        std::min(q.vehicle.speedAt(gear, k, dkds), q.speedCap), 0.1f);
+        std::min(request.vehicle.speedAt(gear, k, dkds), request.speedCap),
+        LEAST_SPEED);
   }
 
   /**
@@ -501,21 +668,42 @@ public:
 
   /**
    * Adds what coming onto a segment costs before its first step to `w.cost`:
-   * a cusp where the gear changes and, the way's first, pulling away
-   * (startSeconds()), as the speed profile has them. Every motion is started
-   * by it. `w.gear` becomes the segment's.
+   * a cusp where the gear changes, its shuttle's stand, braking to it from
+   * the speed it's going (VehicleModel::standSeconds()) and its
+   * VehicleModel::cuspPenalty, and before the way's
+   * first, a stop and a change of direction if it starts rolling the other
+   * way (startSeconds()), as the speed profile has them. Every motion is
+   * started by it. `w.gear` becomes the segment's, and `w.speed` the speed it
+   * sets off at, 0 from a stand: the steps price getting up to speed from
+   * there (priceSteps()).
    * @param seg the segment
    * @param w the walk
    */
   inline void startOn(const Segment& seg, Walk& w) const
   {
-    if (w.gear == 0)
-      w.cost += startSeconds(seg);
-    else if (seg.gear != w.gear)
-      w.cost += q.vehicle.cuspSeconds(q.tunables.turnSpeed);
+    if (w.gear != 0 && seg.gear == w.gear)
+      return;
 
+    const VehicleModel& v = request.vehicle;
+    const float rolling = request.startSpeed;
+    const bool rollingOn = w.gear == 0 && (rolling > 0.0f) == (seg.gear > 0);
+    w.cost += w.gear == 0
+                  ? startSeconds(seg)
+                  : std::max(v.shuttleSeconds, 0.0f) + v.standSeconds(w.speed) +
+                        std::max(v.cuspPenalty, 0.0f);
+    w.speed = rollingOn ? std::abs(rolling) : 0.0f;
     w.gear = seg.gear;
   }
+
+  /**
+   * THE start of a walk from a pose: its trailer's angle, and ESCAPE_REACH
+   * metres to get out of a touch when the rig stands touching something
+   * there (standsClear()), as every walk and search from a start is set up.
+   * @param from where it starts
+   * @param hitch its trailer's angle there
+   * @return the walk
+   */
+  Walk startWalk(Pose2 from, float hitch) const;
 
   /**
    * THE steps a segment of positive length is driven in: as many equal ones
@@ -545,7 +733,9 @@ public:
       if (!f(Step{.at = at,
                   .ds = ds,
                   .dt = ds / speedFor(seg.gear, km, dkds),
-                  .km = km}))
+                  .km = km,
+                  .part = i + 1,
+                  .parts = n}))
         return false;
     }
 
@@ -557,9 +747,22 @@ public:
    * and a game's own "can it stop here" alike.
    * @param p where the rig stands
    * @param hitch its trailer's angle there; none: free to swing
+   * @param ignore the solids left out
    * @return what it touches; nothing when it stands clear
    */
-  std::optional<Space::Hit> touches(Pose2 p, std::optional<float> hitch) const;
+  std::optional<Space::Hit>
+  touches(Pose2 p,
+          std::optional<float> hitch,
+          std::span<const uint64_t> ignore = {}) const;
+
+  /**
+   * What the rig tows, as THE motion model follows it (TrailerAlong).
+   * @return the trailer; null for none
+   */
+  inline const Towed* towed() const
+  {
+    return request.vehicle.trailer ? &*request.vehicle.trailer : nullptr;
+  }
 
   /**
    * Walks segments from a pose, pricing them on the way into `w.cost`.
@@ -586,29 +789,45 @@ public:
    * @param a where the words start
    * @param b where they end
    * @param cusps whether words with cusps are laid too
-   * @param cuspSamples how many first turns each way the words with cusps try
    * @return the words, cheapest first
    */
-  std::vector<std::vector<Segment>>
-  words(Pose2 a, Pose2 b, bool cusps, int cuspSamples = 10) const;
+  std::vector<std::vector<Segment>> words(Pose2 a, Pose2 b, bool cusps) const;
+
+  /**
+   * At least the time walk() can price a word at on ground of factor 1, from
+   * any speed, each driven second priced in its gear (gearCost()): each
+   * segment at the fastest it may go anywhere along it, its least curvature;
+   * and at each cusp, its shuttle's stand and VehicleModel::cuspPenalty, the
+   * least it can lose braking to the stand over the segment before
+   * (VehicleModel::standSeconds() from the most it can be going there) and
+   * getting up to speed again over the segment after
+   * (VehicleModel::speedUpSeconds() from a stand). Speed changes elsewhere,
+   * which depend on the speed it comes at, are never counted.
+   * @param segs the word
+   * @return seconds
+   */
+  float wordSeconds(std::span<const Segment> segs) const;
 
   /**
    * Every word from one pose to another at every curvature level, cheapest
-   * first: with cusps, the three-point turns and `cuspSamples` C|CSC and
-   * CSC|C first turns each way, at full lock.
+   * first: with cusps, every Reeds-Shepp family with one (Steering) at full
+   * lock.
    * @param a where the words start
    * @param b where they end
    * @param cusps whether words with cusps are laid too
-   * @param cuspSamples how many first turns each way the words with cusps try
    * @param out the words, laid out afresh
    */
-  void
-  wordsInto(Pose2 a, Pose2 b, bool cusps, int cuspSamples, WordList& out) const;
+  void wordsInto(Pose2 a, Pose2 b, bool cusps, WordList& out) const;
 
   /** The exact collider boxes of the mode it's driven in. */
   std::span<const Box3> boxes;
   /** The ground's costs; null for ordinary ground everywhere. */
   const CostLayer* cost = nullptr;
+  /**
+   * The least groundAt() gives anywhere, for the heuristic: the cost layer's
+   * floor() times its cells' least, never more than 1.
+   */
+  float floor = 1.0f;
   /** Whether it may only be driven forward, in its mode. */
   bool forwardOnly = false;
   /** Metres kept round the exact boxes: Tunables::gap. */
@@ -632,12 +851,12 @@ public:
   std::vector<Steering> levels;
   /** Metres: the tightest turn radius, in its mode. */
   float minRadius = 0.0f;
-  /** The plan. */
-  const PlanRequest& q;
   /** Metres along to the boxes' furthest end. */
   float reachX = 0.0f;
   /** Metres sideways to the boxes' furthest side. */
   float reachY = 0.0f;
+  /** The plan. */
+  const PlanRequest& request;
   /** Metres of room kept: Tunables::room, at least 0. */
   float room = 0.0f;
   /** Tunables::roomCost, at least 0. */
@@ -650,6 +869,13 @@ public:
   float towX = 0.0f;
   /** Metres sideways to the trailer's box's furthest side. */
   float towY = 0.0f;
+  /**
+   * Where the way the rig is planned for starts, which a footprint over
+   * barred cells gets off them from (groundAt()): the request's start.
+   */
+  Pose2 wayFrom;
+  /** The trailer's angle on its hitch at `wayFrom`. */
+  float wayHitch = 0.0f;
 
 private:
   /** A probe covering a motion and where it stands (sweepOf()). */
@@ -709,6 +935,85 @@ private:
   };
 
   /**
+   * A cost layer's cells as groundAt() reads them, filled a tile at a time
+   * the first time one is read: Nav2's costmap, laid lazily over the plan's
+   * area (the space, its ends and a grown window round them) so only the
+   * ground a search reaches is ever
+   * filled. Kept with the walk's scratch, so a thread's next plan over the
+   * same layer reuses it and any other reuses its memory.
+   */
+  struct CellTiles
+  {
+    /** How many tiles across and up it holds. */
+    glm::ivec2 across{0};
+    /** Per tile, row by row: where its cells start in `factors`; -1 unfilled.
+     */
+    std::vector<int32_t> at;
+    /** The filled tiles' cells, a tile's rows one after another. */
+    std::vector<float> factors;
+    /** The first tile it holds, x and y, in the lattice's tiles. */
+    glm::ivec2 first{0};
+    /** The layer the tiles are of; empty or expired for none yet. */
+    std::weak_ptr<const CostLayer> layer;
+    /** The mode they're filled for. */
+    int mode = 0;
+  };
+
+  /**
+   * What walk(), escapeStep() and roomOf() work in: kept on the thread for
+   * the next Motions once this one is done, so the checks a game makes every
+   * frame, each with a Motions of its own, allocate nothing once it's grown.
+   * Each use lays what it reads first.
+   */
+  struct WalkScratch
+  {
+    /** groundAt()'s cells. */
+    CellTiles cells;
+    /** walk()'s steps' seconds. */
+    std::vector<float> dts;
+    /** walk()'s trailer's angles. */
+    std::vector<float> hitches;
+    /** walk()'s steps' metres. */
+    std::vector<float> lengths;
+    /** escapeStep()'s shapes touched where a step ends. */
+    std::vector<Space::Overlap> overlapsAt;
+    /** walk()'s poses. */
+    std::vector<Pose2> poses;
+    /** roomOf()'s least gap so far by disc and corner. */
+    std::vector<float> roomGaps;
+    /** roomOf()'s clearance by disc, as it's read. */
+    std::vector<Clearance> roomReads;
+    /** escapeStep()'s shapes a step touches. */
+    std::vector<Space::Overlap> swept;
+  };
+
+  /**
+   * How many of the rig's ground samples standing at a pose are over cells
+   * the cost layer bars: its reference point's, its boxes' but the
+   * overhanging ones, and its trailer's when its angle is given.
+   * @param pose where the reference point stands
+   * @param hitch the trailer's angle there; none to leave the trailer out
+   * @param overhung set when any overhanging box's sample is over one
+   * @return how many
+   */
+  int barredUnder(Pose2 pose, std::optional<float> hitch, bool& overhung) const;
+
+  /**
+   * The cost layer's cell under a point.
+   * @param point the point
+   * @return its factor; infinite where it's barred
+   */
+  float cellAt(glm::vec2 point) const;
+
+  /**
+   * The cost layer's cell in its lattice, filled with its tile the first
+   * time it's read.
+   * @param c the cell, x and y in the lattice
+   * @return its factor; infinite where it's barred
+   */
+  float cellAt(glm::ivec2 c) const;
+
+  /**
    * How far apart the discs a box's room is read round are laid, so that a
    * disc's sides sag no more than a tenth of the room between two.
    * @param radius the discs' radius, the box's half width
@@ -758,6 +1063,12 @@ private:
   void readyRoom() const;
 
   /**
+   * Lays groundAt()'s cell tiles for this rig's cost layer and mode, all
+   * unfilled, unless the thread's scratch holds them already.
+   */
+  void readyTiles() const;
+
+  /**
    * How short of room a shape is at a pose, the most of any of its discs and
    * corners. With nothing within the room past the circle round it, none is
    * looked at: each has at least that much, the same answer from one read.
@@ -803,10 +1114,11 @@ private:
   float roomShort(const Clearance& c, float radius) const;
 
   /**
-   * What coming onto a way's first segment costs before its first step: the
-   * time the speed profile loses pulling away to the speed it allows where
-   * the segment starts. Starting on the move (PlanRequest::startSpeed) in
-   * that gear, only what's left of it; in the other gear, stopping first.
+   * What coming onto a way's first segment costs before its first step:
+   * nothing from a stand or rolling on in its gear (PlanRequest::startSpeed),
+   * whose pulling away the steps price; rolling the other way, braking to a
+   * stand and the change of direction's stand (VehicleModel::reverseSeconds()
+   * less its pulling away) and its VehicleModel::cuspPenalty.
    * @param seg the way's first segment
    * @return seconds
    */
@@ -879,6 +1191,12 @@ private:
   const RoomShape&
   sweptRoom(bool trailer, Pose2 from, Pose2 to, int gear) const;
 
+  /**
+   * How many ground samples are over barred cells where the way starts.
+   * @return barredUnder() at `wayFrom`, its trailer at `wayHitch`
+   */
+  int wayBarred() const;
+
   /** How many lengths probe() stretches the probes to, as EXT lists them. */
   static constexpr int EXTS = 10;
   /** How many widths probe() widens the probes to, as WIDE lists them. */
@@ -888,22 +1206,18 @@ private:
   mutable std::shared_ptr<const void> m_bodyBand;
   /** The body's probes, by stretch and width, made as they're needed. */
   mutable std::array<std::shared_ptr<const void>, EXTS * WIDES> m_bodyProbes;
-  /** walk()'s scratch: each step's seconds. */
-  mutable std::vector<float> m_dts;
-  /** walk()'s scratch: the trailer's angles. */
-  mutable std::vector<float> m_hitches;
-  /** walk()'s scratch: each step's metres. */
-  mutable std::vector<float> m_lengths;
-  /** escapeStep()'s scratch: the shapes touched where a step ends. */
-  mutable std::vector<Space::Overlap> m_overlapsAt;
-  /** walk()'s scratch: the poses. */
-  mutable std::vector<Pose2> m_poses;
-  /** roomOf()'s scratch: each disc's and corner's least gap so far. */
-  mutable std::vector<float> m_roomGaps;
-  /** roomOf()'s scratch: each disc's clearance as it's read. */
-  mutable std::vector<Clearance> m_roomReads;
-  /** Whether readyRoom() has made the bands. */
-  mutable bool m_roomReady = false;
+  /** The cost layer's cells; `cell` 0 for none. */
+  CostCells m_cells;
+  /**
+   * The rig's ground samples in its frame: its reference point, then its
+   * boxes' but the overhanging ones (groundSamples()).
+   */
+  std::vector<glm::vec2> m_footprint;
+  /** The overhanging boxes' ground samples, in the rig's frame. */
+  std::vector<glm::vec2> m_overhangs;
+  /** Set once readyRoom() has made the bands, by whichever thread asks first.
+   */
+  mutable std::once_flag m_roomReady;
   /** Where startOf() was last asked. */
   mutable Pose2 m_startFrom;
   /** The trailer's angle startOf() was last asked at. */
@@ -914,8 +1228,6 @@ private:
   mutable std::shared_ptr<const std::vector<Space::Overlap>> m_startIn;
   /** Whether startOf() has been asked yet. */
   mutable bool m_startKnown = false;
-  /** escapeStep()'s scratch: the shapes a step touches. */
-  mutable std::vector<Space::Overlap> m_swept;
   /** The body's room shapes by gear, length and curvature (sweptRoom()). */
   mutable std::vector<std::optional<RoomShape>> m_sweptBody;
   /** The trailer's room shapes by gear, length and curvature. */
@@ -924,6 +1236,15 @@ private:
   mutable std::shared_ptr<const void> m_towBand;
   /** The trailer's probes, by stretch and width. */
   mutable std::array<std::shared_ptr<const void>, EXTS * WIDES> m_towProbes;
+  /** The trailer's box's ground samples, in its own axle's frame. */
+  std::vector<glm::vec2> m_towSamples;
+  /** walk()'s, escapeStep()'s, roomOf()'s and groundAt()'s scratch. */
+  std::unique_ptr<WalkScratch> m_walk;
+  /**
+   * How many ground samples are over barred cells where the way starts
+   * (barredUnder() at `wayFrom`), worked out the first time it's needed.
+   */
+  mutable std::optional<int> m_wayBarred;
 };
 
 } // namespace sfs::nav::vehicle

@@ -12,7 +12,7 @@ namespace sfs::nav::vehicle
 /**
  * The speed profile of a sampled path: at every point at most
  * - the gear's top speed (and `speedCap`, and `limits[i]` when given: a
- *   caller's limit per point, e.g. a road's or a working pace),
+ *   caller's limit per point, e.g. a road's or a work zone's),
  * - sqrt(lateralAccel / |curvature|) (slow for tight curves),
  * - curvatureRate / |dcurvature/ds| (slow where the wheel must turn fast),
  * standing at every cusp and at the end, reached and left within accel and
@@ -24,8 +24,5 @@ void profile(VehiclePath& path,
              float speedCap = std::numeric_limits<float>::infinity(),
              float startSpeed = 0.0f,
              const std::vector<float>* limits = nullptr);
-
-/** How long the path takes by its profile. */
-inline float seconds(const VehiclePath& path) { return path.duration(); }
 
 } // namespace sfs::nav::vehicle

@@ -8,7 +8,7 @@ namespace sfs
 {
 
 /**
- * A vehicle model's physical properties, shared by every machine of the
+ * A vehicle model's physical properties, shared by every vehicle of the
  * model (an .asset; a VehicleComponent picks it): its geometry, steering,
  * engine, brakes, mass and gearing. Properties only, never what physics
  * makes of them: how fast it speeds up, brakes and corners is derived from
@@ -17,7 +17,7 @@ namespace sfs
  * surface): NavigationSystem::setRigProvider. A wheelbase of 0 means
  * "measured": the rig's (from the model) is used.
  *
- * A game extends it with its own kinds of machine:
+ * A game extends it with its own kinds of vehicle:
  *
  *   struct TruckSpec : sfs::VehicleSpec
  *   {
@@ -33,10 +33,16 @@ namespace sfs
  * @param float roadSpeed - m/s it travels at between jobs (at most topSpeed)
  * @param float reverseSpeed - m/s, the most backing up
  * @param float power - kW at the wheels
- * @param float mass - kg, the machine alone (empty, nothing hitched)
+ * @param float mass - kg, the vehicle alone (empty, nothing towed)
  * @param float brakeForce - kN its brakes hold back at most
  * @param float shuttleSeconds - driving: s it stands at a change between
  *        forward and reverse (its wheel goes on turning as it moves off)
+ * @param float reversePenalty - driving: how much dearer a second backing up
+ *        is priced than a second forward, so its ways go forward where they
+ *        can (Nav2 Smac's reverse_penalty; 1 prices backing at its time)
+ * @param float cuspPenalty - driving: s every change of direction is priced
+ *        at on top of its time, so its ways change direction less (Nav2
+ *        Smac's change_penalty)
  * @param glm::vec3 axle - the middle of its fixed axle in the model's frame:
  *        the point that turns on a circle (the model faces its +X)
  * @param bool mayReverse - whether it can back up at all
@@ -53,6 +59,8 @@ struct VehicleSpec : ScriptableObject
   [[sfs::range(50, 50000)]] float mass = 5000.0f;
   [[sfs::range(0.5, 500)]] float brakeForce = 25.0f;
   [[sfs::range(0, 5)]] float shuttleSeconds = 0.5f;
+  [[sfs::range(1, 10)]] float reversePenalty = 1.15f;
+  [[sfs::range(0, 30)]] float cuspPenalty = 0.0f;
   glm::vec3 axle{0.0f};
   bool mayReverse = true;
 };

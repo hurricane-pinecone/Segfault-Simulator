@@ -1,5 +1,7 @@
 #include "engine/runtime/navigation/distanceField.h"
 
+#include "engine/core/util/threadSpares.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -11,9 +13,10 @@ namespace sfs::nav
 
 namespace
 {
-// Squared cells standing for no solid cell along a row or column.
+
+/** Squared cells standing for no solid cell along a row or column. */
 constexpr float FAR = 1.0e12f;
-// Metres given a cell when no cell is solid.
+/** Metres given a cell when no cell is solid. */
 constexpr float NONE = 1.0e6f;
 
 /**
@@ -106,7 +109,8 @@ void downColumns(const std::vector<uint8_t>& solid,
 {
   const auto squared = [](int cells)
   { return static_cast<float>(double(cells) * cells); };
-  std::vector<int> solidAt(static_cast<std::size_t>(w), -1);
+  thread_local std::vector<int> solidAt;
+  solidAt.assign(static_cast<std::size_t>(w), -1);
 
   for (int y = 0; y < h; ++y)
   {
@@ -147,26 +151,35 @@ void downColumns(const std::vector<uint8_t>& solid,
         (*rows)[row + x] = below;
     }
   }
+
+  trimKept(solidAt);
 }
+
 } // namespace
 
-std::vector<float> distanceField(const std::vector<uint8_t>& solid,
-                                 int w,
-                                 int h,
-                                 float cell,
-                                 std::vector<int32_t>* nearest)
+void distanceField(const std::vector<uint8_t>& solid,
+                   int w,
+                   int h,
+                   float cell,
+                   std::vector<float>& out,
+                   std::vector<int32_t>* nearest)
 {
   const std::size_t n =
       static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-  std::vector<float> f(n);
+  std::vector<float>& f = out;
+  f.resize(n);
   // With `nearest`, the feature transform beside the distances: each cell's
   // nearest solid row in its column, then its nearest column along its row.
-  std::vector<int> rows(nearest ? n : 0);
+  thread_local std::vector<int> rows;
+  rows.resize(nearest ? n : 0);
   downColumns(solid, w, h, f, nearest ? &rows : nullptr);
 
-  std::vector<float> along(static_cast<std::size_t>(w));
-  std::vector<int> v, sites(nearest ? static_cast<std::size_t>(w) : 0);
-  std::vector<double> z;
+  thread_local std::vector<float> along;
+  thread_local std::vector<int> v;
+  thread_local std::vector<int> sites;
+  thread_local std::vector<double> z;
+  along.resize(static_cast<std::size_t>(w));
+  sites.resize(nearest ? static_cast<std::size_t>(w) : 0);
 
   if (nearest)
     nearest->assign(n, -1);
@@ -194,7 +207,11 @@ std::vector<float> distanceField(const std::vector<uint8_t>& solid,
   for (std::size_t i = 0; i < n; ++i)
     f[i] = f[i] >= FAR ? NONE : std::sqrt(f[i]) * cell;
 
-  return f;
+  trimKept(rows);
+  trimKept(along);
+  trimKept(v);
+  trimKept(sites);
+  trimKept(z);
 }
 
 } // namespace sfs::nav

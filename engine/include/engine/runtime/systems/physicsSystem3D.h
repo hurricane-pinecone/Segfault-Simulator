@@ -3,6 +3,7 @@
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/system.h"
 #include "engine/core/rendering/camera.h"
+#include "engine/core/util/functionRef.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
 #include "engine/runtime/systems/contactEvents3D.h"
 #include "engine/runtime/systems/overlapFilter3D.h"
@@ -13,7 +14,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -64,8 +64,8 @@ class Scene;
  * raycasts, overlaps, forces, velocities, snapshots), never by looking it
  * up.
  *
- * A scene lists it by name ("PhysicsSystem3D") to have physics. The editor
- * keeps it disabled while editing, so nothing falls until Play.
+ * A scene lists it by name ("PhysicsSystem3D") to have physics. It exists
+ * only while the scene plays, so nothing falls while a scene is edited.
  */
 class PhysicsSystem3D : public System
 {
@@ -73,15 +73,21 @@ public:
   /** What the last update did, for tests and measuring. */
   struct UpdateStats
   {
-    int steps = 0;                // simulation steps taken
-    bool lookedForBodies = false; // searched the scene for new bodies
+    /** Whether it searched the scene for new bodies. */
+    bool lookedForBodies = false;
+    /** The simulation steps it took. */
+    int steps = 0;
   };
 
-  /** `scene`: whose game objects hear about contacts (none: nobody's). */
+  /**
+   * The scene's physics.
+   * @param scene whose game objects hear about contacts; null for nobody's
+   */
   explicit PhysicsSystem3D(Scene* scene = nullptr);
   PhysicsSystem3D(const PhysicsSystem3D&) = delete;
   ~PhysicsSystem3D() override;
   PhysicsSystem3D& operator=(const PhysicsSystem3D&) = delete;
+
   /**
    * A blast's push on a dynamic body: out from `centre` (lowered by
    * `upwards`, so it lifts), `strength` at the middle falling to none at
@@ -92,37 +98,81 @@ public:
                            const glm::vec3& centre,
                            float radius,
                            float upwards = 0.0f);
-  /** A steady push, for the next step (call it every frame to keep pushing). */
+
+  /**
+   * A steady push on a dynamic body, for the next step: call it every frame
+   * to keep pushing.
+   * @param entity the body's entity
+   * @param force the push, in world units
+   */
   void addForce(const Entity& entity, const glm::vec3& force);
-  /** A sudden push (mass * velocity change), e.g. a jump or a hit. */
+
+  /**
+   * A sudden push (mass * velocity change) on a dynamic body: a jump, a hit.
+   * @param entity the body's entity
+   * @param impulse the push, in world units
+   */
   void addImpulse(const Entity& entity, const glm::vec3& impulse);
+
   /** A sudden push at a point in the world: it spins the body too. */
   void addImpulseAt(const Entity& entity,
                     const glm::vec3& impulse,
                     const glm::vec3& point);
-  glm::vec3 angularVelocity(const Entity& entity) const;
+
   /**
-   * Contacts that began and ended during the last update, scene-wide. Games
-   * read theirs as contact events instead.
+   * A dynamic body's spin.
+   * @param entity the body's entity
+   * @return radians a second about each axis; zero for no dynamic body
+   */
+  glm::vec3 angularVelocity(const Entity& entity) const;
+
+  /**
+   * Contacts that began during the last update, scene-wide. Games read
+   * theirs as contact events instead.
+   * @return the contacts
    */
   const std::vector<Contact3D>& contactsBegun() const;
+
   /**
    * Contacts that went deeper during the last update (beyond the depth they
    * began with, or last went deeper to), once each, with their deepest
    * depth: e.g. to tell a graze from a real hit. Not triggers.
+   * @return the contacts
    */
   const std::vector<Contact3D>& contactsDeepened() const;
+
+  /**
+   * Contacts that ended during the last update, scene-wide.
+   * @return the contacts
+   */
   const std::vector<Contact3D>& contactsEnded() const;
+
+  /**
+   * The scene's gravity.
+   * @return world units a second squared
+   */
   glm::vec3 gravity() const;
-  /** Whether the entity currently has a physics body. */
+
+  /**
+   * Whether an entity has a physics body now.
+   * @param entity the entity
+   * @return true if it has one
+   */
   bool hasBody(const Entity& entity) const;
+
+  /**
+   * What the last update did.
+   * @return its stats
+   */
   const UpdateStats& lastUpdateStats() const;
+
   /**
    * Adds a one-off speed to a character (CharacterController3DComponent): a
    * jump, a throw. It takes it at its next move, then gravity and what it
    * hits have it; nothing for an entity that isn't a character.
    */
   void launch(const Entity& entity, const glm::vec3& velocity);
+
   /**
    * The entities whose bodies overlap a shape at a pose, as of the last
    * update, each once (Physics3D::overlap()). Touching counts. Allocates
@@ -139,13 +189,18 @@ public:
                       const glm::quat& rotation,
                       const OverlapFilter3D& filter,
                       std::span<EntityView> out) const;
+
   /**
-   * The nearest body the ray hits within `maxDistance` (triggers are ignored),
-   * as of the last update. Pair with a screen ray (cameras().screenRay()) to
+   * The nearest body a ray hits within `maxDistance`, triggers ignored, as of
+   * the last update. Pair it with a screen ray (cameras().screenRay()) to
    * find what the mouse is over.
+   * @param ray the ray
+   * @param maxDistance how far along the ray to look
+   * @return the hit; none if it hits nothing
    */
   std::optional<RaycastHit3D> raycast(const Ray& ray,
                                       float maxDistance = 1000.0f) const;
+
   /**
    * Every body the ray hits within `maxDistance` (triggers are ignored), each
    * once where the ray first meets it, nearest first, as of the last update.
@@ -158,26 +213,59 @@ public:
   std::size_t raycastAll(const Ray& ray,
                          std::span<RaycastHit3D> out,
                          float maxDistance = 1000.0f) const;
+
   /**
    * Goes up whenever a body is added, removed or rebuilt, or a static one is
-   * moved: a snapshot of static bodies is current while this hasn't changed.
+   * moved: a snapshot() is current while it hasn't changed.
+   * @return the revision
    */
   uint64_t revision() const;
-  /** Gravity in world units per second squared; default (0, 0, -9.81). */
+
+  /**
+   * Sets the scene's gravity; (0, 0, -facility::Physics3D::STANDARD_GRAVITY)
+   * until it's set.
+   * @param gravity world units a second squared
+   */
   void setGravity(const glm::vec3& gravity);
+
   /** Whether a dynamic body is asleep: it's been still a while, so physics
    *  stopped moving it until something wakes it. False for anything else. */
   bool sleeping(const Entity& entity) const;
+
   /**
    * A frozen copy of the solid bodies that aren't dynamic (static ones, and
    * kinematic ones where they are now), as of the last update, for queries on
-   * any thread (CollisionWorld3D): a planner trying shapes at many poses.
-   * `include`: which entities' bodies to copy (none given: all). A body's ids
-   * are its entity's (Entity::getId()); its layer the lowest of its colliders'.
+   * any thread (CollisionWorld3D): a planner trying shapes at many poses. A
+   * body's id is its entity's (Entity::getId()), its layer the lowest of its
+   * colliders'.
+   * @return the copy
+   */
+  std::shared_ptr<const CollisionWorld3D> snapshot() const;
+
+  /**
+   * A frozen copy, as snapshot(), of the bodies of the entities `include`
+   * accepts.
+   * @param include which entities' bodies to copy, asked once a body
+   * @return the copy
    */
   std::shared_ptr<const CollisionWorld3D>
-  snapshot(const std::function<bool(const Entity&)>& include = {}) const;
-  // A dynamic body's motion; no effect on an entity that isn't one.
+  snapshot(FunctionRef<bool(const Entity&)> include) const;
+
+  /**
+   * Goes up whenever a body a snapshot() holds, a solid one that isn't
+   * dynamic, is added, removed or rebuilt, or a static one moves: never for a
+   * dynamic body or a trigger. A snapshot is current while it hasn't changed,
+   * as with revision(), but what's built from snapshots alone, as a
+   * navigation graph is, isn't built again for the bodies they leave out.
+   * @return the revision
+   */
+  uint64_t staticRevision() const;
+
+  /**
+   * A dynamic body's motion.
+   * @param entity the body's entity
+   * @return world units a second; zero for no dynamic body
+   */
   glm::vec3 velocity(const Entity& entity) const;
 
 protected:

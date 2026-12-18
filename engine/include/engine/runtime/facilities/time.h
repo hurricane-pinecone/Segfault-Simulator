@@ -19,7 +19,8 @@ namespace facility
 /**
  * The scene's clocks, as game code reads them (`time()` on a System, Service,
  * GameObject or Scene), as Unity's `Time` and Godot's `Engine`: game time,
- * real time, the frame count, the time scale and the pace the game achieves,
+ * real time, the frame and step counts, the time scale and the pace the game
+ * achieves,
  * and now on the clock real-time deadlines use. Under a fixed frame time
  * (Game::setFixedFrameTime(), the player's `--fixed-fps`) every one of them
  * is the same in every run: game code that times itself by them, never by a
@@ -93,6 +94,16 @@ public:
    * @return the real time
    */
   inline double realTime() const { return m_clock->realTime(); }
+
+  /**
+   * The steps begun since play began: 1 during the first step, 0 before it.
+   * A frame of several steps counts each, so it names the step a system is
+   * given, which game time can't (two steps of a long game may share a game
+   * time's float): key what's kept for a step, or for some steps, on it. The
+   * same in every run under a fixed frame time.
+   * @return the step count
+   */
+  inline uint64_t step() const { return m_clock->step(); }
 
   /** @return how fast game time runs against real time (2: twice as fast) */
   inline double timeScale() const { return m_clock->timeScale(); }

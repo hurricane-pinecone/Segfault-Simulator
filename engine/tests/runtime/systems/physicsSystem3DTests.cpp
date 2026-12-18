@@ -216,7 +216,7 @@ public:
   {
     m_entity = entity;
     m_speed = metresPerSecond;
-    x = entity.getComponent<TransformComponent>()->position.x;
+    x = entity.getComponent<const TransformComponent>()->position.x;
   }
 
 protected:
@@ -808,6 +808,49 @@ int main()
       thread.join();
 
     CHECK(wrong.load() == 0);
+  }
+
+  TEST("the static revision should follow only the bodies a snapshot holds")
+  {
+    World world;
+    Entity post = world.box({0.0f, 0.0f, 0.5f}, {0.5f, 0.5f, 1.0f}, false);
+    world.run(FRAME);
+    const uint64_t revision = world.physics.revision();
+    const uint64_t first = world.physics.staticRevision();
+
+    // A dynamic body and a trigger come: the revision goes up, the static
+    // one doesn't, and no snapshot holds them.
+    world.box({-5.0f, 0.0f, 3.0f}, {0.5f, 0.5f, 0.5f}, true);
+    world.box({0.0f, 5.0f, 0.5f}, {1.0f, 1.0f, 1.0f}, false, true);
+    world.run(FRAME);
+    CHECK(world.physics.revision() != revision);
+    CHECK(world.physics.staticRevision() == first);
+    CHECK(world.physics.snapshot()->bodies().size() == 1u);
+
+    // A kinematic body comes, which snapshots hold: it goes up. Moving it
+    // changes neither.
+    Entity cart = world.cart({5.0f, 0.0f, 0.5f});
+    world.run(FRAME);
+    const uint64_t came = world.physics.staticRevision();
+    CHECK(came > first);
+    CHECK(world.physics.snapshot()->bodies().size() == 2u);
+    const uint64_t before = world.physics.revision();
+    hierarchy::setWorldMatrix(
+        cart, TransformComponent({6.0f, 0.0f, 0.5f}).matrix());
+    world.run(FRAME);
+    CHECK(world.physics.revision() == before);
+    CHECK(world.physics.staticRevision() == came);
+
+    // The static body moves, then goes: it goes up each time.
+    hierarchy::setWorldMatrix(
+        post, TransformComponent({2.0f, 0.0f, 0.5f}).matrix());
+    world.run(FRAME);
+    const uint64_t moved = world.physics.staticRevision();
+    CHECK(moved > came);
+    world.scene.destroyEntity(post);
+    world.run(FRAME);
+    CHECK(world.physics.staticRevision() > moved);
+    CHECK(world.physics.snapshot()->bodies().size() == 1u);
   }
 
   TEST("an overlap query should find each live body a shape touches once, "

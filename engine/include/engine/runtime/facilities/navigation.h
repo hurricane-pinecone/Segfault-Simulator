@@ -6,16 +6,21 @@
 #include "engine/core/ecs/service.h"
 #include "engine/core/ecs/system.h"
 #include "engine/runtime/game/gameObject.h"
+#include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
+#include "engine/runtime/navigation/agentState.h"
 #include "engine/runtime/navigation/coarseGraph.h"
 #include "engine/runtime/navigation/costLayer.h"
 #include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/ground.h"
 #include "engine/runtime/navigation/laneGraph.h"
+#include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/planScheduler.h"
 #include "engine/runtime/navigation/space.h"
-#include "engine/runtime/navigation/traffic.h"
+#include "engine/runtime/navigation/trafficState.h"
 #include "engine/runtime/navigation/vehicle/vehicleKind.h"
+#include "engine/runtime/navigation/vehicle/vehiclePath.h"
 #include "engine/runtime/sceneManager/scene.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
@@ -24,6 +29,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -93,7 +99,8 @@ public:
 
   /**
    * Has a pair keep their own spacing, as a follower beside its leader does,
-   * or stop.
+   * or stop: the NavPairedWith relationship from `a` to `b`, which ends when
+   * either goes. `a` pairs with one other at a time.
    * @param a one agent's entity
    * @param b the other's
    * @param on whether they cooperate
@@ -105,7 +112,7 @@ public:
    * @param agent the agent's entity
    * @return its counters; zero for one that isn't an agent
    */
-  nav::Fleet::Counters counters(const EntityView& agent) const;
+  nav::AgentCounters counters(const EntityView& agent) const;
 
   /**
    * How sharply an agent is turning.
@@ -184,6 +191,14 @@ public:
   bool planAhead(const Entity& agent, nav::PlanAsk ask) const;
 
   /**
+   * The scene's planning state (NavigationSystem::planningState()): hand it
+   * to the plans the game asks for itself, in their requests, so they share
+   * the scene's kinds, fields, tables and kept searches.
+   * @return the state; null without navigation
+   */
+  std::shared_ptr<nav::PlanningState> planningState() const;
+
+  /**
    * Plans now, on this thread: only for a check that truly needs its answer
    * this frame; anything else goes through scheduler().
    * @param agent the agent's entity
@@ -240,7 +255,7 @@ public:
    * @param agent the agent's entity
    * @return its schedule; on its way for one that isn't an agent
    */
-  nav::Traffic::Schedule schedule(const EntityView& agent) const;
+  nav::TrafficSchedule schedule(const EntityView& agent) const;
 
   /**
    * THE planning scheduler: every path job of the scene, the agents', the
@@ -251,7 +266,7 @@ public:
   std::shared_ptr<nav::PlanScheduler> scheduler() const;
 
   /**
-   * Gives the coarse graph the game's own edges, such as its worn tracks,
+   * Gives the coarse graph the game's own edges, such as its dirt paths,
    * replacing the last ones.
    * @param edges the edges
    */
@@ -277,9 +292,10 @@ public:
    * until it's set. Plans and checks started after it go by the new ground at
    * once, with the same frozen colliders and the same coarse graph; each one
    * already under way keeps the ground it started with.
-   * @param ground the ground's height at a point; empty for level at 0
+   * @param ground the ground, read from planning threads and never changed
+   *   once given; null for level at 0
    */
-  void setGround(std::function<float(glm::vec2)> ground) const;
+  void setGround(std::shared_ptr<const nav::Ground> ground) const;
 
   /**
    * Sets a lane graph by name, the game's own, such as its roads: long trips
@@ -308,13 +324,6 @@ public:
    * @param planning whether it is
    */
   void setPlanning(const Entity& agent, bool planning) const;
-
-  /**
-   * Sets who goes first, asked per agent each update.
-   * @param priority an agent's right of way; empty for the component's
-   *   priority
-   */
-  void setPriorityProvider(std::function<int(const Entity&)> priority) const;
 
   /**
    * Sets a vehicle agent's rig, asked each update: the mass it moves besides
@@ -358,11 +367,48 @@ public:
   float speed(const EntityView& agent) const;
 
   /**
+   * THE stand-here check of an agent over the world as it stands now, to ask
+   * on any thread: the scene's solids and, with StandAsk::others, every other
+   * agent that won't move, by its planner's own check, its boxes and the gap
+   * round them. Made once and kept by a job, as a field planner checks every
+   * stand it lays.
+   * @param agent the agent's entity
+   * @param ask its trailer's angle, mode, spec and what's left out
+   * @return the check; one finding every pose clear for no agent
+   */
+  nav::StandCheck standCheck(const Entity& agent, nav::StandAsk ask) const;
+
+  /**
+   * What an agent touches standing at a pose now: THE stand-here check over
+   * the scene's solids and, with StandAsk::others, every other agent that
+   * won't move, as its plans see them.
+   * @param agent the agent's entity
+   * @param pose where it would stand, its reference point's pose
+   * @param ask its trailer's angle, mode, spec and what's left out
+   * @return what it touches; nothing when it stands clear, or there's no
+   *   agent or navigation
+   */
+  std::optional<nav::Space::Hit> standHit(const Entity& agent,
+                                          nav::Pose2 pose,
+                                          const nav::StandAsk& ask = {}) const;
+
+  /**
+   * Whether an agent can stand at a pose now: standHit() finds nothing.
+   * @param agent the agent's entity
+   * @param pose where it would stand, its reference point's pose
+   * @param ask its trailer's angle, mode, spec and what's left out
+   * @return true when it touches nothing, or there's no agent or navigation
+   */
+  bool standsClear(const Entity& agent,
+                   nav::Pose2 pose,
+                   const nav::StandAsk& ask = {}) const;
+
+  /**
    * What an agent is doing.
    * @param agent the agent's entity
    * @return its state; Idle for one that isn't an agent
    */
-  nav::Fleet::State state(const EntityView& agent) const;
+  nav::AgentStatus state(const EntityView& agent) const;
 
   /**
    * A driver, such as a player, takes the wheel: the agent's goal or path is
@@ -372,6 +418,54 @@ public:
    * @return false if it isn't an agent, or its kind can't be driven by hand
    */
   bool takeWheel(const Entity& agent) const;
+
+  /**
+   * THE check of a way a game laid itself for a vehicle agent, as its look
+   * ahead checks the way it's driving each frame: its boxes and the gap at
+   * the planner's check step over the scene's solids, the trailer swung on
+   * its hitch, either gear allowed (nav::vehicle::touchesAlong()).
+   * @param agent the agent's entity
+   * @param from where the way starts, its reference point's pose
+   * @param hitch its trailer's angle there
+   * @param segments the way
+   * @param endAgainst the solids its end is meant to meet, such as what it
+   *   backs onto to hitch; none for a way that ends clear
+   * @param mode the mode it drives the way in: 0 travel, 1 and up its modes
+   * @param spec the spec it drives the way with; null for its own
+   * @return where it first touches, in metres along it; nothing when it's
+   *   clear, or it isn't a vehicle agent
+   */
+  std::optional<float>
+  touchesAlong(const Entity& agent,
+               nav::Pose2 from,
+               float hitch,
+               std::span<const nav::vehicle::Segment> segments,
+               std::span<const uint64_t> endAgainst = {},
+               int mode = 0,
+               const nav::AgentSpec* spec = nullptr) const;
+
+  /**
+   * What the agents plan in: the scene's colliders that aren't agents' parts
+   * (or the space setSpace() gave), what ground costs, the coarse graph and
+   * the planning state, with no agent in it. Frozen: safe to read on any
+   * thread, and made again only when the colliders change.
+   * @return the world; an empty one without navigation or before its first
+   *   update
+   */
+  nav::World world() const;
+
+  /**
+   * The world an agent's own plans see, frozen for a plan a game asks on any
+   * thread: world() with the other agents that stand in its way as solids
+   * (the ones standing still, parked, stuck, or standing while their game
+   * plans their way), unless `ask` leaves the others out, and with the
+   * agents and colliders `ask` names left out, such as a box about to be
+   * carried off.
+   * @param agent the agent's entity
+   * @param ask whether the others count and what's left out
+   * @return the world; an empty one without navigation
+   */
+  nav::World worldFor(const Entity& agent, const nav::WorldAsk& ask = {}) const;
 
 private:
   /**
@@ -395,7 +489,7 @@ private:
    * @param agent the agent's entity
    * @return its id
    */
-  static nav::Fleet::AgentId idOf(const EntityView& agent);
+  static nav::AgentId idOf(const EntityView& agent);
 
   NavigationSystem* m_navigation = nullptr;
 };

@@ -15,10 +15,13 @@ namespace sfs::nav::vehicle
 
 /**
  * A long trip along a LaneGraph, the textbook split. The graph search,
- * LaneGraph::route(), finds the lanes to take in milliseconds; along each
- * stretch the vehicle drives the lane's own line with no search; and the
- * vehicle planner's hybrid A* searches only the short windows between: getting
- * on, from where it stands to the first stretch; round each corner from one
+ * LaneGraph::route(), finds the lanes to take in milliseconds, by time: the
+ * vehicle's corners priced from its own turning radius and speeds, and the
+ * lanes taken only when quicker than going there off them, by the coarse
+ * graph's way; along each stretch the vehicle drives the lanes' own line,
+ * fitted with continuous-curvature segments, with no search; and the vehicle
+ * planner's hybrid A* searches only the short windows between: getting on,
+ * from where it stands to the first stretch; round each corner from one
  * stretch to the next, forward; and getting off to the goal. Every window is a
  * plain planNow() of the trip's own request, with the same vehicle, Space and
  * CostLayer: one model.
@@ -51,7 +54,16 @@ struct LaneTripRequest
 
   /** The lane graph's options for the trip's route. */
   LaneGraph::Options lanes;
-  /** The vehicle, its Space and CostLayer, where it is and its goal. */
+  /**
+   * Round windows one stretch may take at most: past that, the rest of it is
+   * left to the next window.
+   */
+  int mostRounds = 16;
+  /**
+   * The vehicle, its Space and CostLayer, where it is and its goal. Its
+   * coarse graph, if any, gives the way off the lanes the lanes are weighed
+   * against.
+   */
   PlanRequest plan;
   /** Whether getting off may back up, as into a spot. */
   bool reverseOff = false;
@@ -63,17 +75,33 @@ struct LaneTripRequest
    * it is.
    */
   std::function<PlanResult(const PlanRequest&, Window)> search;
-  /**
-   * The most poses a window's search grows, once a way's found, looking for a
-   * quicker one: its Tunables::improveNodes. The windows are short joins over
-   * ground cheap along the lanes, so the heuristic prunes little.
-   */
-  uint32_t windowImprove = 400;
+  /** Metres between a lane stretch's poses. */
+  float step = 0.5f;
 };
 
 /** A trip along lanes: its parts in order, and what planning it took. */
 struct LaneTrip
 {
+  /**
+   * A lane stretch as it's driven: its line fitted with clothoids, each
+   * from one of its points to the next at the heading of the circle through
+   * it and its neighbours (G1 Hermite, Bertolazzi and Frego 2015), so its
+   * curvature runs on smoothly with no kinks at the points, sampled.
+   */
+  struct Stretch
+  {
+    /** Metres along it at each pose, from its first. */
+    std::vector<float> along;
+    /** 1/m at each pose, + to the left. */
+    std::vector<float> curvature;
+    /** A pose every LaneTripRequest::step metres, and one at its end. */
+    std::vector<Pose2> poses;
+    /** m/s: the least of its lanes' speeds. */
+    float speed = 10.0f;
+    /** Its lanes' tags, in order. */
+    std::vector<uint32_t> tags;
+  };
+
   /** A part of the trip, in order: a searched window or a lane stretch. */
   struct Part
   {
@@ -81,8 +109,8 @@ struct LaneTrip
     PlanResult found;
     /** The trailer's angle on its hitch where the part ends. */
     float hitch = 0.0f;
-    /** A lane stretch's poses; unused for a window. */
-    LaneGraph::Stretch stretch;
+    /** A lane stretch; unused for a window. */
+    Stretch stretch;
     /** Where a window went; unused for a lane stretch. */
     Pose2 to;
     /** Which window the part is; none for a lane stretch. */
@@ -114,8 +142,8 @@ struct LaneTrip
  * between and off them.
  * @param graph the lanes
  * @param request the trip
- * @return the trip; nothing when the lanes aren't worth taking or there are
- * none near, to plan it as any other way
+ * @return the trip; nothing when the lanes aren't quicker than going off
+ * them or there are none near, to plan it as any other way
  */
 std::optional<LaneTrip> planLaneTrip(const LaneGraph& graph,
                                      const LaneTripRequest& request);

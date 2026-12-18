@@ -69,6 +69,7 @@ nav:
       - Relationships: core/relationships/index.md
       - Game math: core/math/index.md
       - Asset database: core/assets/index.md
+      - Containers & scratch: core/util/index.md
       - Rendering data:
           - core/rendering/index.md
           - Material graphs: core/rendering/material-graphs/index.md

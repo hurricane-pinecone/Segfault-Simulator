@@ -19,6 +19,9 @@ What lives here:
 - **[Parents & children](./hierarchy/index.md)**: the entity hierarchy.
 - **[Asset database](./assets/index.md)**: the project's asset files and their
   ids and import settings.
+- **[Containers & scratch](./util/index.md)**: flat hash maps, borrowed
+  callables, heaps over kept storage and per-thread spares, for code that runs
+  often and mustn't allocate each time.
 - **[Rendering data](./rendering/index.md)**: meshes, materials, material
   graphs, the camera and lighting settings, with no GPU.
 - **[Voxel terrain](./voxel/index.md)**: block types, chunks, the mesher and

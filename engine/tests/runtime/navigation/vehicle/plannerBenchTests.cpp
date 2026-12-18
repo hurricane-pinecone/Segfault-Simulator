@@ -1,14 +1,18 @@
 #include "../../../testHarness.h"
+#include "engine/runtime/navigation/coarseGraph.h"
 #include "engine/runtime/navigation/collisionSpace.h"
 #include "engine/runtime/navigation/costLayer.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/planState.h"
 #include "engine/runtime/navigation/space.h"
 #include "engine/runtime/navigation/vehicle/motions.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
+#include "engine/runtime/navigation/vehicleParams.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
+#include "wayChecks.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
@@ -23,76 +27,39 @@
 #include <cstdlib>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
 #include <span>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 // The planner's benchmark: a fixed set of turns at the ends of rows and trips
 // about two yards, one of plain boxes and one of engine colliders, each
-// planned and timed. With no room kept, every way's time, cusps and metres
-// backing are held to the ones recorded in BEFORE: no worse. Planned again
-// keeping the default room, each is found where it was found before. Each
-// kind's p50, p95 and slowest ms are printed. SFS_BENCH_CASE=<n> plans only
-// the case of that number, to look at one alone.
+// planned and timed. With no room kept and then keeping the default room,
+// every way must be found and pass the way checks (wayChecks.h): nothing
+// touched, the trailer within its limits, the wheel continuous, no backing
+// where forward is within Tunables::forwardSlack of it, no way the checks
+// know of cheaper by more than the window searches' bound (Tunables::epsilon).
+// Each kind's p50, p95 and slowest ms are printed, with its poses grown and
+// how its plans were laid. Given a folder
+// of a game's route dumps in SFS_ROUTE_REPLAY, the route corpus, each is
+// planned again too and timed by set (wayChecks::corpus()).
+// SFS_BENCH_CASE=<n> plans only the case of that number, to look at one
+// alone, and SFS_BENCH_SKIP=<n,m> plans all but those, to leave out cases
+// that run too long to wait for. SFS_BENCH_GRAPH=1 gives each dump the coarse
+// graph of its world, as the game's plans have one.
 
 using namespace sfs;
 using namespace sfs::nav;
 using namespace sfs::nav::vehicle;
+using namespace wayChecks;
 
 namespace
 {
-
-/**
- * A truck as the planner sees it.
- * @return the truck
- */
-VehicleModel truck()
-{
-  VehicleModel v;
-  v.boxes = {{.back = -1.11f, .front = 3.87f, .half = 1.31f, .top = 3.0f}};
-  v.minRadius = 4.61f;
-  v.wheelbase = 2.62f;
-  v.steerRate = 1.22f;
-  v.topSpeed = 8.0f;
-  return v;
-}
-
-/**
- * The truck towing a trailer.
- * @return the rig
- */
-VehicleModel towing()
-{
-  VehicleModel v = truck();
-  Trailer t;
-  t.hitchBehind = 1.0f;
-  t.drawbar = 4.26f;
-  t.box = {
-      .back = -2.2f, .bottom = 0.3f, .front = 3.4f, .half = 1.24f, .top = 2.1f};
-  v.trailer = t;
-  v.minRadius = 6.5f;
-  return v;
-}
-
-/**
- * The truck with a wide tool mounted behind it.
- * @return the rig
- */
-VehicleModel rig()
-{
-  VehicleModel v = truck();
-  v.boxes.push_back({.back = -4.5f,
-                     .bottom = 0.2f,
-                     .front = -1.0f,
-                     .half = 1.9f,
-                     .top = 1.5f});
-  v.minRadius = 6.0f;
-  return v;
-}
 
 /**
  * A no-go zone the reference point may not be over, the rows not yet covered;
@@ -133,82 +100,6 @@ public:
   /** The zone barred. */
   Rect zone;
 };
-
-/**
- * A wall from one point to another.
- * @param a one end
- * @param b the other end
- * @param id its solid's id
- * @param thick metres from its middle line to each face
- * @return the wall's outline
- */
-SolidOutline wall(glm::vec2 a, glm::vec2 b, uint64_t id, float thick = 0.15f)
-{
-  const glm::vec2 d = b - a;
-  return {.centre = 0.5f * (a + b),
-          .half = {0.5f * glm::length(d), thick},
-          .id = id,
-          .top = 1.4f,
-          .yaw = std::atan2(d.y, d.x)};
-}
-
-/** A case of the benchmark. */
-struct Case
-{
-  /** Its kind, one of KINDS. */
-  std::string kind;
-  /** The plan. */
-  PlanRequest q;
-};
-
-/**
- * Turns at the ends of rows in a fenced area 90 x 60: rows along x, 4 m
- * apart, the ground beyond the rows covered so far a no-go zone, a 10 m
- * turning margin at each end, the fence 1 m outside the area.
- * @return the cases
- */
-std::vector<Case> turns()
-{
-  std::vector<Case> out;
-  const Rect area{{0.0f, 0.0f}, {90.0f, 60.0f}};
-  std::vector<SolidOutline> fence;
-  uint64_t id = 1;
-  const glm::vec2 lo = area.lo - 1.0f;
-  const glm::vec2 hi = area.hi + 1.0f;
-  fence.push_back(wall(lo, {hi.x, lo.y}, id++));
-  fence.push_back(wall({hi.x, lo.y}, hi, id++));
-  fence.push_back(wall(hi, {lo.x, hi.y}, id++));
-  fence.push_back(wall({lo.x, hi.y}, lo, id++));
-  fence.push_back({.centre = {45.0f, 30.0f},
-                   .circle = true,
-                   .half = {0.4f, 0.4f},
-                   .id = id++,
-                   .top = 3.0f});
-  const auto space = std::make_shared<BoxSpace>(fence);
-  // Each turn is its own: row spacing 3..6 m, a margin 8..14 m wide, either
-  // end, the rig or the bare truck.
-  float y = 2.5f;
-
-  for (int lane = 0; lane < 12; ++lane)
-  {
-    const float spacing = 3.0f + static_cast<float>(lane % 4);
-    const float margin = 8.0f + 3.0f * static_cast<float>(lane % 3);
-    // Working east, it turns at the east end.
-    const bool east = lane % 2 == 0;
-    const float end = east ? area.hi.x - margin : margin;
-    PlanRequest q;
-    q.vehicle = (lane % 5 == 4) ? truck() : rig();
-    q.space = space;
-    q.cost = std::make_shared<NoGo>(
-        Rect{{margin, y + spacing + 2.0f}, {area.hi.x - margin, area.hi.y}});
-    q.from = {{end, y}, east ? 0.0f : PI};
-    q.goals = {{.pose = {{end, y + spacing}, east ? PI : 0.0f}}};
-    out.push_back({"turn", q});
-    y += spacing;
-  }
-
-  return out;
-}
 
 /** A space that counts the shape-by-shape looks asked of the one it wraps. */
 class CountingSpace : public Space
@@ -299,6 +190,130 @@ private:
   mutable std::atomic<uint64_t> m_overlaps{0};
 };
 
+/** The kinds of case, in the order they're summed up. */
+const char* const KINDS[] = {"turn", "trip", "yard", "fence"};
+
+/**
+ * The route corpus's sets (corpus()), in the order they're summed up: trips,
+ * short trips about a yard, tight work keeping no room, and anything towing.
+ */
+const char* const CORPUS_SETS[] = {"trip", "yard", "turn", "towing"};
+
+/**
+ * A truck as the planner sees it.
+ * @return the truck
+ */
+VehicleModel truck()
+{
+  VehicleModel v;
+  v.boxes = {{.back = -1.11f, .front = 3.87f, .half = 1.31f, .top = 3.0f}};
+  v.minRadius = 4.61f;
+  v.wheelbase = 2.62f;
+  v.steerRate = 1.22f;
+  v.topSpeed = 8.0f;
+  return v;
+}
+
+/**
+ * The truck towing a trailer.
+ * @return the rig
+ */
+VehicleModel towing()
+{
+  VehicleModel v = truck();
+  Towed t;
+  t.hitchBehind = 1.0f;
+  t.drawbar = 4.26f;
+  t.box = {
+      .back = -2.2f, .bottom = 0.3f, .front = 3.4f, .half = 1.24f, .top = 2.1f};
+  v.trailer = t;
+  v.minRadius = 6.5f;
+  return v;
+}
+
+/**
+ * The truck with a wide tool mounted behind it.
+ * @return the rig
+ */
+VehicleModel rig()
+{
+  VehicleModel v = truck();
+  v.boxes.push_back({.back = -4.5f,
+                     .bottom = 0.2f,
+                     .front = -1.0f,
+                     .half = 1.9f,
+                     .top = 1.5f});
+  v.minRadius = 6.0f;
+  return v;
+}
+
+/**
+ * A wall from one point to another.
+ * @param a one end
+ * @param b the other end
+ * @param id its solid's id
+ * @param thick metres from its middle line to each face
+ * @return the wall's outline
+ */
+SolidOutline wall(glm::vec2 a, glm::vec2 b, uint64_t id, float thick = 0.15f)
+{
+  const glm::vec2 d = b - a;
+  return {.centre = 0.5f * (a + b),
+          .half = {0.5f * glm::length(d), thick},
+          .id = id,
+          .top = 1.4f,
+          .yaw = std::atan2(d.y, d.x)};
+}
+
+/**
+ * Turns at the ends of rows in a fenced area 90 x 60: rows along x, 4 m
+ * apart, the ground beyond the rows covered so far a no-go zone, a 10 m
+ * turning margin at each end, the fence 1 m outside the area.
+ * @return the cases
+ */
+std::vector<Case> turns()
+{
+  std::vector<Case> out;
+  const Rect area{{0.0f, 0.0f}, {90.0f, 60.0f}};
+  std::vector<SolidOutline> fence;
+  uint64_t id = 1;
+  const glm::vec2 lo = area.lo - 1.0f;
+  const glm::vec2 hi = area.hi + 1.0f;
+  fence.push_back(wall(lo, {hi.x, lo.y}, id++));
+  fence.push_back(wall({hi.x, lo.y}, hi, id++));
+  fence.push_back(wall(hi, {lo.x, hi.y}, id++));
+  fence.push_back(wall({lo.x, hi.y}, lo, id++));
+  fence.push_back({.centre = {45.0f, 30.0f},
+                   .circle = true,
+                   .half = {0.4f, 0.4f},
+                   .id = id++,
+                   .top = 3.0f});
+  const auto space = std::make_shared<BoxSpace>(fence);
+  // Each turn is its own: row spacing 3..6 m, a margin 8..14 m wide, either
+  // end, the rig or the bare truck.
+  float y = 2.5f;
+
+  for (int lane = 0; lane < 12; ++lane)
+  {
+    const float spacing = 3.0f + static_cast<float>(lane % 4);
+    const float margin = 8.0f + 3.0f * static_cast<float>(lane % 3);
+    // Working east, it turns at the east end.
+    const bool east = lane % 2 == 0;
+    const float end = east ? area.hi.x - margin : margin;
+    PlanRequest q;
+    q.vehicle = (lane % 5 == 4) ? truck() : rig();
+    q.space = space;
+    q.cost = std::make_shared<NoGo>(
+        Rect{{margin, y + spacing + 2.0f}, {area.hi.x - margin, area.hi.y}});
+    q.from = {{end, y}, east ? 0.0f : PI};
+    q.goals = {{.pose = {{end, y + spacing}, east ? PI : 0.0f}}};
+    out.push_back({.kind = "turn", .q = q});
+    y += spacing;
+  }
+
+  return out;
+}
+
 /**
  * Turns at the ends of rows run right up to the fence: each starts with the
  * front of the rig 1 cm into the gap it keeps from the east fence, so it has
@@ -329,7 +344,7 @@ std::vector<Case> fenceTurns()
     const float x = 90.85f - nose - q.tunables.gap + 0.01f;
     q.from = {{x, y}, 0.0f};
     q.goals = {{.pose = {{x - 4.0f, y + spacing}, PI}}};
-    out.push_back({"fence", q});
+    out.push_back({.kind = "fence", .q = q});
   }
 
   return out;
@@ -389,7 +404,7 @@ std::vector<Case> trips()
       continue;
 
     q.goals = {{.pose = to}};
-    out.push_back({"trip", q});
+    out.push_back({.kind = "trip", .q = q});
     ++made;
   }
 
@@ -427,7 +442,7 @@ std::vector<Case> colliderTrips()
 
   // A fence along y = 0 from x = -40 to 60, with a gate 7 m wide at x = 5: a
   // post every 2.5 m, two rails between each two.
-  for (const auto [from, to] :
+  for (const auto& [from, to] :
        {std::pair{-40.0f, 1.5f}, std::pair{8.5f, 60.0f}})
     for (float x = from; x <= to + 1e-3f; x += 2.5f)
     {
@@ -488,50 +503,10 @@ std::vector<Case> colliderTrips()
       continue;
 
     q.goals = {{.pose = to}};
-    out.push_back({"yard", q});
+    out.push_back({.kind = "yard", .q = q});
   }
 
   return out;
-}
-
-/**
- * How many times a path changes direction.
- * @param p the path
- * @return the cusps
- */
-int cuspsOf(const VehiclePath& p)
-{
-  int n = 0;
-  int gear = 0;
-
-  for (const Segment& s : p.segments)
-  {
-    if (s.length <= 0.0f)
-      continue;
-
-    if (gear != 0 && s.gear != gear)
-      ++n;
-
-    gear = s.gear;
-  }
-
-  return n;
-}
-
-/**
- * The metres a path backs up.
- * @param p the path
- * @return the metres
- */
-float backingOf(const VehiclePath& p)
-{
-  float m = 0.0f;
-
-  for (const Segment& s : p.segments)
-    if (s.gear < 0)
-      m += s.length;
-
-  return m;
 }
 
 /**
@@ -553,113 +528,107 @@ double pct(std::vector<double> v, double p)
 }
 
 /**
- * A case's way as recorded. Its fields keep the order of the recorded lines,
- * seconds, cusps and then metres backing, as plannerBenchBefore.inc reads
- * them by place.
+ * Whether a case is planned: SFS_BENCH_CASE=<n> picks only case n, and
+ * SFS_BENCH_SKIP=<n,m,...> leaves those out.
+ * @param i the case's number
+ * @return true when it's planned
  */
-struct Before
+bool picked(std::size_t i)
 {
-  /** Seconds the way takes; negative for none found. */
-  float seconds;
-  /** Its changes of direction. */
-  int cusps;
-  /** Metres it backs up. */
-  float backing;
-};
+  if (const char* only = std::getenv("SFS_BENCH_CASE");
+      only && std::atoi(only) != static_cast<int>(i))
+    return false;
 
-/**
- * Each case's time, cusps and metres backing as the planner finds them with
- * no room kept, in order, the turns, the trips and then the yard's; a negative
- * time for no way found. They're the planner's with a way's first motion priced
- * at the time the speed profile loses pulling away to that motion's own speed,
- * and the goal-side proof's poses counted against a plan's budget. A change
- * meant to alter them records them again from the lines the first test prints,
- * in this form, a line a case, each line's comment cut after the case's number,
- * and says why they change.
- */
-const Before BEFORE[] = {
-#include "plannerBenchBefore.inc"
-};
+  const char* skip = std::getenv("SFS_BENCH_SKIP");
 
-/**
- * How much slower than BEFORE a way may be. BEFORE was recorded with GCC.
- * Another compiler's maths library rounds differently, so its search can
- * settle on a slightly longer way.
- */
-#if defined(_MSC_VER)
-constexpr float SECONDS_SLACK = 1.05f;
-#else
-constexpr float SECONDS_SLACK = 1.001f;
-#endif
+  if (!skip)
+    return true;
 
-/** The kinds of case, in the order they're summed up. */
-const char* const KINDS[] = {"turn", "trip", "yard", "fence"};
+  std::stringstream list(skip);
+  std::string number;
+
+  while (std::getline(list, number, ','))
+    if (!number.empty() && std::atoi(number.c_str()) == static_cast<int>(i))
+      return false;
+
+  return true;
+}
 
 /**
  * Every case planned, keeping the `room` given or else each case's own, a line
- * printed for each, in BEFORE's form and then where its time went, and each
- * judged by `check`; then each kind's p50, p95 and slowest ms and its poses
- * grown. SFS_BENCH_CASE=<n> plans only case n.
+ * printed for each, its way and then where its time went, and each judged by
+ * `check`; then each kind's p50, p95 and slowest ms, and its p50 and p95 poses
+ * grown and their total. Only the cases picked() are planned.
  * @param all the cases
+ * @param kinds the kinds the cases are of, in the order they're summed up
  * @param room the metres of room every case keeps; empty for each one's own
- * @param check judges a case's result, given its number
+ * @param check judges a case's result, given its number and the request as
+ * planned
  */
 void bench(const std::vector<Case>& all,
+           std::span<const char* const> kinds,
            std::optional<float> room,
-           const std::function<void(std::size_t, const PlanResult&)>& check)
+           const std::function<
+               void(std::size_t, const PlanRequest&, const PlanResult&)>& check)
 {
-  constexpr std::size_t KIND_COUNT = std::size(KINDS);
-  std::vector<double> ms[KIND_COUNT];
-  uint64_t nodes[KIND_COUNT] = {};
-  std::size_t slowest[KIND_COUNT] = {};
+  std::vector<std::vector<double>> ms(kinds.size());
+  std::vector<std::vector<double>> grown(kinds.size());
+  std::vector<std::size_t> slowest(kinds.size(), 0);
+  // One planning state for them all, as a scene's plans share its own: the
+  // steering's tables are made once.
+  const auto state = std::make_shared<PlanningState>();
 
   for (std::size_t i = 0; i < all.size(); ++i)
   {
-    if (const char* o = std::getenv("SFS_BENCH_CASE");
-        o && std::atoi(o) != static_cast<int>(i))
+    if (!picked(i))
       continue;
 
     PlanRequest q = all[i].q;
+    q.state = state;
 
     if (room)
       q.tunables.room = *room;
 
     const PlanResult r = planNow(q);
     const std::size_t k = static_cast<std::size_t>(
-        std::find(std::begin(KINDS), std::end(KINDS), all[i].kind) -
-        std::begin(KINDS));
+        std::find(kinds.begin(), kinds.end(), all[i].kind) - kinds.begin());
 
-    if (k < KIND_COUNT)
+    if (k < kinds.size())
     {
       if (ms[k].empty() || r.stats.ms > ms[k][slowest[k]])
         slowest[k] = ms[k].size();
 
       ms[k].push_back(r.stats.ms);
-      nodes[k] += r.stats.nodes;
+      grown[k].push_back(static_cast<double>(r.stats.nodes));
     }
 
     const bool found = r.state == PlanState::Found;
     std::printf(
-        "  {%.3ff, %d, %.2ff}, // %s %zu: %u nodes (ways %u: first at %u, "
-        "best at %u), %.1f ms [heur %.1f "
-        "(heading %.1f) shot %.1f (words %.1f) near %.1f finish %.1f; "
-        "checks %llu + %llu broad %.1f ms; costs %llu %.1f ms; rooms %llu "
-        "%.1f ms]\n",
-        found ? r.seconds : -1.0f,
-        found ? cuspsOf(r.path) : 0,
-        found ? backingOf(r.path) : 0.0f,
+        "  %s %zu%s%s: %.3f s, %d cusps, %.2f m back; state %d, %u nodes (%d "
+        "stretches, %d windows, %d reroutes%s), %.1f ms [curves %.1f heur %.1f "
+        "shot %.1f grow %.1f lookups %.1f graph %.1f finish %.1f; checks %llu "
+        "+ %llu broad %.1f ms; "
+        "costs %llu %.1f ms; rooms %llu %.1f ms]\n",
         all[i].kind.c_str(),
         i,
+        all[i].name.empty() ? "" : " ",
+        all[i].name.c_str(),
+        found ? r.seconds : -1.0f,
+        found ? cuspsOf(r.path.segments) : 0,
+        found ? backingOf(r.path.segments) : 0.0f,
+        static_cast<int>(r.state),
         r.stats.nodes,
-        r.stats.ways,
-        r.stats.firstAt,
-        r.stats.bestAt,
+        r.stats.stretches,
+        r.stats.windows,
+        r.stats.reroutes,
+        r.stats.plain ? ", plain" : "",
         r.stats.ms,
+        r.stats.curvesMs,
         r.stats.heuristicMs,
-        r.stats.headingMs,
         r.stats.shotMs,
-        r.stats.wordsMs,
-        r.stats.nearMs,
+        r.stats.growMs,
+        r.stats.lookupMs,
+        r.stats.graphMs,
         r.stats.finishMs,
         static_cast<unsigned long long>(r.stats.checks),
         static_cast<unsigned long long>(r.stats.broadChecks),
@@ -668,20 +637,56 @@ void bench(const std::vector<Case>& all,
         r.stats.costMs,
         static_cast<unsigned long long>(r.stats.roomReads),
         r.stats.roomMs);
-    check(i, r);
+
+    // A way not found ends at the pose the search came nearest the goal by
+    // its heuristic: where it was held up.
+    if (r.state == PlanState::Partial && !r.path.points.empty())
+    {
+      const Pose2 end = r.path.end();
+      float apart = std::numeric_limits<float>::infinity();
+
+      for (const Goal& g : q.goals)
+        apart = std::min(apart, glm::distance(end.position, g.pose.position));
+
+      std::printf("    (held up at %.1f, %.1f facing %.2f, %.1f m from the "
+                  "goal, after %.1f m)\n",
+                  end.position.x,
+                  end.position.y,
+                  end.heading,
+                  apart,
+                  r.path.length());
+    }
+
+    check(i, q, r);
   }
 
-  for (std::size_t k = 0; k < KIND_COUNT; ++k)
-    if (!ms[k].empty())
-      std::printf("  %s, room %.1f m: n=%zu nodes %llu, p50 %.1f ms, p95 %.1f "
-                  "ms, slowest %.1f ms\n",
-                  KINDS[k],
-                  room ? *room : Tunables{}.room,
-                  ms[k].size(),
-                  static_cast<unsigned long long>(nodes[k]),
-                  pct(ms[k], 50),
-                  pct(ms[k], 95),
-                  ms[k][slowest[k]]);
+  for (std::size_t k = 0; k < kinds.size(); ++k)
+  {
+    if (ms[k].empty())
+      continue;
+
+    double total = 0.0;
+
+    for (const double n : grown[k])
+      total += n;
+
+    char kept[24] = "each its own";
+
+    if (room)
+      std::snprintf(kept, sizeof(kept), "%.1f m", *room);
+
+    std::printf("  %s, room %s: n=%zu nodes %.0f (p50 %.0f, p95 %.0f), p50 "
+                "%.1f ms, p95 %.1f ms, slowest %.1f ms\n",
+                kinds[k],
+                kept,
+                ms[k].size(),
+                total,
+                pct(grown[k], 50),
+                pct(grown[k], 95),
+                pct(ms[k], 50),
+                pct(ms[k], 95),
+                ms[k][slowest[k]]);
+  }
 }
 
 } // namespace
@@ -698,71 +703,94 @@ int main()
                std::make_move_iterator(more.end()));
   }
 
-  TEST("the benchmark's ways should be no worse than before, and timed")
+  // Each way is held to the way checks: a fail anywhere is a test failure,
+  // a way flagged for review is printed.
+  const Options options;
+  const auto checked =
+      [&](std::size_t, const PlanRequest& q, const PlanResult& r)
   {
-    const std::size_t known = std::size(BEFORE);
-    int better = 0;
-    int same = 0;
-    int worse = 0;
-    bench(all,
-          0.0f,
-          [&](std::size_t i, const PlanResult& r)
-          {
-            // With none found before, anything found is better.
-            if (i >= known || BEFORE[i].seconds < 0.0f)
-              return;
+    CHECK(r.state == PlanState::Found);
+    const Report report = checkWay(q, r, {}, options);
 
-            const Before& b = BEFORE[i];
-            CHECK(r.state == PlanState::Found);
+    for (const Finding& f : report.findings)
+    {
+      if (f.verdict != Verdict::Pass)
+        std::printf("    %s %s: %s\n",
+                    f.check.c_str(),
+                    verdictName(f.verdict),
+                    f.detail.c_str());
 
-            if (r.state != PlanState::Found)
-              return;
+      CHECK(f.verdict != Verdict::Fail);
+    }
+  };
 
-            CHECK(r.seconds <= b.seconds * SECONDS_SLACK + 1e-3f);
-            CHECK(cuspsOf(r.path) <= b.cusps);
-            CHECK(backingOf(r.path) <= b.backing + 0.05f);
-
-            if (r.seconds < b.seconds - 0.01f)
-              ++better;
-            else if (r.seconds > b.seconds + 0.01f)
-              ++worse;
-            else
-              ++same;
-          });
-    std::printf(
-        "  vs before: %d better, %d same, %d worse\n", better, same, worse);
+  TEST("with no room kept, the benchmark's ways should all be found and pass "
+       "the way checks, and be timed")
+  {
+    bench(all, KINDS, 0.0f, checked);
   }
 
   TEST("keeping the default room, the benchmark's ways should all be found "
-       "again, and timed")
+       "and pass the way checks, and be timed")
   {
-    bench(all,
-          std::nullopt,
-          [&](std::size_t i, const PlanResult& r)
-          {
-            if (i < std::size(BEFORE) && BEFORE[i].seconds >= 0.0f)
-              CHECK(r.state == PlanState::Found);
-          });
+    bench(all, KINDS, std::nullopt, checked);
   }
 
   TEST("turns from a row run up to the fence should all get out of the touch "
-       "they start in, and be timed with their checks")
+       "they start in and pass the way checks, and be timed with their "
+       "checks")
   {
     const std::vector<Case> fences = fenceTurns();
     bench(fences,
+          KINDS,
           std::nullopt,
-          [&](std::size_t i, const PlanResult& r)
+          [&](std::size_t i, const PlanRequest& q, const PlanResult& r)
           {
-            CHECK(r.state == PlanState::Found);
-            CHECK(!r.stats.exactMiss);
             const auto* counted =
                 dynamic_cast<const CountingSpace*>(fences[i].q.space.get());
+
+            // The planner's own looks, before the checks add theirs.
+            const uint64_t looks = counted ? counted->taken() : 0;
+            checked(i, q, r);
 
             if (counted)
               std::printf("    fence %zu: %llu shape-by-shape looks\n",
                           i,
-                          static_cast<unsigned long long>(counted->taken()));
+                          static_cast<unsigned long long>(looks));
           });
+  }
+
+  TEST("the route corpus in SFS_ROUTE_REPLAY, if one's given, should each be "
+       "planned again, timed by set")
+  {
+    int refused = 0;
+    int regions = 0;
+    const char* folder = std::getenv("SFS_ROUTE_REPLAY");
+    std::vector<Case> dumps;
+
+    if (folder)
+      dumps = corpus(folder, refused, regions);
+
+    // A game's plans go by its coarse graph, which a dump doesn't keep:
+    // SFS_BENCH_GRAPH=1 builds one over the dump's world, as a game does.
+    if (std::getenv("SFS_BENCH_GRAPH"))
+      for (Case& c : dumps)
+        c.q.graph = CoarseGraph::build(*c.q.space, c.q.space->bounds());
+
+    if (!dumps.empty() || refused > 0 || regions > 0)
+    {
+      std::printf("  route corpus: %zu dumps, %d with a goal region left out, "
+                  "%d refused\n",
+                  dumps.size(),
+                  regions,
+                  refused);
+      bench(dumps,
+            CORPUS_SETS,
+            std::nullopt,
+            [](std::size_t, const PlanRequest&, const PlanResult&) {});
+    }
+
+    CHECK(refused == 0);
   }
 
   return testing::report("plannerBenchTests");

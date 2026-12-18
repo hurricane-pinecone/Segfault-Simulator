@@ -15,10 +15,13 @@
 #include "engine/core/logger/logger.h"
 #include "engine/core/rendering/camera.h"
 #include "engine/core/sceneData/physicsLayers3D.h"
+#include "engine/core/util/functionRef.h"
 #include "engine/core/util/profiling.h"
+#include "engine/runtime/facilities/physics3D.h"
 #include "engine/runtime/facilities/time.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/systems/overlapFilter3D.h"
+#include "engine/runtime/systems/raycastHit3D.h"
 
 #include <Jolt/Jolt.h>
 #include <glm/glm/common.hpp>
@@ -324,27 +327,35 @@ template <typename Fn>
 void forEachCollider(const Parts& parts, const glm::vec3& s, Fn&& fn)
 {
   if (const BoxCollider3DComponent* box = parts.box)
-    fn(ColliderDesc{ColliderDesc::Kind::Box,
-                    box->size * s,
-                    box->offset * s,
-                    box->trigger,
-                    box->layer});
+    fn(ColliderDesc{.kind = ColliderDesc::Kind::Box,
+                    .size = box->size * s,
+                    .offset = box->offset * s,
+                    .trigger = box->trigger,
+                    .layer = box->layer});
 
   if (const SphereCollider3DComponent* sphere = parts.sphere)
-    fn(ColliderDesc{ColliderDesc::Kind::Sphere,
-                    glm::vec3(sphere->radius * std::max({s.x, s.y, s.z}), 0, 0),
-                    sphere->offset * s,
-                    sphere->trigger,
-                    sphere->layer});
+    fn(ColliderDesc{
+        .kind = ColliderDesc::Kind::Sphere,
+        .size = glm::vec3(sphere->radius * std::max({s.x, s.y, s.z}), 0, 0),
+        .offset = sphere->offset * s,
+        .trigger = sphere->trigger,
+        .layer = sphere->layer});
 
   if (const CapsuleCollider3DComponent* capsule = parts.capsule)
     fn(ColliderDesc{
-        ColliderDesc::Kind::Capsule,
-        glm::vec3(
+        .kind = ColliderDesc::Kind::Capsule,
+        .size = glm::vec3(
             capsule->radius * std::max(s.x, s.y), capsule->height * s.z, 0),
-        capsule->offset * s,
-        capsule->trigger,
-        capsule->layer});
+        .offset = capsule->offset * s,
+        .trigger = capsule->trigger,
+        .layer = capsule->layer});
+}
+
+// Whether a snapshot holds a body: a solid one that isn't dynamic, which
+// staticRevision() follows.
+bool inSnapshots(const BodyDesc& desc)
+{
+  return desc.motion != JPH::EMotionType::Dynamic && !desc.sensor;
 }
 
 bool sameScale(const glm::vec3& a, const glm::vec3& b)
@@ -603,7 +614,15 @@ JPH::RefConst<JPH::Shape> createShape(const ColliderDesc& collider)
       JPH::RotatedTranslatedShapeSettings(
           toJolt(collider.offset), rotation, result.Get())
           .Create();
-  return placed.HasError() ? nullptr : placed.Get();
+
+  if (placed.HasError())
+  {
+    LOG_ERROR(std::string("PhysicsSystem3D: can't place a collider: ") +
+              placed.GetError().c_str());
+    return nullptr;
+  }
+
+  return placed.Get();
 }
 
 JPH::RefConst<JPH::Shape> createShape(const BodyDesc& desc)
@@ -618,7 +637,16 @@ JPH::RefConst<JPH::Shape> createShape(const BodyDesc& desc)
       compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), shape);
 
   JPH::ShapeSettings::ShapeResult result = compound.Create();
-  return result.HasError() ? nullptr : result.Get();
+
+  if (result.HasError())
+  {
+    LOG_ERROR(std::string("PhysicsSystem3D: can't build a body of several "
+                          "colliders: ") +
+              result.GetError().c_str());
+    return nullptr;
+  }
+
+  return result.Get();
 }
 
 // Contacts arrive per pair of sub-shapes; a pair of bodies may have several.
@@ -639,16 +667,22 @@ BodyPair makePair(const JPH::BodyID& a, const JPH::BodyID& b)
 class ContactCollector : public JPH::ContactListener
 {
 public:
+  // What happened to a pair of bodies' contact.
+  enum class Happened
+  {
+    Began,
+    WentDeeper,
+    Ended,
+  };
   struct Change
   {
-    BodyPair pair;
-    bool trigger = false;
-    bool added = false;
-    glm::vec3 point{0.0f};
     float depth = 0.0f;
-    bool deeper = false; // (not added: went deeper rather than ended)
-    // (Added: how fast the pair's second body moved against its first.)
+    Happened happened = Happened::Ended;
+    BodyPair pair;
+    glm::vec3 point{0.0f};
+    // (Began: how fast the pair's second body moved against its first.)
     glm::vec3 relativeVelocity{0.0f};
+    bool trigger = false;
   };
   // (Deeper by less than this isn't told: Jolt's depths wobble that much.)
   static constexpr float DEEPER_STEP = 0.001f;
@@ -677,7 +711,7 @@ public:
                              pair.GetBody2ID(),
                              pair.GetSubShapeID2())) > 0)
       changes.push_back(
-          {makePair(pair.GetBody1ID(), pair.GetBody2ID()), false, false});
+          {.pair = makePair(pair.GetBody1ID(), pair.GetBody2ID())});
   }
 
   // A body gone: its contacts with it (ended by the caller).
@@ -731,8 +765,9 @@ private:
         return;
 
       entry->second = depth;
-      changes.push_back(
-          {makePair(a.GetID(), b.GetID()), false, false, {}, depth, true});
+      changes.push_back({.depth = depth,
+                         .happened = Happened::WentDeeper,
+                         .pair = makePair(a.GetID(), b.GetID())});
       return;
     }
 
@@ -744,13 +779,12 @@ private:
         b.GetID().GetIndexAndSequenceNumber())
       against = -against;
 
-    changes.push_back({makePair(a.GetID(), b.GetID()),
-                       trigger,
-                       true,
-                       glm::vec3(at.GetX(), at.GetY(), at.GetZ()),
-                       depth,
-                       false,
-                       trigger ? glm::vec3(0.0f) : against});
+    changes.push_back({.depth = depth,
+                       .happened = Happened::Began,
+                       .pair = makePair(a.GetID(), b.GetID()),
+                       .point = glm::vec3(at.GetX(), at.GetY(), at.GetZ()),
+                       .relativeVelocity = trigger ? glm::vec3(0.0f) : against,
+                       .trigger = trigger});
   }
 };
 
@@ -873,6 +907,8 @@ struct PhysicsSystem3D::Impl
   double accumulator = 0.0;
   bool optimised = false;
   uint64_t revision = 1; // (bodies added, removed or rebuilt, statics moved)
+  // Static bodies added, removed, rebuilt or moved.
+  uint64_t staticRevision = 1;
 
   // The registry's component and hierarchy link changes as of the last
   // update, and whether any collider was on an entity without a transform
@@ -939,7 +975,8 @@ struct PhysicsSystem3D::Impl
                  broadPhaseLayers,
                  layerVsBroadPhase,
                  layerPairs);
-    physics.SetGravity(JPH::Vec3(0.0f, 0.0f, -9.81f));
+    physics.SetGravity(
+        JPH::Vec3(0.0f, 0.0f, -facility::Physics3D::STANDARD_GRAVITY));
     physics.SetContactListener(&contacts);
   }
 
@@ -1136,6 +1173,7 @@ struct PhysicsSystem3D::Impl
     watchesStale = true;
     entityByBody[id.GetIndexAndSequenceNumber()] = entity;
     ++revision;
+    staticRevision += inSnapshots(records.back().desc) ? 1 : 0;
     changed = true;
     return true;
   }
@@ -1570,6 +1608,7 @@ struct PhysicsSystem3D::Impl
     if (record.pendingMove)
       --pendingCount;
 
+    staticRevision += inSnapshots(record.desc) ? 1 : 0;
     slots[record.entity.getId()] = -1;
 
     if (slot + 1 != static_cast<int>(records.size()))
@@ -1584,6 +1623,62 @@ struct PhysicsSystem3D::Impl
     watchesStale = true;
   }
 
+  // A frozen copy of the bodies snapshots hold, of the entities `include`
+  // accepts.
+  std::shared_ptr<const CollisionWorld3D>
+  snapshot(FunctionRef<bool(const Entity&)> include) const
+  {
+    std::vector<CollisionWorld3D::Body> bodies;
+    bodies.reserve(records.size());
+
+    for (const Impl::Record& record : records)
+    {
+      if (!inSnapshots(record.desc) || !include(record.entity))
+        continue;
+
+      CollisionWorld3D::Body body;
+      body.id = record.entity.getId();
+      body.layer = 31;
+      const TransformComponent pose =
+          TransformComponent::fromMatrix(record.lastWorld);
+      body.position = pose.position;
+      body.rotation = pose.rotation;
+
+      for (const ColliderDesc& collider : record.desc.colliders)
+      {
+        if (collider.trigger)
+          continue;
+
+        body.layer =
+            std::min(body.layer,
+                     static_cast<uint32_t>(std::clamp(collider.layer, 0, 31)));
+        CollisionShape3D shape;
+        shape.offset = collider.offset;
+        shape.size = collider.size;
+
+        switch (collider.kind)
+        {
+        case ColliderDesc::Kind::Box:
+          shape.kind = CollisionShape3D::Kind::Box;
+          break;
+        case ColliderDesc::Kind::Sphere:
+          shape.kind = CollisionShape3D::Kind::Sphere;
+          break;
+        case ColliderDesc::Kind::Capsule:
+          shape.kind = CollisionShape3D::Kind::Capsule;
+          break;
+        }
+
+        body.shapes.push_back(shape);
+      }
+
+      if (!body.shapes.empty())
+        bodies.push_back(std::move(body));
+    }
+
+    return std::make_shared<const CollisionWorld3D>(bodies);
+  }
+
   Entity entityOf(JPH::uint32 body) const
   {
     const auto it = entityByBody.find(body);
@@ -1592,11 +1687,10 @@ struct PhysicsSystem3D::Impl
 
   void reportEnded(const BodyPair& pair, const ActivePair& active)
   {
-    ended.push_back({entityOf(pair.first),
-                     entityOf(pair.second),
-                     active.trigger,
-                     glm::vec3(0.0f),
-                     active.depth});
+    ended.push_back({.a = entityOf(pair.first),
+                     .b = entityOf(pair.second),
+                     .trigger = active.trigger,
+                     .depth = active.depth});
   }
 
   // Bring the bodies in line with the components: new, removed, rebuilt and
@@ -1688,7 +1782,9 @@ struct PhysicsSystem3D::Impl
     const auto watch = [&](const void* at, std::size_t size, int slot)
     {
       if (at)
-        entries.push_back({static_cast<const std::byte*>(at), size, slot});
+        entries.push_back({.at = static_cast<const std::byte*>(at),
+                           .size = size,
+                           .slot = slot});
     };
 
     for (int slot = 0; slot < static_cast<int>(records.size()); ++slot)
@@ -1873,6 +1969,7 @@ struct PhysicsSystem3D::Impl
                                       toJolt(pose.rotation),
                                       JPH::EActivation::DontActivate);
       ++revision;
+      staticRevision += record.desc.sensor ? 0 : 1;
       changed = true;
       break;
     case JPH::EMotionType::Kinematic:
@@ -2145,18 +2242,16 @@ struct PhysicsSystem3D::Impl
       const auto [at, first] = deeper.try_emplace(pair, deepened.size());
 
       if (first)
-        deepened.push_back({entityOf(pair.first),
-                            entityOf(pair.second),
-                            false,
-                            glm::vec3(0.0f),
-                            depth});
+        deepened.push_back({.a = entityOf(pair.first),
+                            .b = entityOf(pair.second),
+                            .depth = depth});
       else
         deepened[at->second].depth = depth;
     };
 
     for (const ContactCollector::Change& change : contacts.changes)
     {
-      if (change.added)
+      if (change.happened == ContactCollector::Happened::Began)
       {
         ActivePair& active = activePairs[change.pair];
 
@@ -2164,12 +2259,12 @@ struct PhysicsSystem3D::Impl
         {
           active.trigger = change.trigger;
           active.depth = change.depth;
-          begun.push_back({entityOf(change.pair.first),
-                           entityOf(change.pair.second),
-                           change.trigger,
-                           change.point,
-                           change.depth,
-                           change.relativeVelocity});
+          begun.push_back({.a = entityOf(change.pair.first),
+                           .b = entityOf(change.pair.second),
+                           .trigger = change.trigger,
+                           .point = change.point,
+                           .depth = change.depth,
+                           .relativeVelocity = change.relativeVelocity});
         }
         else
           deepen(change.pair, active, change.depth);
@@ -2182,7 +2277,7 @@ struct PhysicsSystem3D::Impl
       if (it == activePairs.end())
         continue;
 
-      if (change.deeper)
+      if (change.happened == ContactCollector::Happened::WentDeeper)
       {
         deepen(change.pair, it->second, change.depth);
         continue;
@@ -2624,59 +2719,18 @@ bool PhysicsSystem3D::hasBody(const Entity& entity) const
 
 uint64_t PhysicsSystem3D::revision() const { return m->revision; }
 
-std::shared_ptr<const CollisionWorld3D> PhysicsSystem3D::snapshot(
-    const std::function<bool(const Entity&)>& include) const
+std::shared_ptr<const CollisionWorld3D> PhysicsSystem3D::snapshot() const
 {
-  std::vector<CollisionWorld3D::Body> bodies;
-  bodies.reserve(m->records.size());
-
-  for (const Impl::Record& record : m->records)
-  {
-    if (record.desc.sensor || record.desc.motion == JPH::EMotionType::Dynamic ||
-        (include && !include(record.entity)))
-      continue;
-
-    CollisionWorld3D::Body body;
-    body.id = record.entity.getId();
-    body.layer = 31;
-    const TransformComponent pose =
-        TransformComponent::fromMatrix(record.lastWorld);
-    body.position = pose.position;
-    body.rotation = pose.rotation;
-
-    for (const ColliderDesc& collider : record.desc.colliders)
-    {
-      if (collider.trigger)
-        continue;
-
-      body.layer = std::min(
-          body.layer, static_cast<uint32_t>(std::clamp(collider.layer, 0, 31)));
-      CollisionShape3D shape;
-      shape.offset = collider.offset;
-      shape.size = collider.size;
-
-      switch (collider.kind)
-      {
-      case ColliderDesc::Kind::Box:
-        shape.kind = CollisionShape3D::Kind::Box;
-        break;
-      case ColliderDesc::Kind::Sphere:
-        shape.kind = CollisionShape3D::Kind::Sphere;
-        break;
-      case ColliderDesc::Kind::Capsule:
-        shape.kind = CollisionShape3D::Kind::Capsule;
-        break;
-      }
-
-      body.shapes.push_back(shape);
-    }
-
-    if (!body.shapes.empty())
-      bodies.push_back(std::move(body));
-  }
-
-  return std::make_shared<const CollisionWorld3D>(bodies);
+  return m->snapshot([](const Entity&) { return true; });
 }
+
+std::shared_ptr<const CollisionWorld3D>
+PhysicsSystem3D::snapshot(FunctionRef<bool(const Entity&)> include) const
+{
+  return m->snapshot(include);
+}
+
+uint64_t PhysicsSystem3D::staticRevision() const { return m->staticRevision; }
 
 const std::vector<Contact3D>& PhysicsSystem3D::contactsBegun() const
 {

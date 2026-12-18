@@ -1,11 +1,13 @@
 #pragma once
 
 #include "engine/core/ecs/entity.h"
+#include "engine/core/ecs/entityView.h"
 #include "engine/core/ecs/facilityAccess.h"
 #include "engine/core/ecs/registry.h"
 #include "engine/core/ecs/service.h"
 #include "engine/core/ecs/system.h"
 #include "engine/core/rendering/camera.h"
+#include "engine/core/util/functionRef.h"
 #include "engine/runtime/game/gameObject.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
@@ -17,7 +19,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -200,17 +201,16 @@ public:
   uint64_t revision() const;
 
   /**
-   * Sets the scene's gravity (default (0, 0, -9.81)).
+   * Sets the scene's gravity (default (0, 0, -STANDARD_GRAVITY)).
    * @param gravity world units a second squared
    */
   void setGravity(const glm::vec3& gravity) const;
 
   /**
-   * A frozen copy of the solid bodies that aren't dynamic, as of the last
-   * update, for queries on any thread (a planner trying shapes at many
-   * poses). It outlives the physics: hand it to workers.
-   * @param include which entities' bodies to copy (none given: all), each
-   *        read-only
+   * A frozen copy, as snapshot(), of the bodies of the entities `include`
+   * accepts.
+   * @param include which entities' bodies to copy, each read-only, asked once
+   *   a body
    * @return the copy; null without physics
    */
   /**
@@ -224,8 +224,26 @@ public:
    */
   bool sleeping(const EntityView& entity) const;
 
+  /**
+   * A frozen copy of the solid bodies that aren't dynamic, as of the last
+   * update, for queries on any thread (a planner trying shapes at many
+   * poses). It outlives the physics: hand it to workers.
+   * @return the copy; null without physics
+   */
+  std::shared_ptr<const CollisionWorld3D> snapshot() const;
+
   std::shared_ptr<const CollisionWorld3D>
-  snapshot(const std::function<bool(const EntityView&)>& include = {}) const;
+  snapshot(FunctionRef<bool(const EntityView&)> include) const;
+
+  /**
+   * Goes up whenever a body a snapshot() holds, a solid one that isn't
+   * dynamic, is added, removed or rebuilt, or a static one moves: never for a
+   * dynamic body or a trigger. A snapshot is current while it hasn't changed,
+   * as with revision(), but what's built from snapshots alone isn't built
+   * again for the bodies they leave out.
+   * @return the revision; 0 without physics
+   */
+  uint64_t staticRevision() const;
 
   /**
    * A dynamic body's motion.
@@ -233,6 +251,12 @@ public:
    * @return world units a second; zero for no dynamic body
    */
   glm::vec3 velocity(const EntityView& entity) const;
+
+  /**
+   * Earth's standard gravity, m/s^2: what a scene's gravity pulls with, down
+   * -Z, until it's set.
+   */
+  static constexpr float STANDARD_GRAVITY = 9.81f;
 
 private:
   inline explicit Physics3D(PhysicsSystem3D* physics) : m_physics(physics) {}

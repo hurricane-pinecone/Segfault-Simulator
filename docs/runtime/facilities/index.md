@@ -52,8 +52,8 @@ Each accessor returns a small handle in `sfs::facility::`, declared in
 
 | Accessor | Behind it | Queries | Commands |
 | --- | --- | --- | --- |
-| `physics()` | `PhysicsSystem3D` | `raycast(ray, max)`, `raycastAll(ray, out, max)` (every body along it, nearest first: a shot that goes through), `overlap(shape, position, rotation, out, filter)`, `overlaps(shape, position, rotation, filter)`, `snapshot(include)`, `revision()`, `hasBody(e)`, `velocity(e)`, `angularVelocity(e)`, `sleeping(e)`, `gravity()` | `addForce`, `addImpulse`, `addImpulseAt`, `addExplosionImpulse`, `launch` (a character's jump or throw), `setGravity` |
-| `navigation()` | `NavigationSystem` | per agent: `isAgent`, `state`, `solid`, `handDriven`, `pose`, `speed`, `along`, `curvature`, `hitchAngle`, `path`, `spec`, `counters`, `footprint`, `schedule`, `ranksAbove(a, b)`, `ahead`; the world: `settings()`, `coarseGraph()`, `coarseEdges()`, `laneGraph(name)`, `scheduler()` | per agent: `requestGoal(s)`, `setPath`, `cancel`, `setControls`, `takeWheel`, `handBack`, `setPlanning`, `cooperate`, `refresh`, `planAhead`, `planNow`; the world: `setLaneGraph`, `setCoarseEdges`, `setCostLayer`, `setGround`, `setPriorityProvider`, `setRigProvider`, `setSpace` |
+| `physics()` | `PhysicsSystem3D` | `raycast(ray, max)`, `raycastAll(ray, out, max)` (every body along it, nearest first: a shot that goes through), `overlap(shape, position, rotation, out, filter)`, `overlaps(shape, position, rotation, filter)`, `snapshot()`, `snapshot(include)`, `revision()`, `staticRevision()`, `hasBody(e)`, `velocity(e)`, `angularVelocity(e)`, `sleeping(e)`, `gravity()` | `addForce`, `addImpulse`, `addImpulseAt`, `addExplosionImpulse`, `launch` (a character's jump or throw), `setGravity` |
+| `navigation()` | `NavigationSystem` | per agent: `isAgent`, `state`, `solid`, `handDriven`, `pose`, `speed`, `along`, `curvature`, `hitchAngle`, `path`, `spec`, `counters`, `footprint`, `schedule`, `ranksAbove(a, b)`, `ahead`, `standHit(agent, pose, ask)`, `standsClear(agent, pose, ask)`, `standCheck(agent, ask)` (worker-safe), `touchesAlong(agent, from, hitch, segments)`, `worldFor(agent, ask)` (worker-safe); the world: `world()` (worker-safe), `settings()`, `coarseGraph()`, `coarseEdges()`, `laneGraph(name)`, `scheduler()` | per agent: `requestGoal(s)`, `setPath`, `cancel`, `setControls`, `takeWheel`, `handBack`, `setPlanning`, `cooperate`, `refresh`, `planAhead`, `planNow`; the world: `setLaneGraph`, `setCoarseEdges`, `setCostLayer`, `setGround`, `setPriorityProvider`, `setRigProvider`, `setSpace` |
 | `graphics()` | `RenderSystem` | `module<T>()` (the engine's render modules: grass, puddles, particles, UI...; or a game's own), `stats()`, `visualStyle()`, `temporalAntiAliasing()`, `renderScale()`, `headless()` (nothing drawn is seen: a [headless run](../headless/index.md), or a scene that doesn't render) | `addModule<T>(args...)` (a game's own module), `updateTexture(texture, from, to)`, `setVisualStyle(name)`, `setTemporalAntiAliasing(on)` (over the scene's and its style's; empty: theirs), `setRenderScale(scale)` (the 3D scene's share of the window's resolution, each way: [render scale](../rendering/backends/index.md#render-scale)) |
 | `decals()` | the scene's `DecalModule` | `available()` | `add(mark)` (a `DecalSpawn`, flat or [projected](../../core/particles/decals/index.md#projected-marks)), `setAtlasSize(texels)`, `setStainLayer(settings)` ([laying marks](../../core/particles/decals/index.md#laying-marks-directly)) |
 | `particles()` | the scene's `ParticleModule` | `available()` | `burst(effect, at, spawn, ground)` (`effect`: an `AssetRef<ParticleEffectAsset>`, a registered name or `"asset:<id>"`: [particles](../particles/index.md#effect-assets)) |
@@ -67,7 +67,7 @@ Each accessor returns a small handle in `sfs::facility::`, declared in
 | `jobs()` | the scene's `JobSystem` | | `submit(job)` (a [background job](../jobs/index.md) on a worker thread; its `AsyncResult` is polled with `ready()`, then `get()` or `take()`) |
 | `audio()` | `AudioSystem`; the process's mixer | `available()`, `playing(voice)`, `volume(bus)` | `play(clip, volume)`, `playAt(clip, position, volume, minDistance, maxDistance)`, `stop(voice)`, `playMusic(clip, fade, loop)`, `stopMusic(fade)`, `preload(clip)`, `setVolume(bus, volume)` ([audio](../audio/index.md)) |
 | `saves()` | the game's saves folder (process-wide; set by the host) | `available()`, `exists(name)`, `folder()` | `save(name, data)`, `load(name, data)`, `remove(name)` ([saves](../saves/index.md)) |
-| `time()` | the scene's step clock | `gameTime()` (seconds of game time played, as the current step ends), `realTime()` (seconds of frames run, unscaled), `frame()` (frames begun), `timeScale()`, `paused()` (whether the game is paused: the engine's animations and particles stand still, each system decides what a pause stops for it), `pace()` (game seconds a real second, eased; exact under fixed frames), `realNow()` (the wall clock, or under fixed frames the start plus `realTime()`, so a deadline in real time holds the same in every run) | |
+| `time()` | the scene's step clock | `gameTime()` (seconds of game time played, as the current step ends), `realTime()` (seconds of frames run, unscaled), `frame()` (frames begun), `step()` (steps begun: every step of every frame counts, so it names a step where game time can't; key what's kept for some steps on it), `timeScale()`, `paused()` (whether the game is paused: the engine's animations and particles stand still, each system decides what a pause stops for it), `pace()` (game seconds a real second, eased; exact under fixed frames), `realNow()` (the wall clock, or under fixed frames the start plus `realTime()`, so a deadline in real time holds the same in every run) | |
 
 What the engine keeps on a component is written there, not called:
 
@@ -99,6 +99,16 @@ void Spawner::update(double deltaTime)
   m_nextSpawn = time().gameTime() + m_interval;
   spawnOne();
 }
+```
+
+`step()` names the step under way. Something kept for a while, such as a
+cache a system fills and reads again later, is kept for a number of steps,
+not game seconds: two steps of a long game may share a game time's float, but
+never a step count.
+
+```cpp
+if (m_cache.step + m_keepSteps < time().step())
+  m_cache = {};
 ```
 
 `pace()` turns game time into real time, for work done off the game's clock:

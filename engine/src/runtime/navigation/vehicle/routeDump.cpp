@@ -6,9 +6,12 @@
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/planState.h"
 #include "engine/runtime/navigation/space.h"
+#include "engine/runtime/navigation/vehicle/motions.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
+#include "engine/runtime/navigation/vehicle/vehiclePath.h"
 #include "engine/runtime/navigation/vehicle/vehicleSearch.h"
+#include "engine/runtime/navigation/vehicleParams.h"
 
 #include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
@@ -20,13 +23,18 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -38,9 +46,14 @@ namespace
 
 using nlohmann::json;
 
+/** The dumps a run writes at most, when SFS_ROUTE_DUMP_MOST doesn't say. */
+constexpr int DEFAULT_DUMP_MOST = 500;
+
 /** The route dump's folder. */
 struct DumpFolder
 {
+  /** The dumps a run writes at most: SFS_ROUTE_DUMP_MOST's. */
+  int most = DEFAULT_DUMP_MOST;
   /** Its name as SFS_ROUTE_DUMP gives it, for warnings. */
   std::string name;
   /** The folder. */
@@ -48,9 +61,119 @@ struct DumpFolder
 };
 
 /**
+ * A goal region replayed from its captured answers: a pose it was asked
+ * about answered as it was, any other refused.
+ */
+class CapturedGoals
+{
+public:
+  /**
+   * Sets the answers up.
+   * @param answers each pose asked about, by its bits, and the answer
+   */
+  explicit CapturedGoals(
+      std::map<std::tuple<float, float, float>, bool> answers)
+      : m_answers(std::move(answers))
+  {
+  }
+
+  /**
+   * The answer for a pose.
+   * @param pose the pose
+   * @return its captured answer; false for one never asked about
+   */
+  bool operator()(Pose2 pose) const
+  {
+    const auto it =
+        m_answers.find({pose.position.x, pose.position.y, pose.heading});
+    return it != m_answers.end() && it->second;
+  }
+
+private:
+  std::map<std::tuple<float, float, float>, bool> m_answers;
+};
+
+/**
+ * A cost layer that answers as another does, recording the area it's read
+ * over to a RouteReads.
+ */
+class RecordedCost : public CostLayer
+{
+public:
+  /**
+   * Wraps a layer.
+   * @param inner the layer
+   * @param reads where its reads are recorded
+   */
+  RecordedCost(std::shared_ptr<const CostLayer> inner,
+               std::shared_ptr<RouteReads> reads)
+      : m_inner(std::move(inner)), m_reads(std::move(reads))
+  {
+  }
+
+  CostCells costCells() const override { return m_inner->costCells(); }
+
+  float factor(Pose2 pose, int mode) const override
+  {
+    m_reads->read({pose.position, pose.position});
+    return m_inner->factor(pose, mode);
+  }
+
+  void fillCells(glm::ivec2 first,
+                 int width,
+                 int height,
+                 int mode,
+                 std::span<float> out) const override
+  {
+    const CostCells at = m_inner->costCells();
+    const glm::vec2 lo = at.origin + glm::vec2(first) * at.cell;
+    m_reads->read({lo,
+                   lo + at.cell * glm::vec2(static_cast<float>(width),
+                                            static_cast<float>(height))});
+    m_inner->fillCells(first, width, height, mode, out);
+  }
+
+  float floor() const override { return m_inner->floor(); }
+
+  bool noWait(glm::vec2 point) const override { return m_inner->noWait(point); }
+
+  void raster(glm::vec2 origin,
+              float cell,
+              int width,
+              int height,
+              int mode,
+              std::vector<float>& out) const override
+  {
+    m_reads->read(
+        {origin,
+         origin + cell * glm::vec2(static_cast<float>(std::max(width, 0)),
+                                   static_cast<float>(std::max(height, 0)))});
+    m_inner->raster(origin, cell, width, height, mode, out);
+  }
+
+private:
+  std::shared_ptr<const CostLayer> m_inner;
+  std::shared_ptr<RouteReads> m_reads;
+};
+
+/** A cost layer's cells as a dump captured them. */
+struct CapturedCells
+{
+  /** The cells' factors, row by row. */
+  std::vector<float> factors;
+  /** The first cell captured, in the layer's lattice. */
+  glm::ivec2 first{0};
+  /** Where the cells lie and what a footprint pays over them. */
+  CostCells lattice;
+  /** How many cells across and up were captured. */
+  glm::ivec2 size{0};
+};
+
+/**
  * A cost layer replayed from a dump routeJson() wrote: the factors and the
  * raster captured over a grid of cells, each cell's read for the whole cell,
- * and the layer's floor, capped at 1. Off the grid it's ordinary ground.
+ * the layer's floor, capped at 1, and its own cells where it has them. Off
+ * the grid, and off its captured cells, it's ordinary ground.
  */
 class CapturedCost : public CostLayer
 {
@@ -64,6 +187,7 @@ public:
    * @param factors each cell's factor, row by row
    * @param lows each cell's raster() lower bound, row by row
    * @param floor the layer's floor(), capped at 1 as ordinary ground's factor
+   * @param cells the layer's own cells; none for a layer without them
    */
   CapturedCost(glm::vec2 origin,
                float cell,
@@ -71,12 +195,15 @@ public:
                int height,
                std::vector<float> factors,
                std::vector<float> lows,
-               float floor)
-      : m_cell(cell), m_factors(std::move(factors)),
+               float floor,
+               CapturedCells cells)
+      : m_cell(cell), m_cells(std::move(cells)), m_factors(std::move(factors)),
         m_floor(std::min(floor, 1.0f)), m_height(height),
         m_lows(std::move(lows)), m_origin(origin), m_width(width)
   {
   }
+
+  CostCells costCells() const override { return m_cells.lattice; }
 
   float factor(Pose2 pose, int) const override
   {
@@ -86,6 +213,27 @@ public:
       return 1.0f;
 
     return m_factors[static_cast<std::size_t>(c.y) * m_width + c.x];
+  }
+
+  void fillCells(glm::ivec2 first,
+                 int width,
+                 int height,
+                 int,
+                 std::span<float> out) const override
+  {
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x)
+      {
+        const glm::ivec2 c = first + glm::ivec2(x, y) - m_cells.first;
+        const bool off = c.x < 0 || c.y < 0 || c.x >= m_cells.size.x ||
+                         c.y >= m_cells.size.y;
+        out[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+            static_cast<std::size_t>(x)] =
+            off ? 1.0f
+                : m_cells.factors[static_cast<std::size_t>(c.y) *
+                                      static_cast<std::size_t>(m_cells.size.x) +
+                                  static_cast<std::size_t>(c.x)];
+      }
   }
 
   float floor() const override { return m_floor; }
@@ -129,6 +277,7 @@ public:
 
 private:
   float m_cell = 1.0f;
+  CapturedCells m_cells;
   std::vector<float> m_factors;
   float m_floor = 1.0f;
   int m_height = 0;
@@ -209,11 +358,30 @@ const DumpFolder* dumpFolder()
     if (!name || !*name)
       return std::nullopt;
 
+    int most = DEFAULT_DUMP_MOST;
+
+    if (const char* given = debugFeatures::environment("SFS_ROUTE_DUMP_MOST");
+        given && *given)
+    {
+      char* end = nullptr;
+      const long read = std::strtol(given, &end, 10);
+
+      if (end == given || *end != '\0' || read < 0 ||
+          read > std::numeric_limits<int>::max())
+        LOG_WARN(
+            std::string("Navigation: SFS_ROUTE_DUMP_MOST isn't a count: ") +
+            given + "; the route dump stops at " +
+            std::to_string(DEFAULT_DUMP_MOST));
+      else
+        most = static_cast<int>(read);
+    }
+
     // Some standard libraries throw making a path of a name that isn't in
     // the system's code page.
     try
     {
-      DumpFolder out{.name = name, .path = std::filesystem::path(name)};
+      DumpFolder out{
+          .most = most, .name = name, .path = std::filesystem::path(name)};
       std::error_code error;
       std::filesystem::create_directories(out.path, error);
 
@@ -288,43 +456,50 @@ json tunables(const Tunables& t)
 {
   return {{"cell", t.cell},
           {"checkStep", t.checkStep},
-          {"exactStep", t.exactStep},
+          {"epsilon", t.epsilon},
+          {"forwardSlack", t.forwardSlack},
           {"gap", t.gap},
           {"goalShotEvery", t.goalShotEvery},
           {"headingBin", t.headingBin},
           {"heuristicCell", t.heuristicCell},
           {"hitchBin", t.hitchBin},
-          {"improveNodes", t.improveNodes},
-          {"openClear", t.openClear},
+          {"mostReroutes", t.mostReroutes},
           {"room", t.room},
           {"roomCost", t.roomCost},
           {"roomStep", t.roomStep},
-          {"searchWeight", t.searchWeight},
-          {"turnSpeed", t.turnSpeed}};
+          {"sampleStep", t.sampleStep},
+          {"shotEveryLeast", t.shotEveryLeast},
+          {"turnSpeed", t.turnSpeed},
+          {"windowGrowth", t.windowGrowth}};
 }
 
 /**
- * Tunables from JSON, as tunables() wrote them.
+ * Tunables from JSON, as tunables() wrote them. One written before a tunable
+ * was added has that tunable's default, and one no longer planned by is
+ * passed over.
  * @param j the JSON
  * @return the tunables
  */
 Tunables tunablesOf(const json& j)
 {
+  const Tunables d;
   return {.cell = j.at("cell").get<float>(),
           .checkStep = j.at("checkStep").get<float>(),
-          .exactStep = j.at("exactStep").get<float>(),
+          .epsilon = j.value("epsilon", d.epsilon),
+          .forwardSlack = j.value("forwardSlack", d.forwardSlack),
           .gap = j.at("gap").get<float>(),
           .goalShotEvery = j.at("goalShotEvery").get<float>(),
           .headingBin = j.at("headingBin").get<float>(),
           .heuristicCell = j.at("heuristicCell").get<float>(),
           .hitchBin = j.at("hitchBin").get<float>(),
-          .improveNodes = j.at("improveNodes").get<uint32_t>(),
-          .openClear = j.at("openClear").get<float>(),
+          .mostReroutes = j.value("mostReroutes", d.mostReroutes),
           .room = j.at("room").get<float>(),
           .roomCost = j.at("roomCost").get<float>(),
           .roomStep = j.at("roomStep").get<float>(),
-          .searchWeight = j.at("searchWeight").get<float>(),
-          .turnSpeed = j.at("turnSpeed").get<float>()};
+          .sampleStep = j.value("sampleStep", d.sampleStep),
+          .shotEveryLeast = j.value("shotEveryLeast", d.shotEveryLeast),
+          .turnSpeed = j.at("turnSpeed").get<float>(),
+          .windowGrowth = j.value("windowGrowth", d.windowGrowth)};
 }
 
 /**
@@ -354,10 +529,12 @@ json vehicle(const VehicleModel& v)
   json out = {{"accel", v.accel},
               {"boxes", boxes(v.boxes)},
               {"brake", v.brake},
+              {"cuspPenalty", v.cuspPenalty},
               {"lateralAccel", v.lateralAccel},
               {"mayReverse", v.mayReverse},
               {"minRadius", v.minRadius},
               {"modes", json::array()},
+              {"reversePenalty", v.reversePenalty},
               {"reverseSpeed", v.reverseSpeed},
               {"shuttleSeconds", v.shuttleSeconds},
               {"steerRate", v.steerRate},
@@ -371,7 +548,7 @@ json vehicle(const VehicleModel& v)
                       {"hitchBehind", v.trailer->hitchBehind},
                       {"reverseLimit", v.trailer->reverseLimit}};
 
-  for (const VehicleModel::Mode& m : v.modes)
+  for (const VehicleMode& m : v.modes)
     out["modes"].push_back({{"boxes", boxes(m.boxes)},
                             {"forwardOnly", m.forwardOnly},
                             {"minRadius", m.minRadius}});
@@ -380,7 +557,8 @@ json vehicle(const VehicleModel& v)
 }
 
 /**
- * A vehicle from JSON, as vehicle() wrote it.
+ * A vehicle from JSON, as vehicle() wrote it. One written before a field was
+ * added has that field's default.
  * @param j the JSON
  * @return the vehicle
  */
@@ -390,9 +568,11 @@ VehicleModel vehicleOf(const json& j)
   v.accel = j.at("accel");
   v.boxes = boxesOf(j.at("boxes"));
   v.brake = j.at("brake");
+  v.cuspPenalty = j.value("cuspPenalty", v.cuspPenalty);
   v.lateralAccel = j.at("lateralAccel");
   v.mayReverse = j.at("mayReverse");
   v.minRadius = j.at("minRadius");
+  v.reversePenalty = j.value("reversePenalty", v.reversePenalty);
   v.reverseSpeed = j.at("reverseSpeed");
   v.shuttleSeconds = j.at("shuttleSeconds");
   v.steerRate = j.at("steerRate");
@@ -402,11 +582,11 @@ VehicleModel vehicleOf(const json& j)
   if (j.contains("trailer"))
   {
     const json& t = j.at("trailer");
-    v.trailer = Trailer{.box = boxOf(t.at("box")),
-                        .drawbar = t.at("drawbar").get<float>(),
-                        .forwardLimit = t.at("forwardLimit").get<float>(),
-                        .hitchBehind = t.at("hitchBehind").get<float>(),
-                        .reverseLimit = t.at("reverseLimit").get<float>()};
+    v.trailer = Towed{.box = boxOf(t.at("box")),
+                      .drawbar = t.at("drawbar").get<float>(),
+                      .forwardLimit = t.at("forwardLimit").get<float>(),
+                      .hitchBehind = t.at("hitchBehind").get<float>(),
+                      .reverseLimit = t.at("reverseLimit").get<float>()};
   }
 
   for (const json& m : j.at("modes"))
@@ -421,9 +601,10 @@ VehicleModel vehicleOf(const json& j)
  * What a plan's world was as JSON, as routeJson() captures it: its solids'
  * outlines and its cost layer.
  * @param q the plan
+ * @param reads what the plan read; null for none
  * @return an object of "solids" and, with a cost layer, "cost"
  */
-json world(const PlanRequest& q)
+json world(const PlanRequest& q, const RouteReads* reads)
 {
   json solids = json::array();
 
@@ -442,14 +623,38 @@ json world(const PlanRequest& q)
   if (!q.cost)
     return out;
 
-  // The cost layer over the area its first search covers, without the coarse
-  // graph's way, at the heuristic's cells.
-  const Rect wanted = searchArea(q, {}, q.margin);
-  const Rect widest = searchBounds(q);
-  const Rect area{
-      glm::max(wanted.lo, widest.lo), glm::min(wanted.hi, widest.hi)};
-
+  // The cost layer at the heuristic's cells, over the widest window a plan
+  // searches round its start and goals (its margin and turning room, grown),
+  // and the whole area the plan read it over, a cell more all round.
   const float cell = std::max(q.tunables.heuristicCell, 0.1f);
+  std::vector<glm::vec2> ends{q.from.position};
+
+  for (const Goal& g : q.goals)
+    ends.push_back(g.pose.position);
+
+  float turning = 0.0f;
+
+  if (q.space)
+  {
+    const Motions rig(q, false);
+    turning = 2.0f * rig.minRadius + rig.length;
+  }
+
+  Rect area = windowRound(ends,
+                          (std::max(q.margin, 0.0f) + turning) *
+                              std::max(q.tunables.windowGrowth, 1.0f));
+
+  if (const std::optional<Rect> read = reads ? reads->costArea() : std::nullopt)
+  {
+    area.lo = glm::min(area.lo, read->lo - cell);
+    area.hi = glm::max(area.hi, read->hi + cell);
+  }
+
+  // On the lattice of cells from the origin, so a layer's edges on it are
+  // captured where they are.
+  area.lo = glm::floor(area.lo / cell) * cell;
+  area.hi = glm::ceil(area.hi / cell) * cell;
+
   const int width =
       std::max(1, static_cast<int>(std::ceil((area.hi.x - area.lo.x) / cell)));
   const int height =
@@ -479,12 +684,97 @@ json world(const PlanRequest& q)
                  {"origin", vec(area.lo)},
                  {"raster", std::move(raster)},
                  {"width", width}};
+  const CostCells lattice = q.cost->costCells();
+
+  if (lattice.cell <= 0.0f)
+    return out;
+
+  // The layer's own cells over the same area.
+  const glm::ivec2 first(glm::floor((area.lo - lattice.origin) / lattice.cell));
+  const glm::ivec2 last(glm::floor((area.hi - lattice.origin) / lattice.cell));
+  const glm::ivec2 size = glm::max(last - first + 1, glm::ivec2(0));
+  std::vector<float> filled(
+      static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y),
+      1.0f);
+  q.cost->fillCells(first, size.x, size.y, q.mode, filled);
+  json cellFactors = json::array();
+
+  for (const float f : filled)
+    cellFactors.push_back(number(f));
+
+  out["cost"]["cells"] = {{"barring", lattice.barring},
+                          {"cell", lattice.cell},
+                          {"escape", lattice.escape},
+                          {"factors", std::move(cellFactors)},
+                          {"first", json::array({first.x, first.y})},
+                          {"least", number(lattice.least)},
+                          {"origin", vec(lattice.origin)},
+                          {"overhang", lattice.overhang},
+                          {"size", json::array({size.x, size.y})}};
   return out;
 }
 
 } // namespace
 
-void dumpRoute(const PlanRequest& request, const PlanResult& result)
+void RouteReads::answer(Pose2 pose, bool accepted)
+{
+  const std::lock_guard lock(m_mutex);
+  m_answers.insert_or_assign(
+      {pose.position.x, pose.position.y, pose.heading}, accepted);
+}
+
+std::map<std::tuple<float, float, float>, bool> RouteReads::answers() const
+{
+  const std::lock_guard lock(m_mutex);
+  return m_answers;
+}
+
+std::optional<Rect> RouteReads::costArea() const
+{
+  const std::lock_guard lock(m_mutex);
+  return m_costArea;
+}
+
+void RouteReads::read(Rect area)
+{
+  const std::lock_guard lock(m_mutex);
+
+  if (!m_costArea)
+  {
+    m_costArea = area;
+    return;
+  }
+
+  m_costArea->lo = glm::min(m_costArea->lo, area.lo);
+  m_costArea->hi = glm::max(m_costArea->hi, area.hi);
+}
+
+std::shared_ptr<RouteReads> captureReads(const PlanRequest& request,
+                                         PlanRequest& out)
+{
+  if (!dumpFolder())
+    return nullptr;
+
+  auto reads = std::make_shared<RouteReads>();
+  out = request;
+
+  if (request.goalTest)
+    out.goalTest = [test = request.goalTest, reads](Pose2 pose)
+    {
+      const bool accepted = test(pose);
+      reads->answer(pose, accepted);
+      return accepted;
+    };
+
+  if (request.cost)
+    out.cost = std::make_shared<RecordedCost>(request.cost, reads);
+
+  return reads;
+}
+
+void dumpRoute(const PlanRequest& request,
+               const PlanResult& result,
+               const RouteReads* reads)
 {
   const DumpFolder* folder = dumpFolder();
 
@@ -499,11 +789,12 @@ void dumpRoute(const PlanRequest& request, const PlanResult& result)
 
   const int n = written.fetch_add(1);
 
-  if (n >= ROUTE_DUMP_MOST)
+  if (n >= folder->most)
   {
-    if (n == ROUTE_DUMP_MOST)
+    if (n == folder->most)
       LOG_WARN("Navigation: the route dump stops at " +
-               std::to_string(ROUTE_DUMP_MOST) + " plans a run");
+               std::to_string(folder->most) +
+               " plans a run, as SFS_ROUTE_DUMP_MOST says");
 
     return;
   }
@@ -527,7 +818,7 @@ void dumpRoute(const PlanRequest& request, const PlanResult& result)
 
     // A string that isn't UTF-8, such as a solid's name in a why, is written
     // with replacement characters.
-    file << routeJson(request, &result)
+    file << routeJson(request, &result, reads)
                 .dump(1, ' ', false, json::error_handler_t::replace);
   }
   catch (const json::exception& e)
@@ -549,7 +840,9 @@ void dumpRoute(const PlanRequest& request, const PlanResult& result)
   }
 }
 
-nlohmann::json routeJson(const PlanRequest& request, const PlanResult* result)
+nlohmann::json routeJson(const PlanRequest& request,
+                         const PlanResult* result,
+                         const RouteReads* reads)
 {
   const PlanRequest& q = request;
   json goals = json::array();
@@ -574,8 +867,6 @@ nlohmann::json routeJson(const PlanRequest& request, const PlanResult* result)
   json out = {{"request",
                {{"budgetCap", q.budgetCap},
                 {"corridor", std::move(corridor)},
-                {"corridorFrom", q.corridorFrom},
-                {"corridorWidth", q.corridorWidth},
                 {"from", pose(q.from)},
                 {"goalRegion", static_cast<bool>(q.goalTest)},
                 {"goals", std::move(goals)},
@@ -583,6 +874,7 @@ nlohmann::json routeJson(const PlanRequest& request, const PlanResult* result)
                 {"margin", q.margin},
                 {"mode", q.mode},
                 {"nodeBudget", q.nodeBudget},
+                {"overhangs", q.overhangs},
                 {"search", q.search},
                 {"smooth", q.smooth},
                 {"speedCap", number(q.speedCap)},
@@ -590,14 +882,44 @@ nlohmann::json routeJson(const PlanRequest& request, const PlanResult* result)
                 {"startSpeed", q.startSpeed},
                 {"tunables", tunables(q.tunables)},
                 {"vehicle", vehicle(q.vehicle)}}},
-              {"world", world(q)}};
+              {"world", world(q, reads)}};
 
-  if (result)
-    out["result"] = {{"goal", result->goal},
-                     {"nodes", result->stats.nodes},
-                     {"seconds", result->seconds},
-                     {"state", static_cast<int>(result->state)},
-                     {"why", result->why}};
+  // A goal region's answers, each [x, y, heading, accepted].
+  if (q.goalTest && reads)
+  {
+    json answers = json::array();
+
+    for (const auto& [at, accepted] : reads->answers())
+      answers.push_back(json::array(
+          {std::get<0>(at), std::get<1>(at), std::get<2>(at), accepted}));
+
+    out["request"]["goalAnswers"] = std::move(answers);
+  }
+
+  if (!result)
+    return out;
+
+  out["result"] = {{"goal", result->goal},
+                   {"nodes", result->stats.nodes},
+                   {"reroutes", result->stats.reroutes},
+                   {"windows", result->stats.windows},
+                   {"seconds", result->seconds},
+                   {"state", static_cast<int>(result->state)},
+                   {"why", result->why}};
+
+  // The way it took, each segment [gear, length, k0, k1], to check as it is
+  // and to set beside a replay's.
+  if (!result->path.segments.empty())
+  {
+    json segments = json::array();
+
+    for (const Segment& s : result->path.segments)
+      segments.push_back(json::array({s.gear, s.length, s.k0, s.k1}));
+
+    out["result"]["segments"] = std::move(segments);
+    out["result"]["start"] = pose(result->path.start);
+    out["result"]["startHitch"] = result->path.startHitch;
+  }
 
   return out;
 }
@@ -609,21 +931,33 @@ std::optional<PlanRequest> routeRequest(const nlohmann::json& dump)
     const json& r = dump.at("request");
     const json& w = dump.at("world");
 
+    PlanRequest q;
+
     if (r.at("goalRegion").get<bool>())
     {
-      LOG_WARN("Navigation: a route dump with a goal region can't be "
-               "replayed, as the region isn't captured");
-      return std::nullopt;
+      if (!r.contains("goalAnswers"))
+      {
+        LOG_WARN("Navigation: a route dump with a goal region can't be "
+                 "replayed, as the region's answers aren't captured");
+        return std::nullopt;
+      }
+
+      std::map<std::tuple<float, float, float>, bool> answers;
+
+      for (const json& a : r.at("goalAnswers"))
+        answers.emplace(std::tuple{a.at(0).get<float>(),
+                                   a.at(1).get<float>(),
+                                   a.at(2).get<float>()},
+                        a.at(3).get<bool>());
+
+      q.goalTest = CapturedGoals(std::move(answers));
     }
 
-    PlanRequest q;
     q.budgetCap = r.at("budgetCap");
 
     for (const json& p : r.at("corridor"))
       q.corridor.push_back(vecOf(p));
 
-    q.corridorFrom = r.at("corridorFrom");
-    q.corridorWidth = r.at("corridorWidth");
     q.from = poseOf(r.at("from"));
 
     for (const json& g : r.at("goals"))
@@ -642,6 +976,7 @@ std::optional<PlanRequest> routeRequest(const nlohmann::json& dump)
     q.margin = r.at("margin");
     q.mode = r.at("mode");
     q.nodeBudget = r.at("nodeBudget");
+    q.overhangs = r.value("overhangs", uint64_t{0});
     q.search = r.at("search");
     q.smooth = r.at("smooth");
     q.speedCap = numberOf(r.at("speedCap"));
@@ -705,13 +1040,45 @@ std::optional<PlanRequest> routeRequest(const nlohmann::json& dump)
       return std::nullopt;
     }
 
+    CapturedCells captured;
+
+    if (c.contains("cells"))
+    {
+      const json& l = c.at("cells");
+      captured.lattice = {.barring = l.at("barring").get<bool>(),
+                          .cell = l.at("cell").get<float>(),
+                          .escape = l.at("escape").get<float>(),
+                          .least = numberOf(l.at("least")),
+                          .origin = vecOf(l.at("origin")),
+                          .overhang = l.at("overhang").get<float>()};
+      captured.first = {
+          l.at("first").at(0).get<int>(), l.at("first").at(1).get<int>()};
+      captured.size = {
+          l.at("size").at(0).get<int>(), l.at("size").at(1).get<int>()};
+      captured.factors.reserve(l.at("factors").size());
+
+      for (const json& f : l.at("factors"))
+        captured.factors.push_back(numberOf(f));
+
+      if (!(captured.lattice.cell > 0.0f) ||
+          captured.factors.size() !=
+              static_cast<std::size_t>(captured.size.x) *
+                  static_cast<std::size_t>(captured.size.y))
+      {
+        LOG_WARN("Navigation: a route dump's cost cells don't fill their "
+                 "grid, so it can't be replayed");
+        return std::nullopt;
+      }
+    }
+
     q.cost = std::make_shared<CapturedCost>(vecOf(c.at("origin")),
                                             cell,
                                             width,
                                             height,
                                             std::move(factors),
                                             std::move(lows),
-                                            numberOf(c.at("floor")));
+                                            numberOf(c.at("floor")),
+                                            std::move(captured));
     return q;
   }
   catch (const json::exception& e)

@@ -47,6 +47,12 @@ public:
    */
   void submit(UniqueFunction<void()> job);
 
+  /**
+   * How many threads run its jobs.
+   * @return the threads, at least one
+   */
+  inline std::size_t threads() const { return m_threads.size(); }
+
 private:
   // A thread's loop: the oldest job, until the pool stops.
   void run();

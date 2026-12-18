@@ -15,7 +15,7 @@ namespace sfs
  * that runs the registry moves it on a frame and a step at a time.
  *
  * Its memory is a few numbers inside the registry; nothing allocates. The
- * scene's thread moves it on; what other threads may read (frame(),
+ * scene's thread moves it on; what other threads may read (frame(), step(),
  * realTime(), realNow(), pace()) is held in atomics, so a worker turning a
  * deadline into real time reads it safely.
  */
@@ -37,12 +37,6 @@ public:
   };
 
   /**
-   * Adds a step's game time, before that step's systems run.
-   * @param seconds the step's game seconds
-   */
-  inline void advanceGameTime(double seconds) { m_gameTime += seconds; }
-
-  /**
    * Starts a frame: real time and the frame count move on, the frame's game
    * time is worked out from the time scale (no more than maxTimeStep() ×
    * mostTimeSteps(): past that the game falls behind), and the pace is
@@ -54,6 +48,17 @@ public:
    * @return how its game time is split into steps
    */
   Steps beginFrame(double realSeconds, bool fixed);
+
+  /**
+   * Starts a step, before its services and systems run: the step count moves
+   * on and the step's game time is added.
+   * @param seconds the step's game seconds
+   */
+  inline void beginStep(double seconds)
+  {
+    m_gameTime += seconds;
+    m_step.fetch_add(1, std::memory_order_relaxed);
+  }
 
   /** @return the frames begun: 1 during the first frame, 0 before it */
   inline uint64_t frame() const
@@ -135,6 +140,17 @@ public:
    */
   void setTimeScale(double scale);
 
+  /**
+   * The steps begun: 1 during the first step, 0 before it. Every step of
+   * every frame counts, so it names a step as game time can't: two steps
+   * never share it, however long the game runs or however short its steps.
+   * @return the step count
+   */
+  inline uint64_t step() const
+  {
+    return m_step.load(std::memory_order_relaxed);
+  }
+
   /** @return how fast game time runs against real time */
   inline double timeScale() const { return m_timeScale; }
 
@@ -151,6 +167,7 @@ private:
   // Fixed frames' real time counts from here: the clock as the registry was
   // made.
   Clock::time_point m_started = Clock::now();
+  std::atomic<uint64_t> m_step = 0;
   double m_timeScale = 1.0;
 };
 

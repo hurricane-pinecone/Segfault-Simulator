@@ -71,7 +71,7 @@ m_services`, in the order added.
   profiling scope around `begin()`, `dispatch()`, `end()` on its
   `EventOwner`, the same calls `updateSystem()` makes, with no update between.
 - `Scene::update()` calls `runServices()` at the start of every step, after
-  `advanceGameTime()` and before the systems' updates.
+  `beginStep()` and before the systems' updates.
 - `~Registry()` takes the services out of the list and destroys them first,
   in the order added, then the systems; the `Events` member goes after the
   body. A service's scheduler is joined while the systems and the events

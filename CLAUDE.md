@@ -58,7 +58,8 @@ it. The standard engine approach is the baseline; do better where the data allow
 - The engine's facilities (`physics()`, `navigation()`, `graphics()`, ... on System, Service, GameObject and Scene:
   docs/runtime/facilities) are its API, called directly, as Unity's `Physics.Raycast` is; the event rule is for what
   game systems and services tell each other. Game code reaches engine features through the facilities, never a system
-  lookup; engine systems use them too.
+  lookup; engine systems use them too. The table in `docs/runtime/facilities/index.md` lists every facility's queries
+  and commands: a step that adds, changes or removes one updates that table in the same step.
 - A **Service** (`sfs::Service`) is logic that runs only when its events bring it something, at the start of each step
   before the systems: it has no update, never queries or iterates the registry, and works on the entities its events
   hand it (and what those lead to through entity fields, relationships, parent and children) and the scene's data, its
@@ -164,6 +165,10 @@ it. The standard engine approach is the baseline; do better where the data allow
   complete, to catch errors. Run the full checks once, fix what they find, and rerun at most once.
 - **Measure performance work.** When the work is about speed or memory, benchmark before changing anything and again
   after, with the same build type, inputs and machine, and report both numbers.
+- **A move deletes what it replaces.** When work moves code or a feature somewhere else (game code onto the engine,
+  one system into another), the same step deletes the old code, data and settings it makes redundant, and their
+  callers' plumbing. Nothing is left running beside its replacement. Anything that should move but can't yet is
+  marked where it stands with `// TODO: Move to sfs <feature>`.
 - **Stay in scope.** Build what the brief or design says. If it can't meet its bar, stop and report why; don't add
   follow-up fixes, special cases or extra steps of your own.
 - Every engine feature gets engine unit tests (`engine/tests/...`) and a docs page (`docs/`, `mkdocs.yml`). Run only
@@ -180,6 +185,7 @@ it. The standard engine approach is the baseline; do better where the data allow
 - WebGPU's headers are `<webgpu/webgpu.h>` and `<webgpu/wgpu.h>`. The native build's include path also offers
   `<webgpu.h>` (clangd may suggest it), which the web build doesn't have.
 - Screenshots: only the game's or editor's own windows, never the desktop.
+- Code navigation: use the LSP tool (clangd) for definitions, references and call hierarchies where grep would guess.
 - Comments: plain, human-readable sentences, and only where the logic is complicated or not obvious. Don't narrate
   what the code does, keep history, or add parenthetical asides. Every public and util function gets a proper
   docstring (`/** ... */`: what it does, its parameters, its result). Fields other code reads (a component's fields

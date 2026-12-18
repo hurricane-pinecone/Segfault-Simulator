@@ -56,6 +56,7 @@ int64_t nearestSquared(const Grid& grid, std::size_t i)
 
   return best;
 }
+
 } // namespace
 
 int main()
@@ -65,6 +66,7 @@ int main()
     std::mt19937 random(7);
     const float cell = 0.25f;
     bool exact = true;
+    std::vector<float> field;
 
     for (int round = 0; exact && round < 300; ++round)
     {
@@ -72,7 +74,9 @@ int main()
       const int h = 1 + static_cast<int>(random() % 40);
       const double shares[] = {0.002, 0.02, 0.2, 0.6};
       const Grid grid = randomGrid(random, w, h, shares[round % 4]);
-      const std::vector<float> field = distanceField(grid.solid, w, h, cell);
+      // One buffer for every round: a field written over a larger one left
+      // from the last round must be exact too.
+      distanceField(grid.solid, w, h, cell, field);
 
       for (std::size_t i = 0; exact && i < field.size(); ++i)
       {
@@ -96,8 +100,9 @@ int main()
       const int w = 1 + static_cast<int>(random() % 30);
       const int h = 1 + static_cast<int>(random() % 30);
       const Grid grid = randomGrid(random, w, h, round % 2 ? 0.05 : 0.3);
+      std::vector<float> field;
       std::vector<int32_t> nearest;
-      distanceField(grid.solid, w, h, 1.0f, &nearest);
+      distanceField(grid.solid, w, h, 1.0f, field, &nearest);
 
       for (std::size_t i = 0; right && i < nearest.size(); ++i)
       {
@@ -123,7 +128,8 @@ int main()
   {
     const std::vector<uint8_t> open(12 * 7, 0);
     std::vector<int32_t> nearest;
-    const std::vector<float> field = distanceField(open, 12, 7, 0.5f, &nearest);
+    std::vector<float> field;
+    distanceField(open, 12, 7, 0.5f, field, &nearest);
     CHECK(std::all_of(
         field.begin(), field.end(), [](float d) { return d == 1.0e6f; }));
     CHECK(std::all_of(
@@ -138,7 +144,8 @@ int main()
     for (int y = 0; y < h; ++y)
       solid[static_cast<std::size_t>(y) * w + 3] = 1;
 
-    const std::vector<float> field = distanceField(solid, w, h, 2.0f);
+    std::vector<float> field;
+    distanceField(solid, w, h, 2.0f, field);
     CHECK(field[3] == 0.0f);
     CHECK(field[0] == 6.0f);
     CHECK(field[static_cast<std::size_t>(4) * w + 8] == 10.0f);

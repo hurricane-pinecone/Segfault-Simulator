@@ -55,6 +55,9 @@ struct PlanScheduler::Job
   unsigned forks = 0;
   JobId id = 0;
   std::vector<std::any> legs;
+  // What the profiler times its tasks under, `job/<kind>`, found as it's
+  // submitted while the profiler's on; null: the scheduler's own name.
+  const profiling::Marker* marker = nullptr;
   Request request;
   State state = State::Queued;
   // Its next step waits for its forks.
@@ -265,6 +268,18 @@ PlanScheduler::JobId PlanScheduler::submit(Request request)
 
   auto job = std::make_shared<Job>();
   job->estimate = std::max(request.estimate, 0.0f);
+
+  if (profiling::active())
+  {
+    const std::size_t colon = request.label.rfind(": ");
+    const std::string kind = colon == std::string::npos
+                                 ? request.label
+                                 : request.label.substr(colon + 2);
+
+    if (!kind.empty())
+      job->marker = profiling::marker(profiling::label("job/", kind));
+  }
+
   job->request = std::move(request);
 
   // From a lockstep task or job: queued, and its time asked taken, as that
@@ -647,11 +662,11 @@ PlanScheduler::JobId PlanScheduler::heldId(detail::JobCapture& capture)
   return HELD_IDS | (capture.ordinal() << TASK_ID_SHIFT) | capture.nextNumber();
 }
 
-const profiling::Marker* PlanScheduler::jobMarker()
+const profiling::Marker* PlanScheduler::jobMarker(const Job& job)
 {
-  static const profiling::Marker* const marker =
+  static const profiling::Marker* const unnamed =
       profiling::marker("job/", typeid(PlanScheduler));
-  return marker;
+  return job.marker ? job.marker : unnamed;
 }
 
 void PlanScheduler::letGo(std::shared_ptr<const void> object)
@@ -842,7 +857,7 @@ void PlanScheduler::runReal(const std::shared_ptr<Task>& task)
   const Stopwatch took;
   Outcome outcome;
   {
-    const profiling::Scope timed(jobMarker());
+    const profiling::Scope timed(jobMarker(*task->job));
     outcome = execute(*task);
   }
   outcome.seconds = took.seconds();
@@ -887,7 +902,7 @@ void PlanScheduler::startAt(Clock::time_point t)
   for (const std::shared_ptr<Task>& task : m_batch)
   {
     auto run = detail::makeJob([this, task] { return execute(*task); });
-    run->setMarker(jobMarker());
+    run->setMarker(jobMarker(*task->job));
     // It runs while the game waits here: what it reads of the game is as it
     // stands at this boundary.
     run->capture().setReadsLive(true);

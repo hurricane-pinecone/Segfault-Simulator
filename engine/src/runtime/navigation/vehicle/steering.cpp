@@ -1,8 +1,10 @@
 #include "engine/runtime/navigation/vehicle/steering.h"
 
+#include "engine/core/logger/logger.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
+#include "engine/runtime/navigation/vehicleParams.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
@@ -11,9 +13,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <map>
-#include <mutex>
+#include <memory>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -27,9 +29,40 @@ namespace
 constexpr float CLOTHOID_STEP = 0.25f;
 /** A quarter turn, in radians. */
 constexpr float HALF_PI = 0.5f * PI;
+/**
+ * Radians of half an arc's turn below which its chord's share of its length
+ * is taken by the series, sin(x) / x = 1 - x^2 / 6, exact in a float there.
+ */
+constexpr float SMALL_TURN = 1.0e-3f;
+/** Metres of drawbar a trailer's angle is followed with, at least. */
+constexpr float LEAST_DRAWBAR = 0.1f;
+/**
+ * Radians up to which turnedBy() turns by the sine's and cosine's series,
+ * exact in a float there: their first term left out is under 2e-12.
+ */
+constexpr float SERIES_TURN = 0.3f;
+/**
+ * Metres two full-lock circles may be off touching for a C|C word between
+ * them: a word through a single cusp only exists where they touch.
+ */
+constexpr float TOUCHING = 1.0e-3f;
+/** The samples of a steering's elementary turn table, past its first. */
+constexpr int ELEMENTARY_SAMPLES = 64;
+
+/** The most segments a word has: a CC|CC's ten, with room to spare. */
+constexpr std::size_t WORD_MOST = 12;
+
+/** An angle's sine and cosine. */
+struct SinCos
+{
+  /** Its cosine. */
+  float c = 1.0f;
+  /** Its sine. */
+  float s = 0.0f;
+};
 
 /**
- * A word being laid: its segments in place, at most a C|CSC's ten, never on
+ * A word being laid: its segments in place, at most a CC|CC's ten, never on
  * the heap.
  */
 struct Word
@@ -47,13 +80,20 @@ struct Word
   const Segment& front() const { return s[0]; }
 
   /**
-   * Adds a segment at its end; past its room the segment is dropped.
+   * Adds a segment at its end; past its room the segment is dropped, and
+   * that's logged, as the word is wrong.
    * @param x the segment
    */
   void push_back(const Segment& x)
   {
     if (n < s.size())
+    {
       s[n++] = x;
+      return;
+    }
+
+    LOG_ERROR("Navigation: a steering word has more than " +
+              std::to_string(WORD_MOST) + " segments; the rest are dropped");
   }
 
   /**
@@ -65,8 +105,52 @@ struct Word
   /** How many of `s` are laid. */
   std::size_t n = 0;
   /** The segments, the first `n` laid. */
-  std::array<Segment, 12> s;
+  std::array<Segment, WORD_MOST> s;
 };
+
+/** A point of a way as drivenSteps() reads it. */
+struct DrivenPoint
+{
+  /** Metres along the way. */
+  float along = 0.0f;
+  /** Its gear: below 0 backing. */
+  int gear = 1;
+  /** Where it is. */
+  Pose2 pose;
+};
+
+/**
+ * The sine and cosine of an angle a little further round than one whose
+ * sine and cosine are known, by the angle sum: the RK4 stages of
+ * hitchStep() are a hair off its step's start, so one sine and cosine a step
+ * stand for the four.
+ * @param at the known angle's
+ * @param by radians further round
+ * @return the further angle's
+ */
+SinCos turnedBy(SinCos at, float by)
+{
+  float c = 0.0f;
+  float s = 0.0f;
+
+  if (std::abs(by) <= SERIES_TURN)
+  {
+    const float b2 = by * by;
+    c = 1.0f - b2 * (1.0f / 2.0f -
+                     b2 * (1.0f / 24.0f -
+                           b2 * (1.0f / 720.0f - b2 * (1.0f / 40320.0f))));
+    s = by * (1.0f - b2 * (1.0f / 6.0f -
+                           b2 * (1.0f / 120.0f -
+                                 b2 * (1.0f / 5040.0f - b2 / 362880.0f))));
+  }
+  else
+  {
+    c = std::cos(by);
+    s = std::sin(by);
+  }
+
+  return {.c = at.c * c - at.s * s, .s = at.s * c + at.c * s};
+}
 
 /**
  * The direction a vector points, in radians from +x.
@@ -90,54 +174,97 @@ float turned(float from, float to, int sense)
   return d > TWO_PI - 1.0e-4f ? 0.0f : d;
 }
 
+/**
+ * drivenSteps() over points read one by one, so a path's own points need no
+ * copying into lists first.
+ * @param n how many points there are
+ * @param pointAt a DrivenPoint(std::size_t) giving each point
+ * @return the steps
+ */
+template <typename PointAt>
+std::vector<Segment> stepsBetween(std::size_t n, PointAt&& pointAt)
+{
+  std::vector<Segment> out;
+
+  if (n < 2)
+    return out;
+
+  out.reserve(n - 1);
+  DrivenPoint last = pointAt(0);
+
+  for (std::size_t k = 1; k < n; ++k)
+  {
+    const DrivenPoint next = pointAt(k);
+    const float ds = next.along - last.along;
+    const float turn = math::wrapAngle(next.pose.heading - last.pose.heading);
+    last = next;
+
+    // A stop to change direction is the same point again.
+    if (ds < 1.0e-5f)
+      continue;
+
+    const int gear = next.gear < 0 ? -1 : 1;
+    const float k0 = turn / (static_cast<float>(gear) * ds);
+    out.push_back({gear, ds, k0, k0});
+  }
+
+  return out;
+}
+
 } // namespace
 
 Steering::Steering(float kappa, float sigma)
-    : m_kappa(std::max(kappa, 1.0e-4f)), m_sigma(std::max(sigma, 1.0e-4f))
+    : Steering(kappa,
+               sigma,
+               std::make_shared<const std::vector<float>>(
+                   elementaryTurns(kappa, sigma)))
+{
+}
+
+Steering::Steering(float kappa,
+                   float sigma,
+                   std::shared_ptr<const std::vector<float>> elementary)
+    : m_elementary(std::move(elementary)), m_kappa(std::max(kappa, 1.0e-4f)),
+      m_sigma(std::max(sigma, 1.0e-4f))
 {
   const float lc = m_kappa / m_sigma;
-  m_thetaC = 0.5f * m_kappa * lc;
+  m_clothoidTurn = 0.5f * m_kappa * lc;
   const Pose2 c = advance({}, {1, lc, 0.0f, m_kappa}, lc);
   // The arc's centre seen from the clothoid's start, +x along and +y left.
-  const glm::vec2 omega{c.position.x - std::sin(m_thetaC) / m_kappa,
-                        c.position.y + std::cos(m_thetaC) / m_kappa};
-  m_r = glm::length(omega);
-  m_mu = std::atan2(omega.x, omega.y);
-  m_R = 1.0f / m_kappa;
+  const glm::vec2 omega{c.position.x - std::sin(m_clothoidTurn) / m_kappa,
+                        c.position.y + std::cos(m_clothoidTurn) / m_kappa};
+  m_ccRadius = glm::length(omega);
+  m_ccAngle = std::atan2(omega.x, omega.y);
+  m_lockRadius = 1.0f / m_kappa;
+}
 
+std::vector<float> Steering::elementaryTurns(float kappa, float sigma)
+{
   // Elementary turns, smaller than the clothoids allow: for each deflection
   // up to 2 thetaC, the clothoids' length that ends the turn on the CC
-  // circle, interpolated by turnInto(). It's found by bisection once per kappa
-  // and sigma, as every planner call makes its rig's steering and the table
-  // costs milliseconds.
-  static std::mutex cacheMutex;
-  static std::map<std::pair<float, float>, std::vector<float>> cache;
+  // circle, interpolated by turnInto().
+  const Steering at(kappa, sigma, nullptr);
+  const float lc = at.m_kappa / at.m_sigma;
+  const Pose2 c = advance({}, {1, lc, 0.0f, at.m_kappa}, lc);
+  const glm::vec2 omega{
+      c.position.x - std::sin(at.m_clothoidTurn) / at.m_kappa,
+      c.position.y + std::cos(at.m_clothoidTurn) / at.m_kappa};
+  std::vector<float> out(ELEMENTARY_SAMPLES + 1);
+  out[0] = at.m_ccRadius * std::sin(at.m_ccAngle);
+
+  for (int n = 1; n <= ELEMENTARY_SAMPLES; ++n)
   {
-    std::lock_guard lock(cacheMutex);
-
-    if (const auto it = cache.find({m_kappa, m_sigma}); it != cache.end())
-    {
-      m_elementary = it->second;
-      return;
-    }
-  }
-
-  constexpr int SAMPLES = 64;
-  m_elementary.resize(SAMPLES + 1);
-  m_elementary[0] = m_r * std::sin(m_mu);
-
-  for (int n = 1; n <= SAMPLES; ++n)
-  {
-    const float d = 2.0f * m_thetaC * static_cast<float>(n) / SAMPLES;
+    const float d =
+        2.0f * at.m_clothoidTurn * static_cast<float>(n) / ELEMENTARY_SAMPLES;
     const auto miss = [&](float l)
     {
       const float k = d / l;
       const Pose2 a = advance({}, {1, l, 0.0f, k}, l);
       const Pose2 b = advance(a, {1, l, k, 0.0f}, l);
-      return glm::length(b.position - omega) - m_r;
+      return glm::length(b.position - omega) - at.m_ccRadius;
     };
     float lo = 1.0e-3f;
-    float hi = 2.0f * m_r;
+    float hi = 2.0f * at.m_ccRadius;
 
     for (int i = 0; i < 40; ++i)
     {
@@ -149,11 +276,10 @@ Steering::Steering(float kappa, float sigma)
         hi = mid;
     }
 
-    m_elementary[static_cast<std::size_t>(n)] = 0.5f * (lo + hi);
+    out[static_cast<std::size_t>(n)] = 0.5f * (lo + hi);
   }
 
-  std::lock_guard lock(cacheMutex);
-  cache.emplace(std::pair{m_kappa, m_sigma}, m_elementary);
+  return out;
 }
 
 std::vector<std::vector<Segment>>
@@ -168,25 +294,22 @@ Steering::paths(Pose2 from, Pose2 to, const Words& words) const
   return out;
 }
 
-void Steering::paths(Pose2 from,
-                     Pose2 to,
-                     const Words& words,
-                     const Each& each) const
+void Steering::paths(Pose2 from, Pose2 to, const Words& words, Each each) const
 {
-  // When asked, each word is checked to really end at the goal.
-  const Each verified = [&](std::span<const Segment> w)
-  {
-    const Pose2 e = endOf(from, w);
-
-    if (glm::length(e.position - to.position) > 0.02f ||
-        std::abs(math::wrapAngle(e.heading - to.heading)) > 0.01f)
-      return;
-
-    each(w);
-  };
-  const Each& out = words.verify ? verified : each;
   const auto motion = [](Pose2 p, int gear) {
-    return Motion{p.position, gear > 0 ? p.heading : p.heading + PI};
+    return Motion{.d = gear > 0 ? p.heading : p.heading + PI, .p = p.position};
+  };
+  // A family whose mirror in time is another (C|CC and CC|C, C|CSC and
+  // CSC|C) is laid once each way: from the goal back to the start, then driven
+  // the other way round.
+  const auto backwards = [&](std::span<const Segment> w)
+  {
+    Word r;
+
+    for (auto it = w.rbegin(); it != w.rend(); ++it)
+      r.push_back({-it->gear, it->length, it->k1, it->k0});
+
+    each(r.view());
   };
 
   for (int gear : {1, -1})
@@ -194,35 +317,29 @@ void Steering::paths(Pose2 from,
     if ((gear > 0 && !words.forward) || (gear < 0 && !words.reverse))
       continue;
 
-    csc(motion(from, gear), motion(to, gear), gear, out);
-    ccc(motion(from, gear), motion(to, gear), gear, out);
+    csc(motion(from, gear), motion(to, gear), gear, each);
+    ccc(motion(from, gear), motion(to, gear), gear, each);
   }
 
-  if (words.cusps)
-    for (int gear : {1, -1})
-    {
-      threePoint(motion(from, gear), motion(to, gear), gear, out);
+  if (!words.cusps)
+    return;
 
-      if (words.cuspSamples <= 0)
-        continue;
-
-      cuspFirst(
-          motion(from, gear), motion(to, -gear), gear, words.cuspSamples, out);
-      // CSC|C: a C|CSC from the goal back to the start, driven the other way.
-      cuspFirst(motion(to, gear),
-                motion(from, -gear),
-                gear,
-                words.cuspSamples,
-                [&](std::span<const Segment> w)
-                {
-                  Word r;
-
-                  for (auto it = w.rbegin(); it != w.rend(); ++it)
-                    r.push_back({-it->gear, it->length, it->k1, it->k0});
-
-                  out(r.view());
-                });
-    }
+  for (int gear : {1, -1})
+  {
+    const Motion a = motion(from, gear);
+    const Motion aOther = motion(from, -gear);
+    const Motion b = motion(to, gear);
+    const Motion bOther = motion(to, -gear);
+    twoPoint(a, bOther, gear, each);
+    threePoint(a, b, gear, each);
+    cuspThenPair(a, bOther, gear, each);
+    cuspThenPair(b, aOther, gear, backwards);
+    pairCuspPair(a, bOther, gear, each);
+    cuspPairCusp(a, b, gear, each);
+    cuspThenStraight(a, bOther, gear, each);
+    cuspThenStraight(b, aOther, gear, backwards);
+    cuspStraightCusp(a, b, gear, each);
+  }
 }
 
 bool Steering::turn(float deflection,
@@ -235,31 +352,22 @@ bool Steering::turn(float deflection,
   return turnInto(deflection, sense, gear, ccStart, ccEnd, out);
 }
 
-void Steering::ccc(Motion a, Motion b, int gear, const Each& out) const
+void Steering::ccc(Motion a, Motion b, int gear, Each out) const
 {
   // Two CC turns meeting have their centres 2 r apart.
-  const float l = 2.0f * m_r;
+  const float l = 2.0f * m_ccRadius;
+  std::array<glm::vec2, 2> middles;
 
   for (int s : {1, -1})
   {
     const glm::vec2 o1 = centre(a, s, End::Start);
     const glm::vec2 o3 = centre(b, s, End::End);
-    const glm::vec2 v = o3 - o1;
-    const float dist = glm::length(v);
+    const int n = circlesMeet(o1, l, o3, l, middles);
 
-    if (dist < 1.0e-6f || dist > 2.0f * l)
-      continue;
-
-    const glm::vec2 mid = 0.5f * (o1 + o3);
-    const glm::vec2 across{-v.y / dist, v.x / dist};
-    const float h = std::sqrt(std::max(l * l - 0.25f * dist * dist, 0.0f));
-
-    for (float side : {1.0f, -1.0f})
+    for (int k = 0; k < n; ++k)
     {
-      const glm::vec2 om = mid + side * h * across;
-      const float sf = static_cast<float>(s);
-      const float d1 = angleOf(om - o1) + sf * (HALF_PI - m_mu);
-      const float d2 = angleOf(o3 - om) - sf * (HALF_PI - m_mu);
+      const float d1 = meetTo(o1, middles[k], s);
+      const float d2 = meetTo(middles[k], o3, -s);
       Word w;
 
       if (turnInto(turned(a.d, d1, s), s, gear, true, true, w) &&
@@ -276,58 +384,56 @@ glm::vec2 Steering::centre(Motion m, int sense, End end) const
   // and its end at direction - sense (pi/2 - mu), on the CC circle of radius
   // r; a full-lock end is at direction - sense pi/2, on the arc's of radius
   // 1/kappa.
-  const float rho = end == End::Lock ? m_R : m_r;
-  const float startNu = end == End::Start ? m_mu : 0.0f;
-  const float nu = end == End::End ? -m_mu : startNu;
+  const float rho = end == End::Lock ? m_lockRadius : m_ccRadius;
+  const float startNu = end == End::Start ? m_ccAngle : 0.0f;
+  const float nu = end == End::End ? -m_ccAngle : startNu;
   return m.p - rho * math::directionOf(m.d - static_cast<float>(sense) *
                                                  (HALF_PI + nu));
 }
 
-void Steering::csc(Motion a,
-                   Motion b,
-                   int gear,
-                   const Each& out,
-                   bool ccStart) const
+int Steering::circlesMeet(glm::vec2 c1,
+                          float r1,
+                          glm::vec2 c2,
+                          float r2,
+                          std::array<glm::vec2, 2>& out)
+{
+  const glm::vec2 v = c2 - c1;
+  const float d = glm::length(v);
+
+  if (d < 1.0e-6f || d > r1 + r2 || d < std::abs(r1 - r2))
+    return 0;
+
+  const float along = (r1 * r1 - r2 * r2 + d * d) / (2.0f * d);
+  const float h = std::sqrt(std::max(r1 * r1 - along * along, 0.0f));
+  const glm::vec2 u = v / d;
+  const glm::vec2 mid = c1 + along * u;
+  const glm::vec2 left = math::leftOf(u);
+  out = {mid + h * left, mid - h * left};
+  return 2;
+}
+
+void Steering::csc(Motion a, Motion b, int gear, Each out) const
 {
   // Between the circles, the straight's ends: turned to the straight's way,
   // Omega2 - Omega1 is (L + 2 r sin mu, r cos mu (s2 - s1)).
-  const float side = 2.0f * m_r * std::cos(m_mu);
-  const float along = 2.0f * m_r * std::sin(m_mu);
+  const float side = 2.0f * m_ccRadius * std::cos(m_ccAngle);
+  const float along = 2.0f * m_ccRadius * std::sin(m_ccAngle);
 
   for (int s1 : {1, -1})
     for (int s2 : {1, -1})
     {
-      const glm::vec2 o1 = centre(a, s1, ccStart ? End::Start : End::Lock);
+      const glm::vec2 o1 = centre(a, s1, End::Start);
       const glm::vec2 o2 = centre(b, s2, End::End);
-      const glm::vec2 v = o2 - o1;
-      const float dist = glm::length(v);
-      float length = 0.0f;
+      const float across = s1 == s2 ? 0.0f : static_cast<float>(s2) * side;
       float d = 0.0f;
+      float length = 0.0f;
 
-      if (s1 == s2)
-      {
-        if (dist < 1.0e-6f)
-          continue;
-
-        length = dist - along;
-        d = angleOf(v);
-      }
-      else
-      {
-        if (dist < side)
-          continue;
-
-        const float x = std::sqrt(std::max(dist * dist - side * side, 0.0f));
-        length = x - along;
-        d = angleOf(v) - std::atan2(static_cast<float>(s2) * side, x);
-      }
-
-      if (length < -1.0e-5f)
+      if (!straightAcross(o2 - o1, along, across, d, length))
         continue;
 
       Word w;
 
-      if (!turnInto(turned(a.d, d, s1), s1, gear, ccStart, true, w))
+      if (!turnInto(turned(a.d, d, s1), s1, gear, true, true, w))
         continue;
 
       if (length > 1.0e-5f)
@@ -340,85 +446,257 @@ void Steering::csc(Motion a,
     }
 }
 
-void Steering::cuspFirst(Motion a,
-                         Motion b,
-                         int gear,
-                         int samples,
-                         const Each& out) const
+void Steering::cuspPairCusp(Motion a, Motion b, int gear, Each out) const
 {
+  std::array<std::array<glm::vec2, 2>, 2> middles;
+
   for (int s : {1, -1})
   {
-    const float sf = static_cast<float>(s);
     const glm::vec2 o1 = centre(a, s, End::Start);
+    const glm::vec2 o4 = centre(b, -s, End::End);
+    const int n =
+        trapezoid(o1, o4, 2.0f * m_lockRadius, 2.0f * m_ccRadius, middles);
 
-    for (int i = 0; i < samples; ++i)
+    for (int k = 0; k < n; ++k)
     {
-      const float deflection =
-          m_thetaC + (TWO_PI - m_thetaC) * static_cast<float>(i) /
-                         static_cast<float>(std::max(samples, 1));
-      const float d1 = a.d + sf * deflection;
-      const glm::vec2 p = o1 + m_R * math::directionOf(d1 - sf * HALF_PI);
-      Word first;
+      const auto& [o2, o3] = middles[k];
+      const float c1 = cuspTo(o1, o2, s);
+      const float meet = meetTo(o2, o3, s);
+      const float c2 = cuspTo(o3, o4, -s);
+      Word w;
 
-      if (!turnInto(deflection, s, gear, true, false, first))
-        continue;
-
-      // On from the cusp backing the other way, it keeps the same motion
-      // sense: a turn the other way would only go back over the first.
-      csc(
-          {p, d1 + PI},
-          b,
-          -gear,
-          [&](std::span<const Segment> r)
-          {
-            if (r.empty() || r.front().gear != -gear ||
-                (r.front().k0 * static_cast<float>(-gear) * sf) <= 0.0f)
-              return;
-
-            Word w = first;
-
-            for (const Segment& x : r)
-              w.push_back(x);
-
-            out(w.view());
-          },
-          false);
+      if (turnInto(turned(a.d, c1, s), s, gear, true, false, w) &&
+          turnInto(turned(c1 + PI, meet, s), s, -gear, false, true, w) &&
+          turnInto(turned(meet, c2, -s), -s, -gear, true, false, w) &&
+          turnInto(turned(c2 + PI, b.d, -s), -s, gear, false, true, w))
+        out(w.view());
     }
   }
 }
 
-void Steering::threePoint(Motion a, Motion b, int gear, const Each& out) const
+void Steering::cuspStraightCusp(Motion a, Motion b, int gear, Each out) const
 {
-  const float l = 2.0f * m_R;
+  // The turns either side of the straight turn a quarter turn, or the
+  // clothoid's turn where that's more; alpha is what they turn past a
+  // quarter. Each cusp's two circles lie 2 / kappa apart along the straight's
+  // way turned by alpha, so laid in the straight's frame the first circle to
+  // the last is (4 cos(alpha) / kappa + L + 2 r sin mu, the sideways rest).
+  const float alpha = std::max(HALF_PI, m_clothoidTurn) - HALF_PI;
+  const float link = 2.0f * m_lockRadius;
+  const float side = 2.0f * m_ccRadius * std::cos(m_ccAngle);
+  const float along = 2.0f * m_ccRadius * std::sin(m_ccAngle);
+
+  for (int s1 : {1, -1})
+    for (int s2 : {1, -1})
+    {
+      const glm::vec2 o1 = centre(a, s1, End::Start);
+      const glm::vec2 o4 = centre(b, s2, End::End);
+      const float across = (s1 == s2 ? 0.0f : static_cast<float>(s2) * side) +
+                           link * std::sin(alpha) * static_cast<float>(s2 - s1);
+      float d = 0.0f;
+      float length = 0.0f;
+
+      if (!straightAcross(o4 - o1,
+                          2.0f * link * std::cos(alpha) + along,
+                          across,
+                          d,
+                          length))
+        continue;
+
+      const glm::vec2 o2 =
+          o1 + link * math::directionOf(d - static_cast<float>(s1) * alpha);
+      const glm::vec2 o3 =
+          o4 - link * math::directionOf(d + static_cast<float>(s2) * alpha);
+      const float c1 = cuspTo(o1, o2, s1);
+      const float c2 = cuspTo(o3, o4, s2);
+      Word w;
+
+      if (!turnInto(turned(a.d, c1, s1), s1, gear, true, false, w) ||
+          !turnInto(turned(c1 + PI, d, s1), s1, -gear, false, true, w))
+        continue;
+
+      if (length > 1.0e-5f)
+        w.push_back({-gear, length, 0.0f, 0.0f});
+
+      if (turnInto(turned(d, c2, s2), s2, -gear, true, false, w) &&
+          turnInto(turned(c2 + PI, b.d, s2), s2, gear, false, true, w))
+        out(w.view());
+    }
+}
+
+void Steering::cuspThenPair(Motion a, Motion b, int gear, Each out) const
+{
+  std::array<glm::vec2, 2> middles;
 
   for (int s : {1, -1})
   {
-    const float sf = static_cast<float>(s);
     const glm::vec2 o1 = centre(a, s, End::Start);
-    const glm::vec2 o3 = centre(b, s, End::End);
-    const glm::vec2 v = o3 - o1;
-    const float dist = glm::length(v);
+    const glm::vec2 o3 = centre(b, -s, End::End);
+    const int n =
+        circlesMeet(o1, 2.0f * m_lockRadius, o3, 2.0f * m_ccRadius, middles);
 
-    if (dist < 1.0e-6f || dist > 2.0f * l)
-      continue;
-
-    const glm::vec2 mid = 0.5f * (o1 + o3);
-    const glm::vec2 across{-v.y / dist, v.x / dist};
-    const float h = std::sqrt(std::max(l * l - 0.25f * dist * dist, 0.0f));
-
-    for (float side : {1.0f, -1.0f})
+    for (int k = 0; k < n; ++k)
     {
-      const glm::vec2 o2 = mid + side * h * across;
-      const float d1 = angleOf(o2 - o1) + sf * HALF_PI;
-      const float d2 = angleOf(o3 - o2) + sf * HALF_PI;
+      const float c = cuspTo(o1, middles[k], s);
+      const float meet = meetTo(middles[k], o3, s);
       Word w;
 
-      if (turnInto(turned(a.d, d1, s), s, gear, true, false, w) &&
-          turnInto(turned(d1 + PI, d2, s), s, -gear, false, false, w) &&
-          turnInto(turned(d2 + PI, b.d, s), s, gear, false, true, w))
+      if (turnInto(turned(a.d, c, s), s, gear, true, false, w) &&
+          turnInto(turned(c + PI, meet, s), s, -gear, false, true, w) &&
+          turnInto(turned(meet, b.d, -s), -s, -gear, true, true, w))
         out(w.view());
     }
   }
+}
+
+void Steering::cuspThenStraight(Motion a, Motion b, int gear, Each out) const
+{
+  // The turn on from the cusp turns a quarter turn, or the clothoid's turn
+  // where that's more; alpha is what it turns past a quarter. The cusp's two
+  // circles lie 2 / kappa apart along the straight's way turned by alpha, so
+  // laid in the straight's frame the first circle to the last is
+  // (2 cos(alpha) / kappa + L + 2 r sin mu, the sideways rest).
+  const float alpha = std::max(HALF_PI, m_clothoidTurn) - HALF_PI;
+  const float link = 2.0f * m_lockRadius;
+  const float side = 2.0f * m_ccRadius * std::cos(m_ccAngle);
+  const float along = 2.0f * m_ccRadius * std::sin(m_ccAngle);
+
+  for (int s1 : {1, -1})
+    for (int s2 : {1, -1})
+    {
+      const glm::vec2 o1 = centre(a, s1, End::Start);
+      const glm::vec2 o3 = centre(b, s2, End::End);
+      const float across = (s1 == s2 ? 0.0f : static_cast<float>(s2) * side) -
+                           link * std::sin(alpha) * static_cast<float>(s1);
+      float d = 0.0f;
+      float length = 0.0f;
+
+      if (!straightAcross(
+              o3 - o1, link * std::cos(alpha) + along, across, d, length))
+        continue;
+
+      const glm::vec2 o2 =
+          o1 + link * math::directionOf(d - static_cast<float>(s1) * alpha);
+      const float c = cuspTo(o1, o2, s1);
+      Word w;
+
+      if (!turnInto(turned(a.d, c, s1), s1, gear, true, false, w) ||
+          !turnInto(turned(c + PI, d, s1), s1, -gear, false, true, w))
+        continue;
+
+      if (length > 1.0e-5f)
+        w.push_back({-gear, length, 0.0f, 0.0f});
+
+      if (turnInto(turned(d, b.d, s2), s2, -gear, true, true, w))
+        out(w.view());
+    }
+}
+
+float Steering::cuspTo(glm::vec2 from, glm::vec2 to, int sense)
+{
+  return angleOf(to - from) + static_cast<float>(sense) * HALF_PI;
+}
+
+float Steering::meetTo(glm::vec2 from, glm::vec2 to, int sense) const
+{
+  return angleOf(to - from) + static_cast<float>(sense) * (HALF_PI - m_ccAngle);
+}
+
+void Steering::pairCuspPair(Motion a, Motion b, int gear, Each out) const
+{
+  std::array<std::array<glm::vec2, 2>, 2> middles;
+
+  for (int s : {1, -1})
+  {
+    const glm::vec2 o1 = centre(a, s, End::Start);
+    const glm::vec2 o4 = centre(b, s, End::End);
+    const int n =
+        trapezoid(o1, o4, 2.0f * m_ccRadius, 2.0f * m_lockRadius, middles);
+
+    for (int k = 0; k < n; ++k)
+    {
+      const auto& [o2, o3] = middles[k];
+      const float m1 = meetTo(o1, o2, s);
+      const float c = cuspTo(o2, o3, -s);
+      const float m3 = meetTo(o3, o4, -s);
+      Word w;
+
+      if (turnInto(turned(a.d, m1, s), s, gear, true, true, w) &&
+          turnInto(turned(m1, c, -s), -s, gear, true, false, w) &&
+          turnInto(turned(c + PI, m3, -s), -s, -gear, false, true, w) &&
+          turnInto(turned(m3, b.d, s), s, -gear, true, true, w))
+        out(w.view());
+    }
+  }
+}
+
+bool Steering::straightAcross(glm::vec2 between,
+                              float along,
+                              float across,
+                              float& direction,
+                              float& length)
+{
+  const float dist2 = glm::dot(between, between);
+
+  if (dist2 < 1.0e-12f || dist2 < across * across)
+    return false;
+
+  const float x = std::sqrt(std::max(dist2 - across * across, 0.0f));
+  direction = angleOf(between) - std::atan2(across, x);
+  length = x - along;
+  return length >= -1.0e-5f;
+}
+
+void Steering::threePoint(Motion a, Motion b, int gear, Each out) const
+{
+  const float l = 2.0f * m_lockRadius;
+  std::array<glm::vec2, 2> middles;
+
+  for (int s : {1, -1})
+  {
+    const glm::vec2 o1 = centre(a, s, End::Start);
+    const glm::vec2 o3 = centre(b, s, End::End);
+    const int n = circlesMeet(o1, l, o3, l, middles);
+
+    for (int k = 0; k < n; ++k)
+    {
+      const float c1 = cuspTo(o1, middles[k], s);
+      const float c2 = cuspTo(middles[k], o3, s);
+      Word w;
+
+      if (turnInto(turned(a.d, c1, s), s, gear, true, false, w) &&
+          turnInto(turned(c1 + PI, c2, s), s, -gear, false, false, w) &&
+          turnInto(turned(c2 + PI, b.d, s), s, gear, false, true, w))
+        out(w.view());
+    }
+  }
+}
+
+int Steering::trapezoid(glm::vec2 first,
+                        glm::vec2 last,
+                        float side,
+                        float middle,
+                        std::array<std::array<glm::vec2, 2>, 2>& out)
+{
+  const glm::vec2 v = last - first;
+  const float d = glm::length(v);
+
+  if (d < 1.0e-6f)
+    return 0;
+
+  // The middle side is parallel to first-to-last, the trapezoid symmetric
+  // about the perpendicular through its middle.
+  const float x = 0.5f * (d - middle);
+  const float h2 = side * side - x * x;
+
+  if (h2 < 0.0f)
+    return 0;
+
+  const glm::vec2 u = v / d;
+  const glm::vec2 left = std::sqrt(h2) * math::leftOf(u);
+  out = {std::array<glm::vec2, 2>{first + x * u + left, last - x * u + left},
+         std::array<glm::vec2, 2>{first + x * u - left, last - x * u - left}};
+  return 2;
 }
 
 template <class Out>
@@ -429,8 +707,8 @@ bool Steering::turnInto(float deflection,
                         bool ccEnd,
                         Out& out) const
 {
-  const float need =
-      (static_cast<float>(ccStart) + static_cast<float>(ccEnd)) * m_thetaC;
+  const float need = (static_cast<float>(ccStart) + static_cast<float>(ccEnd)) *
+                     m_clothoidTurn;
 
   // Cusp to cusp with no turn, there's nothing to lay.
   if (!ccStart && !ccEnd && deflection < 1.0e-5f)
@@ -444,18 +722,19 @@ bool Steering::turnInto(float deflection,
     // all.
     if (deflection < 1.0e-6f)
     {
-      out.push_back({gear, 2.0f * m_r * std::sin(m_mu), 0.0f, 0.0f});
+      out.push_back(
+          {gear, 2.0f * m_ccRadius * std::sin(m_ccAngle), 0.0f, 0.0f});
       return true;
     }
 
     // Each clothoid's length for that turn, from the table laid once.
     const float x =
-        deflection / need * static_cast<float>(m_elementary.size() - 1);
+        deflection / need * static_cast<float>(m_elementary->size() - 1);
     const std::size_t i =
-        std::min(static_cast<std::size_t>(x), m_elementary.size() - 2);
+        std::min(static_cast<std::size_t>(x), m_elementary->size() - 2);
     const float f = x - static_cast<float>(i);
     const float l =
-        m_elementary[i] + f * (m_elementary[i + 1] - m_elementary[i]);
+        (*m_elementary)[i] + f * ((*m_elementary)[i + 1] - (*m_elementary)[i]);
     const float k = static_cast<float>(gear * sense) * deflection / l;
     out.push_back({gear, l, 0.0f, k});
     out.push_back({gear, l, k, 0.0f});
@@ -480,6 +759,70 @@ bool Steering::turnInto(float deflection,
   return true;
 }
 
+void Steering::twoPoint(Motion a, Motion b, int gear, Each out) const
+{
+  for (int s : {1, -1})
+  {
+    const glm::vec2 o1 = centre(a, s, End::Start);
+    const glm::vec2 o2 = centre(b, s, End::End);
+
+    if (std::abs(glm::length(o2 - o1) - 2.0f * m_lockRadius) > TOUCHING)
+      continue;
+
+    const float c = cuspTo(o1, o2, s);
+    Word w;
+
+    if (turnInto(turned(a.d, c, s), s, gear, true, false, w) &&
+        turnInto(turned(c + PI, b.d, s), s, -gear, false, true, w))
+      out(w.view());
+  }
+}
+
+TrailerAlong::TrailerAlong(const Towed* trailer,
+                           const Segment& seg,
+                           float hitch)
+    : m_hitch(hitch), m_seg(seg),
+      m_steps(std::max<int64_t>(
+          1,
+          static_cast<int64_t>(std::ceil(seg.length / HITCH_STEP)))),
+      m_trailer(trailer)
+{
+}
+
+float TrailerAlong::end()
+{
+  while (m_trailer && m_at < m_steps)
+    step();
+
+  return m_hitch;
+}
+
+float TrailerAlong::between(int part, int parts) const
+{
+  const float from =
+      m_seg.length * static_cast<float>(m_at) / static_cast<float>(m_steps);
+  const float to =
+      m_seg.length * static_cast<float>(part) / static_cast<float>(parts);
+  const float k = m_seg.length > 0.0f
+                      ? m_seg.k0 + (m_seg.k1 - m_seg.k0) *
+                                       (0.5f * (from + to) / m_seg.length)
+                      : m_seg.k0;
+  return hitchStep(
+      *m_trailer, m_hitch, static_cast<float>(m_seg.gear) * (to - from), k);
+}
+
+void TrailerAlong::step()
+{
+  const float steps = static_cast<float>(m_steps);
+  const float k = m_seg.k0 + (m_seg.k1 - m_seg.k0) *
+                                 ((static_cast<float>(m_at) + 0.5f) / steps);
+  m_hitch = hitchStep(*m_trailer,
+                      m_hitch,
+                      static_cast<float>(m_seg.gear) * (m_seg.length / steps),
+                      k);
+  ++m_at;
+}
+
 Pose2 advance(Pose2 from, const Segment& seg, float s)
 {
   const float g = static_cast<float>(seg.gear);
@@ -487,16 +830,15 @@ Pose2 advance(Pose2 from, const Segment& seg, float s)
 
   if (std::abs(dk) < 1.0e-9f || seg.length <= 0.0f)
   {
-    const float k = seg.k0;
-
-    if (std::abs(k) < 1.0e-7f)
-      return {from.position + g * s * math::directionOf(from.heading),
-              from.heading};
-
-    const float h = from.heading + g * k * s;
-    const glm::vec2 d{std::sin(h) - std::sin(from.heading),
-                      std::cos(from.heading) - std::cos(h)};
-    return {from.position + d / k, h};
+    // Along the chord, at the heading halfway round: the difference of two
+    // sines over a small curvature loses every digit a float has, so a
+    // nearly straight arc would drift centimetres a metre.
+    const float half = 0.5f * g * seg.k0 * s;
+    const float sinc = std::abs(half) < SMALL_TURN ? 1.0f - half * half / 6.0f
+                                                   : std::sin(half) / half;
+    return {
+        from.position + g * s * sinc * math::directionOf(from.heading + half),
+        from.heading + 2.0f * half};
   }
 
   // A clothoid: heading quadratic in s, positions by 3-point Gauss-Legendre
@@ -523,12 +865,65 @@ Pose2 advance(Pose2 from, const Segment& seg, float s)
   return {p, headingAt(s)};
 }
 
+std::vector<Segment> drivenSteps(std::span<const Pose2> poses,
+                                 std::span<const float> along,
+                                 std::span<const int> gears)
+{
+  return stepsBetween(std::min({poses.size(), along.size(), gears.size()}),
+                      [&](std::size_t k) {
+                        return DrivenPoint{.along = along[k],
+                                           .gear = gears[k],
+                                           .pose = poses[k]};
+                      });
+}
+
+std::vector<Segment> drivenSteps(const VehiclePath& path)
+{
+  return stepsBetween(path.points.size(),
+                      [&](std::size_t k)
+                      {
+                        const PathPoint& p = path.points[k];
+                        return DrivenPoint{
+                            .along = p.s, .gear = p.gear, .pose = p.pose};
+                      });
+}
+
 Pose2 endOf(Pose2 from, std::span<const Segment> segments)
 {
   for (const Segment& seg : segments)
     from = advance(from, seg, seg.length);
 
   return from;
+}
+
+float hitchStep(const Towed& trailer, float hitch, float ds, float k)
+{
+  // An off-axle hitch, d(angle) = d(turn) (1 + hitchBehind cos(angle) /
+  // drawbar) - d(distance) sin(angle) / drawbar, integrated by RK4 in steps
+  // of at most HITCH_STEP.
+  const float hb = trailer.hitchBehind;
+  const float db = std::max(trailer.drawbar, LEAST_DRAWBAR);
+  const float turn = ds * k;
+  const int steps = std::max(
+      1,
+      static_cast<int>(
+          std::ceil(std::max(std::abs(ds), std::abs(turn) * hb) / HITCH_STEP)));
+  const float s = ds / static_cast<float>(steps);
+  const float t = turn / static_cast<float>(steps);
+  const auto rate = [&](SinCos a)
+  { return t * (1.0f + hb * a.c / db) - s * a.s / db; };
+
+  for (int i = 0; i < steps; ++i)
+  {
+    const SinCos at{.c = std::cos(hitch), .s = std::sin(hitch)};
+    const float k1 = rate(at);
+    const float k2 = rate(turnedBy(at, 0.5f * k1));
+    const float k3 = rate(turnedBy(at, 0.5f * k2));
+    const float k4 = rate(turnedBy(at, k3));
+    hitch += (k1 + 2.0f * k2 + 2.0f * k3 + k4) / 6.0f;
+  }
+
+  return math::wrapAngle(hitch);
 }
 
 float lengthOf(std::span<const Segment> segments)
@@ -554,44 +949,7 @@ std::vector<Segment> reversed(std::span<const Segment> segments)
   return out;
 }
 
-float hitchStep(const Trailer& trailer, float hitch, float ds, float k)
-{
-  // An off-axle hitch, d(angle) = d(turn) (1 + hitchBehind cos(angle) /
-  // drawbar) - d(distance) sin(angle) / drawbar, integrated by RK4 in steps
-  // of at most 0.35 m.
-  const float hb = trailer.hitchBehind;
-  const float db = std::max(trailer.drawbar, 0.1f);
-  const float turn = ds * k;
-  const int steps = std::max(
-      1,
-      static_cast<int>(
-          std::ceil(std::max(std::abs(ds), std::abs(turn) * hb) / 0.35f)));
-  const float s = ds / static_cast<float>(steps);
-  const float t = turn / static_cast<float>(steps);
-  const auto rate = [&](float a)
-  { return t * (1.0f + hb * std::cos(a) / db) - s * std::sin(a) / db; };
-
-  for (int i = 0; i < steps; ++i)
-  {
-    const float k1 = rate(hitch);
-    const float k2 = rate(hitch + 0.5f * k1);
-    const float k3 = rate(hitch + 0.5f * k2);
-    const float k4 = rate(hitch + k3);
-    hitch += (k1 + 2.0f * k2 + 2.0f * k3 + k4) / 6.0f;
-  }
-
-  return math::wrapAngle(hitch);
-}
-
-Pose2 trailerPose(const Trailer& trailer, Pose2 pose, float hitch)
-{
-  const float heading = math::wrapAngle(pose.heading - hitch);
-  const glm::vec2 at =
-      pose.position - math::directionOf(pose.heading) * trailer.hitchBehind;
-  return {at - math::directionOf(heading) * trailer.drawbar, heading};
-}
-
-void sample(VehiclePath& path, float step, const Trailer* trailer, int leg)
+void sample(VehiclePath& path, float step, const Towed* trailer, int leg)
 {
   path.points.clear();
   Pose2 at = path.start;
@@ -608,6 +966,7 @@ void sample(VehiclePath& path, float step, const Trailer* trailer, int leg)
     pt.leg = leg;
     path.points.push_back(pt);
   };
+  const auto anyAngle = [](float, float) { return true; };
 
   if (path.segments.empty())
   {
@@ -628,22 +987,15 @@ void sample(VehiclePath& path, float step, const Trailer* trailer, int leg)
       push(at, seg.k0, seg.gear);
 
     const int n = std::max(1, static_cast<int>(std::ceil(seg.length / step)));
+    TrailerAlong along(trailer, seg, hitch);
     float done = 0.0f;
 
     for (int i = 1; i <= n; ++i)
     {
       const float t =
           seg.length * static_cast<float>(i) / static_cast<float>(n);
-      const float k =
-          seg.k0 + (seg.k1 - seg.k0) * (t / std::max(seg.length, 1.0e-6f));
-      const float mid =
-          seg.k0 + (seg.k1 - seg.k0) *
-                       (0.5f * (t + done) / std::max(seg.length, 1.0e-6f));
-
-      if (trailer)
-        hitch = hitchStep(
-            *trailer, hitch, static_cast<float>(seg.gear) * (t - done), mid);
-
+      const float k = seg.k0 + (seg.k1 - seg.k0) * (t / seg.length);
+      hitch = *along.to(i, n, anyAngle);
       s += t - done;
       done = t;
       push(advance(at, seg, t), k, seg.gear);
@@ -654,52 +1006,12 @@ void sample(VehiclePath& path, float step, const Trailer* trailer, int leg)
   }
 }
 
-std::vector<Segment> drivenSteps(std::span<const Pose2> poses,
-                                 std::span<const float> along,
-                                 std::span<const int> gears)
+Pose2 trailerPose(const Towed& trailer, Pose2 pose, float hitch)
 {
-  std::vector<Segment> out;
-  const std::size_t n = std::min({poses.size(), along.size(), gears.size()});
-
-  if (n < 2)
-    return out;
-
-  out.reserve(n - 1);
-
-  for (std::size_t k = 1; k < n; ++k)
-  {
-    const float ds = along[k] - along[k - 1];
-
-    // A stop to change direction is the same point again.
-    if (ds < 1.0e-5f)
-      continue;
-
-    const int gear = gears[k] < 0 ? -1 : 1;
-    const float k0 = math::wrapAngle(poses[k].heading - poses[k - 1].heading) /
-                     (static_cast<float>(gear) * ds);
-    out.push_back({gear, ds, k0, k0});
-  }
-
-  return out;
-}
-
-std::vector<Segment> drivenSteps(const VehiclePath& path)
-{
-  std::vector<Pose2> poses;
-  std::vector<float> along;
-  std::vector<int> gears;
-  poses.reserve(path.points.size());
-  along.reserve(path.points.size());
-  gears.reserve(path.points.size());
-
-  for (const PathPoint& p : path.points)
-  {
-    poses.push_back(p.pose);
-    along.push_back(p.s);
-    gears.push_back(p.gear);
-  }
-
-  return drivenSteps(poses, along, gears);
+  const float heading = math::wrapAngle(pose.heading - hitch);
+  const glm::vec2 at =
+      pose.position - math::directionOf(pose.heading) * trailer.hitchBehind;
+  return {at - math::directionOf(heading) * trailer.drawbar, heading};
 }
 
 } // namespace sfs::nav::vehicle

@@ -3,7 +3,10 @@
 #include "engine/core/jobs/jobCapture.h"
 #include "engine/core/jobs/jobSystem.h"
 #include "engine/core/jobs/workerPool.h"
+#include "engine/core/util/profiling.h"
 #include "engine/runtime/navigation/planScheduler.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <any>
@@ -12,9 +15,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1014,6 +1020,43 @@ int main()
         job(2, PlanScheduler::Deadline::in(16.0), 1.0f, true);
     CHECK(run.playTo(5.0, 1.0, {busy, ahead}) ==
           (std::vector<std::pair<int, int>>{{3, 2}}));
+  }
+
+  TEST("a job's tasks should be timed as job/ and its label's kind")
+  {
+    const std::filesystem::path report =
+        std::filesystem::temp_directory_path() / "sfs-scheduler-kinds.json";
+    sfs::profiling::configure({.report = report});
+    TestClock clock;
+    {
+      PlanScheduler s(on(clock, 2));
+      const auto work = [](const std::atomic<bool>&) { return std::any(0); };
+      const PlanScheduler::JobId trip =
+          s.submitOne(1, "Sweeper 1: trip", clock.now(), work);
+      const PlanScheduler::JobId graph =
+          s.submitOne(2, "coarse graph", clock.now(), work);
+      waitUntil(
+          [&] { return s.collect(trip).state == PlanScheduler::State::Done; });
+      waitUntil(
+          [&] { return s.collect(graph).state == PlanScheduler::State::Done; });
+    }
+    sfs::profiling::endFrame();
+    sfs::profiling::finish();
+    sfs::profiling::configure({});
+    std::ifstream in(report);
+    const nlohmann::json rows = nlohmann::json::parse(in, nullptr, false)
+                                    .value("scopes", nlohmann::json());
+    const auto calls = [&rows](const std::string& name)
+    {
+      for (const nlohmann::json& row : rows)
+        if (row.value("name", "") == name)
+          return row.value("calls", 0);
+
+      return 0;
+    };
+    CHECK(calls("job/trip") == 1);
+    CHECK(calls("job/coarse graph") == 1);
+    std::filesystem::remove(report);
   }
 
   return testing::report("schedulerTests");

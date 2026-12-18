@@ -1,12 +1,15 @@
 #pragma once
 
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/grid.h"
 #include "engine/runtime/navigation/space.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 
 #include <cstddef>
 #include <memory>
+#include <span>
+#include <tuple>
 #include <vector>
 
 namespace sfs::nav
@@ -50,14 +53,53 @@ public:
   };
 
   /**
+   * Ground a route is kept off for one ask: the cells whose middles are
+   * within `radius` of `centre`, as a planner bars a stretch its fine search
+   * found no way along and routes again round it.
+   */
+  struct Bar
+  {
+    /** Its middle. */
+    glm::vec2 centre{0.0f};
+    /** Metres round its middle. */
+    float radius = 0.0f;
+  };
+
+  /**
    * A game's own edge, such as a dirt path: routing along it, within `width`
    * of its middle line (the cells whose middles are), costs `factor` (< 1) a
    * metre; where edges cross, the least.
    */
   struct Edge
   {
-    /** Whether two edges are the same, every field. */
-    bool operator==(const Edge&) const = default;
+    /**
+     * Every field, in order, for comparing edges.
+     * @return the fields, tied
+     */
+    inline auto key() const
+    {
+      return std::tie(a.x, a.y, b.x, b.y, factor, width);
+    }
+
+    /**
+     * Orders edges by every field, for sorting.
+     * @param other the other edge
+     * @return true when this one comes first
+     */
+    inline bool operator<(const Edge& other) const
+    {
+      return key() < other.key();
+    }
+
+    /**
+     * Whether two edges are the same, every field.
+     * @param other the other edge
+     * @return true when they are
+     */
+    inline bool operator==(const Edge& other) const
+    {
+      return key() == other.key();
+    }
 
     /** Where its middle line starts. */
     glm::vec2 a{0.0f};
@@ -120,13 +162,15 @@ public:
    * @param halfWidth metres the agent takes either side of its middle line
    * @param narrows if given, filled with the tight places on the way
    * @param tight metres to spare either side under which a place is tight
+   * @param barred ground kept off for this route; none by default
    * @return the corridor's polyline, `from` to `to`; empty for none
    */
   std::vector<glm::vec2> route(glm::vec2 from,
                                glm::vec2 to,
                                float halfWidth,
                                std::vector<Pose2>* narrows = nullptr,
-                               float tight = 0.6f) const;
+                               float tight = 0.6f,
+                               std::span<const Bar> barred = {}) const;
   /**
    * This graph with `edges` as its game's edges instead of those it has: a
    * new graph sharing this one's clearance grid, only the cells round the
@@ -138,6 +182,12 @@ public:
   std::shared_ptr<CoarseGraph> withEdges(const std::vector<Edge>& edges) const;
 
 private:
+  /**
+   * The box of ground an edge's cells lie in.
+   * @param e the edge
+   * @return the box
+   */
+  static Rect boxOf(const Edge& e);
   /**
    * The middle of a cell.
    * @param i the cell's index
@@ -163,6 +213,14 @@ private:
    * @return its index; -1 outside the area
    */
   int index(glm::vec2 p) const;
+  /**
+   * Whether a cell is barred for a route.
+   * @param i the cell's index
+   * @param barred ground kept off
+   * @return true when its middle is within a bar
+   */
+  bool isBarred(int i, std::span<const Bar> barred) const;
+
   /**
    * Whether a cell is open to an agent: at least `need` from every solid.
    * @param i the cell's index
@@ -197,12 +255,14 @@ private:
    * @param from where it starts
    * @param to where it ends
    * @param need metres the corridor's cells keep from every solid
+   * @param barred ground kept off
    * @return the polyline, `from` to `to`
    */
   std::vector<glm::vec2> pullStraight(const std::vector<int>& cells,
                                       glm::vec2 from,
                                       glm::vec2 to,
-                                      float need) const;
+                                      float need,
+                                      std::span<const Bar> barred) const;
   /**
    * The cheapest way between two open cells by A* over the grid, keeping off
    * solids where there's room: only the cells it reaches are looked at, as a
@@ -211,9 +271,14 @@ private:
    * @param t the goal cell's index
    * @param halfWidth metres the agent takes either side of its middle line
    * @param need metres the way's cells keep from every solid
+   * @param barred ground kept off
    * @return the way's cells, `s` to `t`; empty when there's none
    */
-  std::vector<int> search(int s, int t, float halfWidth, float need) const;
+  std::vector<int> search(int s,
+                          int t,
+                          float halfWidth,
+                          float need,
+                          std::span<const Bar> barred) const;
   /**
    * The open cell nearest a point within a few metres, as for a start beside
    * a wall or in a garage.
@@ -234,14 +299,12 @@ private:
   std::vector<Edge> m_edges;
   /** Each cell's routing cost factor, from the edges; 1 off them. */
   std::vector<float> m_factor;
-  /** Cells down. */
-  int m_h = 0;
+  /** Its cells, from the area's low corner. */
+  Grid2 m_grid;
   /** The least cost factor of any cell. */
   float m_least = 1.0f;
   /** How the grid is laid out and priced. */
   Options m_options;
-  /** Cells across. */
-  int m_w = 0;
 };
 
 } // namespace sfs::nav

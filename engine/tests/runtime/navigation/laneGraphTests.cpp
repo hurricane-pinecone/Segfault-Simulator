@@ -1,5 +1,6 @@
 #include "../../testHarness.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/laneCost.h"
 #include "engine/runtime/navigation/laneGraph.h"
 #include "engine/runtime/navigation/planState.h"
 #include "engine/runtime/navigation/space.h"
@@ -11,9 +12,11 @@
 
 #include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_int2.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +29,12 @@ using namespace sfs::nav::vehicle;
 
 namespace
 {
+
+// Corners priced at nothing.
+float freeTurns(float, float, float) { return 0.0f; }
+
+// No way there off the lanes.
+float noFreeWay() { return FOREVER; }
 
 // A straight line of points `step` apart from a to b.
 std::vector<glm::vec2> line(glm::vec2 a, glm::vec2 b, float step = 1.0f)
@@ -58,23 +67,29 @@ void road(LaneGraph& g,
   g.addLane({b, a, line(pb - left * side, pa - left * side), speed, cost, tag});
 }
 
-// The heading at the middle of a stretch.
+// The heading at the middle of a stretch's line.
 float headingOf(const LaneGraph::Stretch& s)
 {
-  return s.poses[s.poses.size() / 2].heading;
+  const std::size_t k = s.line.size() / 2;
+  const glm::vec2 d = s.line[k] - s.line[k - 1];
+  return std::atan2(d.y, d.x);
 }
 
 // A stretch's poses as they're driven, as a lane trip checks them.
-std::vector<Segment> stepsOf(const LaneGraph::Stretch& s)
+std::vector<Segment> stepsOf(const LaneTrip::Stretch& s)
 {
-  std::vector<float> along{0.0f};
-  along.reserve(s.poses.size());
+  return drivenSteps(s.poses, s.along, std::vector<int>(s.poses.size(), 1));
+}
 
-  for (std::size_t k = 1; k < s.poses.size(); ++k)
-    along.push_back(along.back() + glm::distance(s.poses[k].position,
-                                                 s.poses[k - 1].position));
+// The tags of a way's stretches, in order.
+std::vector<uint32_t> tagsOf(const std::vector<LaneGraph::Stretch>& way)
+{
+  std::vector<uint32_t> tags;
 
-  return drivenSteps(s.poses, along, std::vector<int>(s.poses.size(), 1));
+  for (const auto& s : way)
+    tags.insert(tags.end(), s.tags.begin(), s.tags.end());
+
+  return tags;
 }
 
 // A truck the trips are planned for.
@@ -100,30 +115,33 @@ int main()
     const int b = g.addNode({400, 0});
     road(g, a, b, 1.5f);
     LaneGraph::Options o;
-    const auto east = g.route({20, -10}, {380, -10}, o);
+    const auto east = g.route({20, -10}, {380, -10}, o, noFreeWay, freeTurns);
     CHECK(east.has_value());
 
     if (east)
     {
       CHECK(east->size() == 1u);
       // Going east, it keeps on the left, at y = +1.5.
-      CHECK(std::abs(east->front().poses[10].position.y - 1.5f) < 0.01f);
+      CHECK(std::abs(east->front().line[10].y - 1.5f) < 0.01f);
       CHECK(std::abs(headingOf(east->front())) < 0.01f);
-      // It starts `lead` on from where it gets on, and ends `lead` short.
-      CHECK(std::abs(east->front().poses.front().position.x -
-                     (20.0f + o.lead)) < 0.6f);
-      CHECK(std::abs(east->front().poses.back().position.x -
-                     (380.0f - o.lead)) < 0.6f);
+      // It's driven from `lead` on from where it gets on, to `lead` short of
+      // where it gets off.
+      const LaneGraph::Stretch& s = east->front();
+      const std::vector<float> along = cumulativeLength(s.line);
+      CHECK(std::abs(pointAlong(s.line, along, s.from).x - (20.0f + o.lead)) <
+            0.01f);
+      CHECK(std::abs(pointAlong(s.line, along, s.to).x - (380.0f - o.lead)) <
+            0.01f);
     }
 
-    const auto west = g.route({380, 10}, {20, 10}, o);
+    const auto west = g.route({380, 10}, {20, 10}, o, noFreeWay, freeTurns);
     CHECK(west.has_value());
 
     if (west)
-      CHECK(std::abs(west->front().poses[10].position.y + 1.5f) < 0.01f);
+      CHECK(std::abs(west->front().line[10].y + 1.5f) < 0.01f);
   }
 
-  TEST("the cheapest way through the network should be taken by A*")
+  TEST("the quickest way through the network should be taken by A*")
   {
     // A square: west-south-east the long way, a cheap diagonal across.
     LaneGraph g;
@@ -136,16 +154,12 @@ int main()
     road(g, sw, nw, 0.0f, 10.0f, 3);
     road(g, nw, ne, 0.0f, 10.0f, 4);
     LaneGraph::Options o;
-    const auto r = g.route({100, -5}, {205, 100}, o);
+    const auto r = g.route({100, -5}, {205, 100}, o, noFreeWay, freeTurns);
     CHECK(r.has_value());
 
     if (r)
     {
-      std::vector<uint32_t> tags;
-
-      for (const auto& s : *r)
-        tags.insert(tags.end(), s.tags.begin(), s.tags.end());
-
+      const std::vector<uint32_t> tags = tagsOf(*r);
       CHECK(tags.size() == 2u);
 
       if (tags.size() == 2)
@@ -160,8 +174,13 @@ int main()
 
       if (r->size() == 2)
       {
-        CHECK(r->front().poses.back().position.x < 200.0f - o.radius);
-        CHECK(r->back().poses.front().position.y > o.radius);
+        const LaneGraph::Stretch& before = r->front();
+        const LaneGraph::Stretch& after = r->back();
+        CHECK(pointAlong(before.line, cumulativeLength(before.line), before.to)
+                  .x < 200.0f - o.radius);
+        CHECK(
+            pointAlong(after.line, cumulativeLength(after.line), after.from).y >
+            o.radius);
       }
     }
 
@@ -176,7 +195,7 @@ int main()
     road(h, se2, ne2, 0.0f, 10.0f, 2);
     road(h, sw2, nw2, 0.0f, 10.0f, 3);
     road(h, nw2, ne2, 0.0f, 10.0f, 4);
-    const auto round = h.route({-5, 20}, {205, 120}, o);
+    const auto round = h.route({-5, 20}, {205, 120}, o, noFreeWay, freeTurns);
     CHECK(round.has_value());
 
     if (round)
@@ -191,19 +210,207 @@ int main()
     const int b = g.addNode({400, 0});
     road(g, a, b, 1.5f);
     LaneGraph::Options o;
-    // Straight there is quicker.
-    CHECK(!g.route({100, -25}, {130, -25}, o).has_value());
+    // Straight there is quicker: 30 m off the lanes against getting on and
+    // off over 23.5 m each way.
+    const auto straightThere = [&] { return 30.0f / o.offSpeed; };
+    CHECK(!g.route({100, -25}, {130, -25}, o, straightThere, freeTurns)
+               .has_value());
+    // The same trip with nothing quicker off the lanes takes them.
+    CHECK(g.route({100, -25}, {130, -25}, o, noFreeWay, freeTurns).has_value());
     // The start is out of reach.
-    CHECK(!g.route({100, -60}, {300, -10}, o).has_value());
+    CHECK(
+        !g.route({100, -60}, {300, -10}, o, noFreeWay, freeTurns).has_value());
     LaneGraph empty;
-    CHECK(!empty.route({0, 0}, {100, 0}, o).has_value());
+    CHECK(!empty.route({0, 0}, {100, 0}, o, noFreeWay, freeTurns).has_value());
     // A one-way lane the wrong way: no way through.
     LaneGraph one;
     const int c = one.addNode({0, 0});
     const int d = one.addNode({400, 0});
     one.addLane({c, d, line({0, 0}, {400, 0}), 10.0f, 1.0f, 0});
-    CHECK(one.route({20, 5}, {380, 5}, o).has_value());
-    CHECK(!one.route({380, 5}, {20, 5}, o).has_value());
+    CHECK(one.route({20, 5}, {380, 5}, o, noFreeWay, freeTurns).has_value());
+    CHECK(!one.route({380, 5}, {20, 5}, o, noFreeWay, freeTurns).has_value());
+  }
+
+  TEST("lanes should be priced by time: a longer fast road beats a short "
+       "slow track, and the lanes against going off them in seconds")
+  {
+    // A slow track straight across (tag 1) and a fast road round three sides
+    // of a rectangle (tags 2, 3, 4), from west to east.
+    LaneGraph g;
+    const int w = g.addNode({0, 0});
+    const int e = g.addNode({300, 0});
+    const int nw = g.addNode({0, 60});
+    const int ne = g.addNode({300, 60});
+    road(g, w, e, 0.0f, 3.0f, 1);
+    road(g, w, nw, 0.0f, 20.0f, 2);
+    road(g, nw, ne, 0.0f, 20.0f, 3);
+    road(g, ne, e, 0.0f, 20.0f, 4);
+    LaneGraph::Options o;
+    o.endSlack = 0.0f;
+    // By metres the track is shorter (300 m against 420 m); by time the road
+    // is quicker (21 s against 100 s).
+    const auto quick = g.route({-5, -2}, {305, -2}, o, noFreeWay, freeTurns);
+    CHECK(quick.has_value());
+
+    if (quick)
+      CHECK(tagsOf(*quick) == (std::vector<uint32_t>{2, 3, 4}));
+
+    // Held to the track's speed on every lane, the track is quicker again.
+    LaneGraph::Options slow = o;
+    slow.topSpeed = 3.0f;
+    const auto held = g.route({-5, -2}, {305, -2}, slow, noFreeWay, freeTurns);
+    CHECK(held.has_value());
+
+    if (held)
+      CHECK(tagsOf(*held) == (std::vector<uint32_t>{1}));
+
+    // Going 20 m/s off the lanes too, there in 20 s is quicker than the
+    // road's 21 s and more: none.
+    LaneGraph::Options fast = o;
+    fast.offSpeed = 20.0f;
+    const auto quicker = [] { return 20.0f; };
+    CHECK(!g.route({-5, -2}, {305, -2}, fast, quicker, freeTurns).has_value());
+    // Never asked when the lanes beat straight there off them: 310 m at
+    // offSpeed is 62 s.
+    int asked = 0;
+    const auto counted = [&]
+    {
+      ++asked;
+      return 0.0f;
+    };
+    CHECK(g.route({-5, -2}, {305, -2}, o, counted, freeTurns).has_value());
+    CHECK(asked == 0);
+  }
+
+  TEST("corners should be priced by their angle, and never a U-turn at a "
+       "node")
+  {
+    // A 2 x 2 grid of 100 m squares, from its south-west corner to its
+    // north-east: every way along it is 400 m, an L with one corner or a
+    // staircase with more.
+    LaneGraph g;
+    int n[3][3];
+
+    for (int y = 0; y < 3; ++y)
+      for (int x = 0; x < 3; ++x)
+        n[y][x] = g.addNode(
+            {100.0f * static_cast<float>(x), 100.0f * static_cast<float>(y)});
+
+    uint32_t tag = 0;
+
+    for (int y = 0; y < 3; ++y)
+      for (int x = 0; x < 3; ++x)
+      {
+        if (x < 2)
+          road(g, n[y][x], n[y][x + 1], 0.0f, 10.0f, tag++);
+
+        if (y < 2)
+          road(g, n[y][x], n[y + 1][x], 0.0f, 10.0f, tag++);
+      }
+
+    LaneGraph::Options o;
+    o.endSlack = 0.0f;
+    int corners = 0;
+    float angle = 0.0f;
+    const auto priced = [&](float turn, float in, float out)
+    {
+      ++corners;
+      angle = turn;
+      CHECK(in == 10.0f);
+      CHECK(out == 10.0f);
+      return 20.0f * turn;
+    };
+    const auto r = g.route({-5, 0}, {200, 205}, o, noFreeWay, priced);
+    CHECK(r.has_value());
+    CHECK(corners > 0);
+    CHECK(std::abs(angle - 0.5f * PI) < 0.01f);
+
+    // One corner: two stretches, either side of it.
+    if (r)
+      CHECK(r->size() == 2u);
+
+    // A dead end: on the lane going east, the goal behind it on the lane going
+    // west. Turning back at the end is never taken, so there's no way...
+    LaneGraph dead;
+    const int a = dead.addNode({0, 0});
+    const int b = dead.addNode({400, 0});
+    road(dead, a, b, 1.5f);
+    CHECK(
+        !dead.route({300, 4}, {100, -4}, o, noFreeWay, freeTurns).has_value());
+    // ...till a loop at the end takes it round.
+    const int c = dead.addNode({450, 50});
+    const int d = dead.addNode({450, -50});
+    dead.addLane({b, c, line({400, 0}, {450, 50}), 10.0f, 1.0f, 7});
+    dead.addLane({c, d, line({450, 50}, {450, -50}), 10.0f, 1.0f, 8});
+    dead.addLane({d, b, line({450, -50}, {400, 0}), 10.0f, 1.0f, 9});
+    const auto loop = dead.route({300, 4}, {100, -4}, o, noFreeWay, freeTurns);
+    CHECK(loop.has_value());
+
+    if (loop)
+    {
+      const std::vector<uint32_t> tags = tagsOf(*loop);
+      CHECK(std::find(tags.begin(), tags.end(), 8u) != tags.end());
+    }
+  }
+
+  TEST("the nearest lane should be the same as a scan of every segment of "
+       "every lane")
+  {
+    // A 12 x 12 grid of roads, and points all over it and round it.
+    LaneGraph g;
+    int n[12][12];
+
+    for (int y = 0; y < 12; ++y)
+      for (int x = 0; x < 12; ++x)
+        n[y][x] = g.addNode(
+            {40.0f * static_cast<float>(x), 40.0f * static_cast<float>(y)});
+
+    for (int y = 0; y < 12; ++y)
+      for (int x = 0; x < 12; ++x)
+      {
+        if (x < 11)
+          road(g, n[y][x], n[y][x + 1], 1.5f);
+
+        if (y < 11)
+          road(g, n[y][x], n[y + 1][x], 1.5f);
+      }
+
+    int checked = 0;
+    int same = 0;
+
+    for (int i = 0; i < 400; ++i)
+    {
+      const glm::vec2 p{-100.0f + 2.13f * static_cast<float>(i % 300),
+                        -80.0f + 1.71f * static_cast<float>((i * 37) % 400)};
+      LaneGraph::Spot scan;
+      scan.distance = FOREVER;
+
+      for (std::size_t l = 0; l < g.lanes().size(); ++l)
+      {
+        const std::vector<glm::vec2>& ln = g.lanes()[l].line;
+        float along = 0.0f;
+
+        for (std::size_t k = 0; k + 1 < ln.size(); ++k)
+        {
+          const float t = projectOnSegment(p, ln[k], ln[k + 1]);
+          const float dist = glm::distance(p, glm::mix(ln[k], ln[k + 1], t));
+
+          if (dist < scan.distance)
+            scan = {static_cast<int>(l),
+                    along + t * glm::distance(ln[k], ln[k + 1]),
+                    dist};
+
+          along += glm::distance(ln[k], ln[k + 1]);
+        }
+      }
+
+      const LaneGraph::Spot got = g.nearest(p, FOREVER);
+      ++checked;
+      same += got.lane == scan.lane && got.distance == scan.distance &&
+              std::abs(got.along - scan.along) < 1.0e-3f;
+    }
+
+    CHECK(same == checked);
   }
 
   TEST("a lane trip should join its stretches with searched windows, one "
@@ -377,6 +584,163 @@ int main()
                   trip->stretches,
                   trip->windowMs);
     }
+  }
+
+  TEST("a lane stretch should be driven fitted with clothoids: a lane drawn "
+       "as a polygon round a circle is driven round the circle itself, its "
+       "curvature steady, with no kinks at the polygon's corners")
+  {
+    // A lane round 120 degrees of a circle of 50 m, drawn with a point every
+    // 6 degrees: a kink of 0.105 rad at each.
+    constexpr float RADIUS = 50.0f;
+    LaneGraph g;
+    std::vector<glm::vec2> arc;
+
+    for (int k = 0; k <= 20; ++k)
+    {
+      const float a = -0.5f * PI + static_cast<float>(k) * PI / 30.0f;
+      arc.push_back(RADIUS * glm::vec2(std::cos(a), std::sin(a)));
+    }
+
+    const int a = g.addNode(arc.front());
+    const int b = g.addNode(arc.back());
+    g.addLane({a, b, arc, 10.0f, 1.0f, 0});
+    LaneTripRequest q;
+    q.plan.vehicle = truck();
+    q.plan.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{});
+    q.plan.from = {arc.front() + glm::vec2(-12.0f, -4.0f), 0.0f};
+    q.plan.goals = {{.pose = {arc.back() + glm::vec2(-10.0f, 4.0f), PI}}};
+    q.lanes.radius = 6.0f;
+    q.lanes.lead = 10.0f;
+    const auto trip = planLaneTrip(g, q);
+    CHECK(trip.has_value());
+
+    if (trip)
+    {
+      CHECK(trip->state == PlanState::Found);
+      CHECK(trip->stretches == 1);
+      float offCircle = 0.0f;
+      float offCurvature = 0.0f;
+      float mostTurn = 0.0f;
+
+      for (const LaneTrip::Part& part : trip->parts)
+      {
+        const LaneTrip::Stretch& s = part.stretch;
+
+        for (std::size_t k = 0; k < s.poses.size(); ++k)
+        {
+          offCircle = std::max(
+              offCircle, std::abs(glm::length(s.poses[k].position) - RADIUS));
+          offCurvature =
+              std::max(offCurvature, std::abs(s.curvature[k] - 1.0f / RADIUS));
+
+          if (k > 0)
+            mostTurn =
+                std::max(mostTurn,
+                         std::abs(sfs::math::wrapAngle(
+                             s.poses[k].heading - s.poses[k - 1].heading)));
+        }
+      }
+
+      // On the circle to a centimetre, and as curved as it everywhere; each
+      // half-metre step turns the circle's own 0.01 rad, never a corner's.
+      CHECK(offCircle < 0.01f);
+      CHECK(offCurvature < 0.02f / RADIUS);
+      CHECK(mostTurn < 0.011f);
+      std::printf("  round the circle: %.4f m off it, %.5f 1/m off its "
+                  "curvature, %.4f rad the most a step turns\n",
+                  offCircle,
+                  offCurvature,
+                  mostTurn);
+    }
+  }
+
+  TEST("beside() should find each lane near a point once, at its nearest "
+       "spot, its side by the way it's driven, and laneUnder() the lane "
+       "whose strip it's in")
+  {
+    LaneGraph g;
+    const int a = g.addNode({0, 0});
+    const int b = g.addNode({100, 0});
+    road(g, a, b, 1.75f);
+    std::array<LaneGraph::Beside, 8> near;
+    const std::size_t count = g.beside({50.0f, 1.0f}, 10.0f, near);
+    CHECK(count == 2u);
+
+    for (std::size_t k = 0; k < count; ++k)
+    {
+      const bool east = near[k].lane == 0;
+      CHECK(std::abs(near[k].distance - (east ? 0.75f : 2.75f)) < 1e-4f);
+      CHECK(std::abs(near[k].across - (east ? -0.75f : -2.75f)) < 1e-4f);
+      CHECK(std::abs(near[k].along - (east ? 50.0f : 50.0f)) < 1e-3f);
+    }
+
+    CHECK(g.laneUnder({50.0f, 1.0f}) == 0);
+    CHECK(g.laneUnder({50.0f, -1.0f}) == 1);
+    CHECK(g.laneUnder({50.0f, 5.0f}) == -1);
+    CHECK(g.widest() == 3.5f);
+  }
+
+  TEST("a lane cost layer should price its own lane cheapest, the lane "
+       "beside it going the other way dearer toward it, the verge dearer "
+       "than open ground, and a crossing all its cheapest lane")
+  {
+    auto g = std::make_shared<LaneGraph>();
+    const int a = g->addNode({0, 0});
+    const int b = g->addNode({100, 0});
+    road(*g, a, b, 1.75f);
+    const LaneCost::Prices prices;
+    const LaneCost lanes(g, 5.0f, 20.0f, prices);
+    const auto at = [&](float x, float y, float heading) {
+      return lanes.factor({{x, y}, heading}, 0);
+    };
+
+    CHECK(std::abs(at(50.0f, 1.75f, 0.0f) - 0.5f) < 1e-4f);
+    CHECK(std::abs(at(50.0f, 0.0f, 0.0f) - 0.62f) < 1e-4f);
+    CHECK(std::abs(at(50.0f, -1.75f, 0.0f) - 0.74f) < 1e-4f);
+    CHECK(std::abs(at(50.0f, -1.75f, PI) - 0.5f) < 1e-4f);
+    CHECK(std::abs(at(50.0f, 5.0f, 0.0f) - 1.3f) < 1e-4f);
+    CHECK(at(50.0f, 10.0f, 0.0f) == 1.0f);
+    CHECK(lanes.floor() == 0.5f);
+
+    // A quicker road crossing it: where both are under it, it's the
+    // crossing road's lane price, whichever way it faces.
+    const int c = g->addNode({50, -50});
+    const int d = g->addNode({50, 50});
+    road(*g, c, d, 1.75f, 20.0f);
+    const LaneCost crossed(g, 5.0f, 20.0f, prices);
+    CHECK(std::abs(crossed.factor({{50.0f, 1.0f}, 0.0f}, 0) - 0.25f) < 1e-4f);
+    CHECK(crossed.floor() == 0.25f);
+
+    // Just off the crossing road, in the other lane: its own lane and the
+    // other are still those of the road it's on, not the crossing road's.
+    CHECK(std::abs(crossed.factor({{54.0f, -1.75f}, 0.0f}, 0) - 0.74f) < 1e-4f);
+
+    // Its raster never bounds a cell above what a pose in it pays.
+    std::vector<float> bounds;
+    const glm::vec2 origin{0.0f, -20.0f};
+    crossed.raster(origin, 0.5f, 200, 80, 0, bounds);
+    uint32_t seed = 3u;
+    const auto next = [&seed]
+    {
+      seed = seed * 1664525u + 1013904223u;
+      return static_cast<float>(seed >> 8) / static_cast<float>(1u << 24);
+    };
+    int over = 0;
+
+    for (int k = 0; k < 5000; ++k)
+    {
+      const Pose2 p{
+          {100.0f * next(), -20.0f + 40.0f * next()}, TWO_PI * next()};
+      const glm::ivec2 cell(glm::floor((p.position - origin) / 0.5f));
+      const float bound =
+          bounds[static_cast<std::size_t>(cell.y * 200 + cell.x)];
+
+      if (bound > crossed.factor(p, 0) + 1e-6f)
+        ++over;
+    }
+
+    CHECK(over == 0);
   }
 
   return testing::report("laneGraphTests");

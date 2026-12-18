@@ -17,16 +17,22 @@
 #include "engine/core/jobs/workerPool.h"
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/reflection/registration.h"
+#include "engine/core/util/profiling.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/facilities/navigation.h"
+#include "engine/runtime/facilities/physics3D.h"
 #include "engine/runtime/navigation/agentEvent.h"
+#include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
+#include "engine/runtime/navigation/agentState.h"
 #include "engine/runtime/navigation/coarseGraph.h"
 #include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/ground.h"
 #include "engine/runtime/navigation/planScheduler.h"
 #include "engine/runtime/navigation/space.h"
 #include "engine/runtime/navigation/traffic.h"
+#include "engine/runtime/navigation/trafficState.h"
 #include "engine/runtime/navigation/vehicle/speedProfile.h"
 #include "engine/runtime/navigation/vehicle/vehicleKind.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
@@ -86,7 +92,7 @@ struct Heard
   /** How many blockers it named. */
   std::size_t blockers = 0;
   /** What happened. */
-  nav::Fleet::Event::Kind kind = nav::Fleet::Event::Kind::Arrived;
+  nav::AgentEvent::Kind kind = nav::AgentEvent::Kind::Arrived;
 };
 
 // A system after the navigation in the update order: what it heard in its
@@ -106,8 +112,8 @@ protected:
 
     for (auto [agent, news] : m_news.read())
       heard.push_back({.agent = agent,
-                       .blockers = news.what.blockers.size(),
-                       .kind = news.what.kind});
+                       .blockers = news.blockers.size(),
+                       .kind = news.kind});
   }
 
 private:
@@ -202,6 +208,27 @@ struct Specs
 };
 
 // A scene with the physics and the navigation.
+/**
+ * An agent's navigation state, as its fleet keeps it on its entity.
+ * @param agent the agent
+ * @return its state; null when it isn't an agent
+ */
+const NavAgentState* agentState(const Entity& agent)
+{
+  return agent.getComponent<const NavAgentState>();
+}
+
+/**
+ * What an agent is doing.
+ * @param agent the agent
+ * @return its status; Idle when it isn't an agent
+ */
+nav::AgentStatus statusOf(const Entity& agent)
+{
+  const NavAgentState* state = agentState(agent);
+  return state ? state->status : nav::AgentStatus::Idle;
+}
+
 struct World
 {
   World() = default;
@@ -259,12 +286,12 @@ struct World
 
       for (auto [about, news] : agentNews.read())
         events.push_back({.agent = about,
-                          .blockers = news.what.blockers.size(),
-                          .kind = news.what.kind});
+                          .blockers = news.blockers.size(),
+                          .kind = news.kind});
 
-      const nav::Fleet::State st = navigation.state(agent);
+      const nav::AgentStatus st = statusOf(agent);
 
-      if (st == nav::Fleet::State::Arrived || st == nav::Fleet::State::Blocked)
+      if (st == nav::AgentStatus::Arrived || st == nav::AgentStatus::Blocked)
         break;
     }
 
@@ -325,6 +352,18 @@ struct World
   EventConsumer<nav::AgentEvent> agentNews =
       scene.events().consumer<nav::AgentEvent>();
 };
+
+/**
+ * The spec an agent is planned and driven by.
+ * @param world its world
+ * @param id its entity's id
+ * @return its spec; null when it isn't an agent
+ */
+const nav::AgentSpec* specOf(World& world, nav::AgentId id)
+{
+  const NavAgentState* state = agentState(world.scene.getEntity(id));
+  return state ? &state->spec : nullptr;
+}
 
 /**
  * A straight path a game made along x, profiled by the agent's own spec.
@@ -433,14 +472,14 @@ int main()
     world.scene.update(FRAME);
     world.navigation.requestGoal(car, {.pose = {{24.0f, 0.0f}, 0.0f}});
     const auto events = world.run(car, 90.0);
-    CHECK(world.navigation.state(car) == nav::Fleet::State::Arrived);
+    CHECK(statusOf(car) == nav::AgentStatus::Arrived);
     const glm::vec3 at = hierarchy::worldPosition(car);
     CHECK(glm::length(glm::vec2(at) - glm::vec2(24.0f, 0.0f)) < 0.1f);
     bool arrived = false;
 
     for (const Heard& e : events)
       arrived = arrived ||
-                (e.agent == car && e.kind == nav::Fleet::Event::Kind::Arrived);
+                (e.agent == car && e.kind == nav::AgentEvent::Kind::Arrived);
 
     CHECK(arrived);
   }
@@ -474,7 +513,7 @@ int main()
       {
         world.step();
 
-        if (world.navigation.state(car) == nav::Fleet::State::Arrived)
+        if (statusOf(car) == nav::AgentStatus::Arrived)
           break;
       }
 
@@ -503,16 +542,15 @@ int main()
 
     for (double t = 0.0; t < 60.0; t += FRAME)
     {
-      const bool before =
-          world.navigation.state(car) == nav::Fleet::State::Arrived;
+      const bool before = statusOf(car) == nav::AgentStatus::Arrived;
       world.step();
 
       for (const Heard& e : listener.heard)
-        if (e.agent == car && e.kind == nav::Fleet::Event::Kind::Arrived)
+        if (e.agent == car && e.kind == nav::AgentEvent::Kind::Arrived)
         {
           ++arrivals;
-          heardOnArrival = !before && world.navigation.state(car) ==
-                                          nav::Fleet::State::Arrived;
+          heardOnArrival =
+              !before && statusOf(car) == nav::AgentStatus::Arrived;
         }
 
       if (arrivals > 0)
@@ -526,7 +564,7 @@ int main()
     bool again = false;
 
     for (const Heard& e : listener.heard)
-      again = again || e.kind == nav::Fleet::Event::Kind::Arrived;
+      again = again || e.kind == nav::AgentEvent::Kind::Arrived;
 
     CHECK(!again);
   }
@@ -541,12 +579,12 @@ int main()
     world.scene.update(FRAME);
     world.navigation.requestGoal(car, {.pose = {{12.0f, 0.0f}, 0.0f}});
     const std::vector<Heard> events = world.run(car, 30.0);
-    CHECK(world.navigation.state(car) == nav::Fleet::State::Blocked);
+    CHECK(statusOf(car) == nav::AgentStatus::Blocked);
     int blocked = 0;
     std::size_t blockers = 0;
 
     for (const Heard& e : events)
-      if (e.agent == car && e.kind == nav::Fleet::Event::Kind::Blocked)
+      if (e.agent == car && e.kind == nav::AgentEvent::Kind::Blocked)
       {
         ++blocked;
         blockers = e.blockers;
@@ -618,6 +656,95 @@ int main()
     (void)car;
   }
 
+  TEST("the profiler should be told why the statics were frozen again: a "
+       "body added, moved or removed")
+  {
+    const std::filesystem::path report =
+        std::filesystem::temp_directory_path() / "sfs-statics-frozen.json";
+    profiling::configure({.report = report});
+    {
+      World world;
+      Entity wall = world.solid({12.0f, 0.0f, 1.0f}, {1.0f, 8.0f, 2.0f});
+      world.step();
+      wall.getComponent<TransformComponent>()->position = {16.0f, 0.0f, 1.0f};
+      world.step();
+      world.scene.destroyEntity(wall);
+      world.step();
+      world.step();
+    }
+    profiling::endFrame();
+    profiling::finish();
+    profiling::configure({});
+    std::ifstream in(report);
+    const nlohmann::json counters = nlohmann::json::parse(in, nullptr, false)
+                                        .value("counters", nlohmann::json());
+    const auto total = [&counters](const std::string& name)
+    {
+      for (const nlohmann::json& row : counters)
+        if (row.value("name", "") == name)
+          return row.value("total", uint64_t{0});
+
+      return uint64_t{0};
+    };
+    CHECK(total("navigation/statics frozen") >= 3u);
+    CHECK(total("navigation/statics added") >= 1u);
+    CHECK(total("navigation/statics moved") >= 1u);
+    CHECK(total("navigation/statics removed") >= 1u);
+    std::filesystem::remove(report);
+  }
+
+  TEST("the coarse graph should be built again only when the frozen "
+       "colliders hold other bodies: an agent's own part or a dynamic body "
+       "keeps it, a parked kinematic body doesn't, and plans keep the old "
+       "graph till the new one is in")
+  {
+    Specs specs;
+    World world;
+    world.solid({12.0f, 0.0f, 1.0f}, {1.0f, 8.0f, 2.0f});
+    Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
+
+    for (int frame = 0; frame < 600 && !world.navigation.fleet().world().graph;
+         ++frame)
+      world.step();
+
+    const nav::World before = world.navigation.fleet().world();
+    CHECK(before.graph != nullptr);
+
+    // The agent's own collider grows, so its body is built again, and a
+    // dynamic box comes: the space and the graph stay as they were.
+    car.getComponent<BoxCollider3DComponent>()->size.z = 2.0f;
+    Entity crate = world.solid({-6.0f, -6.0f, 3.0f}, {1.0f, 1.0f, 1.0f});
+    crate.addComponent<RigidBody3DComponent>();
+    const uint64_t revision = world.physics.revision();
+
+    for (int frame = 0; frame < 30; ++frame)
+      world.step();
+
+    CHECK(world.physics.revision() != revision);
+    CHECK(world.navigation.fleet().world().space == before.space);
+    CHECK(world.navigation.fleet().world().graph == before.graph);
+
+    // A kinematic box is parked, an obstacle to plan round: the graph is
+    // built again, the old one planned with meanwhile.
+    Entity parked = world.solid({6.0f, -6.0f, 0.5f}, {1.0f, 1.0f, 1.0f});
+    RigidBody3DComponent body;
+    body.kinematic = true;
+    parked.addComponent<RigidBody3DComponent>(body);
+    std::shared_ptr<const nav::CoarseGraph> graph = before.graph;
+    bool keptMeanwhile = true;
+
+    for (int frame = 0; frame < 600 && graph == before.graph; ++frame)
+    {
+      world.step();
+      graph = world.navigation.fleet().world().graph;
+      keptMeanwhile = keptMeanwhile && graph != nullptr;
+    }
+
+    CHECK(keptMeanwhile);
+    CHECK(graph != nullptr && graph != before.graph);
+    CHECK(world.navigation.fleet().world().space != before.space);
+  }
+
   TEST("a new ground should go for what's planned and checked after it, over "
        "the same frozen colliders and coarse graph, and a space held from "
        "before should keep the ground it had")
@@ -653,7 +780,7 @@ int main()
       };
       CHECK(!before.space->fits(probeOf(*before.space).get(), atWall));
 
-      world.navigation.setGround([](glm::vec2) { return 5.0f; });
+      world.navigation.setGround(std::make_shared<nav::LevelGround>(5.0f));
       world.step();
       const nav::World after = world.navigation.fleet().world();
       CHECK(after.space != nullptr && after.space != before.space);
@@ -680,7 +807,7 @@ int main()
     TransformComponent* t = car.getComponent<TransformComponent>();
     t->position = {5.0f, 3.0f, 0.0f};
     CHECK(world.navigation.takeWheel(car));
-    CHECK(world.navigation.handDriven(car));
+    CHECK(agentState(car)->handDriven());
     nav::Controls c;
     c.throttle = 1.0f;
     world.navigation.setControls(car, c);
@@ -695,7 +822,7 @@ int main()
     for (int i = 0; i < 30; ++i)
       world.scene.update(FRAME);
 
-    CHECK(!world.navigation.handDriven(car));
+    CHECK(!agentState(car)->handDriven());
     CHECK(glm::length(glm::vec2(hierarchy::worldPosition(car) - at)) < 0.5f);
   }
 
@@ -714,8 +841,8 @@ int main()
     world.navigation.requestGoal(truck, {.pose = {{15.0f, 0.0f}, 0.0f}});
     world.navigation.requestGoal(bare, {.pose = {{15.0f, 10.0f}, 0.0f}});
     world.run(truck, 60.0);
-    CHECK(world.navigation.state(truck) == nav::Fleet::State::Arrived);
-    CHECK(world.navigation.state(bare) != nav::Fleet::State::Arrived);
+    CHECK(statusOf(truck) == nav::AgentStatus::Arrived);
+    CHECK(statusOf(bare) != nav::AgentStatus::Arrived);
     const glm::vec3 at = hierarchy::worldPosition(bare);
     CHECK(glm::length(glm::vec2(at) - glm::vec2(0.0f, 10.0f)) < 1.0e-3f);
   }
@@ -732,12 +859,15 @@ int main()
     nav::AgentSpec slippery;
     nav::vehicle::Rig rig;
     rig.effort = 1.0f;
-    nav::vehicle::applySpec(alone, spec, rig);
+    nav::vehicle::applySpec(
+        alone, spec, rig, facility::Physics3D::STANDARD_GRAVITY);
     rig.extraMass = 5000.0f;
-    nav::vehicle::applySpec(towing, spec, rig);
+    nav::vehicle::applySpec(
+        towing, spec, rig, facility::Physics3D::STANDARD_GRAVITY);
     rig.extraMass = 0.0f;
     rig.grip = 0.2f;
-    nav::vehicle::applySpec(slippery, spec, rig);
+    nav::vehicle::applySpec(
+        slippery, spec, rig, facility::Physics3D::STANDARD_GRAVITY);
     CHECK(alone.accel > 0.0f && towing.accel < alone.accel * 0.6f);
     CHECK(towing.brake < alone.brake * 0.6f);
     CHECK(slippery.lateralAccel < alone.lateralAccel * 0.5f);
@@ -760,14 +890,14 @@ int main()
     given.effort = 0.9f;
     world.navigation.setRigProvider([&](const Entity&) { return given; });
     world.scene.update(FRAME);
-    const nav::AgentSpec* driven =
-        world.navigation.fleet().spec(static_cast<uint64_t>(truck.getId()));
+    const nav::AgentSpec* driven = specOf(world, truck.getId());
     CHECK(driven != nullptr);
     const AssetRef<VehicleSpec> ref(specs.truck);
     nav::vehicle::Rig rig = given;
     rig.effort = NavAgentComponent{}.effort;
     nav::AgentSpec planned;
-    nav::vehicle::applySpec(planned, *ref.get(), rig);
+    nav::vehicle::applySpec(
+        planned, *ref.get(), rig, facility::Physics3D::STANDARD_GRAVITY);
 
     if (driven)
     {
@@ -782,10 +912,9 @@ int main()
     given.extraMass = 1300.25f;
     world.scene.update(FRAME);
     rig.extraMass = given.extraMass;
-    nav::vehicle::applySpec(planned, *ref.get(), rig);
-    CHECK(world.navigation.fleet()
-              .spec(static_cast<uint64_t>(truck.getId()))
-              ->accel == planned.accel);
+    nav::vehicle::applySpec(
+        planned, *ref.get(), rig, facility::Physics3D::STANDARD_GRAVITY);
+    CHECK(specOf(world, truck.getId())->accel == planned.accel);
     // Its spec edited as the editor edits it, saved and read again in place:
     // the stand at a change of direction is re-derived too.
     nlohmann::json edited = Specs::truckFields();
@@ -795,15 +924,14 @@ int main()
     detail::scriptableObjects().sync();
     CHECK(ref.get()->shuttleSeconds == 1.75f);
     world.scene.update(FRAME);
-    CHECK(world.navigation.fleet()
-              .spec(static_cast<uint64_t>(truck.getId()))
-              ->shuttleSeconds == 1.75f);
+    CHECK(specOf(world, truck.getId())->shuttleSeconds == 1.75f);
     // A spec whose wheelbase is 0, meaning "measure it", takes the measured
     // one.
     VehicleSpec measure;
     measure.wheelbase = 0.0f;
     nav::AgentSpec measured;
-    nav::vehicle::applySpec(measured, measure, given);
+    nav::vehicle::applySpec(
+        measured, measure, given, facility::Physics3D::STANDARD_GRAVITY);
     CHECK(measured.wheelbase == 1.1f);
     CHECK(std::abs(measured.minRadius -
                    1.1f / std::tan(glm::radians(measure.maxSteerAngle))) <
@@ -822,8 +950,7 @@ int main()
     given.axle = -1.5f;
     world.navigation.setRigProvider([&](const Entity&) { return given; });
     world.scene.update(FRAME);
-    const nav::Pose2 pose =
-        world.navigation.fleet().pose(static_cast<uint64_t>(truck.getId()));
+    const nav::Pose2 pose = agentState(truck)->where();
     CHECK(glm::length(pose.position - glm::vec2(4.0f, 0.5f)) < 1.0e-3f);
     CHECK(std::abs(pose.heading - 0.5f * nav::PI) < 1.0e-3f);
     world.scene.update(FRAME);
@@ -850,14 +977,14 @@ int main()
     Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
     Entity tool = world.solid({-2.0f, 0.0f, 0.5f}, {1.0f, 3.0f, 1.0f});
     world.scene.update(FRAME);
-    const auto id = static_cast<nav::Fleet::AgentId>(car.getId());
-    const std::size_t alone = world.navigation.fleet().spec(id)->boxes.size();
+    const auto id = static_cast<nav::AgentId>(car.getId());
+    const std::size_t alone = specOf(world, id)->boxes.size();
     NavHitch mounted;
     mounted.towed = tool;
     mounted.rigid = true;
     car.getComponent<NavAgentComponent>()->hitch = mounted;
     world.scene.update(FRAME);
-    const nav::AgentSpec* spec = world.navigation.fleet().spec(id);
+    const nav::AgentSpec* spec = specOf(world, id);
     CHECK(spec->boxes.size() == alone + 1);
     CHECK(!spec->trailer);
     car.getComponent<NavAgentComponent>()->active = false;
@@ -876,8 +1003,8 @@ int main()
     Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
     Entity tool = world.solid({-2.0f, 0.0f, 0.5f}, {1.0f, 3.0f, 1.0f});
     world.scene.update(FRAME);
-    const auto id = static_cast<nav::Fleet::AgentId>(car.getId());
-    const std::size_t alone = world.navigation.fleet().spec(id)->boxes.size();
+    const auto id = static_cast<nav::AgentId>(car.getId());
+    const std::size_t alone = specOf(world, id)->boxes.size();
     NavHitch mounted;
     mounted.towed = tool;
     mounted.rigid = true;
@@ -889,10 +1016,10 @@ int main()
     world.scene.destroyEntity(car);
     world.scene.flushEntities();
     Entity next = world.car({0.0f, 0.0f}, 0.0f, specs.car);
-    CHECK(static_cast<nav::Fleet::AgentId>(next.getId()) == id);
+    CHECK(static_cast<nav::AgentId>(next.getId()) == id);
     world.scene.update(FRAME);
     CHECK(world.navigation.fleet().has(id));
-    CHECK(world.navigation.fleet().spec(id)->boxes.size() == alone);
+    CHECK(specOf(world, id)->boxes.size() == alone);
     const NavAgentComponent* fresh =
         next.getComponent<const NavAgentComponent>();
     CHECK(!fresh->hitch && fresh->active && std::isinf(fresh->speedCap));
@@ -924,8 +1051,8 @@ int main()
         glm::translate(glm::mat4(1.0f), glm::vec3(5.0f, 0.0f, 1.0f));
     car.getComponent<NavAgentComponent>()->hitch = mounted;
     world.scene.update(FRAME);
-    const auto id = static_cast<nav::Fleet::AgentId>(car.getId());
-    const nav::AgentSpec* spec = world.navigation.fleet().spec(id);
+    const auto id = static_cast<nav::AgentId>(car.getId());
+    const nav::AgentSpec* spec = specOf(world, id);
     CHECK(spec && spec->boxes.size() == 2u);
 
     if (spec && spec->boxes.size() == 2u)
@@ -950,7 +1077,7 @@ int main()
     mounted.mount.reset();
     car.getComponent<NavAgentComponent>()->hitch = mounted;
     world.scene.update(FRAME);
-    spec = world.navigation.fleet().spec(id);
+    spec = specOf(world, id);
     CHECK(spec && spec->boxes.size() == 2u);
 
     if (spec && spec->boxes.size() == 2u)
@@ -982,8 +1109,8 @@ int main()
     towed.axle = -0.5f;
     car.getComponent<NavAgentComponent>()->hitch = towed;
     world.scene.update(FRAME);
-    const auto id = static_cast<nav::Fleet::AgentId>(car.getId());
-    const nav::AgentSpec* spec = world.navigation.fleet().spec(id);
+    const auto id = static_cast<nav::AgentId>(car.getId());
+    const nav::AgentSpec* spec = specOf(world, id);
     CHECK(spec && spec->trailer.has_value());
 
     if (spec && spec->trailer)
@@ -993,7 +1120,7 @@ int main()
       CHECK(std::abs(spec->trailer->box.front - 2.5f) < 1.0e-3f);
     }
 
-    CHECK(std::abs(world.navigation.fleet().hitch(id) - -0.2f) < 1.0e-3f);
+    CHECK(std::abs(agentState(car)->hitchNow() - -0.2f) < 1.0e-3f);
   }
 
   TEST("solid() should go by a speed cap written in the same step")
@@ -1007,9 +1134,9 @@ int main()
     Entity other = world.car({5.0f, -2.0f}, 0.5f * nav::PI, specs.car);
     world.scene.update(FRAME);
     world.navigation.setPlanning(other, true);
-    const auto id = static_cast<nav::Fleet::AgentId>(car.getId());
+    const auto id = static_cast<nav::AgentId>(car.getId());
     NavAgentComponent* agent = car.getComponent<NavAgentComponent>();
-    const nav::AgentSpec* spec = world.navigation.fleet().spec(id);
+    const nav::AgentSpec* spec = specOf(world, id);
     CHECK(spec != nullptr);
     const nav::AgentSpec planned = spec ? *spec : nav::AgentSpec{};
     world.navigation.setPath(car, straightPath(planned, 0.0f, 30.0f, 0.0f));
@@ -1021,65 +1148,54 @@ int main()
       world.step();
 
     CHECK(world.navigation.fleet().traffic().scheduleOf(id).why ==
-          nav::Traffic::Schedule::Why::Body);
-    // Written with no update since: the fleet still has the old cap, and
-    // solid() judges by the new one without changing it. Having stood that
-    // long for traffic, a cap of 0 makes it parked, a static obstacle, as its
-    // game holds it; a cap it may drive by doesn't.
-    const float taken = world.navigation.fleet().speedCap(id);
+          nav::TrafficSchedule::Why::Body);
+    // Written with no update since: solid() judges by the cap as it is now.
+    // Having stood that long for traffic, a cap of 0 makes it parked, a
+    // static obstacle, as its game holds it; a cap it may drive by doesn't.
     agent->speedCap = 0.0f;
     const bool held = world.scene.navigation().solid(car);
-    CHECK(held == world.navigation.fleet().solid(id, 0.0f));
-    CHECK(world.navigation.solid(car) == held);
     agent->speedCap = 4.0f;
     const bool driving = world.scene.navigation().solid(car);
-    CHECK(driving == world.navigation.fleet().solid(id, 4.0f));
-    CHECK(world.navigation.solid(car) == driving);
-    CHECK(world.navigation.fleet().speedCap(id) == taken);
     CHECK(held);
     CHECK(!driving);
   }
 
-  TEST("a speed cap written on NavAgentComponent should hold the agent, and "
-       "reach the fleet at once for every order that plans, as at its update")
+  TEST("a speed cap written on NavAgentComponent should hold the agent, read "
+       "live by every order that plans and at its update")
   {
     Specs specs;
     World world;
     Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
     world.scene.update(FRAME);
-    const auto id = static_cast<nav::Fleet::AgentId>(car.getId());
+    const auto id = static_cast<nav::AgentId>(car.getId());
     NavAgentComponent* agent = car.getComponent<NavAgentComponent>();
-    const nav::AgentSpec* spec = world.navigation.fleet().spec(id);
+    const nav::AgentSpec* spec = specOf(world, id);
     CHECK(spec != nullptr);
     const nav::AgentSpec planned = spec ? *spec : nav::AgentSpec{};
 
     agent->speedCap = 0.0f;
     world.navigation.setPath(car, straightPath(planned, 0.0f, 30.0f, 0.0f));
-    CHECK(world.navigation.fleet().speedCap(id) == 0.0f);
 
     for (int frame = 0; frame < 90; ++frame)
       world.step();
 
-    CHECK(world.navigation.fleet().along(id) < 0.2f);
+    CHECK(agentState(car)->along() < 0.2f);
     agent->speedCap = 2.0f;
     world.navigation.planAhead(car, {});
-    CHECK(world.navigation.fleet().speedCap(id) == 2.0f);
     agent->speedCap = 1.5f;
     (void)world.navigation.planNow(car, {});
-    CHECK(world.navigation.fleet().speedCap(id) == 1.5f);
     agent->speedCap = 1.0f;
     world.navigation.requestGoal(car, {.pose = {{30.0f, 0.0f}, 0.0f}});
-    CHECK(world.navigation.fleet().speedCap(id) == 1.0f);
     agent->speedCap = 0.5f;
     world.step();
-    CHECK(world.navigation.fleet().speedCap(id) == 0.5f);
+    CHECK(std::abs(agentState(car)->speed()) <= 0.5f + 1.0e-4f);
     agent->speedCap = std::numeric_limits<float>::infinity();
     float fastest = 0.0f;
 
     for (int frame = 0; frame < 150; ++frame)
     {
       world.step();
-      fastest = std::max(fastest, world.navigation.fleet().speed(id));
+      fastest = std::max(fastest, agentState(car)->speed());
     }
 
     CHECK(fastest > 2.0f);
@@ -1093,8 +1209,8 @@ int main()
     Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
     Entity parked = world.car({20.0f, 0.0f}, 0.0f, specs.car);
     world.scene.update(FRAME);
-    const auto id = static_cast<nav::Fleet::AgentId>(car.getId());
-    const nav::AgentSpec* spec = world.navigation.fleet().spec(id);
+    const auto id = static_cast<nav::AgentId>(car.getId());
+    const nav::AgentSpec* spec = specOf(world, id);
     CHECK(spec != nullptr);
     const nav::AgentSpec planned = spec ? *spec : nav::AgentSpec{};
 
@@ -1108,16 +1224,69 @@ int main()
 
       for (auto [about, news] : world.agentNews.read())
       {
-        if (news.what.kind == nav::Fleet::Event::Kind::NeedsPlan &&
-            about == car)
+        if (news.kind == nav::AgentEvent::Kind::NeedsPlan && about == car)
           named = news.other == parked;
 
-        none = none && (news.what.other != 0 || !news.other.isValid());
+        none = none && news.other != about;
       }
     }
 
     CHECK(named);
     CHECK(none);
+  }
+
+  TEST("worldFor() should be the world an agent's plans see: the scene's "
+       "colliders, the others standing about when asked for, and what it "
+       "leaves out left out")
+  {
+    Specs specs;
+    World world;
+    Entity wall = world.solid({10.0f, 0.0f, 1.0f}, {1.0f, 4.0f, 2.0f});
+    Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
+    Entity other = world.car({0.0f, 10.0f}, 0.0f, specs.car);
+    world.scene.update(FRAME);
+
+    // Stood past parkedAfter, the other stands in the car's way.
+    const double stood = 1.25 * world.navigation.fleet().settings().parkedAfter;
+
+    for (double t = 0.0; t < stood; t += FRAME)
+      world.step();
+
+    const facility::Navigation agents = world.scene.navigation();
+    CHECK(agents.solid(other));
+    const nav::Box3 probe{.back = -0.5f,
+                          .bottom = 0.0f,
+                          .front = 0.5f,
+                          .half = 0.5f,
+                          .shift = 0.0f,
+                          .top = 1.0f};
+    const auto touches = [&](const nav::World& w, glm::vec2 at)
+    {
+      if (!w.space)
+        return false;
+
+      const std::shared_ptr<const void> prepared = w.space->prepare(
+          std::span<const nav::Box3>(&probe, 1), 0.0f, 0.0f, 0.0f);
+      return w.space->hit(prepared.get(), {at, 0.0f}).has_value();
+    };
+    const glm::vec2 atWall{10.0f, 0.0f};
+    const glm::vec2 atOther{0.0f, 10.0f};
+
+    // The scene's world has the wall and no agent; the car's has the other.
+    CHECK(touches(agents.world(), atWall));
+    CHECK(!touches(agents.world(), atOther));
+    CHECK(touches(agents.worldFor(car), atWall));
+    CHECK(touches(agents.worldFor(car), atOther));
+    CHECK(!touches(agents.worldFor(car, {.others = false}), atOther));
+    // Its own footprint is never in its own world.
+    CHECK(!touches(agents.worldFor(car), {0.0f, 0.0f}));
+    // What it leaves out, an agent or a collider, is left out.
+    const auto otherId = static_cast<uint64_t>(other.getId());
+    const auto wallId = static_cast<uint64_t>(wall.getId());
+    CHECK(!touches(agents.worldFor(car, {.ignore = {otherId}}), atOther));
+    CHECK(touches(agents.worldFor(car, {.ignore = {otherId}}), atWall));
+    CHECK(!touches(agents.worldFor(car, {.ignore = {wallId}}), atWall));
+    CHECK(touches(agents.worldFor(car, {.ignore = {wallId}}), atOther));
   }
 
   return testing::report("navigationSystemTests");

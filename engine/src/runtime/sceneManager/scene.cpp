@@ -507,7 +507,7 @@ void Scene::updateObjects(double deltaTime)
       if (i > 0 && !m_jobs.lockstep())
         m_registry.events().takeIn();
 
-      m_registry.m_clock.advanceGameTime(steps.step);
+      m_registry.m_clock.beginStep(steps.step);
       // Services first, so what they change reaches the systems this step.
       m_registry.runServices();
       m_registry.forEachSystem(

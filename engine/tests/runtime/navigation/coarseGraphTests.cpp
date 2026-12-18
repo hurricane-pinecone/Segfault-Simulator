@@ -118,6 +118,40 @@ int main()
     CHECK(crossesNear(narrow, 0.0f, 0.6f));
   }
 
+  TEST("a route should keep off ground barred for it, through another gate, "
+       "and be none when every gate is barred")
+  {
+    // A fence with gates 4 m wide at y = 0 and y = 20, running past the
+    // ground the graph covers at both ends.
+    std::vector<SolidOutline> s;
+    s.push_back({.centre = {20.0f, -17.0f},
+                 .half = {0.1f, 15.0f},
+                 .id = 1,
+                 .top = 1.2f});
+    s.push_back(
+        {.centre = {20.0f, 10.0f}, .half = {0.1f, 8.0f}, .id = 2, .top = 1.2f});
+    s.push_back(
+        {.centre = {20.0f, 27.0f}, .half = {0.1f, 5.0f}, .id = 3, .top = 1.2f});
+    const BoxSpace space(s);
+    const auto g =
+        CoarseGraph::build(space, {{-10.0f, -30.0f}, {50.0f, 30.0f}});
+    const auto open = g->route({0.0f, 0.0f}, {40.0f, 0.0f}, 1.0f);
+    CHECK(crossesNear(open, 0.0f, 1.0f));
+    const CoarseGraph::Bar nearGate[] = {
+        {.centre = {20.0f, 0.0f}, .radius = 3.0f}};
+    const auto round =
+        g->route({0.0f, 0.0f}, {40.0f, 0.0f}, 1.0f, nullptr, 0.6f, nearGate);
+    CHECK(!round.empty());
+    CHECK(crossesNear(round, 20.0f, 1.0f));
+    CHECK(round.front() == glm::vec2(0.0f, 0.0f));
+    CHECK(round.back() == glm::vec2(40.0f, 0.0f));
+    const CoarseGraph::Bar both[] = {
+        {.centre = {20.0f, 0.0f}, .radius = 3.0f},
+        {.centre = {20.0f, 20.0f}, .radius = 3.0f}};
+    CHECK(g->route({0.0f, 0.0f}, {40.0f, 0.0f}, 1.0f, nullptr, 0.6f, both)
+              .empty());
+  }
+
   TEST("an edge a game adds should draw the route along it")
   {
     const BoxSpace s(std::vector<SolidOutline>{});

@@ -1,7 +1,7 @@
 # Navigation (AI agents)
 
 `NavigationSystem` plans and drives AI agents round a 3D scene: a car going
-to the shed, a truck fetching a trailer, several machines meeting in a yard.
+to a garage, a van fetching a trailer, several vehicles meeting in a car park.
 You tell an agent where to go; it finds the way round the scene's colliders on
 the [planning scheduler](scheduler.md) (one worker pool, deadline first), drives it, and keeps out of the others' way by priority when they meet. Only
 vehicles are built so far; the code leaves room for walkers later.
@@ -10,109 +10,116 @@ vehicles are built so far; the code leaves room for walkers later.
 > general engine ships in its core: it is to become an opt-in library once SFS has them. Until then, keep it general
 > and self-contained (nothing game-specific, no new ties from core code into it) so it can move out cleanly.
 
-It's the standard textbook stack, so nothing in it is specific to one game:
+It's the standard layered stack games and driving stacks use (a global route,
+then a local motion planner where the route can't simply be driven: ROS Nav2's
+planner and controller, a road vehicle's route and local planners), so nothing
+in it is specific to one game. It doesn't prove the quickest way: it finds a
+good drivable one fast.
 
-1. a **coarse graph** of the open ground (gateways, aisles) finds the way
-   round at a glance. It sets the area the fine search starts in: the box round
-   the start and goals with `PlanRequest::margin` round it, grown to hold the
-   graph's way with `corridorWidth` either side, so a pen whose only gate is
-   far off is searched with its gate from the start, never widened round
-   after a failed search. A way that keeps within the margin less
-   `corridorWidth` of the box leaves the area as the box alone, so a trip
-   that never strays far is searched round its ends only. It picks the
-   corridor for a long trip too (`PlanRequest::corridorFrom`: a trip whose way by the graph is longer than
-   that keeps its search within `corridorWidth` of that way; it's the way's
-   length that counts, never the distance as the crow flies, so a short hop
-   over a wall the way round is long for is a long trip). A game's own edges,
-   its worn tracks, are cheaper to route along
-   (`navigation().setCoarseEdges()`, put on the graph on the scheduler by
-   `CoarseGraph::withEdges()`, which shares the clearance grid and prices
-   again only the cells round the edges that came or went). Along roads, a game's own **lane graph** does
-   ([lane graphs](lanes.md): a graph search over the lanes, hybrid A\* only
-   for the short windows getting on, round corners and off);
-2. a **hybrid A\*** search (Dolgov et al. 2010) finds a drivable way along it,
-   its moves continuous-curvature turns (Fraichard & Scheuer 2004; Banzhaf et
-   al. 2017), costed in **seconds** (backing up and stopping to change gear
-   cost extra), so a three-point turn and a wide turn round are compared by how
-   long each takes (never a ring, below). Its heuristic is the largest of: a plain 2D Dijkstra map round the
-   solids (Dolgov's holonomic-with-obstacles heuristic); the exact
-   continuous-curvature length to the goal ignoring obstacles, within four
-   turning radii of it (the non-holonomic-without-obstacles one); and a
-   **heading-aware map** that has both at once: hybrid A\* run backwards from
-   the goal as a Dijkstra over coarse bins (1 m x 16 directions x gear), with
-   the rig's own motions (short straights and arcs, forward and, if it may,
-   backing with a cusp's cost at each change). Its arcs turn as the search's
-   own turns do on average (each goes in and out of lock, so a run of them
-   turns wider than full lock), not held at full lock. Each move keeps the
-   reference point off the solids and off ground the cost layer bars to it,
-   the body (discs of its inscribed radius along it) off the solids, and,
-   where each move starts, the rig's whole outline (its corners) off them,
-   asking the cost layer about the pose where the outline is over barred
-   ground (a body kept off a flowerbed). A trailer's outline is checked too, once
-   the move is as far from the goal as the trailer reaches back (nearer, its
-   angle is whatever the way in made it), swung to the angle one arc leaves
-   it at. So a rig facing away from the goal knows it has turning to do *and
-   that turning round takes room, its trailer's too*: with no room near the
-   goal it is priced the way round. That map is made on a helper thread from the moment the
-   search starts (it needs nothing the search does; one helper at a time
-   across all plans, since the planning pool already takes all but two of
-   the machine's threads: a search that gets none makes its own when it needs
-   it) and taken once the search has grown 300 poses, so the search seldom
-   stands waiting for it (an easy way never waits; it's given up then; till it's taken a cheap map
-   over cells x 8 directions that charges for turning in place stands in:
-   the same map either way, so the same search),
-   and it runs till the start is reached facing its way, then a little past
-   (a bin not reached is at least that far; if the start is never reached,
-   it has searched the whole area). If it never gets near the start and runs
-   into the edge of the area searched, the way is likely outside that area:
-   the search stops at once and the planner widens the area, instead of
-   flooding the small one. Where a pose is further from anything solid (or
-   ground barred to the body) than its outline's circle reaches, the outline
-   isn't looked at point by point (a distance map built with the raster):
-   the same answer, open ground passed at a glance; likewise each move's discs
-   are looked at one by one only where something they can't be on (a solid
-   cell, ground barred to the reference point, the raster's edge) is within
-   the move's reach of where it starts (a second distance map). Its moves are
-   worked out once per plan,
-   and its bins are coarser (1 m, 10 degrees) where nothing solid is near. It
-   first tries a plain shot to the goal; then the heuristic maps (and the
-   cost layer's raster) are built only if the search must go on, so a plain
-   way costs neither. Close to a goal it also shoots to the goal's lined-up
-   pose two turning radii out (behind it to drive in, ahead of it to back in)
-   and straight in from there, as a driver parks in a bay. Every way is
-   priced by **the time it takes** (`VehicleModel::speedAt()`: the gear's top
-   speed, slow for a tight curve or a fast-turning wheel, the same function
-   the speed profile uses; the time lost pulling away, braking to a stand
-   and at every change of direction, `cuspSeconds()`; backing up at
-   `reverseSpeed`). Every way from a stand pays its pulling away, one rule
-   (`Motions::startOn()`): the search's own moves from its start as much as
-   its shots and the smoother's walks. The planner prices what the driver
-   does: pulling away costs the time the speed profile loses reaching the
-   first motion's own speed (`VehicleModel::pullAwaySeconds()`, at the rate
-   the profile pulls away at, `speedPullingAway()`), so a way that starts on
-   a tight turn pays less than one that starts straight, as the vehicle
-   driving it gets up to less speed. A plan that starts on the move (a
-   window of a longer trip) says so with `PlanRequest::startSpeed` (m/s,
-   backing below 0): rolling on in that gear it pays only what's left of
-   pulling away to that speed, nothing if it's going at least that fast;
-   the other way, it pays a change of direction (`reverseSeconds()`), and
-   every point's time is shifted by it. Its speed profile starts at that
-   speed too. A shot that gets there is not taken at once: it is the
-   way found so far, and the search goes on while any open pose could still
-   beat it (its time so far plus the unweighted heuristic), so a loop is
-   driven only when it really is quicker than backing up a little. Once a
-   way is found, a shot that can't beat it even at its least time
-   (`Motions::leastTime()`: each segment at its fastest anywhere along it,
-   on the cheapest ground) is neither walked nor checked: the same offers,
-   by construction. There is no turn-angle cap and no reverse surcharge;
-3. a **smoother** shortens it with the same turns, so the wheel never snaps;
+1. a **route**: an A\* over the **coarse graph** of the open ground (gateways,
+   aisles) at the vehicle's width, its polyline pulled straight
+   (`CoarseGraph::route()`), in milliseconds. A game's own edges, its dirt
+   paths, are cheaper to route along (`navigation().setCoarseEdges()`, put on
+   the graph on the scheduler by `CoarseGraph::withEdges()`). A request may
+   hand its own route instead (`PlanRequest::corridor`). Along roads, a game's
+   own **lane graph** does ([lane graphs](lanes.md): a graph search over the
+   lanes, the layered planner only for the short windows getting on, round
+   corners and off);
+2. **drivable curves along it**: from the start, through a pose at each of
+   the route's corners (facing halfway between the ways in and out), to the
+   goal, each stretch the cheapest clear continuous-curvature word (Fraichard &
+   Scheuer 2004; Banzhaf et al. 2017) of the three quickest, priced with its
+   ground and the room it keeps. Words are forward ones (the
+   Dubins family, curvature-continuous) as a driver drives the open road; near
+   the trip's start and end, within four turning radii, words with cusps (the
+   Reeds-Shepp families) are laid too, where turning round needs one, and a
+   word that backs is taken only when it's quicker than the cheapest forward
+   one by more than `Tunables::forwardSlack` (10%), so a rig never backs to
+   save a moment. Each stretch is checked once by THE check (`Motions::walk()`:
+   the boxes and the gap swept between poses `Tunables::checkStep` apart,
+   halved down to 2 cm wherever the sweep isn't plainly clear, the boxes stood
+   at the ground's tilt), its trailer walked with its exact angle on the hitch
+   and kept within its limits, and priced in **seconds** (backing up and
+   stopping to change gear cost extra, the ground's costs and the room it
+   keeps, below). Most trips are laid by curves alone
+   (`PlanStats::plain`);
+3. a **window search** only where the curves fail, and at an end that needs a
+   manoeuvre (a gateway, a bay to back into, a hitch, an obstacle): hybrid A\*
+   (Dolgov et al. 2010) over the rig's continuous-curvature motions, in a small
+   window round the failing stretch (the box of its ends and the route between,
+   with the rig's turning room, two turning radii and its length, and
+   `PlanRequest::margin` round it), from where the curves got to, to the first
+   pose on the route the turning room past the failing one, or to the goals;
+   where the route's next pose is further on than twice that, to a pose on the
+   route itself the turning room past the failure, facing along it, so a
+   window never spans a long stretch the curves can lay. It
+   is weighted A\* (Pohl 1970) with one authored weight,
+   `Tunables::epsilon` (2), and takes the first way it finds. Its guide is the
+   most of two: the **obstacle heuristic** (Nav2 Smac's; Dolgov's
+   holonomic-with-obstacles heuristic), a Dijkstra wavefront from the window's
+   goals over the obstacle grid inflated by the rig's inscribed half width,
+   made once per window and goals and read without a lock, with the time lost
+   getting up to speed over the metres of its way round the solids; and the
+   rig's **free-space table** (the heuristic look-up table of lattice
+   planners, Ljungqvist et al. 2019): the time of the quickest way to a goal
+   with nothing in the way by the pose and, towing, the trailer's angle
+   relative to the goal, made once per rig and goal kind by a Dijkstra back
+   from the goal over short straights and arcs held at each steering level's
+   lock, half of it kept as the other half is its mirror, and shared by every
+   scene's plans of rigs alike. The table reaches as far as a window's
+   turning room round its goal (and at least four turning radii); beyond it
+   the table says nothing and the obstacle heuristic guides the search alone,
+   so nowhere in a window is the guide blind to what's solid. A plan with a planning state reads the tables
+   from `PlanningState::Settings::tableCache` (the navigation system's is the
+   game's `.sfs/cache/navigation` folder), a file a table, checked against
+   everything it's made from and its checksum; one missing there is made once
+   and written there, whole or not at all, for every run after. Getting the
+   tables is off the plan's clock (`PlanStats::tableMs`, not in `ms`).
+   Analytic shots to the goal are tried on Nav2 Smac's schedule (Dolgov et
+   al.: more often as it nears): once every `Tunables::goalShotEvery` metres
+   of the closest any pose has come to it, never more often than every
+   `Tunables::shotEveryLeast` (4) poses grown, a goal hemmed in by way of its
+   lined-up pose and the straight in (checked once a search); of the quickest
+   few words that come in clear, the cheapest priced. Towing, a shot is walked
+   unchecked first, as most come in with the trailer at an angle the goal
+   doesn't take. A shot is taken only within the search's
+   bound, at most the pose's weighted heuristic (before the heuristic is
+   built, epsilon times the quickest word with nothing in the way), so the
+   way stays within `Tunables::epsilon` of the best; a clear shot above it
+   is kept, and taken once nothing left to grow can beat it, the search runs
+   out, or the plan's cap is reached. A window that finds no way grows once
+   (`Tunables::windowGrowth`, 2x), then the route's stretch is barred
+   (`CoarseGraph::Bar` discs along it) and the route planned again round it, up
+   to `Tunables::mostReroutes` (3) times. A plan is Blocked when a goal stands
+   where nothing may stop, or no window, grown once, finds a way on any route
+   tried; a window out of budget doubles it up to `PlanRequest::budgetCap` and
+   then ends the plan Partial with the clear way so far (asked again with a
+   `resumeKey`, it plans with twice the cap). The final check is THE check
+   again, along the way laid: a touch there is a bug, logged, never searched
+   again;
+3. a **smoother** shortens it with the same turns, so the wheel never snaps:
+   Dolgov et al.'s shortcutting, from each pose the farthest pose on (each of
+   the next 16, and the halvings of the way beyond) one continuous-curvature
+   word at any steering level reaches clear and no slower, so a first-found
+   way loses its wiggles and a needless turn at full lock; towing, a shortcut
+   that leaves the trailer at another angle is taken only where the rest of
+   the way is still clear from it. Then a **gradient pass** (Dolgov et al.'s
+   smoother, in the curvature a driver steers by): each stretch in one gear is
+   laid as the curvature at knots a metre apart, linear between them, and its
+   inner knots are moved down the gradient of three terms, the smoothness of
+   the steering, its gentleness and, keeping room, the room's price along
+   it (the obstacle term), each step brought back onto the stretch's end by
+   Gauss-Newton. The bent way is taken only when THE check finds it clear,
+   it comes to the goal as asked, its steering is within the rig's and it's
+   no dearer than the way it bends, so a first way trades needless full lock
+   and tight passes for one as quick;
 4. a **speed profile** slows for tight curves and stops at gear changes;
 5. a **follower** drives the path exactly, the agent's pose its path's at the
    distance it has come. It brakes at the same derived rate its speed profile
    was priced with, so it stands exactly on each stop. A stop named nearer
    than its brakes can reach (another agent's body found late on its way) is
    never driven past: it stands there at once and counts as a hard stop
-   (`Fleet::counters(id).hardStops`, the fastest in `hardestStop`). Nothing
+   (`navigation().counters(entity).hardStops`, the fastest in `hardestStop`). Nothing
    priced that stop, so the count shows where traffic warned it too late.
 
 ### Keeping room off solids
@@ -144,7 +151,7 @@ infinite (left out): the square already falls to 0 over the room, and with
 A rig isn't a point: the field is read at discs down the middle line of each
 of its boxes (and its trailer's), each as wide as its box, so close together
 that its sides sag no more than a tenth of the room between them (4 for a
-car's body, 1 for a mounted tool as wide as it's long, 5 for a trailer),
+car's body, 1 for a mounted attachment as wide as it's long, 5 for a trailer),
 `d_O` taken from the disc's edge, and at each outer corner of the boxes (one
 inside another box is left out), as a point with the `d_V` of the disc at its
 end; the pose pays the most any of them does. Down the middle of a gap, the
@@ -212,7 +219,7 @@ round it that it surely covers. Without that, the search opens every
 cheap-looking tight way near the walls before it proves the roomy one. It's
 the standard trade: where that disc pays more than the rig's own discs would,
 so with room kept the heuristic is no longer a strict lower bound (the search
-is weighted already, `Tunables::searchWeight`). With room 0 nothing about it
+is weighted already, `Tunables::epsilon`). With room 0 nothing about it
 changes.
 
 Turn it off where a vehicle must work tight against solids, with room 0. Then
@@ -236,6 +243,17 @@ that agent.
 
 ## Turning it on
 
+What's solid is a frozen copy of the physics' colliders that aren't dynamic,
+the agents and what they tow left out: static ones and parked kinematic ones
+alike. It's taken again when `physics().staticRevision()` moves or an agent
+joins, leaves or changes shape, and kept as it was when it holds the same
+bodies, as when only an agent's own part changed, so the fields and probes
+kept over it stay warm. The coarse graph is built over it and built again only
+when it holds other bodies, such as when a trailer is parked or picked up.
+Plans go on with the graph there is until the new one is in. The profiler
+counts each build and why (`navigation/coarse graphs asked: ...`,
+[profiling](../profiling/index.md)).
+
 List it after `PhysicsSystem3D` among the scene's systems (Scene Settings →
 Systems → **Add System** → *Engine:* NavigationSystem, or
 `"systems": ["PhysicsSystem3D", "NavigationSystem", ...]` in the scene file).
@@ -254,12 +272,17 @@ Give the entity:
 | Component | Why |
 | --- | --- |
 | `NavAgentComponent` | it's an agent: how it searches, what it collides with, its rank in traffic and how it prices a route |
-| `VehicleComponent` (kind `"vehicle"`) | its model: an `AssetRef<sfs::VehicleSpec>` (a `.asset` shared by every machine of the model) |
-| `BoxCollider3DComponent`s (on it or entities below it) | its shape: the planner checks these exact boxes, heights included |
+| `VehicleComponent` (kind `"vehicle"`) | its model: an `AssetRef<sfs::VehicleSpec>` (a `.asset` shared by every vehicle of the model) |
+| Colliders (box, sphere or capsule, on it or entities below it) | its shape: the planner checks the boxes bounding them, heights included (`nav::specOf()`) |
 | `RigidBody3DComponent`, `kinematic` on | so physics sees it move (turn on `touchStatic` to hear what it touches) |
 
-A vehicle agent with no `VehicleComponent`, or one whose spec is unset or
-can't be read, is left out with an error in the log.
+What an agent plans by comes from its kind (`nav::AgentKind::paramsOf()`, the
+vehicle kind's reading its `VehicleComponent`), and its boxes from its
+colliders, measured the same way for every kind (`nav::specOf()`): the
+colliders of its entity and everything below it, what it tows rigidly among
+them, and one box bounding a towed trailer's. A vehicle agent with no
+`VehicleComponent`, or one whose spec is unset or can't be read, is left out
+with an error in the log.
 
 `NavAgentComponent`'s fields (navigation only, no vehicle numbers):
 
@@ -269,7 +292,7 @@ can't be read, is left out with an error in the log.
 | `search` | the path search, by name: `"hybridAStar"` |
 | `effort` | driving style, a behaviour cap: the share of what its engine, brakes and grip allow that it uses (1: flat out; 0.25: gentle) |
 | `layers` | which collider layers it collides with |
-| `priority` | rank in traffic: higher reserves its way first (a working machine) |
+| `priority` | rank in traffic: higher reserves its way first (an ambulance over a delivery van); the game writes it as its agents' tasks change, and traffic reads it live |
 
 ### VehicleSpec: properties, never outcomes
 
@@ -281,6 +304,8 @@ can't be read, is left out with an error in the log.
 | `topSpeed`, `roadSpeed`, `reverseSpeed` | m/s: what its gearing gives, what it travels at between jobs, backing up |
 | `power`, `mass`, `brakeForce` | kW at the wheels, kg empty, kN its brakes hold back |
 | `shuttleSeconds` | driving: how long it stands at a change between forward and reverse (default 0.5 s; the wheel goes on turning as it moves off) |
+| `reversePenalty` | driving: how much dearer a second backing up is priced than a second forward, so its ways go forward where they can (default 1.15, as Nav2 Smac's `reverse_penalty`; 1 prices backing at its time) |
+| `cuspPenalty` | driving: seconds every change of direction is priced at on top of its time, so its ways change direction less (default 0, Nav2 Smac's `change_penalty`) |
 | `axle` | the middle of its fixed (rear) axle in the model's frame: the point it turns about. It faces +X |
 | `mayReverse` | whether it can back up at all |
 
@@ -292,12 +317,12 @@ what it depends on changes:
 | tightest turn | `wheelbase / tan(maxSteerAngle)` |
 | speeding up | power over the whole rig's mass (`2 P / (m v)` averaged to road speed), no more than the grip on its own weight allows |
 | braking | `brakeForce` over the whole rig's mass, no more than the grip allows (the follower brakes and pulls away at these derived rates too) |
-| cornering | grip x g |
+| cornering | grip x g, g the scene's gravity (`physics().gravity()`, read whenever an agent's spec is set or its rig changes) |
 | each of them | x `effort` |
 
 The rig (`nav::vehicle::Rig`) comes from the game's
 `navigation().setRigProvider(fn(entity) -> Rig)`, asked every update: the mass it moves
-besides its own (what it tows and carries: a truck towing a full trailer
+besides its own (what it tows and carries: a van towing a loaded trailer
 speeds up and stops more slowly), the grip under it (friction coefficient:
 tyres x surface), and its wheelbase and fixed axle as measured from its
 model, each used only where the spec's (`wheelbase`, `axle`) is 0. The axle
@@ -309,16 +334,21 @@ component's.
 Without a provider: no load, grip 0.6 (firm, dry ground).
 
 **One spec.** The game's own planners derive their spec with the same
-`applySpec(spec, rig)` and the same provider function, so the plan is priced
-with exactly the accel, brake, cornering and turning circle the follower
-drives by. Values go in unrounded (a changed load re-derives the spec).
+`applySpec(spec, rig, gravity)` and the same provider function, so the plan
+is priced with exactly the accel, brake, cornering and turning circle the
+follower drives by. Values go in unrounded (a changed load re-derives the
+spec). The derived numbers are one struct, `nav::VehicleParams` (its boxes,
+turn, speeds, rates, gear prices, modes and what it tows, `nav::Towed`): the
+agent's `nav::AgentSpec` carries them, the planner's `VehicleModel` is them
+(`modelOf(spec)`), and the follower drives by them, so there is one set and
+one set of defaults.
 
 **One stopping distance.** `Follower::stoppingDistance(v, brake, dt)`
 (`v dt + v^2 / 2b`, and `stopSpeed()` its inverse) is what the follower
 stands by; a game's look-ahead or hand-over reach calls it with the agent's
 spec brake rather than its own formula.
 
-A game extends the spec with its own kinds of machine, and a VehicleComponent
+A game extends the spec with its own kinds of vehicle, and a VehicleComponent
 takes their assets:
 
 ```cpp
@@ -338,10 +368,10 @@ Live state, not authored data, is written on the agent's `NavAgentComponent`
 | `speedCap` | drive no faster than this (m/s; 0 stands it, braking; infinity: no cap): a working pace, a held pace |
 | `active` | leave it out (`false`: carried by something else, switched off; not planned, moved or claimed, and not solid to the others) or take it back |
 
-The system reads them at its update, and the speed cap again before every
-order that plans (`setPath`, `requestGoal`, `planAhead`, `planNow`), so a cap
-written just before one counts; `solid()` judges by the cap on the component
-now, changing nothing (main thread only):
+The system reads the hitch and `active` at its update; the fleet reads
+`speedCap` and `priority` off the component live, whenever it plans, claims
+or drives, so a value written just before an order counts, and `solid()`
+judges by the cap on the component now (main thread only):
 
 ```cpp
 auto* agent = truck.getComponent<sfs::NavAgentComponent>();
@@ -358,11 +388,11 @@ and writes the towed entity's transform. Its live trailer is the one its
 paths were planned with: along a path, the path's own angle on the hitch at
 the point it's at (the follower places the agent on its path); by hand,
 `hitchStep()` from where it was. A game that draws or collides the towed
-thing reads that angle (`Fleet::hitch()`) rather than swinging its own
-copy (`navigation().hitchAngle(agent)`). While nothing moves the agent, the
-system takes the angle the towed thing was left at (`Fleet::setHitch()`).
+thing reads that angle (`navigation().hitchAngle(agent)`) rather than swinging its own
+copy. While nothing moves the agent, the
+system takes the angle the towed thing was left at.
 
-A mounted part (`rigid = true`: a front blade, a forklift's mast) joins
+A mounted part (`rigid = true`: a plough blade, a forklift's mast) joins
 the agent's own boxes. Each of its colliders is measured by
 `nav::mountedBox()`: its corners bounded in the agent's own
 frame, level (x from the reference point, heights up from the agent's
@@ -374,7 +404,7 @@ driven in (a blade raised for travel, lowered working): the game sets it
 from its authored mount and hitches again when the state changes (without
 one, the part is measured where it's held now relative to the agent). The
 box is planned exactly where the part is held: no allowance is added for
-the body bouncing. A game's own planners measure mounted tools with
+the body bouncing. A game's own planners measure mounted parts with
 the same function and the same mount. Call `navigation().refresh(agent)`
 after moving a mounted part.
 
@@ -398,9 +428,9 @@ default), 1 (driving in forward) or -1 (backing in: a parking spot a rig is
 reversed into, a trailer backed into its row). The last stretch into the goal
 is then driven in that gear whatever came before: a rig that could drive
 straight into a drive-through bay instead drives past it and backs in. The
-search's shots and lined-up approaches, the smoother's last shortcut and the
-heading-aware map (seeded only in that gear at the goal) all keep to it; the
-speed profile and follower need nothing new (a cusp, then backing to a stand).
+curves' last stretch, the window search's shots and lined-up approaches, the
+smoother's last shortcut and the free-space table all keep to it; the speed profile and follower need nothing new (a
+cusp, then backing to a stand).
 
 ```cpp
 sfs::nav::AgentGoal spot{.hitch = 0.0f, .pose = {{-8.2f, 32.0f}, 3.14159f}};
@@ -411,11 +441,11 @@ navigation().requestGoal(semi, spot);
 The system tells how its agents are getting on with
 `sfs::nav::AgentEvent` (`engine/runtime/navigation/agentEvent.h`), an
 [event](../../core/events/index.md) about one agent, sent with its entity as
-it happens during the system's update. Its `what` is the fleet's
-`nav::Fleet::Event`: its `kind`, the `request` it's about and the
-`blockers`; its `other` is the other agent's entity (invalid when it names
-none), to ask the navigation about (`navigation().pose(news.other)`). A
-system that wants it makes a consumer in `create()`:
+it happens during the system's update: its `kind`, the `request` it's about,
+the `blockers` that hem it in, and `other`, the other agent's entity (invalid
+when it names none), to ask the navigation about
+(`navigation().pose(news.other)`). A system that wants it makes a consumer in
+`create()`:
 
 ```cpp
 class TaxiSystem : public sfs::System
@@ -426,7 +456,7 @@ protected:
   void update(double) override
   {
     for (auto [taxi, news] : m_agents.read())
-      if (news.what.kind == sfs::nav::Fleet::Event::Kind::Arrived)
+      if (news.kind == sfs::nav::AgentEvent::Kind::Arrived)
         dropOff(taxi);
   }
 
@@ -438,7 +468,7 @@ private:
 A system after NavigationSystem in the update order hears it the same step,
 one before it the next.
 
-| `what.kind` | When |
+| `kind` | When |
 | --- | --- |
 | `Arrived` | it's there |
 | `Blocked` | proven: no way exists. `blockers` says what hems it in; the debug view marks them |
@@ -452,19 +482,27 @@ this frame) and `solid` read the rest, by entity. What points into the engine
 (`path`, `spec`) is valid for this step only: compare or read it now, never
 keep it.
 
-**No "no way" from a time limit.** Searches are budgeted in nodes, never the
-clock, so the answer is the same on a fast or a busy machine. Out of budget the
-search goes on with twice the budget; the agent stands (`Planning`) till the
+**No "no way" from a time limit.** Window searches are budgeted in nodes,
+never the clock, so the answer is the same on a fast or a busy machine. Within
+one plan a window grows in rounds, each twice the last, from `nodeBudget` up
+to `budgetCap`; a plan whose window ends short of its goal there is
+`OutOfBudget`, never `Blocked`, and the agent stands (`Planning`) till the
 finished plan is in: the clear way so far is never driven (a partial leg). A
-search that ends short of its goal at its cap is asked again with a bigger
-cap, up to `Fleet::Settings::mostCapScale` (8) times the first. A request named by `PlanRequest::resumeKey` keeps its search when it
-ends at its cap, and the same request asked again with that key and a bigger
-cap goes on growing it where it stopped, the textbook incremental search,
-rather than starting over: the answer is the one a single search with the
-bigger cap gives, for only the poses past the old cap. The key vouches for
-the space, cost and coarse graph, so whoever sets it gives a new one when
-they change; the rest of the request is compared, and one that differs
-starts over. Only the latest two are kept, for a minute. It only reports `Blocked` when every reachable pose was tried, or at
+request named by `PlanRequest::resumeKey` is kept when it ends at its cap, and
+the same request asked again with that key plans with its cap doubled. It
+doubles up to `PlanRequest::mostDoublings` (6) times; `PlanResult::doublings`
+says how often it has, and `PlanResult::mayGrow` whether asking again grows it
+further (false once it has grown as far as it may: then only a change in the
+world is worth asking again for). The key vouches for the space, cost and
+coarse graph, so whoever sets it gives a new one when they change; the rest of
+the request is compared, and one that differs
+starts at the first cap. Plans are kept in the scene's planning state (below), the
+latest two of each `PlanRequest::requester` (the agent asking, so another's
+never push its own out), for `PlanningState::Settings::keptSteps` steps (3600,
+a minute at 60 steps a second) after the `PlanRequest::step` of the request
+that left them: the engine's step count, `time().step()`, never the clock, so a
+run keeps and drops the same searches every time. A request with no `state`
+keeps none. It only reports `Blocked` when every reachable pose was tried, or at
 once when something stands on every goal (no pose there is clear, so none is
 ever reached; `blockers` names what's on it) or the cost layer bars the ground
 under it (an infinite factor: "where it's to stop is ground it's kept off").
@@ -517,31 +555,30 @@ each plan it asks from where an agent stands takes the held start of the
 agent's last plan (`PlanAsk::startIn`, from `AgentPlan::startIn`), and a plan
 that starts clear lets it go.
 
-A goal in a pocket (clear to stand on, but hemmed in so no way leads to it) is
-proven from its own side: when the search from the start hasn't found a way in
-its first budget, a search from each goal back to the start runs once with that
-same budget, the poses it grows counted against the plan's budget. A rig that
-may reverse and tows nothing moves the same either way, so if that search
-grows every pose it can reach without meeting the edge of its area, the
-planner reports `Blocked` without flooding the whole map from the start. The
-search's own motions are a set of fixed curves, so a stand only a curve
-between them comes into could look hemmed in to them; the search from the
-goal therefore also shoots, from where it stands, the analytic words, which
-follow any curve, to a ring of poses round it (two and four turning radii
-out, every 30 degrees, facing straight away from the goal or back at it, and
-turned 45 degrees either side of those), and to the poses the search from the
-start reached within four turning radii of it, the nearest 64
-(`ISearch::reachedNear()`): any of those the search from the start might yet
-have shot into the stand from. That makes the proof much stronger but not
-complete: a stand that only a word from a pose neither on the ring nor
-reached yet comes into can still be proven hemmed in. A goal so hemmed in
-that nothing leaves it proves nothing: the search from the start goes on. A
-plan's searches share their 2D heuristic's work: the rasters of what's solid
-and of the cost layer are made once per area (the search from the goal reuses
-the start's), the heuristic itself once per area, goals and corridor, and
-nothing is kept across plans. A `Blocked` result tells the two apart: hemmed
-in at the start, it lists the `blockers`; a goal proven from its side lists
-none.
+A window whose goals are sealed off from where it starts is known before
+anything is grown, by the relaxation Dolgov's 2D heuristic is built on: the
+cells the vehicle's reference point may be on are spread over from the goals,
+through every cell that isn't solid at the vehicle's inscribed half width and
+whose ground isn't barred, the diagonals too (a step is shorter than a cell).
+If the spread never reaches the window's start, nothing the vehicle can do
+gets there in that window, and the window is exhausted at once, its blockers
+the solids the spread was sealed by. The raster marks a cell solid when
+anything is over it at any height, a roof the vehicle fits under included, so
+each solid cell that seals the spread is checked exactly with a probe in the
+vehicle's own height band, and spread through when it isn't one. It's skipped
+for a start touching something, for a goal test, and when a check step is
+longer than a cell. A plan's windows share their 2D heuristic's work: the
+rasters of what's solid and of the cost layer are made once per area, and with
+a planning state kept for plans of the same world and vehicle. A `Blocked`
+result tells its reasons apart by its `why`, and lists the `blockers`: what
+stands on its goal, or what hemmed in the last window searched.
+
+The steering's words (`Steering::paths()`) are every Reeds-Shepp family
+in its continuous-curvature form, each solved in closed form over the turns'
+circles, never sampled: in one gear, forward or backing all the way, CSC and
+CCC; with cusps, C|C, the three-point turn C|C|C, C|CC and CC|C, CC|CC and
+C|CC|C, C|CSC and CSC|C, and C|CSC|C. Each ends exactly at its goal, and a
+family mirrored in time (C|CC and CC|C) is laid once each way round.
 
 Every planner call builds its rig's steering (`Steering`, one per curvature
 level). The table of elementary turns each one needs is computed once per
@@ -551,13 +588,42 @@ milliseconds), so a stand check or a short plan doesn't pay for it again.
 ## Ground costs and traffic
 
 A game says what ground costs with `setCostLayer(name, layer)`: a
-`nav::CostLayer` gives a factor on time for a pose (1 ordinary ground, a worn
-track 0.85, infinity for never, e.g. a vehicle's body over a flowerbed) and
-where nothing may stop (`noWait`: gateways). Layers multiply.
-`setPriorityProvider` overrides each agent's priority.
+`nav::CostLayer` gives a factor on time for a pose (`factor()`: 1 ordinary
+ground, a dirt path 0.85, infinity for never) and where nothing may stop
+(`noWait`: gateways). A layer may also have cells of its own, a costmap as
+Nav2 keeps one: `costCells()` says where its lattice lies (`cell` metres a
+side, `origin`), and `fillCells()` fills a block of it, each cell the factor
+the agent's reference point pays there, infinity where no part of its
+footprint may ever be (a car's wheels off a lawn). The planner prices a pose
+at `factor()` times its reference point's cell, and bars it where any of its
+ground samples (`groundSamples()`: three along each box by three across, the
+reference point, and the trailer's box swung on its hitch) is on a barred
+cell: Nav2's footprint cost. It fills the cells a tile of 32 by 32 at a time
+as a search first reads them, so only the ground a search reaches is ever
+filled, and keeps them on the thread for its next plan over the same layer.
+A footprint that starts over barred cells gets off them by the escape rule
+(`CostCells::escape`, a price a second, within `ESCAPE_REACH` of where its
+way starts and never over more of them than it started over); 0 bars them
+even then. A request's `overhangs` names boxes that may reach over barred
+cells, each second costing `CostCells::overhang` (a raised part over a low
+hedge). `barring` false says no cell is barred, so only the reference
+point's cell is read. The heuristic's map takes the least cell under each of
+its cells, and the search's lower bounds the least over the ground a way that
+could still beat its way may cross. Layers multiply (`nav::CombinedCost`: the first with cells lays
+the lattice, another's cells are read at its cells' middles). `nav::WindowCost` keeps a search inside a rectangle
+laid in a frame of its own (a keep-in zone, a keepout filter turned round):
+inside it answers as the layer it wraps, outside it bars the ground, so a
+search that finds no way in it has proven there's none in the rectangle.
 
-The colliders' heights are measured over the ground `setGround(height)`
-gives, level at 0 until it's set. A game whose ground changes in play, worn
+The colliders' heights are measured over the ground `setGround(ground)`
+gives, level at 0 until it's set: a shared `nav::Ground` (its `heightAt(point)`,
+and `reliefIn(area)`, bounds on its lowest and highest heights and steepest
+slope over an area, which the broad phase grows its reach by; a ground that
+can't say answers infinite bounds, the default, and nothing on it is cleared
+without the exact check). `nav::LevelGround(height)` is flat, and
+`nav::FunctionGround(height, steepest)` a formula with the steepest slope it
+has. It's read from planning threads and never changes once given. A game
+whose ground changes in play, worn
 or dug, sets it again: the space over the frozen colliders is made again over
 the new ground with a key of its own, `CollisionSpace::Options::groundKey`,
 so plans and checks started after it go by it at once and the room fields,
@@ -574,13 +640,14 @@ use: **prioritised planning with a space-time reservation table**
 per meeting:
 
 1. **Fixed priorities.** Agents are ranked by priority, then by id: one total
-   order. A game sets priorities from a named table of tasks (a working
-   loader above the truck it fills, above other work, above
-   travelling); the rank of a pair never flips while their tasks stand.
+   order. A game writes each agent's `NavAgentComponent::priority` from a
+   named table of tasks (a crane above the truck it loads, above other
+   work, above travelling); the rank of a pair never flips while their
+   tasks stand.
 2. **Reservations.** Each frame, in rank order, each moving agent reserves
    the ground its body sweeps along its path, every `claimEvery` metres for
    `claimSeconds`, each sample in the time window its speed profile has it
-   there; its body includes all its boxes (front blade, trailer) and its
+   there; its body includes all its boxes (a mounted blade, a trailer) and its
    **stopping stretch** (`AgentMotion::stoppingDistance()`, the vehicle's
    `Follower::stoppingDistance()`), and its reservation ends where it will
    stand. Its timed samples reach at least through its stopping stretch,
@@ -637,7 +704,7 @@ per meeting:
    holds ground it overlaps and either ranks above it or is committed to it
    (in it, or unable to stop short of it: its stopping stretch reaches it).
    One ranked lower that holds it but could still stop gives it up, as a
-   driver at a single-track gateway lets the machine with right of way
+   driver at a single-track gateway lets the vehicle with right of way
    through. It's held until its body has left it. Nobody enters ground
    another holds; one already in it goes on through. One waiting for it
    stands at the last point short of it where its body is clear of all the
@@ -653,21 +720,25 @@ per meeting:
    standing for good). Not while the waiting one is moving off already: in
    the way itself and able to go, so they're never both off to wait spots
    at once. One its fleet can't move off (stuck, its last wait-spot search
-   failed, or a speed cap of 0: `Claim::cantMoveOff`) leaves the one in the
+   failed, or a speed cap of 0: `TrafficClaim::cantMoveOff`) leaves the one in the
    narrow place to move off instead, at once rather than after the deadlock
    breaker.
 5. **Static obstacles.** An agent with nothing to do (no path, or at its
    end, and no plan on the way), one stood `parkedAfter` not for traffic (a
    stop its game made: a speed cap of 0), and a stuck one are
-   `Fleet::solid()`, the one test: a static solid in every plan
-   (`Fleet::planWorld()`, a game's planner worlds), never waited on. A path
+   `navigation().solid(entity)`, the one test: a static solid in every plan
+   (and in the worlds a game's own planners are handed), never waited on. It
+   holds no narrow ground, even standing in a narrow place: a yield must have
+   a way out, and one standing for good never leaves, so only its body holds
+   the others (one sent to meet it, which waits for it there, comes up to it
+   rather than waiting for the place for ever). A path
    into one is planned round it at once (`Why::Solid`; a game's path handed
    back with `NeedsPlan`), standing short of it meanwhile. A game's way
    handed back that comes back the same (end, heading, length) for the same
    obstacle isn't handed back again: planned again, it would come back the
    same; the agent stands short of it, logged once, till it moves. One whose
    game is planning its next path (`navigation().setPlanning()`) is about to
-   move, so it's never a solid meanwhile: two machines side by side, each
+   move, so it's never a solid meanwhile: two vehicles side by side, each
    planning its way off with the other a solid in its plan, would search on
    for ever.
 
@@ -675,7 +746,7 @@ per meeting:
    higher one will have cleared in time (it is moving, won't stand there,
    and its timed reservation over the crossing ends), the lower one eases
    off to arrive at its stop just as the crossing clears
-   (`Schedule::easeTo`, a speed cap through its own speed profile and
+   (`TrafficSchedule::easeTo`, a speed cap through its own speed profile and
    brakes) instead of braking to a stand there. It still never passes the
    stop while the crossing is reserved, and slower than a walking pace
    (1 m/s) it just stands and waits.
@@ -707,7 +778,7 @@ per meeting:
    long they stood, which agent gave way and where to, and how many seconds
    after they stood it broke (`Fleet::deadlockStats()` counts them; a
    game's agents are named by their `NameComponent`). Two drivers in a
-   yard: one backs off to somewhere actually clear and lets the other
+   car park: one backs off to somewhere actually clear and lets the other
    through.
 
 8. **Getting out of the way.** A lower agent that is already in a higher
@@ -723,32 +794,46 @@ per meeting:
    as its own way says). One standing still with a path of its own isn't on
    its way out: it's held as before (in the way: a wait spot).
 
+**Path and speed apart.** Traffic is path-velocity decomposition (Kant and
+Zucker): each agent's path is planned round the statics (and what's solid,
+above), and traffic never bends it; it only sets how far along it the agent
+may go and how fast, by where it must stand (`stopAt`) and what it eases off
+to (`easeTo`). A meeting that waiting can't settle is settled by planning a
+new path, a wait spot or a way round (steps 3 and 5), never by traffic
+steering. That keeps each frame's work to checking samples along fixed
+paths: agents x samples, not a joint search over every agent.
+
+Each claim sample keeps the bounds of its boxes, so a check between two
+samples first compares their bounds grown by the margin that check keeps
+(the broad phase) and tests the boxes themselves only where those are near:
+the same answer as testing every box, for a fraction of the work.
+
 Whatever its rank, nobody drives on into another's body (`Why::Body`),
 except out of one it stands touching: an agent standing still in a touch
 with one standing still too, whose way started in that touch
-(`Traffic::Claim::start`), drives its way out of it (the first
-`vehicle::ESCAPE_REACH`, 3 m, from where its way starts aren't held by that
+(`TrafficClaim::start`), drives its way out of it (the first
+`AgentKind::escapeReach()`, 3 m for a vehicle, from where its way starts aren't held by that
 body: the planner's own let-off, the way planned out of the touch), never
 further into it. A way that only came into a touch (stood at once there) is
 held by it like any body; a standing body, or one not moving, is kept the
-planners' own gap away (`vehicle::Tunables::gap`, 2 cm): a wait spot planned
+planners' own gap away (`AgentKind::gap()`, a vehicle's `Tunables::gap`, 2 cm): a wait spot planned
 past it at that gap is never stood short of. A higher agent standing short of
 a lower one's body reserves only up to there, so a lower one already crossing
 in front of it carries on through rather than stopping in front of it.
 
-`Traffic::scheduleOf(id)` says what an agent does this frame and why: `Why`
+`navigation().schedule(entity)` says what an agent does this frame and why: `Why`
 (None, Reserved, Zone, Body, Solid), where it stands (`stopAt`), for whom
 (`by`), whether it's `inTheWay` and what it eases off to (`easeTo`). A game's
 stuck log can print it.
 
 ```cpp
-fleet.add(2, spec, parkedPose);  // nothing to do: fleet.solid(2) is true
-fleet.requestGoal(1, goal);      // planned round it, no waiting on it
-fleet.setPriority(3, 4);         // a working loader: everyone keeps out
+navigation().requestGoal(car, goal); // a parked van on its way: planned round it
+crane.getComponent<sfs::NavAgentComponent>()->priority = 4; // everyone keeps out
 ```
 
-`cooperate(a, b, true)` exempts a pair that keep their own spacing (a truck
-running beside the loader filling it).
+`navigation().cooperate(a, b, true)` exempts a pair that keep their own
+spacing (an escort beside the vehicle it guards): a `NavPairedWith`
+relationship on `a`, ended with `false` or when either goes.
 
 ## A game's own paths and checks
 
@@ -765,6 +850,45 @@ running beside the loader filling it).
   `setPath()` as the current path ends: a moving agent then never stops for
   a route, and if it's late the agent eases to a stand at the end of what it
   has (its speed profile's normal stop) and pulls away when it comes.
+- `standsClear(entity, pose, ask)` and `standHit(entity, pose, ask)` are THE
+  stand-here check of an agent over the scene's world as it stands now: the
+  scene's solids and, with `StandAsk::others` (on by default), every other
+  agent that won't move, as its plans see them, by its kind's own check
+  (`AgentKind::standHit()`: for a vehicle its boxes and the gap round them).
+  `StandAsk` names its trailer's angle (none: the trailer isn't checked), its
+  mode, solids to leave out (what it stands against, such as what it's to
+  hitch on to) and, when it would stand as something else (with a trailer
+  still to hitch), the spec it would have. Nothing is cached per agent: each
+  ask reads the scene's one world.
+  ```cpp
+  nav::StandAsk ask;
+  ask.hitch = 0.0f; // its trailer straight behind
+  if (navigation().standsClear(van, spot, ask))
+    park(van, spot);
+  ```
+- `standCheck(entity, ask)` is the same check for a worker thread: the world
+  as it stands now, frozen into the function it returns, safe to call from
+  any thread, as a job checks the many stands it lays.
+- `touchesAlong(entity, from, hitch, segments, endAgainst, mode, spec)` is THE
+  check of a way a game laid itself for a vehicle agent, over the scene's
+  solids, as a look-ahead checks the way it drives each frame (below).
+- `world()` is what the agents plan in: the scene's colliders that aren't
+  agents' parts (or the space `setSpace()` gave), what ground costs, the
+  coarse graph and the planning state, with no agent in it. `worldFor(entity,
+  ask)` is the world that agent's own plans see: `world()` with every other
+  agent that stands in its way as a solid (standing still, parked, stuck, or
+  standing past `parkedAfter` while its game plans its way, as nothing moves
+  it off till that plan is in), unless `WorldAsk::others` is off, and with the
+  agents and colliders `WorldAsk::ignore` names left out (a box about to be
+  carried off, a cart the game is about to move). Both are frozen, safe to
+  plan in on any thread: a game that plans its own ways (`nav::vehicle::planNow()`
+  or `submitPlan()` with a `PlanRequest` of its own costs) takes its
+  `PlanRequest::space` from here, so its plans, the stand checks and the
+  look-ahead all read the one world.
+  ```cpp
+  nav::vehicle::PlanRequest request = myRequest(van);
+  request.space = navigation().worldFor(van, {.ignore = {crateId}}).space;
+  ```
 - `nav::vehicle::planNow(PlanRequest)` is the vehicle planner on its own, for
   tools that don't want a scene.
 - `nav::vehicle::touches(request, pose, hitch)` is THE stand-here check: what
@@ -776,7 +900,7 @@ running beside the loader filling it).
 - `nav::vehicle::touchesAlong(request, from, hitch, segments, endAgainst)` is THE
   check of a way the game laid itself (a patrol route, its own eased curves
   sampled into segments, a straight onto a hitch): the planner's own final
-  check (its boxes plus `Tunables::gap`, a pose every `Tunables::exactStep`,
+  check (its boxes plus `Tunables::gap`, a pose every `Tunables::checkStep`,
   the trailer swung on its hitch and kept within its limits), either gear.
   Getting out of a touch at the start, within `ESCAPE_REACH`, goes by the
   rule `planNow()`'s ways out go by: it may touch only the shapes it stands
@@ -794,22 +918,36 @@ running beside the loader filling it).
   `Motions` made once and kept (its probes prepared once) and a `step`: the
   motion between two steps is swept, as the search's check is, so nothing
   slips between them however far it looks.
-- `nav::vehicle::drivenSteps(poses, along, gears)` is THE form a way is
-  checked in: from each point to the next, the curvature that turns it from
-  one heading to the next over the step, in the later point's gear (a cusp,
-  the same point twice, no step). The planner's final check walks a path's
-  own samples so (`drivenSteps(path)`), a lane trip checks a stretch's poses
-  so, and a game checks the points it was handed (its route, its look-ahead)
-  so: one way, one answer, however it was laid. (Walked as its segments a step
-  apart, the poses and a trailer's angle, integrated over other steps, land a
-  little elsewhere: a way backing a trailer past a tree by a hair came out
-  clear for the planner and touching for the game's look-ahead, planned and
-  refused again for ever.)
+- `nav::vehicle::drivenSteps(poses, along, gears)` is THE form a game checks
+  the points it was handed in (its route, its look-ahead): from each point to
+  the next, the curvature that turns it from one heading to the next over the
+  step, in the later point's gear (a cusp, the same point twice, no step). A
+  lane trip checks a stretch's poses so.
+- A rig's state along a way is one state, THE motion model's: the reference
+  point's pose along each segment (`advance()`), and a trailer's angle on its
+  hitch followed over each segment's own grid of equal steps at most
+  `HITCH_STEP` (5 cm) apart, each at its mean curvature
+  (`nav::vehicle::TrailerAlong`, over `hitchStep()`). The angle at a grid
+  point doesn't depend on how a walk steps along the segment, so the search's
+  motions and shots, the planner's final check (a path walked along its own
+  segments), `priceOf()`, `touchesAlong()` and a path's samples (`sample()`,
+  whose points at the default `Tunables::sampleStep` are the grid's) all hold
+  the angle the search had, to the bit. The trailer's limits are checked at
+  every grid point: its forward limit driving ahead, its reverse limit backing,
+  and at a change of direction the limit of the gear it changes to; only a
+  way's start may stand past its limit, and the way then only brings it back.
+  Backing a trailer is unstable, so an angle integrated any other way drifts
+  from it: a game reads a path's trailer from its points' `hitch`, as the
+  follower does, never integrating it again. A game checking the samples'
+  steps (`drivenSteps()`) follows the angle at the same points, the same to
+  rounding.
 - A game's bespoke manoeuvres (turns at the end of a row, going round what
   stands on a pass) are planned with `planNow()` too, with their own
-  `CostLayer` (stay in the turning area, keep near the pass's line) and a small
-  first `nodeBudget`: a shot (a U-turn, a bulb turn, a three-point turn) where
-  one's clear, else the search. Plan and drive the same request and both get
+  `CostLayer` (stay in the turning area with a `WindowCost`, keep near the
+  pass's line) and a small first `nodeBudget`: a shot (a U-turn, a bulb turn,
+  a three-point turn) where one's clear, else the search. Searched in a
+  window, a turn with no way is proven to have none there, so the game can
+  lay out its work another way. Plan and drive the same request and both get
   the same way.
 - `setPath()` follows the path from its start: hand over a path that starts
   where the agent is. Handed over on the move, a path that goes on in the gear
@@ -855,7 +993,7 @@ built from the agent's own `VehicleModel` (`modelOf(spec)`: the spec derived by
   `shuttleSeconds` (as the follower does at a cusp) before it moves off;
 - a trailer swings on its hitch by `hitchStep()`, within its limits.
 
-While it's driven by hand it's solid to every other agent (`Fleet::solid()`):
+While it's driven by hand it's solid to every other agent (`navigation().solid(entity)`):
 where it goes next is anyone's guess, so the others plan round where it is and
 are planned again if it gets in their way. `requestGoal()` or `setPath()` on
 it hands it back first. `Fleet::takeWheel()`, `setControls()`, `handBack()`
@@ -874,20 +1012,29 @@ exports, never in a release export.
 
 To look at a plan again away from the game, set `SFS_ROUTE_DUMP` to a folder
 (a debug setting, read once through `debugFeatures::environment()`): every
-plan `planNow()` makes is written there as `route-<n>.json`, the first 500 of
-a run; a folder that can't be made or written, or a dump that fails for any
+plan `planNow()` makes is written there as `route-<n>.json`, the first
+`SFS_ROUTE_DUMP_MOST` of a run (500 when it isn't set); a folder that can't be made or written, or a dump that fails for any
 reason but the JSON itself, is warned of once, and nothing more is dumped
 that run. Dumping never stops a plan. A dump holds the whole request (the
 vehicle, its tunables, the start, the goals, the corridor and the rest), the
 world it saw (`Space::outlines()`: each solid's outline, height band and id;
 a cost layer's factor at the middle of each of the heuristic's cells, facing
-heading 0, its `raster()` over the same cells and its `floor()`) and what it
-found. The cells cover the area the plan's first search covers before any
-coarse graph's way is laid: `searchArea(request, {}, request.margin)`.
+heading 0, its `raster()` over the same cells and its `floor()`, and its own
+cells, if it has them, as they are over the same area) and what it found: its
+state, reason, seconds and nodes, and for a way, its segments (`[gear, length,
+k0, k1]` each), start pose and start hitch angle, so the way itself can be
+checked or re-priced later. The cells cover the widest window a plan
+searches round its start and goals (`windowRound()` with its margin and
+turning room, grown by `Tunables::windowGrowth`), and the whole area the plan
+read the cost layer over, every window it searched, laid on the lattice of
+cells from the origin. A goal region (`goalTest`) is captured as the answers it
+gave, each pose it was asked about and whether it took it: the replay answers
+those, and refuses any pose it was never asked about.
 `nav::vehicle::routeRequest(json)` makes the request again, its world a
 `BoxSpace`, to plan it again in a test or a tool: a `std::optional`, empty
-with a warning for a dump that can't be read or whose request had a goal
-region. `routeJson(request, result)` writes one. The planner tests replay
+with a warning for a dump that can't be read. `routeJson(request, result,
+reads)` writes one, `reads` what the plan read (`RouteReads`, filled through
+the request `captureReads()` makes; `planNow()` does it while dumping). The planner tests replay
 every dump in the folder `SFS_ROUTE_REPLAY` names and print what each found
 then and now:
 
@@ -900,12 +1047,12 @@ The replay is exact for upright boxes and round colliders on flat ground,
 and as near as their footprints for the rest; a way out of a touch is judged
 by the same ground-plane depths live and in the replay. A cost is replayed as its
 cell's, whatever a pose's heading: a cost that depends on the heading or
-changes within a cell is replayed as near as that. Outside the captured
-cells the replay prices ordinary ground, factor 1, so a plan that strayed
-past them, along its coarse graph's way or once its area was widened, is
-replayed only as near as that. The replayed `floor()` is the captured one
-capped at 1, as the ordinary ground outside the cells is factor 1. A goal
-region (`goalTest`), a coarse graph, a cancel flag and the cost layer's
+changes within a cell is replayed as near as that; a layer's own cells are
+replayed exactly. Outside the captured cells the replay prices ordinary
+ground, factor 1. The replayed `floor()` is
+the captured one capped at 1, as the ordinary ground outside the cells is
+factor 1. A search gone on with from one kept has the reads of its earlier
+calls in their own dumps. A coarse graph, a cancel flag and the cost layer's
 `noWait()` aren't captured. A Space of a game's own lists its solids by overriding
 `outlines()` (one that wraps another forwards it).
 
@@ -947,13 +1094,20 @@ each cell is at least from the nearest collider at any height, laid out in
 transform, over the tile and the margin a collider just outside it could
 still reach), so a big world's plan only costs the tiles it actually visits,
 less the most a point and a collider's surface can be off their cells'
-middles; for a world of a few (parked machines), the footprints themselves,
-exactly. Each probe shape is covered by a few circles
-along its length (each round its stretch of the shape as it stands, tilted on
-the ground: the reach over the ground of that stretch and the other two half
-axes, so a long box beside a fence isn't taken as near it all along); a probe
-whose every circle clears that by more than 2 cm is clear of the world, with
-no Jolt query; anything nearer gets the exact check. So the answers are the exact
+middles; for a world of a few (parked vehicles), the footprints themselves,
+exactly. A probe's circumscribed disc is looked up first: in the open, one
+read settles it. Else each probe shape is covered by a few discs along its length, laid
+level in the body's frame and grown by the most the ground can lean the shape
+there (Ziegler and Stiller's disc cover, grown by the slope bound): the tilt
+the ground's `reliefIn()` allows over the body's reach, from its height range
+and steepest slope, bounds how far each shape's corners can swing out, so
+the body's stance on the ground (five height reads) is never worked out for a
+probe the broad phase clears. The relief is read through a lattice of 4 m
+cells per space, each cell's bounds for each reach made the first time it's
+read and kept. A probe whose every disc clears that by more than 2 cm is clear
+of the world, with no Jolt query. Anything nearer has its stance worked out
+and is tried once more, its discs grown only by how far that stance really
+tilts it; only what still doesn't clear gets the exact check. So the answers are the exact
 check's by construction (a bound, never a guess), the grid is static (kept per
 world while the world lives, shared by every space made over it), and only
 poses near something cost a Jolt query. `Options::broadPhase = false` turns it
@@ -999,59 +1153,182 @@ Nothing is copied and nothing is allocated per read. A Space of a game's own
 that doesn't answer it (the default band is none, its clearance infinite) has
 no room kept in it; one that wraps another forwards both.
 
+### What a plan keeps in memory
+
+A plan allocates almost nothing once the worker running it has planned a few
+times. The search's working memory is a `SearchScratch` (`searchScratch.h`):
+its poses grown, the open heap's storage, the best-cost table and the shots'
+words. Each window's search borrows one from its thread's spares
+(`ThreadSpares`, one kept a thread) and gives it back
+cleared, keeping its room; one grown past 16 MB is freed instead, so a single
+huge search doesn't hold its memory for good. A `Motions` borrows the buffers
+it walks a way with the same way, so `touchesAlong()`, which a game's
+look-ahead may call every frame, allocates nothing per call either.
+
+The tables keyed by a pose's grid cell and heading bin are flat open-addressing
+hash maps (`FlatHashMap`, robin-hood placement), cleared in constant time
+between searches. Nothing in the search walks a table in its own order, so the
+ways found don't depend on where an entry lies. The coarse route's reached
+cells are such a table too, kept by its thread, not an array over the whole
+grid: a town's grid is tens of millions of cells and a route reaches few of
+them. A table grown past 16 MB is freed after its search. The distance fields
+under the coarse graph and the clearance fields work in their thread's
+buffers. `Steering::paths()` hands each word to a `FunctionRef`, a callable
+it borrows, never copies.
+
 ### Where planning time goes
 
 Every plan's `PlanStats` says where its time went (diagnostics only, never a
-limit): poses grown, the heuristic maps (and the heading-aware part), analytic
-shots (and the steering words worked out for them), the near-goal words, the
-smoother, the final exact check, the speed profile, and its collision queries
-(`nav::checkStats()`, per thread: answered exactly, settled by the broad
-phase, their milliseconds), the cost layer's prices (asked, milliseconds) and
-the room's (`roomReads`, the clearances read, and `roomMs`).
-Each `planNow()` is a CPU timing scope (`nav/plan (workers)`). It also says
-how the search got to its way: how many ways it found (each quicker than the
-last), the first one's time and the poses grown when it and the one taken
-were found (`ways`, `firstSeconds`/`firstAt`, `bestSeconds`/`bestAt`).
+limit): the coarse routes, the drivable curves (`curvesMs`, and how many
+`stretches`), the windows searched (`windows`, growths included, the poses
+they grew, their heuristics and shots, and their own work: `growMs`
+growing primitives, checks and prices among it, and `lookupMs` reading
+nodes' heuristics, each sampled one call in 8), the free-space tables got
+(`tableMs`, off `ms`), the reroutes, the smoother, the final
+check, the speed profile, and its collision queries (`nav::checkStats()`, per
+thread: answered exactly, settled by the broad phase, their milliseconds), the
+cost layer's prices (asked, milliseconds) and the room's (`roomReads`, the
+clearances read, and `roomMs`). Each `planNow()` is a CPU timing scope
+(`nav/plan (workers)`), each window search one inside it (`nav/plan window`).
 
 The steering words are handed out as they're laid
 (`Steering::paths(from, to, words, each)`, nothing allocated per word) and
 a search's shots take them laid out flat (`Motions::wordsInto()`, a
 `WordList`): the same words in the same order as `paths()` and `words()`.
 
-`heuristicAt(request, poses)` (`vehicleSearch.h`) gives the built-in search's
-heuristic parts at some poses. Only the 2D map is a true lower bound of the
-time any way takes, with no room kept (a test checks it against found ways,
-and its consistency, on random cases); keeping room, it may overstate down the
-middle of a narrow gap. The turning map and the heading-aware map are guides that
-can overstate: on that test's 12 ways the turning map was over the time left
-at 30 of 928 points and the heading-aware map at 332 (up to 6x, in tight
-spots). The search prunes by them all the same once it has grown its first
-300 poses. Taking the heading-aware map as soon as a shot finds a way (tried:
-end-of-row turns twice as fast) pruned better ways the 300 poses would have
-found, and the coverage paths got worse, so it isn't done.
+The window search's guide is weighted (`Tunables::epsilon`) and its free-space
+table holds no solids, so it orders the search; the way taken is the first
+found, never proven the quickest.
 
 `plannerBenchTests` is the planner's benchmark: a fixed set of turns at the
 ends of rows in a fenced area, trips about a yard of plain boxes, and trips
 about a yard of engine colliders (a `CollisionSpace`: sheds, a fence of posts
 and rails, trees, a roof over a bay, and parked vehicles in a world of their
-own), each planned and timed (p50, p95 and slowest ms per kind), every way's
-time, cusps and metres backing held to the ones recorded for the turns and
-plain-box trips (`plannerBenchBefore.inc`): no worse, planned with no room
-kept. It then plans
-them all again keeping the default room, each found where it was before, and
-prints their poses grown, times and room reads. Run it in a Release build for
-times that mean anything.
+own), each planned and timed (p50, p95 and slowest ms per kind), and each
+way found and passing the way checks below, planned with no room kept. It
+then plans them all again keeping the default room, each found and passing
+the checks again, and prints their poses grown, times and room reads. Given a folder of a game's
+route dumps in `SFS_ROUTE_REPLAY`, a route corpus, it plans each of those again
+too, sorted into sets: `towing` (a trailer), `turn` (tight work that keeps no
+room), `yard` (within 40 m of its nearest goal) and `trip` (the rest). Each set
+gets its p50 and p95 ms and poses grown, and each dump a line with its state,
+seconds, cusps, metres backing, poses and checks beside what the game's own
+plan came to (its state and poses), so two builds' lines can be compared dump
+by dump. A dump with a goal region can't be replayed and is counted apart. The
+times are over the replay's plain space, so they compare one build with
+another, not with the game's:
+
+```sh
+SFS_ROUTE_REPLAY=/tmp/routes ./plannerBenchTests   # the corpus, timed by set
+SFS_BENCH_CASE=12 ./plannerBenchTests              # case 12 alone
+SFS_BENCH_SKIP=4,11 ./plannerBenchTests            # all but cases 4 and 11
+```
+
+Run it in a Release build for times that mean anything.
+
+### The way checks
+
+`wayCheckTests` judges ways against the rules a driver's way should keep,
+each check a verdict (pass, fail, or unknown where it can't say) naming the
+check, where along the way it fails and why:
+
+| Check | Judges |
+|---|---|
+| S-COL | No touch along the whole way, by the final check (`touchesAlong`) |
+| S-HITCH | The hitch angle within its gear's limit at every point, and the goal's at the end |
+| S-REV | A way that backs up where going forward only takes no more than `Options::forwardLoss` (10%) longer is a fail (the check plans it forward only); backing that saves more than that, or where there's no way forward, passes |
+| S-WHEEL | The curvature continuous within a gear; full lock only in a turn round, a manoeuvre, or where a plan 1.25 times as wide is slower |
+| S-PROOF | Found, or blocked with its proof and its blockers; anything else (out of budget) is a fail |
+| S-OPT | A witness way (an earlier build's, a forward-only or a gentler plan) that is clear, arrives as asked and prices more than the bound below the way found is a search bug |
+| S-GAP | The gate suite: a pen whose one gap is the rig's width and a few cm each side, turned 0 to 90 degrees in 5 degree steps, reached from ahead and from the side, each found through |
+
+The same checks are the planner bench's assertions. Over a route corpus
+(`SFS_ROUTE_REPLAY`) each dump is planned again and checked, and a dump that
+holds its way (the dump's `segments`) has that way checked too:
+
+```sh
+./wayCheckTests                                            # its own tests and the gate suite
+SFS_ROUTE_REPLAY=/tmp/routes SFS_WAY_CHECK_OUT=/tmp/checks ./wayCheckTests
+SFS_WAY_CHECK_WITNESS=/tmp/checks-before SFS_ROUTE_REPLAY=/tmp/routes ./wayCheckTests
+```
+
+`SFS_WAY_CHECK_PARTS` picks the parts (`self`, `gates`, `corpus`,
+`corpus-gates`: the gate suite for every rig in the corpus).
+`SFS_WAY_CHECK_OUT` writes a line of JSON per way (`verdicts-<label>.jsonl`),
+its way and the plans it was checked against (`ways-<label>.jsonl`) and the
+gate cases (`gates-<label>.jsonl`), with `SFS_WAY_CHECK_LABEL` naming the
+corpus. `SFS_WAY_CHECK_WITNESS` names a folder of an earlier run's ways files:
+each is a witness for the optimal check of the same dump, re-priced under
+today's model. `SFS_WAY_CHECK_SHARD=<i>/<n>` takes every n-th dump from the
+i-th, so several processes share a corpus; `SFS_WAY_CHECK_SECONDS` stops a plan
+after that many real seconds (600) and `SFS_WAY_CHECK_EPSILON` is the bound
+the optimal check holds the search to (1).
+
+## The scene's planning state
+
+Nothing the navigation keeps between plans is process-wide: it's the scene's
+`nav::PlanningState`, made and owned by its `NavigationSystem`
+(`planningState()`, and the facility's `navigation().planningState()`), handed
+to every plan in its `World` and `PlanRequest::state`. It holds the agent
+kinds by name; the clearance fields and prepared probes kept over the frozen
+colliders (`fields()`, which a `CollisionSpace` takes in
+`Options::fields`, so every space made over the same worlds shares them); and
+each kind's own part, made the first time it's asked for: the vehicle kind's
+searches by name, the searches left at their budget caps per requester, the
+steering's turn tables and the 2D heuristics of plans over the same space and
+cost for the same vehicle. Two scenes, or two tests, share nothing, and what
+a plan finds never depends on what another scene planned. What's kept for
+later plans is let go by the step count: the system calls `forget(step)` each
+update, and a kept search past `Settings::keptSteps` is never gone on with.
+A game's own plans hand the state to their requests, with their `requester`
+and `step`, to share it:
+
+```cpp
+nav::vehicle::PlanRequest q = ...;
+q.state = navigation().planningState();
+q.requester = vehicle.getId();
+q.step = time().step();
+```
+
+A request with none plans alone: the built-in search, nothing kept, its
+tables and heuristics made for it.
+
+## What each agent keeps
+
+Everything the navigation knows about one agent is on its entity, as two
+hidden runtime components the system adds with `NavAgentComponent` and that
+go when it does: `NavAgentState`, the fleet's (its path and follower, what
+it's asked for, its plans in flight, its counters and status), and
+`NavTrafficState`, traffic's (its claim this frame, its schedule, what it
+holds and up to where it's reserved). The fleet and traffic keep only what's
+about no one agent: the zones, the deadlocks in hand (a deadlock is several
+agents' together), scratch lists reused each frame, and their settings. They
+walk their agents in entity order through the registry, so the order agents
+are added in never changes what happens. What the game owns about an agent,
+its `priority` and `speedCap`, is read off `NavAgentComponent` live, never
+copied; a pair that keep their own spacing is a `NavPairedWith` relationship.
+A game reads the state through the facility (`navigation().state()`,
+`schedule()`, `counters()`), never off the components, which are the
+engine's to write.
+
+The fleet's code is split by concern: `fleet.cpp` (the agents, orders and
+what's read about them), `fleetPlanning.cpp` (asking for, taking and
+growing plans), `fleetClaims.cpp` (each frame's claims and zones),
+`fleetDrive.cpp` (driving each agent on by its schedule) and
+`fleetDeadlocks.cpp` (the wait-for graph and breaking it).
 
 ## Adding a kind or a search
 
-Agent kinds come from a registry: `nav::AgentKinds::add("walker", kind)` with
-an `nav::AgentKind` (how it plans, follows and takes up room) adds one without
+Agent kinds come from a registry in the scene's planning state:
+`navigation().planningState()->kinds().add("walker", kind)` with an
+`nav::AgentKind` (how it plans, follows and takes up room) adds one without
 touching the system. A kind adds its boxes on the ground at a pose to a list
 the caller keeps, `footprintInto()`, so the fleet's claims each frame
 allocate nothing; `footprint()` returns them in a list of their own for an
 answer that's kept. Each kind's path search is swappable the same way: the
-vehicle kind's searches are `nav::vehicle::searches()`, `"hybridAStar"` built
-in; a search meets `nav::SearchBase`'s contract (node budgets, continuing where
+vehicle kind's are `nav::vehicle::searches(state)`, a `NamedRegistry` of
+factories a request's `search` names, with `"hybridAStar"` built in besides
+them; a search meets `nav::SearchBase`'s contract (node budgets, continuing where
 it stopped, and never claiming "no way" it can't prove: a sampling search
 answers Unknown, never Exhausted).
 
@@ -1071,11 +1348,20 @@ The shared folder never includes the vehicle one.
 - S. Macenski, M. Booker, J. Wallace, T. Fischer, *Open-Source, Cost-Aware
   Kinematically Feasible Planning for Mobile and Surface Robotics*, 2024
   (Nav2's Smac planners: the cost penalty on inflated obstacle costs).
+- J. A. Reeds, L. A. Shepp, *Optimal paths for a car that goes both forwards
+  and backwards*, Pacific J. Math. 1990 (the steering's word families).
 - T. Fraichard, A. Scheuer, *From Reeds and Shepp's to continuous-curvature
   paths*, IEEE T-RO 2004.
+- I. Pohl, *Heuristic search viewed as path finding in a graph*, Artificial
+  Intelligence 1, 1970 (weighted A\*, the window search's `epsilon`).
+- Nav2 Smac Planner (S. Macenski et al.): its obstacle heuristic, and the
+  most of it and the distance heuristic as the guide.
 - H. Banzhaf, N. Berinpanathan, D. Nienhüser, J. M. Zöllner, *From G² to G³
   continuity: continuous curvature rate steering functions for sampling-based
   nonholonomic motion planning*, IV 2018 / *Hybrid curvature steer*, 2017.
 - M. Erdmann, T. Lozano-Perez, *On Multiple Moving Objects*, Algorithmica
   1987 (prioritised planning).
 - D. Silver, *Cooperative Pathfinding*, AIIDE 2005 (space-time reservations).
+- K. Kant, S. W. Zucker, *Toward Efficient Trajectory Planning: The
+  Path-Velocity Decomposition*, IJRR 1986 (paths planned round the statics,
+  traffic choosing only the speed along them).

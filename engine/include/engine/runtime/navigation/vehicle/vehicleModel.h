@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/vehicleParams.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,9 +10,10 @@
 #include <vector>
 
 // sfs::nav::vehicle is the "vehicle" agent kind: cars, trucks and rigs towing a
-// trailer. It is the textbook stack: HC/CC Reeds-Shepp continuous-curvature
-// steering, a path search over those motions with hybrid A* built in, a
-// smoother, a speed profile and a follower that drives the path exactly. A
+// trailer. It is the textbook layered stack: HC/CC Reeds-Shepp
+// continuous-curvature steering, a coarse route laid with those curves and
+// searched by hybrid A* only in windows where the curves fail, a smoother, a
+// speed profile and a follower that drives the path exactly. A
 // vehicle's pose is that of its reference point: the middle of its fixed rear
 // axle, the point that turns on a circle.
 namespace sfs::nav::vehicle
@@ -24,29 +26,6 @@ namespace sfs::nav::vehicle
 constexpr float ESCAPE_REACH = 3.0f;
 
 /**
- * A trailer on a hitch `hitchBehind` behind the reference point, its own axle
- * `drawbar` behind the hitch; its box is in the frame of its axle. Its angle
- * on the hitch, positive with the towing vehicle turned left of it, never
- * passes forwardLimit going forward nor reverseLimit backing up, so backing it
- * stays tight and the rig never jack-knifes.
- */
-struct Trailer
-{
-  bool operator==(const Trailer&) const = default;
-
-  /** The trailer's box, in the frame of its axle. */
-  Box3 box;
-  /** Metres from the hitch back to the trailer's axle. */
-  float drawbar = 4.0f;
-  /** The most radians the trailer may stand on its hitch going forward. */
-  float forwardLimit = 1.45f;
-  /** Metres from the reference point back to the hitch. */
-  float hitchBehind = 1.0f;
-  /** The most radians the trailer may stand on its hitch backing up. */
-  float reverseLimit = 0.61f;
-};
-
-/**
  * The costs a plan is priced by, all in seconds: the time the motion takes, so
  * a three-point turn and a loop are compared by how long each takes. The
  * defaults are general ones; a game sets its own.
@@ -55,37 +34,67 @@ struct Tunables
 {
   bool operator==(const Tunables&) const = default;
 
-  /** Metres: the search's position bins. */
+  /** Metres: the window search's position bins. */
   float cell = 0.5f;
-  /** Metres between the poses the search checks. */
+  /**
+   * Metres between the poses every check of a motion takes: the search's,
+   * the final check's and a game's look-ahead's alike. Each look covers the
+   * motion between two poses, its boxes stretched by the most any point of
+   * the rig moves over it, and is halved where it touches, so nothing slips
+   * between poses and no finer second check is needed.
+   */
   float checkStep = 0.3f;
-  /** Metres between the poses of the final check. */
-  float exactStep = 0.1f;
+  /**
+   * The weighted A* factor of the window search: its heuristic is multiplied
+   * by this, and its first way to a goal is taken, never more than this times
+   * the quickest within the window when the heuristic is a lower bound
+   * (Pohl 1970).
+   */
+  float epsilon = 2.0f;
+  /**
+   * How much quicker a way that backs up must be than the quickest forward
+   * way to be taken instead, as a share of the forward way's time: a farmer
+   * drives on forward rather than shunt for a few seconds. The planner's
+   * choice between drivable curves and any check of it use this one value.
+   */
+  float forwardSlack = 0.1f;
   /** Metres kept round the exact boxes: the one gap every check keeps. */
   float gap = 0.02f;
-  /** Metres between the analytic shots at the goal the search tries. */
+  /**
+   * Metres a goal is off per pose the window search grows between its
+   * analytic shots at it, by the closest any pose has come to it so far
+   * (Nav2 Smac's analytic expansion ratio): shots come more often as the
+   * search nears the goal, never from every pose (shotEveryLeast).
+   */
   float goalShotEvery = 6.0f;
-  /** Radians: the search's heading bins, 5 degrees by default. */
+  /**
+   * Radians: the window search's heading bins, 5 degrees by default. With
+   * hitchBin, authored: fine enough that every rig of the way checks' gate
+   * suite (a car, a wide tool, a towing rig) finds its way through a gap a
+   * few centimetres wider than itself at every angle tried.
+   */
   float headingBin = 0.0873f;
   /** Metres: the 2D heuristic's raster. */
   float heuristicCell = 0.5f;
-  /** Radians: the bins of a trailer's angle on its hitch. */
+  /**
+   * Radians: the bins of a trailer's angle on its hitch. Only which poses
+   * count as the same: the angle each node holds is exact, as THE motion
+   * model integrated it.
+   */
   float hitchBin = 0.35f;
   /**
-   * The most poses grown, once a shot has found a way, looking for a quicker
-   * one before that way is taken: a U-turn's whole budget. Without this a long
-   * trip grew its whole first budget proving the way it had.
+   * How many times a trip's coarse route is planned again round a stretch
+   * whose window search found no way, before the trip is given up as having
+   * none.
    */
-  uint32_t improveNodes = 4000;
-  /** Metres clear past the rig's reach where the search's bins are coarser. */
-  float openClear = 1.5f;
+  int mostReroutes = 3;
   /**
    * Metres a driver keeps off solids where there's room. A way passing
    * nearer costs more, by roomCost, so it goes through the middle of an opening
    * and gives posts and walls this much room when it can. It's a cost, never a
    * barrier: a gap the boxes fit through, keeping `gap`, stays usable, and the
    * middle of one narrower than the vehicle and twice this costs nothing. At
-   * 0 no room is kept, as for tight work along a fence, and the term isn't
+   * 0 no room is kept, as for a tight squeeze along a wall, and the term isn't
    * priced.
    */
   float room = 1.0f;
@@ -102,10 +111,21 @@ struct Tunables
    * stretch, and a cusp ends one. Shorter reads more often, no differently.
    */
   float roomStep = 2.0f;
-  /** The weighted A* factor the heuristic is multiplied by. */
-  float searchWeight = 1.5f;
+  /** Metres between a way's points, as it's handed back sampled. */
+  float sampleStep = 0.05f;
+  /**
+   * The fewest poses the window search grows between its analytic shots,
+   * however close the goal (Nav2 Smac: the ratio rounded up).
+   */
+  int shotEveryLeast = 4;
   /** Metres a second through the path's steering transitions. */
   float turnSpeed = 2.0f;
+  /**
+   * How many times wider a window that found no way is searched again, its
+   * margin round the stretch it repairs times this, before the stretch is
+   * barred and the route planned again round it.
+   */
+  float windowGrowth = 2.0f;
 };
 
 /**
@@ -115,25 +135,8 @@ struct Tunables
  * transitions are laid for Tunables::turnSpeed, and the speed profile slows
  * wherever the curvature changes faster than that allows.
  */
-struct VehicleModel
+struct VehicleModel : VehicleParams
 {
-  /**
-   * A working mode, such as a tool lowered: its own boxes and tightest turn,
-   * forward only if it must be. Mode 0 is plain travel, the vehicle's own
-   * fields; the CostLayer is told which mode a pose is driven in.
-   */
-  struct Mode
-  {
-    bool operator==(const Mode&) const = default;
-
-    /** The mode's collider boxes; empty for the vehicle's own. */
-    std::vector<Box3> boxes;
-    /** Whether the mode may only be driven forward. */
-    bool forwardOnly = true;
-    /** Metres: the mode's tightest turn radius at the reference point. */
-    float minRadius = 5.0f;
-  };
-
   /**
    * How fast curvature may change a second.
    * @return 1/m a second: steerRate over the wheelbase
@@ -141,9 +144,11 @@ struct VehicleModel
   float curvatureRate() const { return steerRate / wheelbase; }
 
   /**
-   * The time a cusp, a change of direction, really costs, as the follower
+   * The time a cusp, a change of direction, typically costs, as the follower
    * drives it: reverseSeconds() from and to the speed it goes there, which is
-   * turnSpeed or slower, one side forward and the other backing up.
+   * turnSpeed or slower, one side forward and the other backing up. The
+   * heuristic's guess at a cusp; a walk prices each one from the speed it
+   * really comes to it at (standSeconds()).
    * @param turnSpeed Tunables::turnSpeed, m/s
    * @return seconds over driving those metres at speed
    */
@@ -153,6 +158,34 @@ struct VehicleModel
     const float back = std::min(reverseSpeed, turnSpeed);
     const float v = 0.5f * (ahead + back);
     return reverseSeconds(v, v);
+  }
+
+  /**
+   * What a second driven in a gear is priced at, as a factor of its time:
+   * reversePenalty backing up, never under 1, and 1 forward. The time itself
+   * is the time the motion takes; this only makes a way that backs dearer.
+   * @param gear 1 forward, -1 backing
+   * @return the factor
+   */
+  float gearCost(int gear) const
+  {
+    return gear < 0 ? std::max(reversePenalty, 1.0f) : 1.0f;
+  }
+
+  /**
+   * How far the rig reaches to either side of its middle line: its widest
+   * box, its trailer's included, from the line.
+   * @return metres
+   */
+  float halfWidth() const
+  {
+    float half =
+        trailer ? trailer->box.half + std::abs(trailer->box.shift) : 0.0f;
+
+    for (const Box3& b : boxes)
+      half = std::max(half, b.half + std::abs(b.shift));
+
+    return half;
   }
 
   /**
@@ -199,6 +232,19 @@ struct VehicleModel
   }
 
   /**
+   * The most it can be going `metres` on from `from`, pulling away as a walk
+   * does (speedChangeSeconds()).
+   * @param from the speed it comes at, m/s
+   * @param metres metres on
+   * @return m/s
+   */
+  float speedAfter(float from, float metres) const
+  {
+    return std::sqrt(from * from +
+                     2.0f * pullingAccel() * std::max(metres, 0.0f));
+  }
+
+  /**
    * The most it goes at a point of a path: its gear's top speed, slowed to
    * sqrt(lateralAccel / |k|) for a tight curve and to curvatureRate / |dk/ds|
    * where the wheel must turn fast. The speed profile and the planner's pricing
@@ -219,6 +265,42 @@ struct VehicleModel
       s = std::min(s, curvatureRate() / std::abs(dkds));
 
     return s;
+  }
+
+  /**
+   * The time lost changing speed onto a stretch it goes at most `most` on,
+   * over driving the stretch at that, as the speed profile drives it: getting
+   * up to it from a slower `speed` at the rate it pulls away at, only as far
+   * as the stretch lets it, or braking to it from a faster one.
+   * @param most the stretch's own speed, m/s, above 0
+   * @param metres the stretch's length
+   * @param speed the speed it comes at, m/s; set to the speed it leaves at
+   * @return seconds
+   */
+  float speedChangeSeconds(float most, float metres, float& speed) const
+  {
+    if (metres <= 0.0f)
+      return 0.0f;
+
+    const float up = pullingAccel();
+    const float down = stoppingBrake();
+
+    if (speed > most)
+    {
+      const float lost =
+          (speed - most) * (speed - most) / (2.0f * down * speed);
+      speed = most;
+      return lost;
+    }
+
+    if (speed == most)
+      return 0.0f;
+
+    const float reached =
+        std::min(most, std::sqrt(speed * speed + 2.0f * up * metres));
+    const float lost = 2.0f * metres / (speed + reached) - metres / most;
+    speed = reached;
+    return lost;
   }
 
   /**
@@ -246,38 +328,42 @@ struct VehicleModel
   }
 
   /**
+   * The least time lost getting up to `top` from `from` over `metres`, over
+   * driving them at top, at the rate the speed profile pulls away at: what any
+   * way that long at most `top` loses setting off at that speed.
+   * @param from the speed it sets off at, m/s
+   * @param metres the way's length, at least
+   * @param top the most it goes, m/s
+   * @return seconds: pullAwaySeconds() once `metres` reach top speed, less on
+   *   a shorter way
+   */
+  float speedUpSeconds(float from, float metres, float top) const
+  {
+    if (from >= top)
+      return 0.0f;
+
+    const float a = pullingAccel();
+
+    if (2.0f * a * metres >= top * top - from * from)
+      return (top - from) * (top - from) / (2.0f * a * top);
+
+    return (speedAfter(from, metres) - from) / a - metres / top;
+  }
+
+  /**
+   * The time lost coming to a stand from `speed`, over driving those metres
+   * at it: braking.
+   * @param speed m/s
+   * @return seconds
+   */
+  float standSeconds(float speed) const { return stopSeconds(speed); }
+
+  /**
    * The time lost braking to a stand, over driving those metres at speed.
    * @param v the speed it brakes from, m/s
    * @return seconds: v / 2 brake
    */
   float stopSeconds(float v) const { return v / (2.0f * stoppingBrake()); }
-
-  /** m/s^2 it pulls away at. */
-  float accel = 1.2f;
-  /** The exact collider boxes, the trailer's not among them. */
-  std::vector<Box3> boxes;
-  /** m/s^2 it brakes at. */
-  float brake = 2.0f;
-  /** m/s^2 sideways it takes round a curve. */
-  float lateralAccel = 0.9f;
-  /** Whether it may back up at all. */
-  bool mayReverse = true;
-  /** Metres: the tightest turn radius at the reference point, on full lock. */
-  float minRadius = 5.0f;
-  /** The working modes 1 and up, mode m at index m - 1. */
-  std::vector<Mode> modes;
-  /** m/s: its top speed backing up. */
-  float reverseSpeed = 2.0f;
-  /** Seconds it stands at a change of direction. */
-  float shuttleSeconds = 0.5f;
-  /** Radians a second the wheel turns at. */
-  float steerRate = 1.2f;
-  /** m/s: its top speed forward. */
-  float topSpeed = 7.0f;
-  /** The trailer it tows, if any. */
-  std::optional<Trailer> trailer;
-  /** Metres from the reference point to the steered axle. */
-  float wheelbase = 2.6f;
 
 private:
   /** m/s^2 it pulls away at, never so little that a stand is never left. */
@@ -286,5 +372,41 @@ private:
   /** m/s^2 it brakes at, never so little that it never stops. */
   float stoppingBrake() const { return std::max(brake, 0.05f); }
 };
+
+/**
+ * The bicycle model's curvature at a steering angle: a rear axle rolling
+ * straight, the front wheel steered, it turns at tan(steer) / wheelbase.
+ * @param steer the front wheel's angle, radians, + left
+ * @param wheelbase metres between the axles
+ * @return 1/m, + left
+ */
+inline float curvatureOf(float steer, float wheelbase)
+{
+  return std::tan(steer) / wheelbase;
+}
+
+/**
+ * The bicycle model's turning radius at a steering angle:
+ * wheelbase / tan(steer).
+ * @param steer the front wheel's angle, radians, above 0
+ * @param wheelbase metres between the axles
+ * @return metres
+ */
+inline float radiusOf(float steer, float wheelbase)
+{
+  return wheelbase / std::tan(steer);
+}
+
+/**
+ * The bicycle model's steering angle that turns on a circle:
+ * atan(wheelbase / radius).
+ * @param radius the circle's radius, metres
+ * @param wheelbase metres between the axles
+ * @return radians
+ */
+inline float steerFor(float radius, float wheelbase)
+{
+  return std::atan(wheelbase / radius);
+}
 
 } // namespace sfs::nav::vehicle

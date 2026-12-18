@@ -3,6 +3,7 @@
 #include "engine/runtime/navigation/vehicle/steering.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
+#include "engine/runtime/navigation/vehicleParams.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
@@ -13,6 +14,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <random>
+#include <set>
+#include <string>
 #include <vector>
 
 using namespace sfs::nav;
@@ -30,6 +33,69 @@ bool continuous(const std::vector<Segment>& w)
   return !w.empty() && std::abs(w.front().k0) < 1e-6f &&
          std::abs(w.back().k1) < 1e-6f;
 }
+// The word's family in Reeds-Shepp's letters: a turn C, a straight S, a cusp
+// |. Turns of one sense in one gear are one turn; the turn on from a cusp is
+// told apart from a straight by its curvature.
+std::string familyOf(const std::vector<Segment>& w)
+{
+  std::string out;
+  int gear = 0;
+  int sense = 0;
+
+  for (const Segment& s : w)
+  {
+    if (s.length <= 0.0f)
+      continue;
+
+    if (gear != 0 && s.gear != gear)
+    {
+      out += '|';
+      sense = 0;
+    }
+
+    gear = s.gear;
+    const float k = s.k0 + s.k1;
+
+    if (std::abs(s.k0) < 1e-7f && std::abs(s.k1) < 1e-7f)
+    {
+      out += 'S';
+      sense = 0;
+      continue;
+    }
+
+    const int now = (k > 0.0f) == (s.gear > 0) ? 1 : -1;
+
+    if (now != sense)
+      out += 'C';
+
+    sense = now;
+  }
+
+  return out;
+}
+
+// The heading a word's turn starting at segment i turns through, to the end
+// of its run of segments of one gear and sense.
+float turnOf(const std::vector<Segment>& w, std::size_t i)
+{
+  float turn = 0.0f;
+  const int gear = w[i].gear;
+  const bool left = (w[i].k0 + w[i].k1 > 0.0f) == (gear > 0);
+
+  for (; i < w.size() && w[i].gear == gear; ++i)
+  {
+    if (std::abs(w[i].k0) < 1e-7f && std::abs(w[i].k1) < 1e-7f)
+      break;
+
+    if (((w[i].k0 + w[i].k1 > 0.0f) == (gear > 0)) != left)
+      break;
+
+    turn += 0.5f * std::abs(w[i].k0 + w[i].k1) * w[i].length;
+  }
+
+  return turn;
+}
+
 // No segment changes curvature faster than the clothoids do.
 bool sharpEnough(const std::vector<Segment>& w, float sigma)
 {
@@ -88,15 +154,15 @@ int main()
       const Pose2 a{{0, 0}, u(rng) * PI};
       const Pose2 b{{25.0f * u(rng), 25.0f * u(rng)}, u(rng) * PI};
       ++pairs;
-      Steering::Words all;
-      all.verify = true; // (a rare degenerate word misses: dropped)
-      const auto words = steer.paths(a, b, all);
+      const auto words = steer.paths(a, b, {});
       withWords += !words.empty();
 
       for (const auto& w : words)
       {
         const Pose2 e = endOf(a, w);
-        bad += glm::length(e.position - b.position) > 0.02f || !continuous(w);
+        bad += glm::length(e.position - b.position) > 0.02f ||
+               std::abs(sfs::math::wrapAngle(e.heading - b.heading)) > 0.01f ||
+               !continuous(w);
         sharp += !sharpEnough(w, steer.sigma());
       }
     }
@@ -107,10 +173,80 @@ int main()
     CHECK(sharp == 0);
   }
 
+  TEST("every Reeds-Shepp family should be laid, each solved: the turn on "
+       "from a cusp into a straight a quarter turn")
+  {
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    std::set<std::string> seen;
+    int quarters = 0, offQuarter = 0;
+
+    for (int i = 0; i < 600; ++i)
+    {
+      const Pose2 a{{0, 0}, u(rng) * PI};
+      const Pose2 b{{12.0f * u(rng), 12.0f * u(rng)}, u(rng) * PI};
+
+      for (const auto& w : steer.paths(a, b, {}))
+      {
+        const std::string family = familyOf(w);
+        seen.insert(family);
+
+        if (family != "C|CSC" && family != "C|CSC|C")
+          continue;
+
+        // The turn after the first cusp, which runs into the straight.
+        std::size_t k = 1;
+
+        while (w[k].gear == w[0].gear)
+          ++k;
+
+        ++quarters;
+        offQuarter += std::abs(turnOf(w, k) - 0.5f * PI) > 1e-3f;
+      }
+    }
+
+    for (const char* family : {"CSC",
+                               "CCC",
+                               "C|C|C",
+                               "C|CC",
+                               "CC|C",
+                               "CC|CC",
+                               "C|CC|C",
+                               "C|CSC",
+                               "CSC|C",
+                               "C|CSC|C"})
+    {
+      std::printf("  %s: %s\n", family, seen.count(family) ? "laid" : "none");
+      CHECK(seen.count(family) == 1);
+    }
+
+    CHECK(quarters > 0);
+    CHECK(offQuarter == 0);
+  }
+
+  TEST("two turns meeting at a cusp, where their circles touch, should be "
+       "laid as a C|C word")
+  {
+    std::vector<Segment> made;
+    CHECK(steer.turn(1.0f, 1, 1, true, false, made));
+    CHECK(steer.turn(0.8f, 1, -1, false, true, made));
+    const Pose2 a{{0, 0}, 0.3f};
+    const Pose2 b = endOf(a, made);
+    bool found = false;
+
+    for (const auto& w : steer.paths(a, b, {}))
+      found = found || (familyOf(w) == "C|C" &&
+                        glm::length(endOf(a, w).position - b.position) < 0.02f);
+
+    CHECK(found);
+  }
+
   TEST("forward only should give forward words alone")
   {
     const auto words =
-        steer.paths({{0, 0}, 0.0f}, {{20, 6}, 0.5f}, {true, false, false});
+        steer.paths({{0, 0}, 0.0f},
+                    {{20, 6}, 0.5f},
+                    {.cusps = false, .forward = true, .reverse = false});
     CHECK(!words.empty());
 
     for (const auto& w : words)
@@ -152,12 +288,59 @@ int main()
     steer.turn(1.5f, 1, 1, true, true, w);
     w.push_back({1, 30.0f, 0, 0});
     p.segments = w;
-    Trailer t;
+    Towed t;
     sample(p, 0.1f, &t);
     CHECK(glm::length(p.points.back().pose.position -
                       endOf(p.start, w).position) < 1e-4f);
     CHECK(std::abs(p.points.back().hitch) < 0.05f);
     CHECK(std::abs(p.points.back().s - lengthOf(w)) < 1e-3f);
+  }
+
+  // Backing a trailer is unstable, so its angle must be one state however a
+  // way is walked: at its grid points, a segment's end among them, the same
+  // to the bit whatever the steps a walk takes along it, and a path's
+  // samples hold that angle.
+  TEST("a trailer's angle along a segment should be the same however it's "
+       "walked, and its samples should hold it")
+  {
+    Towed t;
+    t.drawbar = 3.0f;
+    std::vector<Segment> w;
+    steer.turn(1.2f, 1, -1, true, true, w);
+    w.push_back({-1, 6.0f, 0, 0});
+    const auto any = [](float, float) { return true; };
+
+    for (const Segment& seg : w)
+    {
+      TrailerAlong whole(&t, seg, 0.1f);
+      const float end = whole.end();
+
+      for (const int parts : {1, 3, 7, 20, 41})
+      {
+        TrailerAlong walked(&t, seg, 0.1f);
+        float last = 0.0f;
+
+        for (int i = 1; i <= parts; ++i)
+          last = *walked.to(i, parts, any);
+
+        CHECK(last == end);
+      }
+    }
+
+    VehiclePath p;
+    p.start = {{0, 0}, 0};
+    p.startHitch = 0.1f;
+    p.segments = w;
+    sample(p, HITCH_STEP, &t);
+    float hitch = 0.1f;
+
+    for (const Segment& seg : w)
+      hitch = TrailerAlong(&t, seg, hitch).end();
+
+    CHECK(p.points.back().hitch == hitch);
+    // A walk stopped where its trailer would pass a limit stops there.
+    TrailerAlong limited(&t, w.back(), 0.5f);
+    CHECK(!limited.to(1, 1, [](float, float now) { return now < 0.55f; }));
   }
 
   return testing::report("steeringTests");

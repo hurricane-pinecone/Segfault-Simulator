@@ -184,7 +184,11 @@ public:
      * long each of its tasks takes (times LockstepTiming::scale).
      */
     float estimate = 0.05f;
-    /** For the log ("Sweeper 1: travel"). */
+    /**
+     * For the log ("Sweeper 1: travel"). What follows its last ": ", or all
+     * of it without one, is its kind ("travel"): the profiler times its
+     * tasks as `job/<kind>`, `job/nav::PlanScheduler` for an empty one.
+     */
     std::string label;
     /** Whether it's shed first under load. */
     bool lookAhead = false;
@@ -333,6 +337,13 @@ public:
   /** @return how many tasks run at once: virtual workers in a lockstep run */
   unsigned threads() const;
 
+  /**
+   * The pool its tasks run on, which a task may fork work beside it onto
+   * (Fork): a thread takes it only when one is free.
+   * @return the pool
+   */
+  inline WorkerPool& workers() const { return *m_pool; }
+
 private:
   struct Job;
   // A lockstep task under way in virtual time: its run and when it ends.
@@ -389,8 +400,9 @@ private:
   // job, JobCapture::ordinal()) and how many it submitted before, the same in
   // every run.
   JobId heldId(detail::JobCapture& capture);
-  // What the profiler times the scheduler's tasks under, in either run.
-  static const profiling::Marker* jobMarker();
+  // What the profiler times a job's tasks under, in either run: `job/` and
+  // its label's kind.
+  static const profiling::Marker* jobMarker(const Job& job);
   // Hands something to a worker to free.
   void letGo(std::shared_ptr<const void> object);
   bool lockstep() const;

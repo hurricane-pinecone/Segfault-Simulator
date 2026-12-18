@@ -4,7 +4,9 @@
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/planState.h"
 #include "engine/runtime/navigation/space.h"
-#include "engine/runtime/navigation/traffic.h"
+#include "engine/runtime/navigation/vehicleParams.h"
+
+#include <glm/glm/ext/vector_float3.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -14,13 +16,19 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
+
+namespace sfs
+{
+class Entity;
+struct NavAgentComponent;
+} // namespace sfs
 
 namespace sfs::nav
 {
 
 class CoarseGraph;
+class PlanningState;
 
 /**
  * What an agent plans in: the Space saying what's solid, the CostLayer saying
@@ -36,6 +44,30 @@ struct World
   std::shared_ptr<const CoarseGraph> graph;
   /** What's solid. */
   std::shared_ptr<const Space> space;
+  /**
+   * The scene's planning state: its agent kinds, and what its plans share
+   * and keep between them. Null: no kinds, nothing kept.
+   */
+  std::shared_ptr<PlanningState> state;
+};
+
+/**
+ * Which world an agent's plans see (facility::Navigation::worldFor()): the
+ * scene's, with the others standing about or not, and some solids left out.
+ */
+struct WorldAsk
+{
+  /**
+   * The solids left out (Space::Hit::id): an agent's own id leaves its
+   * footprint out, a collider's id that collider, such as a box about to be
+   * carried off or a door about to open.
+   */
+  std::vector<uint64_t> ignore;
+  /**
+   * Whether the other agents that won't move count as solid, as they do to
+   * the agent's own plans.
+   */
+  bool others = true;
 };
 
 /** Where an agent is sent. */
@@ -57,61 +89,15 @@ struct AgentGoal
 };
 
 /**
- * An agent as its kind plans it: its boxes, from its colliders in its
- * reference point's frame, and how it moves. Every kind reads what it needs
- * and ignores the rest: a walker has no wheelbase.
+ * An agent as its kind plans it: its kind and search, and its vehicle numbers
+ * (VehicleParams): its boxes, from its colliders in its reference point's
+ * frame, and how it moves. Every kind reads what it needs and ignores the
+ * rest: a walker has no wheelbase.
  */
-struct AgentSpec
+struct AgentSpec : VehicleParams
 {
-  /**
-   * A towed thing: its hitch behind the reference point, its axle behind
-   * that, its box in its axle's frame and its angle limits.
-   */
-  struct Towed
-  {
-    /** Its box, in its axle's frame. */
-    Box3 box;
-    /** Metres from the hitch back to its axle. */
-    float drawbar = 4.0f;
-    /** The most it may swing on its hitch going forward, in radians. */
-    float forwardLimit = 1.45f;
-    /** Metres from the reference point back to the hitch. */
-    float hitchBehind = 1.0f;
-    /** The most it may swing on its hitch backing, in radians. */
-    float reverseLimit = 0.61f;
-  };
-
-  /** A working mode, 1 and up, as when a tool is lowered. */
-  struct Mode
-  {
-    bool operator==(const Mode&) const = default;
-
-    /** Its boxes in that mode. */
-    std::vector<Box3> boxes;
-    /** Whether it may only go forward in that mode. */
-    bool forwardOnly = true;
-    /** Its tightest turn's radius in metres. */
-    float minRadius = 5.0f;
-  };
-
-  /** How fast it pulls away, in m/s². */
-  float accel = 1.2f;
-  /** Its boxes, from its colliders, in its reference point's frame. */
-  std::vector<Box3> boxes;
-  /** How hard it brakes, in m/s². */
-  float brake = 2.0f;
   /** Its agent kind, by name. */
   std::string kind = "vehicle";
-  /** The most sideways pull it takes in a turn, in m/s². */
-  float lateralAccel = 0.9f;
-  /** Whether it may back up. */
-  bool mayReverse = true;
-  /** Its tightest turn's radius in metres. */
-  float minRadius = 5.0f;
-  /** Its working modes 1 and up, in order. */
-  std::vector<Mode> modes;
-  /** How fast it backs up, in m/s. Backing is priced at this speed. */
-  float reverseSpeed = 2.0f;
   /**
    * Metres it keeps off solids where there's room, in every plan made for it,
    * in place of its kind's, such as a vehicle's vehicle::Tunables::room.
@@ -121,20 +107,62 @@ struct AgentSpec
   std::optional<float> room;
   /** Its path search, by name. */
   std::string search = "hybridAStar";
+};
+
+/**
+ * What a stand-here check asks of an agent besides where it stands
+ * (facility::Navigation::standsClear()).
+ */
+struct StandAsk
+{
   /**
-   * Seconds to change gear between forward and reverse. A direction change
-   * is priced at its real time, VehicleModel::cuspSeconds(), from this and
-   * the accel and brake the follower drives with.
+   * Its trailer's angle on its hitch there; none to check it without its
+   * trailer.
    */
-  float shuttleSeconds = 0.5f;
-  /** How fast it turns its steering, in radians a second. */
-  float steerRate = 1.2f;
-  /** Its top speed forward, in m/s. */
-  float topSpeed = 7.0f;
-  /** What it tows, if anything. */
-  std::optional<Towed> trailer;
-  /** Metres between its axles. */
-  float wheelbase = 2.6f;
+  std::optional<float> hitch;
+  /**
+   * The solids left out (Space::Hit::id), such as what it's to hitch on to,
+   * which it stands against.
+   */
+  std::vector<uint64_t> ignore;
+  /** The mode it stands in: 0 travel, 1 and up its modes. */
+  int mode = 0;
+  /**
+   * Whether the other agents standing about count as solid, as they do to
+   * its plans; off for a look ahead along its way, which traffic keeps clear
+   * of the others.
+   */
+  bool others = true;
+  /**
+   * The agent as it would stand, in place of its own spec, such as with
+   * something it's still to hitch on; none for its own.
+   */
+  std::optional<AgentSpec> spec;
+};
+
+/**
+ * THE stand-here check of one agent over a world frozen when it was made,
+ * safe on any thread (facility::Navigation::standCheck()).
+ */
+using StandCheck = std::function<bool(Pose2)>;
+
+/**
+ * What an agent plans by besides its boxes, read from its entity by its kind
+ * each update: compared with what it planned by before, to tell when its boxes
+ * must be measured again.
+ */
+struct AgentParams
+{
+  /** Its reference point in its entity's own frame. */
+  glm::vec3 axle{0.0f};
+  /**
+   * m/s^2 its scene's gravity pulls with, set by whoever asks before its kind
+   * fills the rest: what its grip and braking derive from. 0: none to grip
+   * with, and a kind that needs it says so.
+   */
+  float gravity = 0.0f;
+  /** Its spec, its boxes and trailer left to be measured from its colliders. */
+  AgentSpec spec;
 };
 
 /**
@@ -166,7 +194,7 @@ public:
    * How long the way takes, by its speed profile.
    * @return seconds; 0 for an empty way
    */
-  float duration() const
+  inline float duration() const
   {
     return samples.empty() ? 0.0f : samples.back().time;
   }
@@ -175,7 +203,10 @@ public:
    * How long the way is.
    * @return metres; 0 for an empty way
    */
-  float length() const { return samples.empty() ? 0.0f : samples.back().s; }
+  inline float length() const
+  {
+    return samples.empty() ? 0.0f : samples.back().s;
+  }
 
   /** The samples, in order along the way. */
   std::vector<Sample> samples;
@@ -202,10 +233,25 @@ struct PlanAsk
   /** The mode it's driven in. */
   int mode = 0;
   /**
+   * Times a search kept at its budget cap has its cap doubled by being asked
+   * again with its `resumeKey`, past which it isn't grown.
+   */
+  uint32_t mostDoublings = 6;
+  /**
    * The nodes the first search may grow. Out of budget it hands back the
    * clear way so far and goes on with twice the budget, up to `budgetCap`.
    */
   uint32_t nodeBudget = 20000;
+  /** Who asks, such as the agent's id, whose searches kept are its own. */
+  uint64_t requester = 0;
+  /**
+   * Names the search so one left at its budget cap goes on, grown, when it's
+   * asked again with the same key and the same world; 0, the default, for
+   * one that always starts over. Whoever sets it vouches that the world is
+   * the same when it asks again, and gives a new key when it isn't. Kept only
+   * in a world with a planning state.
+   */
+  uint64_t resumeKey = 0;
   /**
    * The shapes, with their depths, an earlier plan's way out of a touch was
    * held to where it started, AgentPlan::startIn: a plan from a stand after
@@ -213,6 +259,11 @@ struct PlanAsk
    * Null for none.
    */
   std::shared_ptr<const std::vector<Space::Overlap>> startIn;
+  /**
+   * The engine's step count it's asked at: a search left at its budget cap
+   * is kept from then.
+   */
+  uint64_t step = 0;
   /** What it plans in. */
   World world;
 };
@@ -227,6 +278,11 @@ struct AgentPlan
   std::vector<Space::Hit> blockers;
   /** The goal it reached, by index into the ask's goals; -1 for none. */
   int goal = -1;
+  /**
+   * When short of its goal at its budget cap: whether the same ask again,
+   * with its resume key, grows the search on (PlanAsk::resumeKey).
+   */
+  bool mayGrow = false;
   /** The way found; null for none. */
   std::shared_ptr<const AgentPath> path;
   /** How long the way takes, in seconds. */
@@ -261,6 +317,10 @@ struct Controls
   float throttle = 0.0f;
 };
 
+/** The speed in m/s below which an agent counts as standing, one value for the
+ * engine and its games alike. */
+constexpr float STILL = 0.01f;
+
 /** One agent driving its path, on the main thread. */
 class AgentMotion
 {
@@ -286,12 +346,12 @@ public:
    */
   virtual float curvature() const = 0;
   /** Ends driving by hand begun by takeWheel(), standing where it is. */
-  virtual void handBack() {}
+  virtual void handBack();
   /**
    * Whether it is driven by hand since takeWheel() rather than along a path.
    * @return true while driven by hand
    */
-  virtual bool handDriven() const { return false; }
+  virtual bool handDriven() const;
   /**
    * Its trailer's angle on the hitch.
    * @return radians; 0 with no trailer
@@ -321,7 +381,7 @@ public:
    * The controls it is driven by while driven by hand.
    * @param controls this frame's controls
    */
-  virtual void setControls(const Controls& controls) { (void)controls; }
+  virtual void setControls(const Controls& controls);
   /**
    * Follow a path from some way along it, already moving.
    * @param path the path; null to stand
@@ -335,7 +395,7 @@ public:
    * Its spec changed, as with a load or the grip: how it moves from now on.
    * @param spec the new spec
    */
-  virtual void setSpec(const AgentSpec& spec) { (void)spec; }
+  virtual void setSpec(const AgentSpec& spec);
   /**
    * How fast it is going.
    * @return m/s, below 0 backing up
@@ -355,11 +415,7 @@ public:
    * @param deltaTime the frame's seconds, driven before the brakes bite
    * @return metres; 0 when it stands at once
    */
-  virtual float stoppingDistance(float deltaTime) const
-  {
-    (void)deltaTime;
-    return 0.0f;
-  }
+  virtual float stoppingDistance(float deltaTime) const;
   /**
    * Starts driving it by hand from `pose`, dropping its path: each step()
    * after this moves it by the last controls setControls() gave.
@@ -369,13 +425,7 @@ public:
    * @param speed its speed now, in m/s
    * @return false when its kind can't be driven by hand
    */
-  virtual bool takeWheel(Pose2 pose, float hitch, float speed)
-  {
-    (void)pose;
-    (void)hitch;
-    (void)speed;
-    return false;
-  }
+  virtual bool takeWheel(Pose2 pose, float hitch, float speed);
 };
 
 /**
@@ -387,6 +437,12 @@ class AgentKind
 {
 public:
   virtual ~AgentKind() = default;
+  /**
+   * Metres its planner lets a way out of a touch off what it touches, from
+   * the way's start: traffic doesn't hold such a way there either.
+   * @return the reach
+   */
+  virtual float escapeReach() const = 0;
   /**
    * Its boxes on the ground at a pose, its trailer's too, in a list of their
    * own: for an answer that's kept. A caller asking again and again uses
@@ -412,12 +468,34 @@ public:
                              float hitch,
                              std::vector<Footprint>& out) const = 0;
   /**
+   * Metres its planner keeps from exact boxes: traffic passes one of its
+   * agents standing or still at this gap, as planners plan past it.
+   * @return the gap
+   */
+  virtual float gap() const = 0;
+  /**
    * A new motion that drives an agent of this kind along its paths.
    * @param agent the agent's spec
    * @return the motion
    */
   virtual std::unique_ptr<AgentMotion>
   makeFollower(const AgentSpec& agent) const = 0;
+  /**
+   * What an agent of the kind plans by besides its boxes, read from its
+   * entity's components: called on the main thread for every agent each
+   * update, so it reads and derives, and never measures its colliders.
+   * @param agent the agent's entity
+   * @param component its NavAgentComponent
+   * @param state the scene's planning state, the kind's own part in it
+   * @param params its parameters, the component's kind, search and room
+   *   already in its spec, filled with the kind's own
+   * @return why it can't be an agent of the kind, for the log; empty when it
+   *   can
+   */
+  virtual std::string paramsOf(const Entity& agent,
+                               const NavAgentComponent& component,
+                               PlanningState& state,
+                               AgentParams& params) const = 0;
   /**
    * Plans a way, safe on worker threads. Out of budget it calls `onPartial`
    * with the clear way so far and searches on, as its search's contract says.
@@ -431,6 +509,21 @@ public:
        const PlanAsk& ask,
        const std::function<void(const AgentPlan&)>& onPartial) const = 0;
   /**
+   * THE stand-here check, safe on worker threads: what an agent of the kind
+   * touches standing at a pose in a world, its boxes and the gap round them
+   * (its planner's own check).
+   * @param agent the agent's spec
+   * @param world what's solid
+   * @param pose where it would stand
+   * @param ask its trailer's angle, mode and what's left out
+   * @return what it touches; nothing when it stands clear
+   */
+  virtual std::optional<Space::Hit> standHit(const AgentSpec& agent,
+                                             const World& world,
+                                             Pose2 pose,
+                                             const StandAsk& ask) const = 0;
+
+  /**
    * Where its towed thing's axle is.
    * @param agent the agent's spec
    * @param pose where the agent stands
@@ -438,39 +531,7 @@ public:
    * @return the axle's pose; nothing when it tows nothing
    */
   virtual std::optional<Pose2>
-  towedPose(const AgentSpec& agent, Pose2 pose, float hitch) const
-  {
-    (void)agent;
-    (void)pose;
-    (void)hitch;
-    return std::nullopt;
-  }
-};
-
-/**
- * The agent kinds by name. NavigationSystem adds "vehicle"; a game or a later
- * kind adds its own, as add("walker", ...), without touching the system.
- */
-class AgentKinds
-{
-public:
-  /**
-   * Adds a kind, or replaces the one of that name.
-   * @param name its name
-   * @param kind the kind
-   */
-  static void add(std::string name, std::shared_ptr<const AgentKind> kind);
-  /**
-   * The kind of a name.
-   * @param name its name
-   * @return the kind; null when none has that name
-   */
-  static std::shared_ptr<const AgentKind> find(std::string_view name);
-  /**
-   * Every kind's name.
-   * @return the names
-   */
-  static std::vector<std::string> names();
+  towedPose(const AgentSpec& agent, Pose2 pose, float hitch) const;
 };
 
 } // namespace sfs::nav

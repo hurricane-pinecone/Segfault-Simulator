@@ -1,24 +1,30 @@
 #include "engine/runtime/navigation/vehicle/vehicleKind.h"
 
+#include "engine/core/components/navAgentComponent.h"
+#include "engine/core/components/vehicleComponent.h"
+#include "engine/core/ecs/entity.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/geometry.h"
-#include "engine/runtime/navigation/traffic.h"
+#include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/vehicle/follower.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
 #include "engine/runtime/navigation/vehicle/vehicleSpec.h"
+#include "engine/runtime/navigation/vehicleParams.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
+#include <glm/glm/trigonometric.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -96,10 +102,7 @@ public:
 
   void setSpec(const AgentSpec& spec) override
   {
-    m_drive = {.shuttle = spec.shuttleSeconds,
-               .accel = spec.accel,
-               .brake = spec.brake};
-    m_follower.setDrive(m_drive);
+    m_follower.setVehicle(spec);
     m_hand.setModel(modelOf(spec));
   }
 
@@ -126,7 +129,8 @@ public:
 
   float stoppingDistance(float dt) const override
   {
-    return Follower::stoppingDistance(std::abs(speed()), m_drive.brake, dt);
+    return Follower::stoppingDistance(
+        std::abs(speed()), m_follower.vehicle().brake, dt);
   }
 
   bool takeWheel(Pose2 pose, float hitch, float speed) override
@@ -142,9 +146,7 @@ public:
 private:
   /** The controls while it's driven by hand. */
   Controls m_controls;
-  /** How it pulls away, brakes and shuttles. */
-  Follower::Drive m_drive;
-  /** What drives its path. */
+  /** What drives its path, and how it pulls away, brakes and shuttles. */
   Follower m_follower;
   /** What drives it by hand. */
   HandDrive m_hand;
@@ -153,21 +155,6 @@ private:
   /** The path it drives. */
   std::shared_ptr<const AgentPath> m_path;
 };
-
-/**
- * A box's footprint on the ground.
- * @param b the box
- * @param q the pose of the frame it's in
- * @return its footprint
- */
-Footprint footprintOf(const Box3& b, Pose2 q)
-{
-  const glm::vec2 f = math::directionOf(q.heading);
-  const glm::vec2 l{-f.y, f.x};
-  return {.centre = q.position + f * (0.5f * (b.back + b.front)) + l * b.shift,
-          .half = {0.5f * (b.front - b.back), b.half},
-          .heading = q.heading};
-}
 
 /**
  * A path's points as an agent path's samples.
@@ -190,39 +177,26 @@ std::vector<AgentPath::Sample> samplesOf(const VehiclePath& path)
 }
 
 /**
- * A plan's result as an agent's plan.
+ * A plan's result as an agent's plan, taken from it.
  * @param r the result
  * @return the agent's plan
  */
-AgentPlan toPlan(const PlanResult& r)
+AgentPlan toPlan(PlanResult r)
 {
   AgentPlan out;
   out.state = r.state;
 
   if (!r.path.empty())
-    out.path = std::make_shared<VehicleAgentPath>(r.path);
+    out.path = std::make_shared<VehicleAgentPath>(std::move(r.path));
 
   out.seconds = r.seconds;
-  out.startIn = r.startIn;
+  out.startIn = std::move(r.startIn);
   out.goal = r.goal;
-  out.blockers = r.blockers;
+  out.blockers = std::move(r.blockers);
+  out.mayGrow = r.mayGrow;
   out.stats = r.stats;
-  out.why = r.why;
+  out.why = std::move(r.why);
   return out;
-}
-
-/**
- * An agent's towed trailer as the planner's.
- * @param t the agent's trailer
- * @return the planner's
- */
-Trailer trailerOf(const AgentSpec::Towed& t)
-{
-  return {.box = t.box,
-          .drawbar = t.drawbar,
-          .forwardLimit = t.forwardLimit,
-          .hitchBehind = t.hitchBehind,
-          .reverseLimit = t.reverseLimit};
 }
 
 } // namespace
@@ -231,6 +205,8 @@ VehicleAgentPath::VehicleAgentPath(VehiclePath p) : path(std::move(p))
 {
   samples = samplesOf(path);
 }
+
+float VehicleKind::escapeReach() const { return ESCAPE_REACH; }
 
 void VehicleKind::footprintInto(const AgentSpec& agent,
                                 Pose2 pose,
@@ -241,15 +217,51 @@ void VehicleKind::footprintInto(const AgentSpec& agent,
     out.push_back(footprintOf(b, pose));
 
   if (agent.trailer)
-    out.push_back(
-        footprintOf(agent.trailer->box,
-                    trailerPose(trailerOf(*agent.trailer), pose, hitch)));
+    out.push_back(footprintOf(
+        agent.trailer->box, trailerPose(*agent.trailer, pose, hitch)));
 }
+
+float VehicleKind::gap() const { return Tunables{}.gap; }
 
 std::unique_ptr<AgentMotion>
 VehicleKind::makeFollower(const AgentSpec& agent) const
 {
   return std::make_unique<VehicleMotion>(agent);
+}
+
+std::string VehicleKind::paramsOf(const Entity& agent,
+                                  const NavAgentComponent& component,
+                                  PlanningState& state,
+                                  AgentParams& params) const
+{
+  const VehicleComponent* vehicle =
+      agent.getComponent<const VehicleComponent>();
+
+  if (!vehicle)
+    return "is a vehicle with no VehicleComponent";
+
+  const VehicleSpec* spec = vehicle->spec.get();
+
+  if (!spec)
+    return vehicle->spec.empty()
+               ? "has a VehicleComponent with no spec"
+               : "has a VehicleComponent whose spec " +
+                     vehicle->spec.asset().reference() + " can't be read";
+
+  // What it tows and carries, and the grip under it.
+  const std::function<Rig(const Entity&)>& provider =
+      state.part<RigSource>().rig;
+
+  if (params.gravity <= 0.0f)
+    return "has no gravity to grip the ground with";
+
+  Rig rig = provider ? provider(agent) : Rig{};
+  rig.effort = component.effort;
+  applySpec(params.spec, *spec, rig, params.gravity);
+  // Its reference point is the spec's, else the rig's measured axle.
+  params.axle = spec->axle != glm::vec3(0.0f) ? spec->axle
+                                              : glm::vec3(rig.axle, 0.0f, 0.0f);
+  return {};
 }
 
 AgentPlan
@@ -261,9 +273,20 @@ VehicleKind::plan(const AgentSpec& agent,
   std::function<void(const PlanResult&)> partial;
 
   if (onPartial)
-    partial = [&](const PlanResult& r) { onPartial(toPlan(r)); };
+    partial = [&](const PlanResult& r) { onPartial(toPlan(PlanResult(r))); };
 
   return toPlan(planNow(q, partial));
+}
+
+std::optional<Space::Hit> VehicleKind::standHit(const AgentSpec& agent,
+                                                const World& world,
+                                                Pose2 pose,
+                                                const StandAsk& ask) const
+{
+  const PlanRequest q =
+      requestOf(ask.spec ? *ask.spec : agent,
+                PlanAsk{.from = pose, .mode = ask.mode, .world = world});
+  return touches(q, pose, ask.hitch, ask.ignore);
 }
 
 std::optional<Pose2>
@@ -272,81 +295,62 @@ VehicleKind::towedPose(const AgentSpec& agent, Pose2 pose, float hitch) const
   if (!agent.trailer)
     return std::nullopt;
 
-  return trailerPose(trailerOf(*agent.trailer), pose, hitch);
+  return trailerPose(*agent.trailer, pose, hitch);
 }
 
-void addKind()
+void addKind(PlanningState& state)
 {
-  static std::once_flag once;
-  std::call_once(
-      once,
-      []
-      { AgentKinds::add("vehicle", std::make_shared<const VehicleKind>()); });
+  state.kinds().add("vehicle", std::make_shared<const VehicleKind>());
 }
 
-void applySpec(AgentSpec& agent, const VehicleSpec& spec, const Rig& rig)
+void applySpec(AgentSpec& agent,
+               const VehicleSpec& spec,
+               const Rig& rig,
+               float gravity)
 {
-  constexpr float G = 9.81f;
-  constexpr float DEGREES = PI / 180.0f;
   const float own = std::max(spec.mass, 1.0f);
   const float rigMass = own + std::max(rig.extraMass, 0.0f);
   const float grip = std::max(rig.grip, 0.01f);
   const float effort = std::clamp(rig.effort, 0.01f, 1.0f);
-  const float steer = std::clamp(spec.maxSteerAngle, 1.0f, 80.0f) * DEGREES;
+  const float steer = glm::radians(std::clamp(spec.maxSteerAngle, 1.0f, 80.0f));
 
   agent.wheelbase =
       std::max(spec.wheelbase > 0.0f ? spec.wheelbase : rig.wheelbase, 0.05f);
-  agent.minRadius = agent.wheelbase / std::tan(steer);
-  agent.steerRate = std::max(spec.steerRate, 0.1f) * DEGREES;
+  agent.minRadius = radiusOf(steer, agent.wheelbase);
+  agent.steerRate = glm::radians(std::max(spec.steerRate, 0.1f));
   agent.topSpeed =
       std::clamp(spec.roadSpeed, 0.1f, std::max(spec.topSpeed, 0.1f));
   agent.reverseSpeed = std::max(spec.reverseSpeed, 0.05f);
   agent.mayReverse = spec.mayReverse;
   agent.shuttleSeconds = std::max(spec.shuttleSeconds, 0.0f);
-  // The driven wheels carry the machine's own weight, not what it tows.
-  const float traction = grip * G * own;
+  agent.reversePenalty = std::max(spec.reversePenalty, 1.0f);
+  agent.cuspPenalty = std::max(spec.cuspPenalty, 0.0f);
+  // The driven wheels carry the vehicle's own weight, not what it tows.
+  const float traction = grip * gravity * own;
+  // At its full power P a body of mass m reaches speed v in m v^2 / 2P
+  // seconds, so its mean force on the way is 2P / v.
   const float drive = 2.0f * spec.power * 1000.0f / agent.topSpeed;
   agent.accel = effort * std::min(drive, traction) / rigMass;
   agent.brake =
       effort * std::min(spec.brakeForce * 1000.0f, traction) / rigMass;
-  agent.lateralAccel = effort * grip * G;
+  agent.lateralAccel = effort * grip * gravity;
 }
 
 VehicleModel modelOf(const AgentSpec& a)
 {
-  VehicleModel v;
-  v.boxes = a.boxes;
-  v.minRadius = a.minRadius;
-  v.wheelbase = a.wheelbase;
-  v.steerRate = a.steerRate;
-  v.topSpeed = a.topSpeed;
-  v.reverseSpeed = a.reverseSpeed;
-  v.accel = a.accel;
-  v.brake = a.brake;
-  v.lateralAccel = a.lateralAccel;
-  v.shuttleSeconds = a.shuttleSeconds;
-  v.mayReverse = a.mayReverse;
-
-  if (a.trailer)
-    v.trailer = trailerOf(*a.trailer);
-
-  for (const AgentSpec::Mode& m : a.modes)
-    v.modes.push_back({.boxes = m.boxes,
-                       .forwardOnly = m.forwardOnly,
-                       .minRadius = m.minRadius});
-
-  return v;
+  return {static_cast<const VehicleParams&>(a)};
 }
 
 PlanRequest requestOf(const AgentSpec& a, const PlanAsk& ask)
 {
   PlanRequest q;
   q.vehicle = modelOf(a);
-  q.search = a.search.empty() ? std::string("hybridAStar") : a.search;
+  q.search = a.search.empty() ? std::string(DEFAULT_SEARCH) : a.search;
   q.mode = ask.mode;
   q.space = ask.world.space;
   q.cost = ask.world.cost;
   q.graph = ask.world.graph;
+  q.state = ask.world.state;
   q.from = ask.from;
   q.hitch = ask.hitch;
 
@@ -365,7 +369,29 @@ PlanRequest requestOf(const AgentSpec& a, const PlanAsk& ask)
   q.budgetCap = ask.budgetCap;
   q.cancel = ask.cancel;
   q.startIn = ask.startIn;
+  q.mostDoublings = ask.mostDoublings;
+  q.requester = ask.requester;
+  q.resumeKey = ask.resumeKey;
+  q.step = ask.step;
   return q;
+}
+
+void setRigProvider(PlanningState& state, std::function<Rig(const Entity&)> rig)
+{
+  state.part<RigSource>().rig = std::move(rig);
+}
+
+std::optional<float> touchesAlong(const AgentSpec& agent,
+                                  const World& world,
+                                  int mode,
+                                  Pose2 from,
+                                  float hitch,
+                                  std::span<const Segment> segments,
+                                  std::span<const uint64_t> endAgainst)
+{
+  const PlanRequest q =
+      requestOf(agent, PlanAsk{.from = from, .mode = mode, .world = world});
+  return touchesAlong(q, from, hitch, segments, endAgainst);
 }
 
 VehiclePath tail(const VehiclePath& path, float fromS)

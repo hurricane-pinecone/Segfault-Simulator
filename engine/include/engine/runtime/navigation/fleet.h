@@ -1,17 +1,23 @@
 #pragma once
 
+#include "engine/core/ecs/registry.h"
+#include "engine/runtime/navigation/agentEvent.h"
+#include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
+#include "engine/runtime/navigation/agentState.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/planScheduler.h"
 #include "engine/runtime/navigation/space.h"
 #include "engine/runtime/navigation/traffic.h"
+#include "engine/runtime/navigation/trafficState.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,14 +25,13 @@
 namespace sfs::nav
 {
 
-/** The speed in m/s below which an agent counts as standing, one value for the
- * engine and its games alike. */
-constexpr float STILL = 0.01f;
-
 /**
  * Every agent of a scene, planning and moving together: the part of
- * NavigationSystem that knows nothing of entities, so tools and tests drive it
- * directly. Each agent is planned by its kind from AgentKinds on the planning
+ * NavigationSystem that drives its agents' components, so tools and tests
+ * drive it over a registry of their own. Each agent is an entity with a
+ * NavAgentComponent, whose priority and speed cap the fleet reads live, and
+ * a NavAgentState, which add() puts on it and the fleet alone writes. Each
+ * agent is planned by its kind, from its PlanningState's kinds, on the planning
  * scheduler it's given, or in update() when it's given none, the same every
  * run, and drives its path with its kind's follower.
  *
@@ -54,7 +59,8 @@ constexpr float STILL = 0.01f;
  *
  * Only a finished plan is driven, never the clear way so far that a search
  * hands over out of budget: the agent stands, Planning, till its plan is in,
- * and one that ends short of its goal is searched again with a bigger budget.
+ * and a search that ends short of its goal at its budget cap is grown, asked
+ * again with its resume key (PlanAsk::resumeKey) while it may grow.
  * "Blocked" is only reported when proven. A moving agent's next way can be
  * planned ahead with planAhead() from where its path ends, needed by when it
  * gets there.
@@ -62,64 +68,19 @@ constexpr float STILL = 0.01f;
 class Fleet
 {
 public:
-  /** An agent's id, the game's own: NavigationSystem uses the entity's id. */
-  using AgentId = uint64_t;
-
-  /** What an agent is doing. */
-  enum class State
-  {
-    /** Nothing asked of it. */
-    Idle,
-    /** Standing while its plan is on the way. */
-    Planning,
-    /** Driving its path. */
-    Moving,
-    /**
-     * Standing for a higher reservation or a zone, or giving way: sent to a
-     * wait spot, or held there by the body of the one it gives way to.
-     */
-    Yielding,
-    /** At its goal. */
-    Arrived,
-    /** Proven to have no way to its goal. */
-    Blocked,
-  };
-
-  /** Something that happened to an agent, taken by its game with takeEvents().
-   */
+  /** Something that happened to an agent, taken with takeEvents(). */
   struct Event
   {
-    /** What happened. */
-    enum class Kind
-    {
-      /** It came to its goal. */
-      Arrived,
-      /** It was proven to have no way to its goal; `blockers` names what blocks
-         it. */
-      Blocked,
-      /**
-       * It began standing for `other`'s reservation or zone, or giving way to
-       * it: sent to a wait spot off its way, then held by its body.
-       */
-      Yielding,
-      /** It went on, no longer standing for `other`. */
-      Resumed,
-      /**
-       * Its path was the game's, given with setPath(), and can't go on as it
-       * was, because it went to a wait spot or a static obstacle is on it: the
-       * game plans it again from where it stands.
-       */
-      NeedsPlan,
-    };
-
     /** The agent it happened to. */
     AgentId agent = 0;
     /** For Blocked, what blocks it. */
     std::vector<Space::Hit> blockers;
     /** What happened. */
-    Kind kind = Kind::Arrived;
-    /** For Yielding, Resumed and NeedsPlan, the agent it stands or gave way
-     * for; 0 for none. */
+    AgentEvent::Kind kind = AgentEvent::Kind::Arrived;
+    /**
+     * For Yielding, Resumed and NeedsPlan, the agent it stands or gave way
+     * for; 0 for none.
+     */
     AgentId other = 0;
     /** The goal request it happened under, as requestGoal() returned it. */
     uint64_t request = 0;
@@ -156,10 +117,10 @@ public:
      */
     double hopelessFor = 120.0;
     /**
-     * A search out of its cap is tried again with twice the cap, up to this
-     * many times the first.
+     * Times a trip's search, out of its budget cap short of its goal, is grown
+     * by asking again, its cap doubling each time (PlanAsk::mostDoublings).
      */
-    float mostCapScale = 8.0f;
+    uint32_t mostDoublings = 3;
     /** Search nodes a plan is first given. */
     uint32_t nodeBudget = 20000;
     /** Seconds an agent stands still, not for traffic but for a stop its game
@@ -198,31 +159,6 @@ public:
     float wayReach = 80.0f;
   };
 
-  /** What an agent did, for diagnostics and tests. */
-  struct Counters
-  {
-    /** Times it yielded to break a deadlock. */
-    int deadlockYields = 0;
-    /** The fastest it was stood from in a hard stop, in m/s. */
-    float hardestStop = 0.0f;
-    /**
-     * Stops it couldn't brake for, being told too late, as
-     * AgentMotion::Step::hardStopFrom counts them.
-     */
-    int hardStops = 0;
-    /** Seconds it stood for traffic, for any reason. */
-    float heldSeconds = 0.0f;
-    /** Plans asked for. */
-    int plans = 0;
-    /** Of its plans, those asked for traffic: wait spots and ways round solids.
-     */
-    int replans = 0;
-    /** Plans round a static obstacle on its way. */
-    int roundSolid = 0;
-    /** Times it was sent to a wait spot, standing in a higher one's way. */
-    int waitSpots = 0;
-  };
-
   /** Deadlocks found and broken, for diagnostics and tests. */
   struct DeadlockStats
   {
@@ -235,17 +171,26 @@ public:
     float longest = 0.0f;
   };
 
-  /** A fleet with the default settings, planning in update(). */
-  Fleet();
+  /**
+   * A fleet with the default settings, planning in update().
+   * @param registry the registry its agents' entities are in
+   */
+  explicit Fleet(Registry& registry);
 
   /**
    * A fleet.
+   * @param registry the registry its agents' entities are in
    * @param settings how it plans and claims
    * @param scheduler where its plans run; null plans them in update(),
    * deterministically
+   * @param state the scene's planning state, its agent kinds among it, which
+   *   every World it plans in carries; null for one of its own with the
+   *   vehicle kind
    */
-  explicit Fleet(Settings settings,
-                 std::shared_ptr<PlanScheduler> scheduler = nullptr);
+  Fleet(Registry& registry,
+        Settings settings,
+        std::shared_ptr<PlanScheduler> scheduler = nullptr,
+        std::shared_ptr<PlanningState> state = nullptr);
 
   Fleet(const Fleet&) = delete;
 
@@ -271,67 +216,16 @@ public:
   std::optional<AgentPlan> ahead(AgentId id);
 
   /**
-   * How far along its path it is.
-   * @param id the agent
-   * @return metres from the path's start; 0 with no path
-   */
-  float along(AgentId id) const;
-
-  /**
-   * What blocks a Blocked agent.
-   * @param id the agent
-   * @return what its last proof found in the way
-   */
-  std::vector<Space::Hit> blockers(AgentId id) const;
-
-  /**
    * Stops it and forgets its goal.
    * @param id the agent
    */
   void cancel(AgentId id);
 
   /**
-   * Has a pair keep their own spacing, such as a vehicle loading another
-   * alongside it, or stop doing so.
-   * @param a one agent
-   * @param b the other
-   * @param on whether they cooperate
-   */
-  void cooperate(AgentId a, AgentId b, bool on);
-
-  /**
-   * What it did.
-   * @param id the agent
-   * @return its counters; all zero for an id that isn't an agent
-   */
-  Counters counters(AgentId id) const;
-
-  /**
-   * The curvature it's driving.
-   * @param id the agent
-   * @return 1/m, left positive; 0 when it isn't moving
-   */
-  float curvature(AgentId id) const;
-
-  /**
    * Deadlocks found and broken so far.
    * @return the stats
    */
   inline DeadlockStats deadlockStats() const { return m_deadlockStats; }
-
-  /**
-   * Its boxes where it is now, its trailer's included.
-   * @param id the agent
-   * @return the boxes; none for an id that isn't an agent
-   */
-  std::vector<Footprint> footprint(AgentId id) const;
-
-  /**
-   * The goals it was last sent to.
-   * @param id the agent
-   * @return the goals; none for an id that isn't an agent
-   */
-  std::vector<AgentGoal> goals(AgentId id) const;
 
   /**
    * Takes the wheel back from a driver given it with takeWheel(): it stands
@@ -341,46 +235,19 @@ public:
   void handBack(AgentId id);
 
   /**
-   * Whether a driver has the wheel, given it with takeWheel().
-   * @param id the agent
-   * @return whether it's driven by hand
-   */
-  bool handDriven(AgentId id) const;
-
-  /**
    * Whether it's an agent of the fleet.
    * @param id the id
    * @return whether it was added and not removed
    */
-  inline bool has(AgentId id) const { return m_agents.contains(id); }
+  inline bool has(AgentId id) const { return stateOf(id) != nullptr; }
 
   /**
-   * Its trailer's angle now.
-   * @param id the agent
-   * @return radians; 0 for an id that isn't an agent
-   */
-  float hitch(AgentId id) const;
-
-  /**
-   * Every agent.
-   * @return their ids, in order
-   */
-  std::vector<AgentId> ids() const;
-
-  /**
-   * What its log lines call it: its namer's name (setNamer()), else
+   * What its log lines call it: its entity's NameComponent name, else
    * "agent <id>".
    * @param id the agent, in the fleet or not
    * @return its name
    */
   std::string nameOf(AgentId id) const;
-
-  /**
-   * The path it drives.
-   * @param id the agent
-   * @return the path, or null with none
-   */
-  const AgentPath* path(AgentId id) const;
 
   /**
    * Puts it somewhere, standing; its plan, if any, is dropped.
@@ -404,13 +271,6 @@ public:
   bool planAhead(AgentId id, PlanAsk ask);
 
   /**
-   * Whether a look-ahead plan is on its way, or in and not yet taken.
-   * @param id the agent
-   * @return whether one is
-   */
-  bool planningAhead(AgentId id) const;
-
-  /**
    * Plans right now on this thread, for a game's own checks.
    * @param id the agent
    * @param ask the plan; an empty world is the fleet's, with every solid agent
@@ -418,13 +278,6 @@ public:
    * @return the plan
    */
   AgentPlan planNow(AgentId id, PlanAsk ask) const;
-
-  /**
-   * Where it is now.
-   * @param id the agent
-   * @return its pose; the origin for an id that isn't an agent
-   */
-  Pose2 pose(AgentId id) const;
 
   /**
    * Removes an agent, cancelling its plans.
@@ -470,13 +323,6 @@ public:
   void setHitch(AgentId id, float hitch);
 
   /**
-   * How agents are named in its log lines.
-   * @param namer the name for an id (an empty name, or no namer: "agent
-   *        <id>")
-   */
-  void setNamer(std::function<std::string(AgentId)> namer);
-
-  /**
    * Drives a path made elsewhere, such as a patrol route, claimed as any other.
    * Handed over on the move, a path going on in the gear it moves in is driven
    * on at its speed, never stopping for the hand-over; one setting off the
@@ -498,27 +344,12 @@ public:
   void setPlanning(AgentId id, bool planning);
 
   /**
-   * Its rank in traffic: a higher priority goes first.
-   * @param id the agent
-   * @param priority its priority
-   */
-  void setPriority(AgentId id, int priority);
-
-  /**
    * Changes what it is, keeping where it stands; ignored when there's no agent
    * kind of the spec's name.
    * @param id the agent
    * @param spec what it is now
    */
   void setSpec(AgentId id, AgentSpec spec);
-
-  /**
-   * Has it drive no faster than this, a game's live limit such as a careful
-   * pace through a crowd or a held pace.
-   * @param id the agent
-   * @param cap m/s; 0 stands it where it is, braking, and infinity is no limit
-   */
-  void setSpeedCap(AgentId id, float cap);
 
   /**
    * How the fleet plans and claims.
@@ -528,61 +359,50 @@ public:
 
   /**
    * Sets what plans from now on plan in, when the statics change.
-   * @param world the new world
+   * @param world the new world; its state is the fleet's own, whatever it's
+   *   given
    */
   void setWorld(World world);
 
   /**
    * Whether it's a static obstacle in others' plans: it has nothing to do, has
-   * stood parkedAfter not for traffic, or is stuck with no wait spot. It's the
-   * one test every planner world takes, the fleet's own and a game's.
+   * stood parkedAfter not for traffic, or is stuck with no wait spot, judged
+   * by its NavAgentComponent's speed cap as it is now. It's the one test every
+   * planner world takes, the fleet's own and a game's.
    * @param id the agent
    * @return whether it's a static obstacle
    */
   bool solid(AgentId id) const;
 
   /**
-   * solid(), as if its speed cap were `speedCap`, the one its game wrote since
-   * the fleet last took it, changing nothing.
+   * THE stand-here check of an agent over the world as it stands now, to ask
+   * on any thread: the scene's solids and, with StandAsk::others, every
+   * other agent that won't move, as its plans see them, checked by its
+   * kind's own check (AgentKind::standHit()).
    * @param id the agent
-   * @param speedCap the cap to judge it by
-   * @return whether it's a static obstacle
+   * @param ask its trailer's angle, mode, spec and what's left out
+   * @return the check; for no such agent, one that finds every pose clear
    */
-  bool solid(AgentId id, float speedCap) const;
+  StandCheck standCheck(AgentId id, StandAsk ask) const;
 
   /**
-   * What it is.
+   * What an agent touches standing at a pose, as standCheck() would find now.
    * @param id the agent
-   * @return its spec, or null for an id that isn't an agent
+   * @param pose where it would stand
+   * @param ask its trailer's angle, mode, spec and what's left out
+   * @return what it touches; nothing when it stands clear, or there's no
+   *   such agent
    */
-  const AgentSpec* spec(AgentId id) const;
+  std::optional<Space::Hit>
+  standHit(AgentId id, Pose2 pose, const StandAsk& ask) const;
 
   /**
-   * How fast it's going.
-   * @param id the agent
-   * @return m/s along its heading, less than 0 backing
+   * Takes the events since the last call, swapping buffers with `out`, so
+   * taking them every frame allocates nothing once the buffers have grown.
+   * @param out filled with the events, in the order they happened; what it
+   *   held is dropped
    */
-  float speed(AgentId id) const;
-
-  /**
-   * The speed cap it drives by, as setSpeedCap() last gave it.
-   * @param id the agent
-   * @return m/s; infinity for no cap, or an id that isn't an agent
-   */
-  float speedCap(AgentId id) const;
-
-  /**
-   * What it's doing.
-   * @param id the agent
-   * @return its state; Idle for an id that isn't an agent
-   */
-  State state(AgentId id) const;
-
-  /**
-   * Takes the events since the last call.
-   * @return the events, in the order they happened
-   */
-  std::vector<Event> takeEvents();
+  void takeEvents(std::vector<Event>& out);
 
   /**
    * A driver, such as a player, takes the wheel: its goal and path are dropped,
@@ -596,13 +416,6 @@ public:
   bool takeWheel(AgentId id);
 
   /**
-   * Where the thing it tows is now.
-   * @param id the agent
-   * @return its pose, or none when it tows nothing or isn't an agent
-   */
-  std::optional<Pose2> towedPose(AgentId id) const;
-
-  /**
    * The traffic of every agent: claims, reservations and zones.
    * @return the traffic
    */
@@ -612,8 +425,10 @@ public:
    * Takes the plans that are in, claims every agent's way, gives right of way
    * and moves every agent on.
    * @param deltaTime seconds since the last update
+   * @param step the engine's step count (`time().step()`), which the searches
+   *   it leaves at their budget caps are kept from (PlanAsk::step)
    */
-  void update(double deltaTime);
+  void update(double deltaTime, uint64_t step = 0);
 
   /**
    * What plans plan in.
@@ -621,10 +436,21 @@ public:
    */
   inline const World& world() const { return m_world; }
 
-private:
-  struct Agent;
-  struct Job;
+  /**
+   * The world an agent's plans and checks see: the scene's, with the other
+   * agents that won't move as solids when `ask` wants them, and those it
+   * leaves out left out.
+   * @param id the agent
+   * @param ask whether the other agents count, and the agents left out
+   * @param base what's solid besides the agents, in place of the scene's
+   *   space; null for the scene's
+   * @return the world
+   */
+  World worldFor(AgentId id,
+                 const WorldAsk& ask,
+                 std::shared_ptr<const Space> base = nullptr) const;
 
+private:
   /** A cycle in waiting order, or a chain, standing deadlocked. */
   struct Deadlock
   {
@@ -650,32 +476,160 @@ private:
     Held,
   };
 
-  /** What it's planned for. */
-  enum class Want
-  {
-    None,
-    /** Its goal, from where it stands. */
-    Trip,
-    /** Off the reservations ranked above it. */
-    WaitSpot,
-  };
+  /**
+   * Its rows: every agent's entity and state, in id order.
+   * @return the shared query list
+   */
+  inline auto agents() const { return m_registry.query<NavAgentState>(); }
 
-  void ask(AgentId id, Agent& a, Want want);
+  /**
+   * Asks for a plan of `want`'s kind, dropping any on the way.
+   * @param id the agent
+   * @param a its state
+   * @param want what it's to plan
+   */
+  void ask(AgentId id, NavAgentState& a, AgentWant want);
+
+  /** Drops the ground its way was last planned round. */
+  static void avoidNone(NavAgentState& a);
+
+  /**
+   * Brakes it to a stand by `stopAt` at its own rate.
+   * @param a the agent
+   * @param dt seconds this frame
+   * @param stopAt metres along its path it must stand by
+   */
+  static void brake(NavAgentState& a, float dt, float stopAt);
+
+  /**
+   * Finds the deadlocks in the wait-for graph and breaks those stood long
+   * enough, one member giving way.
+   * @param dt seconds this frame
+   * @param waits who stands held by whom, sorted by waiter
+   */
   void breakDeadlocks(float dt, const Traffic::WaitGraph& waits);
-  void claim(AgentId id, Agent& a, float dt);
+
+  /**
+   * Whether it can move off to a wait spot when in another's way: it isn't
+   * stuck, its last wait-spot search didn't fail, and it may move.
+   */
+  bool canMoveOff(AgentId id, const NavAgentState& a) const;
+
+  /**
+   * Fills its traffic claim for this frame: its body, the stretch it needs to
+   * stand, and the ground its way covers ahead with when.
+   * @param id the agent
+   * @param a its state
+   * @param dt seconds this frame
+   */
+  void claim(AgentId id, NavAgentState& a, float dt);
+
+  /**
+   * An agent's name and where it is, for logs.
+   * @param id the agent
+   * @return the description
+   */
   std::string describe(AgentId id) const;
-  void drive(AgentId id, Agent& a, float dt);
-  void event(Event::Kind kind,
+
+  /**
+   * Moves it on for this frame as its schedule allows, and writes its status.
+   * @param id the agent
+   * @param a its state
+   * @param dt seconds this frame
+   */
+  void drive(AgentId id, NavAgentState& a, float dt);
+
+  /**
+   * Drives it along its way for this frame at its caps, to its stop, and
+   * handles reaching the way's end.
+   */
+  void
+  driveOn(AgentId id, NavAgentState& a, const TrafficSchedule& sched, float dt);
+
+  /**
+   * Queues an event for takeEvents().
+   * @param kind what happened
+   * @param id the agent it happened to
+   * @param request the order it was on
+   * @param other the other agent it's about; 0 for none
+   * @param blockers what blocks it, for Blocked
+   */
+  void event(AgentEvent::Kind kind,
              AgentId id,
              uint64_t request,
              AgentId other = 0,
              std::vector<Space::Hit> blockers = {});
-  static std::optional<AgentPlan> finished(PlanScheduler* scheduler, Job& job);
+
+  /**
+   * A plan job's plan once it's done.
+   * @param scheduler the scheduler it runs on; null when it ran in place
+   * @param job the job
+   * @return its plan; none while it runs
+   */
+  static std::optional<AgentPlan> finished(PlanScheduler* scheduler,
+                                           PlanJob& job);
+
+  /**
+   * Has it follow `path` from its start, at `speed` m/s already.
+   * @param a the agent
+   * @param path the path
+   * @param speed its speed at the path's start
+   */
+  static void
+  follow(NavAgentState& a, std::shared_ptr<const AgentPath> path, float speed);
+
+  /**
+   * The heights an agent's boxes take up, its towed body's included.
+   * @param a the agent
+   * @return its height band
+   */
+  static HeightBand heightsOf(const NavAgentState& a);
+
+  /**
+   * Meets a static obstacle on its way: brakes to a stand short of it, then
+   * plans round it or hands it back to its game.
+   */
+  void meetSolid(AgentId id,
+                 NavAgentState& a,
+                 const TrafficSchedule& sched,
+                 float dt);
+
+  /** In a higher one's way with nowhere clear on its path: off to a wait spot.
+   */
+  void
+  moveOff(AgentId id, NavAgentState& a, const TrafficSchedule& sched, float dt);
+
+  /**
+   * Keeps its record of who holds it up current: who it waits for, with the
+   * news of it, and the meetings and deferrals that have ended.
+   * @return whether it could move off to a wait spot, as its claim told
+   * traffic this frame
+   */
+  bool noteHolds(AgentId id,
+                 NavAgentState& a,
+                 const TrafficSchedule& sched,
+                 float dt);
+
   /**
    * Whether it's a static obstacle, as solid() says, judged by `speedCap` in
    * place of its own.
    */
-  bool obstacle(const Agent& a, float speedCap) const;
+  bool obstacle(const NavAgentState& a, float speedCap) const;
+
+  /**
+   * Whether a path's sample is on its claims' fixed grid: the first of its
+   * claimEvery cell along the path, or the path's last, the same samples
+   * whichever frame it's claimed in.
+   * @param p the path's samples
+   * @param k the sample
+   * @param last the cell last taken, -1 before the first; set to k's when
+   *   it's taken
+   * @return whether k is taken
+   */
+  bool onClaimGrid(std::span<const AgentPath::Sample> p,
+                   std::size_t k,
+                   long& last) const;
+
   /**
    * Whether it has stood still parkedAfter with no plan on the way, not for
    * traffic or held by its game with a speed cap of 0, whatever traffic says.
@@ -685,39 +639,172 @@ private:
    * @param speedCap The cap to judge it by, in place of its own.
    * @return Whether it's parked.
    */
-  bool parked(const Agent& a, float speedCap) const;
-  Round planRound(AgentId id, Agent& a, const AgentPlan& plan);
-  World planWorld(AgentId except, const std::vector<Footprint>& more) const;
-  void poll(AgentId id, Agent& a);
+  bool parked(const NavAgentState& a, float speedCap) const;
+
+  /**
+   * Whether a way it planned on its own would hold it standing in the way of
+   * one ranked above it, and if so the ground to plan round.
+   * @param id the agent
+   * @param a its state
+   * @param plan the way
+   * @return whether to drive it, plan again or drive it held
+   */
+  Round planRound(AgentId id, NavAgentState& a, const AgentPlan& plan);
+
+  /**
+   * The world an agent plans in: the scene's, with the others that stand in
+   * its way as solids (standsInWay()).
+   * @param except the agent planning
+   * @param more ground to keep off too
+   * @param ignore the agents left out besides it
+   * @param base what's solid besides the agents, in place of the scene's
+   *   space; null for the scene's
+   * @return the world
+   */
+  World planWorld(AgentId except,
+                  const std::vector<Footprint>& more,
+                  std::span<const uint64_t> ignore = {},
+                  std::shared_ptr<const Space> base = nullptr) const;
+
+  /**
+   * Takes its finished plans and asks for those it wants.
+   * @param id the agent
+   * @param a its state
+   */
+  void poll(AgentId id, NavAgentState& a);
+
+  /**
+   * Its rank's first key, from its NavAgentComponent: higher goes first.
+   * @param id the agent
+   * @return its priority; 0 with no component
+   */
+  int priorityOf(AgentId id) const;
+
+  /** Reached its way's end: on from a wait spot, blocked or arrived. */
+  void reachEnd(AgentId id, NavAgentState& a);
+
   /**
    * Empties a claim to be filled again, its samples' and zones' box buffers
    * kept among the spare ones.
    * @param c The claim.
    */
-  void recycle(Traffic::Claim& c);
+  void recycle(TrafficClaim& c);
+
+  /**
+   * Breaks a chain deadlock: `waiter` waits on `end`, which stands for good.
+   * @param d the deadlock
+   * @param waiter the last one waiting
+   * @param end the one it waits on
+   * @param group the chain's members
+   */
   void resolveChain(Deadlock& d,
                     AgentId waiter,
                     AgentId end,
                     const std::vector<AgentId>& group);
+
+  /**
+   * Breaks a cycle deadlock: its lowest ranked member that can gives way.
+   * @param d the deadlock
+   * @param cycle the cycle, in waiting order
+   * @param group its members and those queued behind them
+   */
   void resolveCycle(Deadlock& d,
                     const std::vector<AgentId>& cycle,
                     const std::vector<AgentId>& group);
-  bool standing(const Agent& a) const;
-  std::shared_ptr<Job> start(AgentId id,
-                             const Agent& a,
-                             PlanAsk ask,
-                             const char* what,
-                             PlanScheduler::Deadline deadline,
-                             bool lookAhead);
-  bool still(const Agent& a) const;
-  void submit(AgentId id, Agent& a);
-  void take(AgentId id, Agent& a, const AgentPlan& plan);
+
+  /**
+   * The cap on its speed, from its NavAgentComponent.
+   * @param id the agent
+   * @return m/s, never below 0; infinity with no component
+   */
+  float speedCapOf(AgentId id) const;
+
+  /** Stands it where it is, its path dropped. */
+  static void stand(NavAgentState& a);
+
+  /**
+   * Whether another agent's plans keep off it, as a solid: an obstacle(), or
+   * one that has stood parkedAfter while its game plans its way, which
+   * nothing moves off till that plan is in.
+   * @param a the agent
+   * @param speedCap the cap to judge it by, in place of its own
+   * @return whether it stands in the way of plans
+   */
+  bool standsInWay(const NavAgentState& a, float speedCap) const;
+
+  /** Wanting a plan: stands first, then plans from there. */
+  void standToPlan(AgentId id,
+                   NavAgentState& a,
+                   const TrafficSchedule& sched,
+                   float dt);
+
+  /**
+   * Starts planning for it: on the scheduler, or in place with none.
+   * @param id the agent
+   * @param a its state
+   * @param ask what to plan
+   * @param what what it's for, for the scheduler's logs
+   * @param deadline when it's wanted by
+   * @param lookAhead whether it's a look-ahead plan
+   * @return the job
+   */
+  std::shared_ptr<PlanJob> start(AgentId id,
+                                 const NavAgentState& a,
+                                 PlanAsk ask,
+                                 const char* what,
+                                 PlanScheduler::Deadline deadline,
+                                 bool lookAhead);
+
+  /**
+   * Its state.
+   * @param id the agent
+   * @return its state, or null for an id that isn't an agent
+   */
+  NavAgentState* stateOf(AgentId id);
+
+  /** stateOf(), read-only. */
+  const NavAgentState* stateOf(AgentId id) const;
+
+  /**
+   * What it's doing, from its state.
+   * @param a the agent
+   * @return its status
+   */
+  static AgentStatus statusOf(const NavAgentState& a);
+
+  /**
+   * Starts the plan it wants, from where it stands.
+   * @param id the agent
+   * @param a its state
+   */
+  void submit(AgentId id, NavAgentState& a);
+
+  /**
+   * Takes a finished plan: drives it, plans again round a higher one's way,
+   * or reports it blocked.
+   * @param id the agent
+   * @param a its state
+   * @param plan the plan
+   */
+  void take(AgentId id, NavAgentState& a, const AgentPlan& plan);
+
   /**
    * A box buffer to fill, a spare one when there is one.
    * @return An empty buffer.
    */
   std::vector<Footprint> takeSpare();
-  bool yieldFor(AgentId id, Agent& a, const std::vector<AgentId>& members);
+
+  /**
+   * Has it give way to a deadlock's other members, to a wait spot clear of
+   * their ways.
+   * @param id the agent
+   * @param a its state
+   * @param members the others
+   * @return whether it can
+   */
+  bool
+  yieldFor(AgentId id, NavAgentState& a, const std::vector<AgentId>& members);
+
   /**
    * Adds its narrow stretches from `s` on to wayReach to `out`, each with the
    * ground its body covers along it.
@@ -726,40 +813,52 @@ private:
    * @param from Its path's sample it's on.
    * @param out The claim's zones, empty.
    */
-  void
-  zones(Agent& a, float s, std::size_t from, std::vector<Traffic::Zone>& out);
+  void zones(NavAgentState& a,
+             float s,
+             std::size_t from,
+             std::vector<TrafficZone>& out);
 
-  std::map<AgentId, std::unique_ptr<Agent>> m_agents;
   /** Simulated seconds updated. */
   double m_clock = 0.0;
+  /**
+   * The deadlocks standing now. A deadlock is several agents' together, so
+   * the fleet keeps them, not any one agent.
+   */
   std::vector<Deadlock> m_deadlocks;
+  /** Counts of the deadlocks found and how they were broken. */
   DeadlockStats m_deadlockStats;
+  /** Events since the last takeEvents(). */
   std::vector<Event> m_events;
   /**
    * Deadlocks nobody in them could get out of, each its members sorted, and
    * when that was logged: logged once, not each time the same one forms again.
    */
   std::vector<std::pair<std::vector<AgentId>, double>> m_hopeless;
-  std::function<std::string(AgentId)> m_namer;
+  /** The next order's request number. */
   uint64_t m_nextRequest = 1;
+  /** The next resume key a trip's search is asked with. */
+  uint64_t m_nextSearch = 1;
+  /** The agents' registry. */
+  Registry& m_registry;
+  /** Where plans run; null to plan in update(). */
   std::shared_ptr<PlanScheduler> m_scheduler;
+  /** How it plans, claims and breaks deadlocks. */
   Settings m_settings;
+  /** The engine's step count, as update() was last given it. */
+  uint64_t m_step = 0;
+  /** The scene's planning state, its agent kinds among it. */
+  std::shared_ptr<PlanningState> m_state;
   /**
    * Box buffers off the claims of earlier frames, to fill again: claims
    * allocate nothing once these have grown.
    */
   std::vector<std::vector<Footprint>> m_spareBoxes;
+  /** Who goes first where ways meet. */
   Traffic m_traffic;
   /** update()'s scratch: the wait-for graph, sorted by waiter. */
   Traffic::WaitGraph m_waits;
+  /** The scene's world its agents plan in. */
   World m_world;
 };
-
-/**
- * An agent state as the debug views word it.
- * @param state the state
- * @return its words, such as "giving way"
- */
-const char* toString(Fleet::State state);
 
 } // namespace sfs::nav

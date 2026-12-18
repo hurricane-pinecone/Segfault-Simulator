@@ -3,6 +3,7 @@
 #include "engine/runtime/navigation/coarseGraph.h"
 #include "engine/runtime/navigation/costLayer.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/planScheduler.h"
 #include "engine/runtime/navigation/planState.h"
 #include "engine/runtime/navigation/space.h"
@@ -19,12 +20,22 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sfs::nav::vehicle
 {
 
 class Motions;
+
+/**
+ * The most nodes a window's budget is doubled up to, unless asked otherwise.
+ */
+inline constexpr uint32_t DEFAULT_BUDGET_CAP = 1u << 20;
+/** The nodes a window's search may first grow, unless asked otherwise. */
+inline constexpr uint32_t DEFAULT_NODE_BUDGET = 20000;
+/** The search a plan uses unless asked otherwise: the built-in one. */
+inline constexpr std::string_view DEFAULT_SEARCH = "hybridAStar";
 
 /**
  * A pose to get to, and, towing, the trailer's angle there if it matters.
@@ -36,10 +47,19 @@ class Motions;
  */
 struct Goal
 {
+  /**
+   * Whether the trailer's angle there is near enough `hitch`, if it matters.
+   * @param angle the trailer's angle on its hitch, radians
+   * @return true within `hitchTolerance`, or when `hitch` doesn't matter
+   */
+  bool hitchOk(float angle) const;
+
   bool operator==(const Goal&) const = default;
 
-  /** The gear the last stretch into it is driven in: 0 either, 1 forward, -1
-   * backing. */
+  /**
+   * The gear the last stretch into it is driven in: 0 either, 1 forward, -1
+   * backing.
+   */
   int arriveGear = 0;
   /** The trailer's angle on its hitch there, when it matters. */
   std::optional<float> hitch;
@@ -52,26 +72,24 @@ struct Goal
 /**
  * One plan: a vehicle from where it is to any of its goals, or anywhere
  * `goalTest` accepts ("anywhere off this other vehicle's way"), over a Space
- * and a CostLayer. How long it may search is a budget of nodes, never the
- * clock, so how busy the machine is never changes the answer.
+ * and a CostLayer. How long a window may search is a budget of nodes, never
+ * the clock, so how busy the machine is never changes the answer.
  */
 struct PlanRequest
 {
-  /** The most nodes the search's budget is doubled up to. */
-  uint32_t budgetCap = 1u << 20;
-  /** Set by the job running the plan to stop it; null when it can't be
-   * cancelled. */
+  /** The most nodes a window's search budget is doubled up to. */
+  uint32_t budgetCap = DEFAULT_BUDGET_CAP;
+  /**
+   * Set by the job running the plan to stop it; null when it can't be
+   * cancelled.
+   */
   const std::atomic<bool>* cancel = nullptr;
   /**
-   * A corridor to plan along (CoarseGraph::route() for a long trip): the
-   * search keeps within `corridorWidth` of the polyline. Not finding a way
-   * in it is no proof; the search goes on without it.
+   * A route to plan along in place of the coarse graph's, a polyline from
+   * the start to the first goal: its ends are taken as the start's and the
+   * goal's. Empty, the default, for the coarse graph's route.
    */
   std::vector<glm::vec2> corridor;
-  /** Metres of the coarse graph's way from which a trip keeps to it. */
-  float corridorFrom = 80.0f;
-  /** Metres either side of a corridor or coarse way the search takes in. */
-  float corridorWidth = 8.0f;
   /** The ground's costs; null for ordinary ground everywhere. */
   std::shared_ptr<const CostLayer> cost;
   /** Where the vehicle starts. */
@@ -81,34 +99,61 @@ struct PlanRequest
   /** The poses it may plan to; the way found reaches one of them. */
   std::vector<Goal> goals;
   /**
-   * The coarse graph (NavigationSystem's). Its way from the start to the
-   * first goal is in the first area searched (searchArea()), and a trip
-   * whose way is longer than `corridorFrom`, with no corridor given, takes
-   * that way as its corridor.
+   * The coarse graph (NavigationSystem's): the route from the start to the
+   * first goal the drivable curves are laid along, planned again round a
+   * stretch no window finds a way along. Null: the straight line.
    */
   std::shared_ptr<const CoarseGraph> graph;
   /** The trailer's angle on its hitch at `from`. */
   float hitch = 0.0f;
-  /** Metres round the start and goals the first search covers. */
-  float margin = 25.0f;
+  /**
+   * Metres round a window's stretch it searches besides the rig's turning
+   * room (two turning radii and its length), before it's grown.
+   */
+  float margin = 0.0f;
   /** The vehicle's mode it's driven in: 0 travel, 1 and up its modes. */
   int mode = 0;
-  /** The first search's node budget. */
-  uint32_t nodeBudget = 20000;
   /**
-   * Names the request so a search left at its budget cap goes on when it's
-   * asked again; 0, the default, for one that never does. A request with a
-   * key that ends out of budget keeps its search, and the same request asked
-   * again with that key and a larger `budgetCap` goes on growing it where it
-   * stopped instead of starting over, as incremental searches do. Whoever
-   * sets it vouches that the space, cost and coarse graph are the same when
-   * it asks again, and gives a new key when they aren't; the rest of the
-   * request is compared, and a request that differs or has a goal test starts
-   * over. Only the latest few searches are kept, for a minute.
+   * How many times a plan that ended out of budget has its cap doubled by
+   * being asked again (`resumeKey`): the engine widening its own budget, up to
+   * 2^mostDoublings times `budgetCap`. A plan grown that far is Partial,
+   * never Blocked, with PlanResult::mayGrow false: only a change in the world
+   * is worth asking again for.
+   */
+  uint32_t mostDoublings = 6;
+  /** A window search's first node budget. */
+  uint32_t nodeBudget = DEFAULT_NODE_BUDGET;
+  /**
+   * Which of the vehicle's boxes, in the mode it's driven in, overhang: bit i
+   * for its i-th. An overhanging box may reach over cells its cost layer bars
+   * to the rest of its footprint (CostCells), each second it's over them
+   * costing CostCells::overhang besides, as a raised part clears a low hedge
+   * its wheels keep off. 0, the default, for none.
+   */
+  uint64_t overhangs = 0;
+  /**
+   * Who asks, such as the agent's entity, for its plans that ended out of
+   * budget to be kept as its own: another's never pushes them out.
+   */
+  uint64_t requester = 0;
+  /**
+   * Names the request so a plan that ended out of budget plans with a bigger
+   * one when it's asked again; 0, the default, for one that never does. The
+   * same request asked again with that key plans with twice the cap it had
+   * (`mostDoublings`). Whoever sets it vouches that the space, cost and
+   * coarse graph are the same when it asks again, and gives a new key when
+   * they aren't; the rest of the request but its budgets is compared, and a
+   * request that differs or has a goal test starts at the first cap. Plans
+   * are kept only with a `state`, the latest two of each `requester`, for the
+   * state's PlanningState::Settings::keptSteps steps after the `step` of the
+   * request that left them.
    */
   uint64_t resumeKey = 0;
-  /** The path search to use, by its name in searches(). */
-  std::string search = "hybridAStar";
+  /**
+   * The window search to use: DEFAULT_SEARCH, built in, or one added by name
+   * to the state's searches().
+   */
+  std::string search = std::string(DEFAULT_SEARCH);
   /** Whether the way found is smoothed before it's laid. */
   bool smooth = true;
   /** What's solid. Required: a request with none is Blocked. */
@@ -131,11 +176,22 @@ struct PlanRequest
    * move in that gear pays only what's left of pulling away to its first
    * motion's speed, nothing once it's going that fast, and one that starts in
    * the other gear pays stopping from this speed first, a change of
-   * direction. A plan for a window that starts while the vehicle rolls, such
-   * as a road trip's next stretch or a replan on the move, sets it, so its
-   * way isn't priced as from a stand.
+   * direction. A plan that starts while the vehicle rolls, such as a road
+   * trip's next stretch or a replan on the move, sets it, so its way isn't
+   * priced as from a stand.
    */
   float startSpeed = 0.0f;
+  /**
+   * The scene's planning state, NavigationSystem::planningState(): its
+   * searches, what plans keep for later ones and the tables they share. Null:
+   * nothing kept or shared.
+   */
+  std::shared_ptr<PlanningState> state;
+  /**
+   * The step it's asked at, the engine's step count (`time().step()`): a
+   * plan that ends out of budget is kept from then.
+   */
+  uint64_t step = 0;
   /** The costs the plan is priced by. */
   Tunables tunables;
   /** The vehicle planned for. */
@@ -147,9 +203,22 @@ struct PlanResult
 {
   /** When Blocked: what hems it in. */
   std::vector<Space::Hit> blockers;
-  /** The index in the request's goals of the goal reached; -1 for none or a
-   * goalTest pose. */
+  /**
+   * When Partial at its budget cap: how many times asking again has doubled
+   * the cap (PlanRequest::mostDoublings).
+   */
+  uint32_t doublings = 0;
+  /**
+   * The index in the request's goals of the goal reached; -1 for none or a
+   * goalTest pose.
+   */
   int goal = -1;
+  /**
+   * When Partial: whether the same request asked again plans with its budget
+   * cap doubled; false when it can't be kept (no `state` or `resumeKey`) or
+   * has grown as far as it may.
+   */
+  bool mayGrow = false;
   /** The way, sampled, its speed profile laid. */
   VehiclePath path;
   /** How long the way takes by its speed profile. */
@@ -181,6 +250,29 @@ bool arrivesAsAsked(const Goal& goal,
                     float run);
 
 /**
+ * Whether a way backs anywhere.
+ * @param segments the way
+ * @return true when a segment of it with length backs
+ */
+bool backs(std::span<const Segment> segments);
+
+/**
+ * THE price of the ground under the vehicle standing at a pose, as the
+ * planner prices every step: the cost layer's factor() there, times its
+ * cells' factor where the reference point is, and infinite where its
+ * footprint, its trailer's included when `hitch` is given, is over cells the
+ * layer bars (Motions::groundAt()).
+ * @param request the vehicle and its costs
+ * @param pose where it would stand
+ * @param hitch the trailer's angle there; none to judge it without its
+ * trailer
+ * @return the factor on time; 1 with no cost layer
+ */
+float groundAt(const PlanRequest& request,
+               Pose2 pose,
+               std::optional<float> hitch);
+
+/**
  * The gear the last stretch of a way is driven in.
  * @param segments the way
  * @return 1 forward, -1 backing, 0 for a way with no length
@@ -195,9 +287,21 @@ int lastGear(std::span<const Segment> segments);
 float lastRun(std::span<const Segment> segments);
 
 /**
- * Plans on this thread. Out of budget it calls `onPartial` with the clear way
- * so far and goes on with twice the budget, up to budgetCap, where it ends
- * Partial.
+ * Plans on this thread, in layers, as games and driving stacks do: the
+ * coarse route (CoarseGraph::route(), or the request's corridor), then
+ * drivable curves along it, continuous-curvature words between poses on it
+ * (forward, with cusps near the trip's ends where a turn round needs one),
+ * each stretch checked once by THE check (Motions::walk()), the trailer
+ * walked with its exact state. Where a stretch can't be driven, and at an
+ * end that needs a manoeuvre, a window search (hybrid A*, weighted by
+ * Tunables::epsilon, the first way found taken) repairs it in a small window
+ * round it; a window that finds none grows once (Tunables::windowGrowth),
+ * then the route's stretch is barred and the route planned again, up to
+ * Tunables::mostReroutes times. A window out of budget calls `onPartial`
+ * with the clear way so far and goes on with twice the budget, up to
+ * budgetCap, where the plan ends Partial. Blocked when a goal stands where
+ * nothing may stop, or no window finds a way, grown once, on any route
+ * tried. A budget never makes a "no way".
  * @param request the plan
  * @param onPartial called with each clear way so far; may be empty
  * @return the plan's result
@@ -253,17 +357,20 @@ PlanScheduler::JobId submitPlan(PlanScheduler& scheduler,
  * @param request the vehicle and its space
  * @param pose where it would stand
  * @param hitch the trailer's angle there, if known
+ * @param ignore the solids left out, such as what it's to hitch on to
  * @return what it touches; nothing when it stands clear or there's no space
  */
-std::optional<Space::Hit>
-touches(const PlanRequest& request, Pose2 pose, std::optional<float> hitch);
+std::optional<Space::Hit> touches(const PlanRequest& request,
+                                  Pose2 pose,
+                                  std::optional<float> hitch,
+                                  std::span<const uint64_t> ignore = {});
 
 /**
  * The check of a way a game laid itself (a patrol route, its own sampled
- * curve, a straight onto a hitch): the planner's final check, its boxes and
- * the gap at `Tunables::exactStep`, the trailer swung on its hitch from
- * `hitch` and kept within its limits, either gear allowed. Getting out of a
- * touch at its start, within ESCAPE_REACH, goes by the rule planNow()'s ways
+ * curve, a straight onto a hitch): THE check every plan is checked by, its
+ * boxes and the gap at `Tunables::checkStep`, the trailer swung on its hitch
+ * from `hitch` and kept within its limits, either gear allowed. Getting out of
+ * a touch at its start, within ESCAPE_REACH, goes by the rule planNow()'s ways
  * out go by (Motions::escapeStep()): it may touch only the shapes it stands
  * touching there, and get no deeper into any of them. A way that ends against
  * what it's meant to meet, such as backing onto what it hitches, names it:
@@ -286,8 +393,9 @@ std::optional<float> touchesAlong(const PlanRequest& request,
 
 /**
  * touchesAlong() with a check made once and kept, its probes prepared once,
- * as a live look-ahead checks every frame. The motion between two steps is
- * swept, as the search's check is, so nothing slips between them.
+ * as a live look-ahead checks every frame, at its request's
+ * Tunables::checkStep. The motion between two steps is swept, as the
+ * search's check is, so nothing slips between them.
  * @param rig the check, made from a request whose vehicle may reverse, as the
  * way is the game's
  * @param from where the way starts
@@ -295,14 +403,12 @@ std::optional<float> touchesAlong(const PlanRequest& request,
  * @param segments the way
  * @param endAgainst the ids of the solids its end is meant to meet; none for
  * a way that ends clear
- * @param step metres between the poses checked
  * @return where it first touches, in metres along it; nothing when it's clear
  */
 std::optional<float> touchesAlong(const Motions& rig,
                                   Pose2 from,
                                   float hitch,
                                   std::span<const Segment> segments,
-                                  std::span<const uint64_t> endAgainst,
-                                  float step);
+                                  std::span<const uint64_t> endAgainst);
 
 } // namespace sfs::nav::vehicle

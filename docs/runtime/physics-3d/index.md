@@ -331,7 +331,7 @@ for (const auto& [body, news] : m_contacts.read())
   const sfs::Contact3D& c = news.contact;
   if (const sfs::Entity machine = sfs::hierarchy::findAncestor<Machine>(c.a);
       machine.isValid())
-    LOG_INFO("a machine touched %s", name(c.b).c_str());
+    LOG_INFO("a machine touched " + name(c.b));
 }
 ```
 
@@ -476,6 +476,12 @@ if (!world->overlaps(probe, position, sfs::yawRotation(heading)))
 - `physics().revision()` goes up whenever a body is added, removed or rebuilt,
   or a static one moves. A snapshot stays correct for querying while it
   hasn't changed; take a new one once it has.
+- `physics().staticRevision()` follows only the bodies a snapshot holds: it
+  goes up when a solid body that isn't dynamic is added, removed or rebuilt,
+  or a static one moves, never for a dynamic body or a trigger. Whatever is
+  built from snapshots alone, such as a navigation graph, checks it instead
+  of `revision()`, so it isn't built again for bodies a snapshot leaves
+  out.
 - A `Probe` holds the shapes to try, built once (the costly part) and reused
   at however many poses are asked. A shape is a box (full size), a sphere
   (`size.x` its radius) or an upright capsule (`size.x` radius, `size.y` total

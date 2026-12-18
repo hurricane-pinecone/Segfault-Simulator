@@ -22,16 +22,18 @@ namespace sfs::nav
  * phase reads the one kind, and the room a way keeps, Space::clearance(),
  * reads the other, in BoxSpace and CollisionSpace alike.
  *
- * Its grid is in tiles of 64 x 64 cells a quarter metre across, each made the
- * first time a read falls in it, from the footprints within 12 m of it. A big
+ * Its grid is in tiles of Options::tile cells square, Options::cell across
+ * (by default 64 cells a quarter metre across), each made the first time a
+ * read falls in it, from the footprints within Options::reach of it. A big
  * world's plans visit a few tiles, and a tile with none near is never made.
  * It's safe to read from any thread: a tile is made once, under a lock, and
  * read without one after.
  *
  * - Kind::Bound, the broad phase's: at least how far a point is from every
- *   footprint, up to 12 m: the distance field of the cells they touch, less
- *   the most a point and a surface can be off their cells' middles. A world
- *   of a few, 48 or fewer, is read exactly instead, with no grid.
+ *   footprint, up to Options::reach: the distance field of the cells they
+ *   touch, less the most a point and a surface can be off their cells'
+ *   middles. A world of a few, Options::few or fewer, is read exactly
+ *   instead, with no grid.
  * - Kind::Room, the room's, Dolgov et al.'s Voronoi field: per cell, the
  *   footprint nearest its middle and the nearest edge of the footprints'
  *   Voronoi diagram, with the two footprints either side of that edge. A
@@ -41,7 +43,7 @@ namespace sfs::nav
  *
  * The Voronoi edges are the integer medial axis of the free cells, after
  * Hesselink and Roerdink, 2008: two neighbouring free cells whose nearest
- * solid cells are more than 1.5 m apart have an edge between them. So
+ * solid cells are more than Options::join apart have an edge between them. So
  * footprints that touch or nearly touch, such as a fence's boards, posts and
  * rails, are one obstacle where they meet, with no edge between them, while
  * the posts either side of an opening wide enough to drive through have one
@@ -59,12 +61,48 @@ public:
     Room,
   };
 
+  /** How a field is laid out. */
+  struct Options
+  {
+    bool operator==(const Options&) const = default;
+
+    /** Metres across a cell. */
+    float cell = 0.25f;
+    /**
+     * Kind::Bound: a world of this many footprints or fewer is read exactly,
+     * with no grid.
+     */
+    std::size_t few = 48;
+    /** Metres apart two solid cells must be for a Voronoi edge between them. */
+    float join = 1.5f;
+    /**
+     * Metres a field tells clearance up to: it must be at least the furthest
+     * any probe read from it reaches.
+     */
+    float reach = 12.0f;
+    /** Cells along a tile's side. */
+    int tile = 64;
+  };
+
   /**
-   * A field of footprints, its tiles made as they're read.
+   * A field of footprints laid out by the default Options, its tiles made as
+   * they're read.
    * @param foot the footprints, at the heights that count already
    * @param kind what it holds
    */
   ClearanceField(std::vector<SolidOutline> foot, Kind kind);
+
+  /**
+   * A field of footprints, its tiles made as they're read.
+   * @param foot the footprints, at the heights that count already
+   * @param kind what it holds
+   * @param options how it's laid out
+   */
+  ClearanceField(std::vector<SolidOutline> foot,
+                 Kind kind,
+                 const Options& options);
+  ClearanceField(const ClearanceField&) = delete;
+  ClearanceField& operator=(const ClearanceField&) = delete;
 
   /**
    * At least how far a point is from every footprint, for Kind::Bound.
@@ -95,15 +133,6 @@ public:
   Clearance room(glm::vec2 p) const;
 
 private:
-  // One footprint of a world of a few, read by Kind::Bound with no grid, with
-  // its yaw's axis and its reach.
-  struct Few
-  {
-    glm::vec2 axis{1.0f, 0.0f};
-    float reach = 0.0f;
-    SolidOutline solid;
-  };
-
   // A Kind::Room cell: the footprint nearest its middle, and its nearest
   // Voronoi edge's two footprints and how far that edge is from its middle.
   // Where there's no edge, the two are NONE and the distance is infinite.
@@ -122,33 +151,26 @@ private:
   // The index of the tile holding the cell at column cx and row cy, made if
   // it isn't yet.
   std::size_t tileAt(int cx, int cy) const;
-  // How far `p` is from footprint `k`, exactly.
-  float to(uint32_t k, glm::vec2 p) const;
 
-  static constexpr float CELL = 0.25f;
-  static constexpr std::size_t FEW = 48;
-  // Metres apart two solid cells must be for a Voronoi edge between them.
-  static constexpr float JOIN = 1.5f;
   static constexpr uint32_t NONE = ~0u;
-  // Metres a field tells clearance up to: no probe reaches further.
-  static constexpr float REACH = 12.0f;
-  // A point in a cell and a surface in a marked cell are each within half a
-  // diagonal of their cells' middles.
-  static constexpr float SLACK = 1.415f * CELL;
-  // Cells along a tile's side.
-  static constexpr int TILE = 64;
 
   Rect m_all{glm::vec2(1.0f), glm::vec2(-1.0f)};
-  std::vector<glm::vec2> m_axes;
   mutable std::vector<std::vector<float>> m_bounds;
-  std::vector<Few> m_few;
+  // Whether it's a world of a few, read exactly with no grid.
+  bool m_few = false;
   std::vector<SolidOutline> m_foot;
   Kind m_kind;
   std::unique_ptr<std::atomic<bool>[]> m_made;
   mutable std::mutex m_making;
   std::vector<std::vector<uint32_t>> m_near;
+  Options m_options;
   glm::vec2 m_origin{0.0f};
+  // m_foot's scan.
+  SolidScan m_scan;
   mutable std::vector<std::vector<Site>> m_sites;
+  // A point in a cell and a surface in a marked cell are each within half a
+  // diagonal of their cells' middles.
+  float m_slack = 0.0f;
   int m_th = 0;
   int m_tw = 0;
 };

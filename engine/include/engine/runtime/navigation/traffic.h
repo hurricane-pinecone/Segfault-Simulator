@@ -1,71 +1,40 @@
 #pragma once
 
+#include "engine/core/ecs/registry.h"
+#include "engine/runtime/navigation/agentId.h"
+#include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/trafficState.h"
+
 #include <glm/glm/ext/vector_float2.hpp>
 
 #include <cstddef>
-#include <cstdint>
 #include <functional>
-#include <limits>
 #include <optional>
-#include <set>
 #include <span>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace sfs::nav
 {
 
-/** An upright box on the ground in 2D: its middle, half sizes and heading. */
-struct Footprint
-{
-  /** Its middle. */
-  glm::vec2 centre{0.0f};
-  /** Half its length along its heading in x, and half its width in y. */
-  glm::vec2 half{0.5f};
-  /** Radians its length points along. */
-  float heading = 0.0f;
-};
-
-/**
- * Whether any of `a` comes within `margin` of any of `b`.
- * @param a One body.
- * @param b The other.
- * @param margin Metres they keep apart.
- * @return True when they come that close.
- */
-bool hits(std::span<const Footprint> a,
-          std::span<const Footprint> b,
-          float margin = 0.0f);
-
 /**
  * Whether the middle or a corner of any of `boxes` is in a place where
  * nothing may stop and wait.
- * @param boxes The body.
- * @param noWait Where nothing may wait; empty for nowhere.
- * @return True when the body would wait somewhere it mustn't.
+ * @param boxes the body
+ * @param noWait where nothing may wait; empty for nowhere
+ * @return true when the body would wait somewhere it mustn't
  */
 bool inNoWait(std::span<const Footprint> boxes,
               const std::function<bool(glm::vec2)>& noWait);
-
-/**
- * Whether two footprints come within `margin` of each other, the same either
- * way round.
- * @param a One footprint.
- * @param b The other.
- * @param margin Metres they keep apart.
- * @return True when they come that close.
- */
-bool overlaps(const Footprint& a, const Footprint& b, float margin = 0.0f);
 
 /**
  * Multi-agent traffic for any kind of agent, the textbook way: prioritised
  * planning with a space-time reservation table, as AGV and mining fleets run
  * it after Erdmann & Lozano-Perez 1987 and Silver 2005.
  *
- * - **Fixed priorities.** Agents are ranked by their priority, which comes
- *   from their task with a working machine first, then by id: one total
- *   order, never negotiated per meeting, so a pair never swap who goes first.
+ * - **Fixed priorities.** Agents are ranked by their priority, which their
+ *   game sets on NavAgentComponent, then by id: one total order, never
+ *   negotiated per meeting, so a pair never swap who goes first.
  * - **Reservations.** In that order, each agent reserves the ground its body
  *   sweeps along its path, per time window of its speed profile, from where
  *   it is to where it will stand; its body includes its stopping stretch.
@@ -77,8 +46,8 @@ bool overlaps(const Footprint& a, const Footprint& b, float margin = 0.0f);
  *   that stands for its body, it is `inTheWay`: its fleet plans it to a
  *   wait spot clear of reservedAbove().
  * - **Zones.** Narrow places, where two agents can't pass, are mutexes:
- *   Claim::zones, found from the statics, contended once an agent's claim
- *   comes into their ground. They go by the same ranks as reservations: an
+ *   TrafficClaim::zones, found from the statics, contended once an agent's
+ * claim comes into their ground. They go by the same ranks as reservations: an
  *   agent's narrow stretch is granted, all of it at once, unless another
  *   holds ground it overlaps and either ranks above it or is committed to
  *   that ground, being in it or unable to stop short of it; one ranked below
@@ -91,10 +60,16 @@ bool overlaps(const Footprint& a, const Footprint& b, float margin = 0.0f);
  *   One in a narrow place a higher agent waits for goes first: that one's
  *   reservation doesn't hold it, only its body does, and then it is
  *   `inTheWay` itself unless that one is moving off already, being in the
- *   way and able to go with Claim::cantMoveOff unset.
+ *   way and able to go with TrafficClaim::cantMoveOff unset.
  * - **Permanent reservations.** An agent marked solid, with nothing to do,
  *   parked or stuck, is a static obstacle: a path into it is planned again
- *   round it with Why::Solid, never waited on.
+ *   round it with Why::Solid, never waited on. It holds no narrow ground,
+ *   even where it stands in a narrow place: a yield must have a way out, and
+ *   one standing for good never leaves, so only its body holds the others.
+ *
+ * Each sample of a claim carries its bounds, so two claims' samples are
+ * tested box by box only where their bounds come close: a sample-level broad
+ * phase, as in any collision pipeline.
  *
  * Nobody drives on into another's body, whatever its rank: Why::Body. An
  * agent standing short of another's body reserves only up to there, so one
@@ -112,7 +87,7 @@ bool overlaps(const Footprint& a, const Footprint& b, float margin = 0.0f);
  * - **Easing off.** A lower agent whose stop is short of a crossing that
  *   the higher one will have cleared in time, its reservation there ending
  *   with nothing standing in it, slows to arrive just as it clears by
- *   Schedule::easeTo instead of braking to a stand at its stop; it still
+ *   TrafficSchedule::easeTo instead of braking to a stand at its stop; it still
  *   never passes the stop while the crossing is reserved.
  * - **Deadlocks.** Who stands waiting for whom is a wait-for graph in which
  *   each agent waits on at most one, by waitsOn(); a cycle in it, by
@@ -121,155 +96,30 @@ bool overlaps(const Footprint& a, const Footprint& b, float margin = 0.0f);
 class Traffic
 {
 public:
-  /** An agent's id, as its fleet gives it. */
-  using AgentId = uint64_t;
+  /** How traffic gives way, the same for every agent. */
+  struct Settings
+  {
+    /**
+     * Metres short of its stop an agent stands there for traffic, rather than
+     * just slowing.
+     */
+    float atStop = 0.5f;
+    /**
+     * m/s: easing off slower than this, a walking pace, an agent just stands
+     * at its stop and waits.
+     */
+    float easeLeast = 1.0f;
+    /** Metres agents on the move keep from each other. */
+    float margin = 0.3f;
+    /** Seconds either side of a meeting that still count. */
+    float timeSlack = 1.0f;
+  };
+
   /**
    * A wait-for graph: whom each agent waits on, as (waiter, waited on) pairs
    * sorted by waiter, each waiter once.
    */
   using WaitGraph = std::vector<std::pair<AgentId, AgentId>>;
-
-  /** One point of an agent's next seconds: where its body is, and when. */
-  struct Sample
-  {
-    /** Its body there. */
-    std::vector<Footprint> boxes;
-    /** Seconds from now it gets there. */
-    float enter = 0.0f;
-    /** Seconds from now it's gone from there. */
-    float exit = 0.0f;
-    /** Metres along its path. */
-    float s = 0.0f;
-  };
-
-  /** A narrow stretch of its way: two can't pass there. */
-  struct Zone
-  {
-    /** The ground its body covers along it. */
-    std::vector<Footprint> area;
-    /** Where it starts, in metres along its path. */
-    float from = 0.0f;
-    /** Where it ends, in metres along its path. */
-    float to = 0.0f;
-  };
-
-  /** What an agent claims this frame: where it is and the way it goes. */
-  struct Claim
-  {
-    /**
-     * The boxes of `body` where it is now.
-     * @return Its first `here` boxes, or all of them when `here` is 0.
-     */
-    std::span<const Footprint> bodyHere() const
-    {
-      return {
-          body.data(), here > 0 && here <= body.size() ? here : body.size()};
-    }
-
-    /**
-     * The boxes of `body` past where it is now.
-     * @return Its stopping stretch; empty when it stands.
-     */
-    std::span<const Footprint> stretch() const
-    {
-      return std::span<const Footprint>(body).subspan(bodyHere().size());
-    }
-
-    /** Its path's next seconds. */
-    std::vector<Sample> ahead;
-    /**
-     * Where it is now and, moving, its stopping stretch too: the way it goes
-     * on before it can stand, braking now. It's committed to all of it.
-     */
-    std::vector<Footprint> body;
-    /**
-     * It can't move off to a wait spot when in another's way: its fleet has
-     * it stuck, its last wait-spot search failed, or it may not move. One
-     * held by its body is then asked to move off itself.
-     */
-    bool cantMoveOff = false;
-    /**
-     * How many of `body`'s first boxes are where it is now, the rest being
-     * its stopping stretch; 0 when all of them are.
-     */
-    std::size_t here = 0;
-    /**
-     * On its way to a wait spot off this one's way: the ground this one
-     * holds doesn't stop it, as it's leaving. Bodies still do.
-     */
-    AgentId leaving = 0;
-    /**
-     * Breaking a deadlock on its way to a wait spot: nobody's held ground
-     * stops it. Bodies still do.
-     */
-    bool leavingAll = false;
-    /** Its rank's first key: higher goes first. */
-    int priority = 0;
-    /** How far along its path it is, in metres. */
-    float s = 0.0f;
-    /** A static obstacle by Fleet::solid(): permanent. */
-    bool solid = false;
-    /** It has no path to drive: its body is its claim. */
-    bool standing = false;
-    /**
-     * Its body where its path starts while it stands still, and empty
-     * otherwise: a way planned out of a touch there is let off that touch
-     * over the planner's own let-off reach from its start, by escaping().
-     */
-    std::vector<Footprint> start;
-    /**
-     * Not moving, slower than the fleet's STILL: its body is passed at the
-     * planners' own gap, as one standing is, since planners plan past it at
-     * that gap.
-     */
-    bool still = false;
-    /**
-     * The rest of its way past `ahead`, untimed, its end included: what one
-     * ranked lower stands clear of.
-     */
-    std::vector<Footprint> way;
-    /** The narrow stretches on its way, in order. */
-    std::vector<Zone> zones;
-  };
-
-  /** What an agent is to do this frame. */
-  struct Schedule
-  {
-    /** Why it stands. */
-    enum class Why
-    {
-      /** On its way. */
-      None,
-      /** It keeps out of a higher agent's reservation. */
-      Reserved,
-      /** A narrow place another holds. */
-      Zone,
-      /** Another's body is on its way. */
-      Body,
-      /** A static obstacle is on its way: plan round it. */
-      Solid,
-    };
-
-    /** Whose reservation, zone, body or solid it stands for. */
-    AgentId by = 0;
-    /**
-     * The speed in m/s it eases off to when Reserved with its stop short of
-     * a crossing the higher ones will have cleared in time: it gets to its
-     * stop as the crossing clears, never braking to a stand there. Infinity
-     * when it doesn't ease off.
-     */
-    float easeTo = std::numeric_limits<float>::infinity();
-    /**
-     * Standing in the way of a higher agent, or of the holder of narrow
-     * ground it waits for, with nowhere clear on its path: it goes to a wait
-     * spot clear of reservedAbove().
-     */
-    bool inTheWay = false;
-    /** Where it stands, in metres along its path. */
-    float stopAt = std::numeric_limits<float>::infinity();
-    /** Why it stands. */
-    Why why = Why::None;
-  };
 
   /**
    * Where crossing() finds a way planned for an agent would first be held
@@ -284,6 +134,19 @@ public:
   };
 
   /**
+   * Traffic over a registry's agents with the default settings.
+   * @param registry the registry the agents' entities are in
+   */
+  explicit Traffic(Registry& registry);
+
+  /**
+   * Traffic over a registry's agents: each one's claim, schedule and held
+   * ground are its NavTrafficState, on its entity.
+   * @param registry the registry the agents' entities are in
+   * @param settings how it gives way
+   */
+  Traffic(Registry& registry, Settings settings);
+  /**
    * The body `id` claims this frame: where it is and, moving, its stopping
    * stretch to where it will have come to a stand braking now.
    * @param id The agent.
@@ -293,11 +156,12 @@ public:
   /**
    * The claim `id` gives this frame, to be filled in place before schedule():
    * where it is and what it claims. Its buffers are kept from frame to frame,
-   * so filling it again allocates nothing once they've grown. A new id joins.
+   * so filling it again allocates nothing once they've grown. A new id joins,
+   * its NavTrafficState put on its entity, which must be alive.
    * @param id The agent.
    * @return Its claim, as it was last filled.
    */
-  Claim& claim(AgentId id) { return m_agents[id].claim; }
+  TrafficClaim& claim(AgentId id);
   /**
    * All the ground it claims: its body, its next seconds and its way on to
    * wayReach; one yielding to it in a deadlock waits clear of it.
@@ -305,14 +169,6 @@ public:
    * @return Its claimed ground; empty for an agent with no claim.
    */
   std::vector<Footprint> claimed(AgentId id) const;
-  /**
-   * Marks a pair that keep their own spacing, such as one working alongside
-   * another: neither holds the other up.
-   * @param a One agent.
-   * @param b The other.
-   * @param on Whether they cooperate from now on.
-   */
-  void cooperate(AgentId a, AgentId b, bool on);
   /**
    * A way planned for `id`, checked as schedule() will check it against every
    * agent ranked above it, each one's reservation as planned: its body, all
@@ -328,11 +184,12 @@ public:
    * @param id The agent.
    * @param way The way planned for it, as it will claim it: its body where
    *   it starts, its samples along all of it with their times from now, and
-   *   leaving and leavingAll as it will claim them.
+   *   leaving and leavingAll as it will claim them. Its samples' bounds are
+   *   written.
    * @param onTheWay Whether it may wait anywhere short of a meeting.
    * @return Where it's first held in another's way; `at` is -1 for nowhere.
    */
-  Crossing crossing(AgentId id, const Claim& way, bool onTheWay = true) const;
+  Crossing crossing(AgentId id, TrafficClaim& way, bool onTheWay = true);
   /**
    * The cycles of a wait-for graph in which each agent waits on at most one,
    * each once, its members in waiting order from the lowest id: deadlocks.
@@ -346,7 +203,7 @@ public:
    * @param id The agent.
    * @return True once claim() has made its claim, till remove().
    */
-  bool has(AgentId id) const { return m_agents.contains(id); }
+  inline bool has(AgentId id) const { return stateOf(id) != nullptr; }
   /**
    * The narrow ground every agent but `id` holds, never to be entered,
    * leaving out each held stretch its body `in` is in already, as it goes
@@ -367,7 +224,7 @@ public:
    * The gap agents on the move keep from each other.
    * @return Metres.
    */
-  float margin() const { return m_margin; }
+  inline float margin() const { return m_settings.margin; }
   /**
    * Where nothing may stop and wait, as setNoWait() gave it. Planner workers
    * call copies of it, several at once.
@@ -407,12 +264,7 @@ public:
    * @param id The agent.
    * @return Its schedule; on its way for an agent not here.
    */
-  Schedule scheduleOf(AgentId id) const;
-  /**
-   * Sets the gap agents on the move keep from each other.
-   * @param metres The gap.
-   */
-  void setMargin(float metres) { m_margin = metres; }
+  TrafficSchedule scheduleOf(AgentId id) const;
   /**
    * Sets where nothing may stop and wait, as CostLayer::noWait says. Wait
    * spots are judged by it on the planner's worker threads, several at once,
@@ -434,63 +286,26 @@ public:
   AgentId waitsOn(AgentId id) const;
 
 private:
-  /**
-   * The narrow ground an agent holds: each area a run of `boxes`, all of them
-   * in one array, so holding them again each frame allocates nothing.
-   */
-  struct Held
+  /** One ranked above, as crossing() checks a way against it. */
+  struct Above
   {
-    /** One held area. */
-    struct Area
-    {
-      /** How many of `boxes` it is. */
-      std::size_t count = 0;
-      /** Its first box in `boxes`. */
-      std::size_t first = 0;
-      /**
-       * Its start in metres along the agent's path; -infinity when it's in
-       * it.
-       */
-      float from = 0.0f;
-    };
-
-    /**
-     * Adds an area at the end.
-     * @param area Its boxes.
-     * @param from Its start in metres along the agent's path.
-     */
-    void add(std::span<const Footprint> area, float from);
-    /**
-     * An area's boxes.
-     * @param i The area.
-     * @return Its boxes.
-     */
-    std::span<const Footprint> area(std::size_t i) const
-    {
-      return {boxes.data() + areas[i].first, areas[i].count};
-    }
-    /** Holds nothing, keeping the buffers. */
-    void clear();
-    /**
-     * Gives up an area, keeping the others in order.
-     * @param i The area.
-     */
-    void erase(std::size_t i);
-
-    /** The areas, in the order they were added. */
-    std::vector<Area> areas;
-    /** Every area's boxes. */
-    std::vector<Footprint> boxes;
+    /** Its traffic state. */
+    const NavTrafficState* agent = nullptr;
+    /** Whether only where it is now holds the way, by inStretchAhead(). */
+    bool hereOnly = false;
+    /** The agent. */
+    AgentId id = 0;
+    /** How many of the way's samples take it out of its way, by wayOut(). */
+    std::size_t out = 0;
   };
 
-  struct Agent
+  /** Where a lower agent's way first meets a higher reservation. */
+  struct Meeting
   {
-    Claim claim;
-    /** The narrow ground it holds. */
-    Held held;
-    // Its stop, in metres along its path.
-    float reservedTo = std::numeric_limits<float>::infinity();
-    Schedule schedule;
+    /** Whose; 0 for nobody's. */
+    AgentId by = 0;
+    /** The first of its samples that meets it. */
+    std::size_t first = 0;
   };
 
   /** A lower agent on its way out of a higher one's way, this schedule(). */
@@ -514,25 +329,102 @@ private:
     std::size_t samples = 0;
   };
 
-  float bodyMargin(const Claim& c) const;
-  // Seconds till every higher reservation its way meets from `first` on is
-  // clear; infinity when one will stand there, or meets it past its next
-  // seconds.
+  /**
+   * Its rows: every agent's entity and traffic state, in id order.
+   * @return the shared query list
+   */
+  inline auto agents() const { return m_registry.query<NavTrafficState>(); }
+
+  /**
+   * The margin others keep off an agent's body: one standing still, or a
+   * static obstacle, is passed as close as its exact boxes allow, as
+   * planners keep clear of it already.
+   * @param c its claim
+   * @return metres
+   */
+  float bodyMargin(const TrafficClaim& c) const;
+
+  /**
+   * Seconds till every higher reservation its way meets from `first` on is
+   * clear.
+   * @param id the agent
+   * @param c its claim
+   * @param first its first sample that meets one
+   * @param above those ranked above it
+   * @return seconds; infinity when one will stand there, or meets it past
+   *   its next seconds
+   */
   float clearIn(AgentId id,
-                const Claim& c,
+                const TrafficClaim& c,
                 std::size_t first,
                 const std::vector<AgentId>& above) const;
+
+  /**
+   * Whether boxes are clear of every higher reservation and of narrow ground
+   * others hold, `meeting`'s way on included.
+   * @param id the agent
+   * @param boxes where it would stand
+   * @param meeting the one whose reservation it stands for
+   * @return true when it may stand there
+   */
   bool clearOfAbove(AgentId id,
                     const std::vector<Footprint>& boxes,
                     AgentId meeting) const;
+
+  /**
+   * Whether two agents are paired by NavPairedWith, either way round.
+   * @param a one agent
+   * @param b the other
+   * @return true when paired
+   */
   bool cooperating(AgentId a, AgentId b) const;
-  // Standing still touching `o`'s body, its way started in that touch: its
-  // way out is let off for ESCAPE_REACH from its start.
-  bool escaping(const Claim& c, const Claim& o) const;
-  void holdZones(AgentId id, Agent& a);
-  // Whether `boxes` come into the ground `h` claims as planned, its body,
-  // all its next seconds and its way on, within the traffic margin.
-  bool inGround(std::span<const Footprint> boxes, const Claim& h) const;
+
+  /**
+   * Whether `c`, standing still touching `o`'s body, its way started in that
+   * touch, is let off that body for its escape reach from its start.
+   * @param c the one getting out
+   * @param o the one it touches
+   * @return true when it's let off
+   */
+  bool escaping(const TrafficClaim& c, const TrafficClaim& o) const;
+
+  /**
+   * Where `c`'s way first meets the reservation of one ranked above it.
+   * @param id the agent
+   * @param c its claim
+   * @param above those ranked above it
+   * @return the meeting; `by` 0 for none
+   */
+  Meeting firstMeeting(AgentId id,
+                       const TrafficClaim& c,
+                       const std::vector<AgentId>& above) const;
+
+  /**
+   * Holds an area of narrow ground, after those held already.
+   * @param held the ground held
+   * @param area the area's boxes
+   * @param from its start in metres along the agent's path
+   */
+  static void
+  hold(HeldGround& held, std::span<const Footprint> area, float from);
+
+  /**
+   * Grants an agent the narrow stretches it comes to that nobody keeps, and
+   * keeps those it's still in.
+   * @param id the agent
+   * @param a its traffic state
+   */
+  void holdZones(AgentId id, NavTrafficState& a);
+
+  /**
+   * Whether `boxes` come into the ground `h` claims as planned, its body,
+   * all its next seconds and its way on, within the traffic margin.
+   * @param boxes the body
+   * @param h the claim
+   * @return true when they do
+   */
+  bool inGround(std::span<const Footprint> boxes, const TrafficClaim& h) const;
+
   /**
    * Whether `c` is already in `o`'s stopping stretch, its way leading on
    * away from `o`: the one in front, with `o` closing on it from behind.
@@ -540,20 +432,180 @@ private:
    * @param o The one whose stopping stretch it may be in.
    * @return True when only where `o` is now holds `c`, not its stretch.
    */
-  bool inStretchAhead(const Claim& c, const Claim& o) const;
-  // Whether a sample meets `h`'s reservation in space and time; with `body`
-  // its body counts too, and with `hereOnly` only where it is now, not its
-  // stopping stretch.
-  bool meets(const Sample& s,
-             const Agent& h,
+  bool inStretchAhead(const TrafficClaim& c, const TrafficClaim& o) const;
+
+  /**
+   * Whether a sample meets `h`'s reservation as it stands, up to its stop.
+   * @param s the sample
+   * @param h the one reserving
+   * @param body whether its body counts
+   * @param hereOnly whether only where it is now counts, not its stretch
+   * @return true when they meet in space and time
+   */
+  bool meets(const TrafficSample& s,
+             const NavTrafficState& h,
              bool body = true,
              bool hereOnly = false) const;
-  // Its samples meet `h`'s reservation as planned: body, next seconds, way
-  // on from when they end; `hereOnly` as for meets().
-  bool
-  meetsPlanned(const Sample& s, const Claim& h, bool hereOnly = false) const;
-  static void releaseShort(Agent& a, float stopAt);
-  void scheduleOne(AgentId id, Agent& a, const std::vector<AgentId>& above);
+
+  /**
+   * Whether a sample meets `h`'s reservation as planned: its body, its next
+   * seconds and its way on from when they end.
+   * @param s the sample
+   * @param h the claim
+   * @param hereOnly as for meets()
+   * @return true when they meet in space and time
+   */
+  bool meetsPlanned(const TrafficSample& s,
+                    const TrafficClaim& h,
+                    bool hereOnly = false) const;
+
+  /**
+   * Whether a sample meets a reservation up to `upTo` metres along its path:
+   * the core of meets() and meetsPlanned().
+   * @param s the sample
+   * @param c the claim reserving
+   * @param upTo metres along its path it reserves to
+   * @param body whether its body counts
+   * @param hereOnly whether only where it is now counts, not its stretch
+   * @return true when they meet in space and time
+   */
+  bool meetsUpTo(const TrafficSample& s,
+                 const TrafficClaim& c,
+                 float upTo,
+                 bool body,
+                 bool hereOnly) const;
+
+  /**
+   * Gives up a held area, keeping the others in order.
+   * @param held the ground held
+   * @param i the area
+   */
+  static void release(HeldGround& held, std::size_t i);
+
+  /**
+   * Never hold-and-wait: gives up the narrow ground it isn't in yet beyond
+   * where it stands, to be granted again once it can go on to it.
+   * @param a its traffic state
+   * @param stopAt metres along its path it stands at
+   */
+  static void releaseShort(NavTrafficState& a, float stopAt);
+
+  /**
+   * Works out one agent's schedule against the others, those ranked above it
+   * scheduled already.
+   * @param id the agent
+   * @param a its traffic state
+   * @param above those ranked above it
+   */
+  void scheduleOne(AgentId id,
+                   NavTrafficState& a,
+                   const std::vector<AgentId>& above);
+
+  /**
+   * Where an agent stands short of its sample `i`: the sample before it, or
+   * where it is.
+   * @param c its claim
+   * @param i the sample
+   * @return metres along its path
+   */
+  static float standBefore(const TrafficClaim& c, std::size_t i);
+
+  /**
+   * Whether it stands in the way of one ranked above that waits for it: it
+   * must move off, or each waits on the other. Its schedule names that one.
+   * @param id the agent
+   * @param c its claim
+   * @param above those ranked above it
+   * @param out its schedule so far
+   * @return true when it must move off
+   */
+  bool standsInHigherWay(AgentId id,
+                         const TrafficClaim& c,
+                         const std::vector<AgentId>& above,
+                         TrafficSchedule& out) const;
+
+  /**
+   * An agent's traffic state.
+   * @param id the agent
+   * @return its state, or null for an id that isn't an agent here
+   */
+  const NavTrafficState* stateOf(AgentId id) const;
+
+  /** stateOf(), to write. */
+  NavTrafficState* stateOf(AgentId id);
+
+  /**
+   * Stands it short of another's body on its way.
+   * @param c its claim
+   * @param oid the other
+   * @param o the other's claim
+   * @param out its schedule so far
+   */
+  void stopForBody(const TrafficClaim& c,
+                   AgentId oid,
+                   const TrafficClaim& o,
+                   TrafficSchedule& out) const;
+
+  /**
+   * Stands it short of the first higher reservation its way meets, at the
+   * last point clear of them all.
+   * @param id the agent
+   * @param c its claim
+   * @param m where its way meets it
+   * @param out its schedule so far
+   * @return true when nowhere on its way is clear, not even where it is
+   */
+  bool stopForReserved(AgentId id,
+                       const TrafficClaim& c,
+                       const Meeting& m,
+                       TrafficSchedule& out) const;
+
+  /**
+   * Stands it short of a lower one's way out of its way, where they'd meet in
+   * time.
+   * @param id the agent
+   * @param c its claim
+   * @param oid the lower one
+   * @param o its claim
+   * @param out its schedule so far
+   */
+  void stopForWayOut(AgentId id,
+                     const TrafficClaim& c,
+                     AgentId oid,
+                     const TrafficClaim& o,
+                     TrafficSchedule& out) const;
+
+  /**
+   * Stands it short of the narrow ground another holds.
+   * @param c its claim
+   * @param oid the holder
+   * @param o the holder's traffic state
+   * @param out its schedule so far
+   * @return true when it's in the holder's way with nowhere clear short of it
+   */
+  bool stopForZones(const TrafficClaim& c,
+                    AgentId oid,
+                    const NavTrafficState& o,
+                    TrafficSchedule& out) const;
+
+  /**
+   * Takes a stop into a schedule when it comes first.
+   * @param out the schedule
+   * @param why why it would stand
+   * @param s metres along its path
+   * @param by whom for
+   */
+  static void
+  takeStop(TrafficSchedule& out, TrafficSchedule::Why why, float s, AgentId by);
+
+  /**
+   * Whether `h` stands for `id`'s body or for the narrow place it holds.
+   * @param h the one that may wait
+   * @param id the one it may wait for
+   * @return true when it does
+   */
+  static bool waitsFor(const NavTrafficState& h, AgentId id);
+
   /**
    * Where `c` waits for narrow ground `h` holds, its way first coming into
    * that ground at its sample `i`: the last point short of it where its
@@ -564,13 +616,23 @@ private:
    * @param h The holder.
    * @return Metres along its path; none where nowhere short of it is clear.
    */
-  std::optional<float>
-  waitShortOf(const Claim& c, std::size_t i, const Claim& h) const;
-  // With its body in `h`'s ground and moving on its way out of it, how many
-  // of its next seconds' samples from its first take it out, through the
-  // first clear of it. Leaving it for a wait spot, through the last of its
-  // way there that's in it. 0 when it's not in it or not on its way out.
-  std::size_t wayOut(const Claim& c, AgentId hid, const Claim& h) const;
+  std::optional<float> waitShortOf(const TrafficClaim& c,
+                                   std::size_t i,
+                                   const TrafficClaim& h) const;
+
+  /**
+   * With its body in `h`'s ground and moving on its way out of it, how many
+   * of its next seconds' samples from its first take it out, through the
+   * first clear of it; leaving it for a wait spot, through the last of its
+   * way there that's in it.
+   * @param c the lower one's claim
+   * @param hid the higher one
+   * @param h its claim
+   * @return the samples; 0 when it's not in it or not on its way out
+   */
+  std::size_t
+  wayOut(const TrafficClaim& c, AgentId hid, const TrafficClaim& h) const;
+
   /**
    * This schedule()'s wayOut() of `lower` out of `higher`'s way.
    * @param lower The lower agent.
@@ -579,18 +641,39 @@ private:
    */
   std::size_t wayOutOf(AgentId lower, AgentId higher) const;
 
+  /**
+   * How a reason to stand ranks, at the same stop: a static obstacle first.
+   * @param why the reason
+   * @return its rank, higher first
+   */
+  static int whyRank(TrafficSchedule::Why why);
+
+  /**
+   * Whether two samples' time windows meet, the time slack either side.
+   * @param a one sample
+   * @param b the other
+   * @return true when they overlap in time
+   */
+  bool windowsMeet(const TrafficSample& a, const TrafficSample& b) const;
+
   /** schedule()'s scratch: the agents scheduled so far, ranked above. */
   std::vector<AgentId> m_above;
-  std::unordered_map<AgentId, Agent> m_agents;
   /** schedule()'s scratch: each agent's ground's bounds, in rank order. */
-  std::vector<std::pair<glm::vec2, glm::vec2>> m_bounds;
-  std::set<std::pair<AgentId, AgentId>> m_cooperating;
+  std::vector<Rect> m_bounds;
+  /** crossing()'s scratch: those ranked above the agent checked. */
+  std::vector<Above> m_crossing;
   /** holdZones()' scratch: the narrow ground being held, swapped in. */
-  Held m_heldScratch;
-  float m_margin = 0.3f;
+  HeldGround m_heldScratch;
+  /** What claim() hands back for an id with no living entity. */
+  TrafficClaim m_lostClaim;
+  /** Where nothing may stop and wait; empty for nowhere. */
   std::function<bool(glm::vec2)> m_noWait;
   /** schedule()'s scratch: every agent, in rank order. */
   std::vector<AgentId> m_order;
+  /** The agents' registry. */
+  Registry& m_registry;
+  /** How it gives way. */
+  Settings m_settings;
   /**
    * This schedule()'s wayOut() of each lower and higher pair met, sorted by
    * lower then higher; none for a pair with no way out.

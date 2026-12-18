@@ -2,8 +2,10 @@
 
 #include "absentBackend.h"
 #include "engine/core/ecs/entity.h"
+#include "engine/core/ecs/entityView.h"
 #include "engine/core/ecs/registry.h"
 #include "engine/core/rendering/camera.h"
+#include "engine/core/util/functionRef.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
 #include "engine/runtime/systems/overlapFilter3D.h"
 #include "engine/runtime/systems/physicsSystem3D.h"
@@ -15,7 +17,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -142,19 +143,28 @@ bool Physics3D::sleeping(const EntityView& entity) const
   return physics && physics->sleeping(detail::EntityAccess::entity(entity));
 }
 
+std::shared_ptr<const CollisionWorld3D> Physics3D::snapshot() const
+{
+  const PhysicsSystem3D* physics = backend();
+  return physics ? physics->snapshot() : nullptr;
+}
+
 std::shared_ptr<const CollisionWorld3D>
-Physics3D::snapshot(const std::function<bool(const EntityView&)>& include) const
+Physics3D::snapshot(FunctionRef<bool(const EntityView&)> include) const
 {
   const PhysicsSystem3D* physics = backend();
 
   if (!physics)
     return nullptr;
 
-  if (!include)
-    return physics->snapshot();
-
   return physics->snapshot([&include](const Entity& entity)
                            { return include(entity); });
+}
+
+uint64_t Physics3D::staticRevision() const
+{
+  const PhysicsSystem3D* physics = backend();
+  return physics ? physics->staticRevision() : 0;
 }
 
 glm::vec3 Physics3D::velocity(const EntityView& entity) const

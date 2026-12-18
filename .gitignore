@@ -4,6 +4,8 @@
 /build-win/
 /build-core/
 /bin/
+# Editor build output and caches of any project (samples included)
+.sfs/
 # Standalone consumer build of the sample (built against the engine package)
 
 # CMake

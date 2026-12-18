@@ -4,14 +4,17 @@
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/laneGraph.h"
 #include "engine/runtime/navigation/planState.h"
+#include "engine/runtime/navigation/vehicle/motions.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <deque>
 #include <optional>
@@ -25,65 +28,65 @@ namespace
 {
 
 /**
- * Rounds one stretch may take at most: past that, the rest of it is left to
- * the next window.
+ * Newton steps the clothoid fit takes at most: from its first guess it
+ * settles in a handful.
  */
-constexpr int MOST_ROUNDS = 16;
-
+constexpr int FIT_STEPS = 20;
 /**
- * A stretch's poses' distances along it from its first.
- * @param s the stretch
- * @return metres, one for each pose
+ * How far off its chord's line a fitted clothoid may end, as a share of its
+ * length, and still be taken.
  */
-std::vector<float> alongOf(const LaneGraph::Stretch& s)
+constexpr float FIT_TOLERANCE = 1.0e-5f;
+
+/** A clothoid fit's integrals over its unit length (fresnel()). */
+struct Fresnel
 {
-  std::vector<float> out{0.0f};
-  out.reserve(s.poses.size());
-
-  for (std::size_t k = 1; k < s.poses.size(); ++k)
-    out.push_back(out.back() +
-                  glm::distance(s.poses[k].position, s.poses[k - 1].position));
-
-  return out;
-}
+  /** The integral of cos(theta(t)). */
+  float x = 0.0f;
+  /** The integral of sin(theta(t)). */
+  float y = 0.0f;
+  /** y's derivative by the fit's unknown, A. */
+  float dy = 0.0f;
+};
 
 /**
  * Poses a..b of a stretch, both in.
  * @param s the stretch
  * @param a the first pose's index
  * @param b the last's
- * @return the shorter stretch
+ * @return the shorter stretch, its distances from its own first pose
  */
-LaneGraph::Stretch
-slice(const LaneGraph::Stretch& s, std::size_t a, std::size_t b)
+LaneTrip::Stretch
+slice(const LaneTrip::Stretch& s, std::size_t a, std::size_t b)
 {
-  LaneGraph::Stretch out;
-  out.speed = s.speed;
-  out.tags = s.tags;
-  out.poses.assign(s.poses.begin() + static_cast<std::ptrdiff_t>(a),
-                   s.poses.begin() + static_cast<std::ptrdiff_t>(b + 1));
-  out.curvature.assign(
-      s.curvature.begin() + static_cast<std::ptrdiff_t>(a),
-      s.curvature.begin() + static_cast<std::ptrdiff_t>(b + 1));
+  const auto first = static_cast<std::ptrdiff_t>(a);
+  const auto last = static_cast<std::ptrdiff_t>(b + 1);
+  LaneTrip::Stretch out{.speed = s.speed, .tags = s.tags};
+  out.poses.assign(s.poses.begin() + first, s.poses.begin() + last);
+  out.curvature.assign(s.curvature.begin() + first, s.curvature.begin() + last);
+  out.along.reserve(b + 1 - a);
+
+  for (std::size_t k = a; k <= b; ++k)
+    out.along.push_back(s.along[k] - s.along[a]);
+
   return out;
 }
 
 /**
  * A stretch as drivenSteps() lays it: forward, each step its poses' distance
- * apart. A game lays its route's points from the poses, and its look-ahead
- * checks them, the same way.
- * @param poses the stretch's poses
- * @param along their distances along it, alongOf()'s
+ * along apart. A game lays its route's points from the poses, and its
+ * look-ahead checks them, the same way.
+ * @param s the stretch
  * @return the steps
  */
-std::vector<Segment> stepsOf(const std::vector<Pose2>& poses,
-                             const std::vector<float>& along)
+std::vector<Segment> stepsOf(const LaneTrip::Stretch& s)
 {
-  return drivenSteps(poses, along, std::vector<int>(poses.size(), 1));
+  return drivenSteps(s.poses, s.along, std::vector<int>(s.poses.size(), 1));
 }
 
 /**
- * A trailer's angle at the end of some steps.
+ * A trailer's angle at the end of some steps, by THE motion model
+ * (TrailerAlong), as the check of the steps had it.
  * @param v the vehicle; with no trailer, 0
  * @param hitch the trailer's angle where the steps start
  * @param steps the steps
@@ -99,12 +102,434 @@ float swungAlong(const VehicleModel& v,
     return 0.0f;
 
   for (std::size_t k = 0; k < std::min(count, steps.size()); ++k)
-    hitch = hitchStep(*v.trailer,
-                      hitch,
-                      static_cast<float>(steps[k].gear) * steps[k].length,
-                      steps[k].k0);
+    hitch = TrailerAlong(&*v.trailer, steps[k], hitch).end();
 
   return hitch;
+}
+
+/** A lane trip being planned: what it has so far, and where it's got to. */
+class TripPlanner
+{
+public:
+  using Window = LaneTripRequest::Window;
+
+  /**
+   * Starts a trip where its request has the vehicle.
+   * @param request the trip
+   */
+  explicit TripPlanner(const LaneTripRequest& request)
+      : m_at(request.plan.from), m_hitch(request.plan.hitch),
+        m_request(request), m_rolling(request.plan.startSpeed)
+  {
+  }
+
+  /**
+   * Drives a stretch: a window onto it, then the stretch, leaving it round
+   * whatever it touches by a Round window back onto it past that.
+   * @param stretch the stretch
+   * @param kind the window onto it: On for the first, Corner after
+   * @return false when a window found no way, which ends the trip
+   */
+  bool drive(LaneTrip::Stretch stretch, Window kind)
+  {
+    const PlanRequest& q = m_request.plan;
+    std::deque<LaneTrip::Stretch> pieces;
+    pieces.push_back(std::move(stretch));
+    int rounds = 0;
+
+    while (!pieces.empty())
+    {
+      LaneTrip::Stretch piece = std::move(pieces.front());
+      pieces.pop_front();
+
+      if (!window({Goal{.pose = piece.poses.front()}},
+                  kind == Window::On && m_request.reverseOn,
+                  kind))
+        return false;
+
+      kind = Window::Round;
+      // The stretch as it's driven, checked whole by THE check of a laid way,
+      // its trailer swung from where the window left it.
+      const std::vector<Segment> steps = stepsOf(piece);
+      const std::optional<float> touch =
+          q.space ? touchesAlong(q, piece.poses.front(), m_hitch, steps)
+                  : std::nullopt;
+
+      if (!touch)
+      {
+        const float swung = swungAlong(q.vehicle, m_hitch, steps, steps.size());
+        const float metres = piece.along.back();
+        driven(std::move(piece), swung, metres);
+        continue;
+      }
+
+      const std::size_t resume = roundTouch(piece, steps, *touch);
+
+      if (resume > 0 &&
+          piece.along.back() - piece.along[resume] >= m_request.lanes.least &&
+          ++rounds <= m_request.mostRounds)
+        pieces.push_front(slice(piece, resume, piece.poses.size() - 1));
+    }
+
+    return true;
+  }
+
+  /**
+   * The trip as planned so far.
+   * @return the trip
+   */
+  LaneTrip& trip() { return m_trip; }
+
+  /**
+   * A window from where it is to some goals, where it is moved on to its end.
+   * @param goals where it may go
+   * @param reverse whether it may back up
+   * @param kind which window it is
+   * @return true when it's found
+   */
+  bool window(std::vector<Goal> goals, bool reverse, Window kind)
+  {
+    const PlanRequest& q = m_request.plan;
+    PlanRequest r = q;
+    r.from = m_at;
+    r.hitch = m_hitch;
+    r.startSpeed = m_rolling;
+    r.goals = std::move(goals);
+    r.vehicle.mayReverse = q.vehicle.mayReverse && reverse;
+    LaneTrip::Part part;
+    part.window = kind;
+    part.to = r.goals.front().pose;
+    const Stopwatch started;
+    part.found = m_request.search ? m_request.search(r, kind) : planNow(r);
+    m_trip.windowMs += started.milliseconds();
+    const bool found = part.found.state == PlanState::Found;
+
+    if (found && !part.found.path.empty())
+    {
+      m_at = part.found.path.end();
+      m_hitch = part.found.path.points.back().hitch;
+      m_rolling = 0.0f;
+    }
+
+    part.hitch = m_hitch;
+    m_trip.state = part.found.state;
+    m_trip.parts.push_back(std::move(part));
+    return found;
+  }
+
+private:
+  /**
+   * A stretch, or what's left of one, `metres` long, driven: its part, and
+   * on from its end at the most it may go there: the lane's speed and the
+   * trip's cap, slowed for the lane's curvature as the speed profile slows.
+   * A window, by contrast, ends standing, as every plan does.
+   * @param stretch the stretch
+   * @param swung the trailer's angle at its end
+   * @param metres its length
+   */
+  void driven(LaneTrip::Stretch stretch, float swung, float metres)
+  {
+    const PlanRequest& q = m_request.plan;
+    const float bend = stretch.curvature.back();
+    m_trip.laneMetres += metres;
+    m_at = stretch.poses.back();
+    m_hitch = swung;
+    m_rolling =
+        std::min({stretch.speed, q.speedCap, q.vehicle.speedAt(1, bend, 0.0f)});
+    LaneTrip::Part part;
+    part.stretch = std::move(stretch);
+    part.hitch = swung;
+    m_trip.parts.push_back(std::move(part));
+    ++m_trip.stretches;
+  }
+
+  /**
+   * Where a stretch touches something `touch` metres on: it's driven up to a
+   * lead short of it, and a window takes it round back onto the lane a lead
+   * past it, where the rig stands clear.
+   * @param piece the stretch
+   * @param steps its steps, stepsOf()'s
+   * @param touch metres along it to the touch
+   * @return the pose it's back on the lane at; 0 for none
+   */
+  std::size_t roundTouch(const LaneTrip::Stretch& piece,
+                         const std::vector<Segment>& steps,
+                         float touch)
+  {
+    const PlanRequest& q = m_request.plan;
+    const std::vector<float>& along = piece.along;
+    const float lead = std::max(m_request.lanes.lead, 1.0f);
+    std::size_t keep = 0;
+
+    while (keep + 1 < along.size() && along[keep + 1] <= touch - lead)
+      ++keep;
+
+    std::size_t resume = 0;
+
+    for (std::size_t k = keep + 1; k < along.size() && !resume; ++k)
+      if (along[k] >= touch + lead && !touches(q, piece.poses[k], 0.0f))
+        resume = k;
+
+    ++m_trip.rounds;
+
+    // A step a pose after the first: a stretch's poses are evenly spaced,
+    // none dropped.
+    if (keep > 0 && along[keep] >= m_request.lanes.least)
+      driven(slice(piece, 0, keep),
+             swungAlong(q.vehicle, m_hitch, steps, keep),
+             along[keep]);
+
+    return resume;
+  }
+
+  /** Where it's got to. */
+  Pose2 m_at;
+  /** The trailer's angle on its hitch there. */
+  float m_hitch = 0.0f;
+  /** The trip. */
+  const LaneTripRequest& m_request;
+  /**
+   * How fast it's going there: getting on, as fast as the trip starts; after
+   * a window, standing; after a stretch, as driven() has it.
+   */
+  float m_rolling = 0.0f;
+  /** What it has so far. */
+  LaneTrip m_trip;
+};
+
+/**
+ * The integrals a G1 clothoid fit solves (Bertolazzi and Frego 2015): over
+ * t in 0..1 of cos and sin of theta(t) = A t^2 + (delta - A) t + phi0, and of
+ * (t^2 - t) cos(theta(t)), the derivative of the sine's by A. By 3-point
+ * Gauss-Legendre over pieces the angle turns little in.
+ * @param a A
+ * @param delta the turn from the start's angle to the end's
+ * @param phi0 the start's angle to the chord
+ * @return the integrals
+ */
+Fresnel fresnel(float a, float delta, float phi0)
+{
+  // The outer Gauss nodes' offset from a piece's middle, as a share of the
+  // piece: sqrt(3/5) / 2.
+  constexpr float NODE = 0.38729833f;
+  constexpr float WEIGHTS[3] = {5.0f / 18.0f, 8.0f / 18.0f, 5.0f / 18.0f};
+  const int pieces = 2 + static_cast<int>(std::min(
+                             4.0f * (std::abs(a) + std::abs(delta)), 200.0f));
+  const float h = 1.0f / static_cast<float>(pieces);
+  Fresnel out;
+
+  for (int i = 0; i < pieces; ++i)
+  {
+    const float m = (static_cast<float>(i) + 0.5f) * h;
+
+    for (int k = 0; k < 3; ++k)
+    {
+      const float t = m + static_cast<float>(k - 1) * NODE * h;
+      const float theta = a * t * t + (delta - a) * t + phi0;
+      const float w = WEIGHTS[k] * h;
+      out.x += w * std::cos(theta);
+      out.y += w * std::sin(theta);
+      out.dy += w * (t * t - t) * std::cos(theta);
+    }
+  }
+
+  return out;
+}
+
+/**
+ * The clothoid from one pose to another (G1 Hermite interpolation,
+ * Bertolazzi and Frego 2015): its curvature going linearly from k0 to k1.
+ * @param from where it starts and its heading there
+ * @param to where it ends and its heading there
+ * @return the segment, forward; nothing when the two can't be joined so
+ */
+std::optional<Segment> clothoidBetween(Pose2 from, Pose2 to)
+{
+  const glm::vec2 d = to.position - from.position;
+  const float r = glm::length(d);
+
+  if (r < 1.0e-6f)
+    return std::nullopt;
+
+  const float chord = std::atan2(d.y, d.x);
+  const float phi0 = math::wrapAngle(from.heading - chord);
+  const float phi1 = math::wrapAngle(to.heading - chord);
+  const float delta = phi1 - phi0;
+  float a = 3.0f * (phi0 + phi1);
+  Fresnel f = fresnel(a, delta, phi0);
+
+  for (int k = 0; k < FIT_STEPS && std::abs(f.y) > FIT_TOLERANCE; ++k)
+  {
+    if (std::abs(f.dy) < 1.0e-12f)
+      return std::nullopt;
+
+    a -= f.y / f.dy;
+    f = fresnel(a, delta, phi0);
+  }
+
+  if (std::abs(f.y) > FIT_TOLERANCE || f.x <= 0.0f)
+    return std::nullopt;
+
+  const float length = r / f.x;
+  return Segment{.gear = 1,
+                 .length = length,
+                 .k0 = (delta - a) / length,
+                 .k1 = (delta + a) / length};
+}
+
+/**
+ * Where the circle through three points heads at one of them, going from
+ * the first to the last; along the line through them when they're in line.
+ * @param a the first point
+ * @param b the middle one
+ * @param c the last
+ * @param at the one of them it's wanted at
+ * @return radians
+ */
+float circleHeading(glm::vec2 a, glm::vec2 b, glm::vec2 c, glm::vec2 at)
+{
+  const glm::vec2 u = a - b;
+  const glm::vec2 v = c - b;
+  const float det = 2.0f * (u.x * v.y - u.y * v.x);
+  const float scale = glm::length(u) * glm::length(v);
+
+  if (std::abs(det) <= 1.0e-6f * scale)
+  {
+    const glm::vec2 way = c - a;
+    return std::atan2(way.y, way.x);
+  }
+
+  // The centre from b, and the way round it the points go.
+  const float uu = glm::dot(u, u);
+  const float vv = glm::dot(v, v);
+  const glm::vec2 centre{
+      (uu * v.y - vv * u.y) / det, (vv * u.x - uu * v.x) / det};
+  const glm::vec2 out = (at - b) - centre;
+  // det is twice the cross of b - a and c - b, flipped: below 0 the points
+  // go anticlockwise.
+  const glm::vec2 way = det < 0.0f ? math::leftOf(out) : -math::leftOf(out);
+  return std::atan2(way.y, way.x);
+}
+
+/**
+ * A lane stretch's line fitted with clothoids, as it's driven: through each
+ * of its points (those a tenth of a step apart or more) at the heading of
+ * the circle through it and its neighbours, sampled every `step` metres over
+ * the part of it driven. Where two points can't be joined by a clothoid, a
+ * straight joins them.
+ * @param s the stretch
+ * @param step metres between its poses
+ * @return the stretch as it's driven; no poses for a line of no length
+ */
+LaneTrip::Stretch fitted(const LaneGraph::Stretch& s, float step)
+{
+  LaneTrip::Stretch out{.speed = s.speed, .tags = s.tags};
+  std::vector<glm::vec2> points;
+  points.reserve(s.line.size());
+
+  for (std::size_t k = 0; k < s.line.size(); ++k)
+  {
+    if (points.empty() ||
+        glm::distance(points.back(), s.line[k]) >= 0.1f * step)
+    {
+      points.push_back(s.line[k]);
+      continue;
+    }
+
+    // Its end is kept where it is.
+    if (k + 1 == s.line.size() && points.size() > 1)
+      points.back() = s.line[k];
+  }
+
+  const std::size_t n = points.size();
+
+  if (n < 2)
+    return out;
+
+  std::vector<Pose2> at(n);
+
+  for (std::size_t k = 0; k < n; ++k)
+  {
+    // The middle point of the three the circle's taken through.
+    const std::size_t m =
+        std::clamp<std::size_t>(k, 1, std::max<std::size_t>(n - 2, 1));
+    at[k].position = points[k];
+    at[k].heading =
+        n == 2
+            ? std::atan2(points[1].y - points[0].y, points[1].x - points[0].x)
+            : circleHeading(points[m - 1], points[m], points[m + 1], points[k]);
+  }
+
+  // Sampled from s.from to s.to along the fitted line, every step and at the
+  // end.
+  float start = 0.0f;
+  float next = s.from;
+  const auto add = [&](const Pose2& from, const Segment& seg, float along)
+  {
+    const float ds = along - start;
+    const Pose2 pose = advance(from, seg, ds);
+    out.poses.push_back({pose.position, math::wrapAngle(pose.heading)});
+    out.curvature.push_back(seg.length > 0.0f
+                                ? seg.k0 + (seg.k1 - seg.k0) * ds / seg.length
+                                : seg.k0);
+    out.along.push_back(along - s.from);
+  };
+
+  for (std::size_t k = 0; k + 1 < n && next <= s.to; ++k)
+  {
+    Pose2 from = at[k];
+    std::optional<Segment> seg = clothoidBetween(at[k], at[k + 1]);
+
+    if (!seg)
+    {
+      const glm::vec2 d = points[k + 1] - points[k];
+      from.heading = std::atan2(d.y, d.x);
+      seg = Segment{.gear = 1, .length = glm::length(d)};
+    }
+
+    const float end = k + 2 == n ? s.to : std::min(start + seg->length, s.to);
+
+    for (; next < end; next += step)
+      add(from, *seg, next);
+
+    if (end == s.to)
+    {
+      add(from, *seg, s.to);
+      break;
+    }
+
+    start += seg->length;
+  }
+
+  return out;
+}
+
+/**
+ * The seconds a trip takes off the lanes, its lanes are weighed against:
+ * along the coarse graph's way at the vehicle's width, or straight there
+ * without a coarse graph, at LaneGraph::Options::offSpeed.
+ * @param request the trip
+ * @return seconds; infinite when the coarse graph knows no way off the lanes
+ */
+float freeSecondsOf(const LaneTripRequest& request)
+{
+  const PlanRequest& q = request.plan;
+  const glm::vec2 from = q.from.position;
+  const glm::vec2 to = q.goals.front().pose.position;
+  float metres = glm::distance(from, to);
+
+  if (q.graph)
+  {
+    const std::vector<glm::vec2> way =
+        q.graph->route(from, to, q.vehicle.halfWidth());
+
+    if (way.empty())
+      return INF;
+
+    metres = cumulativeLength(way).back();
+  }
+
+  return metres / std::max(request.lanes.offSpeed, LEAST_SPEED);
 }
 
 } // namespace
@@ -118,143 +543,60 @@ std::optional<LaneTrip> planLaneTrip(const LaneGraph& graph,
   if (q.goals.empty())
     return std::nullopt;
 
+  // A corner at the junction of two lanes is priced as the vehicle drives
+  // it: round an arc of the trip's radius at the speed that allows, slowing
+  // to it from the lane it comes off and getting up again onto the next,
+  // over driving the lanes' lines it cuts across.
+  const VehicleModel& v = q.vehicle;
+  const LaneGraph::Options& lanes = request.lanes;
+  const float radius = std::max(lanes.radius, 0.1f);
+  const float corner = std::max(
+      std::min(v.speedAt(1, 1.0f / radius, 0.0f), q.speedCap), LEAST_SPEED);
+  const auto turnSeconds = [&](float turn, float in, float out)
+  {
+    const float cut =
+        radius * std::tan(0.5f * std::min(turn, lanes.cutTurnMost));
+    float seconds = radius * turn / corner - cut / in - cut / out;
+
+    if (in > corner)
+    {
+      float speed = in;
+      seconds += v.speedChangeSeconds(corner, radius * turn, speed);
+    }
+
+    return seconds + v.pullAwaySeconds(out, corner);
+  };
+
   const Stopwatch start;
   const std::optional<std::vector<LaneGraph::Stretch>> way = graph.route(
-      q.from.position, q.goals.front().pose.position, request.lanes);
-  LaneTrip trip;
-  trip.graphMs = start.milliseconds();
+      q.from.position,
+      q.goals.front().pose.position,
+      lanes,
+      [&] { return freeSecondsOf(request); },
+      turnSeconds);
+  TripPlanner planner(request);
+  planner.trip().graphMs = start.milliseconds();
 
   if (!way)
     return std::nullopt;
 
-  const auto search = [&](const PlanRequest& r, Window w)
+  Window onto = Window::On;
+
+  for (const LaneGraph::Stretch& lane : *way)
   {
-    const Stopwatch started;
-    PlanResult out = request.search ? request.search(r, w) : planNow(r);
-    trip.windowMs += started.milliseconds();
-    return out;
-  };
-  Pose2 at = q.from;
-  float hitch = q.hitch;
-  // How fast it's going at `at`: getting on, as fast as the trip starts. A
-  // window ends standing, as every plan does, and a stretch driven ends at the
-  // most it may go there: the lane's speed and the trip's cap, slowed for the
-  // lane's curvature as the speed profile slows.
-  float rolling = q.startSpeed;
-  // A window from where it is to `goals`, `at` moved on to its end: true if
-  // it's found.
-  const auto window = [&](std::vector<Goal> goals, bool reverse, Window kind)
-  {
-    PlanRequest r = q;
-    r.from = at;
-    r.hitch = hitch;
-    r.startSpeed = rolling;
-    r.goals = std::move(goals);
-    r.vehicle.mayReverse = q.vehicle.mayReverse && reverse;
-    r.tunables.improveNodes =
-        std::min(r.tunables.improveNodes, request.windowImprove);
-    LaneTrip::Part part;
-    part.window = kind;
-    part.to = r.goals.front().pose;
-    part.found = search(r, kind);
-    const bool found = part.found.state == PlanState::Found;
+    LaneTrip::Stretch stretch = fitted(lane, std::max(request.step, 0.05f));
 
-    if (found && !part.found.path.empty())
-    {
-      at = part.found.path.end();
-      hitch = part.found.path.points.back().hitch;
-      rolling = 0.0f;
-    }
+    if (stretch.poses.size() < 2)
+      continue;
 
-    part.hitch = hitch;
-    trip.state = part.found.state;
-    trip.parts.push_back(std::move(part));
-    return found;
-  };
-  // A stretch, or what's left of one, `metres` long, driven: its part, and on
-  // from its end.
-  const auto drive = [&](LaneGraph::Stretch stretch, float swung, float metres)
-  {
-    const float bend =
-        stretch.curvature.empty() ? 0.0f : stretch.curvature.back();
-    trip.laneMetres += metres;
-    at = stretch.poses.back();
-    hitch = swung;
-    rolling =
-        std::min({stretch.speed, q.speedCap, q.vehicle.speedAt(1, bend, 0.0f)});
-    LaneTrip::Part part;
-    part.stretch = std::move(stretch);
-    part.hitch = swung;
-    trip.parts.push_back(std::move(part));
-    ++trip.stretches;
-  };
+    if (!planner.drive(std::move(stretch), onto))
+      return std::move(planner.trip());
 
-  for (std::size_t s = 0; s < way->size(); ++s)
-  {
-    std::deque<LaneGraph::Stretch> pieces{(*way)[s]};
-    Window kind = s == 0 ? Window::On : Window::Corner;
-    int rounds = 0;
-
-    while (!pieces.empty())
-    {
-      LaneGraph::Stretch piece = std::move(pieces.front());
-      pieces.pop_front();
-
-      if (!window({Goal{.pose = piece.poses.front()}},
-                  kind == Window::On && request.reverseOn,
-                  kind))
-        return trip;
-
-      kind = Window::Round;
-      // The stretch as it's driven, checked whole by THE check of a laid way,
-      // its trailer swung from where the window left it.
-      const std::vector<float> along = alongOf(piece);
-      const std::vector<Segment> steps = stepsOf(piece.poses, along);
-      const std::optional<float> touch =
-          q.space ? touchesAlong(q, piece.poses.front(), hitch, steps)
-                  : std::nullopt;
-
-      if (!touch)
-      {
-        const float swung = swungAlong(q.vehicle, hitch, steps, steps.size());
-        drive(std::move(piece), swung, along.back());
-        continue;
-      }
-
-      // It touches `touch` m on: it's driven up to a lead short of it, a
-      // window takes it round back onto the lane a lead past it, where the rig
-      // stands clear, and the rest is checked the same.
-      const float lead = std::max(request.lanes.lead, 1.0f);
-      std::size_t keep = 0;
-
-      while (keep + 1 < along.size() && along[keep + 1] <= *touch - lead)
-        ++keep;
-
-      std::size_t resume = 0;
-
-      for (std::size_t k = 0; k < along.size() && !resume; ++k)
-        if (along[k] >= *touch + lead && k > keep &&
-            !touches(q, piece.poses[k], 0.0f))
-          resume = k;
-
-      ++trip.rounds;
-
-      if (keep > 0 && along[keep] >= request.lanes.least)
-      {
-        // A step per pose after the first: a lane's poses are evenly spaced,
-        // none dropped.
-        const float swung = swungAlong(q.vehicle, hitch, steps, keep);
-        drive(slice(piece, 0, keep), swung, along[keep]);
-      }
-
-      if (resume > 0 && along.back() - along[resume] >= request.lanes.least &&
-          ++rounds <= MOST_ROUNDS)
-        pieces.push_front(slice(piece, resume, piece.poses.size() - 1));
-    }
+    onto = Window::Corner;
   }
 
-  window(q.goals, request.reverseOff, Window::Off);
-  return trip;
+  planner.window(q.goals, request.reverseOff, Window::Off);
+  return std::move(planner.trip());
 }
 
 } // namespace sfs::nav::vehicle
