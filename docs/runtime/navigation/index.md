@@ -325,7 +325,7 @@ Live state, not authored data, is written on the agent's `NavAgentComponent`
 
 | Field | Written to |
 | --- | --- |
-| `hitch` | hitch (`NavHitch{towed, hitchBehind, drawbar, axle, forwardLimit, reverseLimit, rigid, mount}`) or unhitch (`reset()`) |
+| `hitch` | hitch a trailer (`NavHitch{towed, hitchBehind, drawbar, axle, forwardLimit, reverseLimit}`) or unhitch (`reset()`) |
 | `speedCap` | drive no faster than this (m/s; 0 stands it, braking; infinity: no cap) |
 | `active` | leave it out (`false`: carried by something else, switched off; not planned, moved or claimed, and not solid to the others) or take it back |
 
@@ -349,15 +349,14 @@ angle on the hitch at the point it's at; by hand, `hitchStep()` from where it
 was. A game that draws the towed thing reads that angle
 (`navigation().hitchAngle(agent)`) rather than swinging its own copy.
 
-A mounted part (`rigid = true`: a forklift's mast, a snowplough's blade) joins
-the agent's own boxes. Each of its colliders is measured by
-`nav::mountedBox()`: its corners bounded in the agent's own frame, level, so
-the box is its true size whatever the body's pitch or roll when it's
-measured; every check stands the boxes on the ground per pose with
-`nav::stanceOf()`. `NavHitch::mount` is the part's pose in the agent's frame
-as its mount holds it in the state it's driven in (a mast lowered for
-travel, raised to lift): the game sets it and hitches again when the state
-changes. Call `navigation().refresh(agent)` after moving a mounted part.
+Only a trailer goes on `hitch`: something that swings. Anything held rigid on
+an agent (a forklift's mast, a snowplough's blade) is part of it: make it a
+child of the agent (`hierarchy::setParentKeepWorld()`) and its colliders are
+the agent's own, a box each. `nav::mountedBox()` measures them in the agent's
+own frame, level, so each is its true size whatever the body's pitch or roll
+when it's measured; every check stands the boxes on the ground per pose with
+`nav::stanceOf()`. Call `navigation().refresh(agent)` after putting a part on,
+taking it off or moving it. Off the agent, it's an obstacle again.
 
 The system writes the agent's transform (and its trailer's) while it drives.
 Don't move it yourself meanwhile; move it while it stands and it plans from

@@ -2,7 +2,6 @@
 
 #include "engine/core/ecs/entity.h"
 
-#include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 
 #include <cstdint>
@@ -38,8 +37,9 @@ namespace sfs
  * machine)
  */
 /**
- * A towed thing on an agent's hitch (a trailer, a towed tool on its
- * drawbar): the game hitches and unhitches by writing
+ * A trailer on an agent's hitch, swinging on it as the agent goes: anything
+ * held rigid on an agent is a child of it instead, its colliders the agent's
+ * own. The game hitches and unhitches by writing
  * NavAgentComponent::hitch, and the navigation then plans and drives the rig
  * and writes the towed entity's transform. Angles are degrees its drawbar may
  * swing going forward / backing up.
@@ -56,17 +56,6 @@ struct NavHitch
   // transform written at that much behind the axle's place.
   float axle = 0.0f;
   float forwardLimit = 83.0f, reverseLimit = 35.0f;
-  // Mounted (on a rear or front mount): it moves with the agent, its
-  // colliders part of the agent's boxes, never swinging (the hitch numbers
-  // unused), measured by nav::mountedBox().
-  bool rigid = false;
-  // A mounted part's pose (its root's) in the agent's own frame (the
-  // agent entity's origin and axes, level: no body pitch or roll), as its
-  // mount holds it in the state it's driven in now (a blade raised for
-  // travel, lowered working): the game sets it from its authored mount
-  // and hitches again when the state changes. None: where the part is held
-  // now, relative to the agent (still in the agent's own frame).
-  std::optional<glm::mat4> mount;
 };
 
 struct [[sfs::component]] NavAgentComponent

@@ -134,7 +134,7 @@ void NavigationSystem::placeStanding(Entity::EntityId id,
   // Its trailer as it was left: the angle between the two.
   float swung = 0.0f;
 
-  if (hitch && !hitch->rigid && registry->isValid(hitch->towed) &&
+  if (hitch && registry->isValid(hitch->towed) &&
       registry->hasComponent<TransformComponent>(hitch->towed))
     swung =
         math::wrapAngle(yaw - hierarchy::worldTransform(hitch->towed).yaw());
@@ -281,8 +281,7 @@ void NavigationSystem::writeBack()
         world.position.y = p.position.y - axle.y;
         hierarchy::setWorldTransform(e, world);
 
-        // A mounted one is held where it's mounted by the game.
-        if (!t->hitch || t->hitch->rigid)
+        if (!t->hitch)
           return;
 
         const Entity towed = t->hitch->towed;

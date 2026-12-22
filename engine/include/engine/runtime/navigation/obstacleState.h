@@ -23,6 +23,11 @@ struct NavObstacleState
    */
   uint64_t colliderHash = 0;
   /**
+   * Whether it was part of an agent, or of what one tows, when its shapes
+   * were read.
+   */
+  bool ofAgent = false;
+  /**
    * Its shapes in the costmap: none for one that isn't solid to navigation,
    * such as a trigger, a dynamic body or part of an agent.
    */

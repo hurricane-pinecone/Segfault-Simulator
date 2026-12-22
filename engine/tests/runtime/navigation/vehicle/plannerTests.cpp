@@ -788,6 +788,59 @@ int main()
     CHECK(clearAll(q, r.path));
   }
 
+  TEST("a route passing within a millimetre of a solid should be planned, not "
+       "crash")
+  {
+    // The coarse route's points land where the map's grid puts them, so the
+    // distant solids, which set its extent, are part of the case: one point
+    // comes 0.26 mm from a rail's face, nearer than the contact tolerance.
+    const std::vector<Shape> s = {
+        box({12.89991f, -16.5f}, {1.19999695f, 0.05f}, 1, 1.21f),
+        box({15.299902f, -16.5f}, {1.19999695f, 0.05f}, 2, 1.21f),
+        box({19.8749733f, -16.5f}, {1.1250248f, 0.05f}, 3, 1.21f),
+        box({27.08f, -20.0f}, {2.48f, 1.31f}, 4, 3.56f),
+        {.bottom = -1.87567902f,
+         .centre = {-541.280396f, 270.030609f, 28.264946f},
+         .entity = 5,
+         .half = {0.698555946f, 0.0f, 0.836731911f},
+         .kind = ShapeKind::Capsule,
+         .rotation = {0.740902424f, 0.0f, 0.0f, 0.67161268f},
+         .top = 1.1948967f},
+        {.bottom = -1.01273918f,
+         .centre = {448.369965f, 285.985992f, 20.1217957f},
+         .entity = 6,
+         .half = {0.966072679f, 0.0f, 1.15716398f},
+         .kind = ShapeKind::Capsule,
+         .rotation = {0.825091302f, 0.0f, 0.0f, -0.564999402f},
+         .top = 3.23373604f},
+        {.bottom = -0.399194717f,
+         .centre = {35.4641228f, 594.833374f, 31.2584782f},
+         .entity = 7,
+         .half = {0.691016972f, 0.0f, 0.827701628f},
+         .kind = ShapeKind::Capsule,
+         .rotation = {0.583830178f, 0.0f, 0.0f, 0.81187582f},
+         .top = 2.63824081f}};
+    PlanRequest q = request(s,
+                            {{17.0329971f, -27.568594f}, -1.57079637f},
+                            {{15.2481613f, -12.9367313f}, 0.717480719f});
+    q.vehicle.boxes = {{.back = -1.10000014f,
+                        .front = 3.86000037f,
+                        .half = 1.31f,
+                        .top = 3.56f},
+                       {.back = -3.21658015f,
+                        .bottom = 0.3f,
+                        .front = -0.904579878f,
+                        .half = 1.79f,
+                        .top = 1.46f}};
+    q.vehicle.minRadius = 4.19287634f;
+    q.tunables.room = 0.0f;
+    q.tunables.epsilon = 1.0f;
+    const PlanResult r = planNow(q);
+    timed("r", r);
+    CHECK(r.state == PlanState::Found);
+    CHECK(clearAll(q, r.path));
+  }
+
   TEST("a short reposition should back up rather than go round a ring")
   {
     // A corner of a lap round a fenced area, a fence 4 m ahead and 3 m to the

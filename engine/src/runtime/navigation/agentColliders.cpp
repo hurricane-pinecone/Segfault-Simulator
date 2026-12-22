@@ -11,8 +11,6 @@
 #include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/matrix_transform.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
-#include <glm/glm/ext/vector_float4.hpp>
-#include <glm/glm/geometric.hpp>
 #include <glm/glm/matrix.hpp>
 #include <glm/glm/trigonometric.hpp>
 
@@ -96,19 +94,6 @@ void forEachPart(const Entity& root, const Entity& skip, TFn&& fn)
 }
 
 /**
- * Rotation and position only: a part's scale stays in its own corners.
- * @param m a world matrix
- * @return it without its scale
- */
-glm::mat4 unscaled(glm::mat4 m)
-{
-  for (int k = 0; k < 3; ++k)
-    m[k] = glm::vec4(glm::normalize(glm::vec3(m[k])), 0.0f);
-
-  return m;
-}
-
-/**
  * Whether a box has an extent on the ground.
  * @param b the box
  * @return true when it has
@@ -152,31 +137,8 @@ AgentSpec specOf(const Entity& agent,
   if (!towed.isValid())
     return s;
 
-  if (hitch->rigid)
-  {
-    // Mounted: its boxes join the agent's, in the agent's own level frame
-    // from the reference point, as NavHitch::mount holds it.
-    const glm::mat4 fromAxle =
-        glm::translate(glm::mat4(1.0f), glm::vec3(-axle.x, -axle.y, 0.0f));
-    const glm::mat4 held =
-        hitch->mount ? *hitch->mount *
-                           glm::inverse(unscaled(hierarchy::worldMatrix(towed)))
-                     : glm::inverse(unscaled(hierarchy::worldMatrix(agent)));
-    forEachPart(
-        towed,
-        Entity{},
-        [&](const Entity& e)
-        {
-          const glm::mat4 part = fromAxle * (held * hierarchy::worldMatrix(e));
-          forEachSolid(e,
-                       [&](const glm::vec3& lo, const glm::vec3& hi)
-                       { s.boxes.push_back(mountedBox(part, lo, hi)); });
-        });
-    return s;
-  }
-
-  // Swinging: one box bounding its colliders, from its axle, as it swings on
-  // it.
+  // The trailer: one box bounding its colliders, from its axle, as it swings
+  // on it.
   const glm::mat4 trailerFrame = glm::inverse(hierarchy::worldMatrix(towed));
   std::optional<Box3> box;
   forEachPart(towed,

@@ -785,9 +785,10 @@ bool RoutedSearch::passageAt(std::span<const glm::vec2> run,
     const Shape* best = nullptr;
     float nearest = FOREVER;
 
-    // A solid whose nearest point lies less than a millimetre that way, only
-    // beside the split, as a wall meeting the dead end's, is on neither side.
-    const float least = 1e-3f * glm::length(split);
+    // A solid whose nearest point lies within the contact tolerance that way,
+    // only beside the split, as a wall meeting the dead end's, is on neither
+    // side.
+    const float least = CONTACT_TOLERANCE * glm::length(split);
 
     for (const Shape* shape : sides)
     {
@@ -824,7 +825,8 @@ bool RoutedSearch::passageAt(std::span<const glm::vec2> run,
 
     const glm::vec2 towardA = nearestOf(a, p) - p;
 
-    if (glm::length(towardA) < 1e-4f)
+    // Touching a solid, it is not between two.
+    if (glm::length(towardA) <= CONTACT_TOLERANCE)
       continue;
 
     const Shape* b = nearestTo(p, p, towardA, -1);
@@ -857,8 +859,17 @@ bool RoutedSearch::passageAt(std::span<const glm::vec2> run,
   for (int round = 0; round < PASSAGE_ROUNDS; ++round)
   {
     one = nearestTo(q2, from, split, 1);
+
+    // Rounding can leave a side at the tolerance itself with no solid.
+    if (!one)
+      return false;
+
     q1 = nearestOf(one, q2);
     two = nearestTo(q1, from, split, -1);
+
+    if (!two)
+      return false;
+
     q2 = nearestOf(two, q1);
   }
 

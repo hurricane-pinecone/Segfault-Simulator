@@ -202,6 +202,7 @@ void NavigationSystem::readObstacle(const Entity& entity,
                                     uint64_t hash)
 {
   obstacle.colliderHash = hash;
+  obstacle.ofAgent = partOfAgent(entity);
   obstacle.stale = false;
   obstacle.transformVersion = version;
   m_shapes.clear();
@@ -210,7 +211,7 @@ void NavigationSystem::readObstacle(const Entity& entity,
 
   // A dynamic body moves under physics, as an agent's parts move under it:
   // neither is anything a plan keeps off.
-  if ((!body || body->kinematic) && !partOfAgent(entity))
+  if ((!body || body->kinematic) && !obstacle.ofAgent)
     nav::shapesOf(entity,
                   hierarchy::worldMatrix(entity),
                   m_ground.get(),
@@ -324,6 +325,14 @@ void NavigationSystem::syncObstacles()
     for (auto [entity, obstacle] : registry->query<NavObstacleState>())
       obstacle.stale = true;
   }
+
+  // Something put on an agent or taken off it, which needn't move for it,
+  // leaves the obstacles or joins them.
+  if (const uint64_t links = registry->links().linkVersion;
+      std::exchange(m_linkVersion, links) != links)
+    for (auto [entity, obstacle] : registry->query<NavObstacleState>())
+      if (partOfAgent(entity) != obstacle.ofAgent)
+        obstacle.stale = true;
 
   // The watches stand while no entity gains or loses what they read: then
   // the scan is a compare an obstacle, with no lookup.

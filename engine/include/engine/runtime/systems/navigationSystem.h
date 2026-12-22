@@ -659,6 +659,11 @@ private:
   /** The collider layers the agents use, the obstacles' shapes read with. */
   uint32_t m_layers = ~0u;
   /**
+   * The hierarchy's link version (HierarchyLinks::linkVersion) when each
+   * obstacle was last checked for being part of an agent.
+   */
+  uint64_t m_linkVersion = 0;
+  /**
    * The last costmap built, the next one's base; null before the first, and
    * after a failed update till it's built again whole.
    */

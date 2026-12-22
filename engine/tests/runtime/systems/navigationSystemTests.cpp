@@ -30,6 +30,7 @@
 #include "engine/runtime/navigation/footprintCheck.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/ground.h"
+#include "engine/runtime/navigation/obstacleState.h"
 #include "engine/runtime/navigation/planScheduler.h"
 #include "engine/runtime/navigation/shape.h"
 #include "engine/runtime/navigation/traffic.h"
@@ -43,13 +44,10 @@
 #include "engine/runtime/scripting/scriptRegistry.h"
 #include "engine/runtime/systems/navigationSystem.h"
 
-#include <glm/glm/ext/matrix_float4x4.hpp>
-#include <glm/glm/ext/matrix_transform.hpp>
 #include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/quaternion_trigonometric.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
-#include <glm/glm/ext/vector_float4.hpp>
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/gtc/quaternion.hpp>
 #include <glm/glm/trigonometric.hpp>
@@ -1044,7 +1042,7 @@ int main()
     CHECK(paths);
   }
 
-  TEST("a mounted tool (rigid hitch) should join the agent's boxes; one "
+  TEST("a part held on an agent (its child) should join its boxes; one "
        "left out (active false) should leave the fleet till it's back")
   {
     Specs specs;
@@ -1054,10 +1052,8 @@ int main()
     world.scene.update(FRAME);
     const auto id = static_cast<nav::AgentId>(car.getId());
     const std::size_t alone = specOf(world, id)->boxes.size();
-    NavHitch mounted;
-    mounted.towed = tool;
-    mounted.rigid = true;
-    car.getComponent<NavAgentComponent>()->hitch = mounted;
+    hierarchy::setParentKeepWorld(tool, car);
+    world.navigation.refresh(car);
     world.scene.update(FRAME);
     const nav::AgentSpec* spec = specOf(world, id);
     CHECK(spec->boxes.size() == alone + 1);
@@ -1080,10 +1076,9 @@ int main()
     world.scene.update(FRAME);
     const auto id = static_cast<nav::AgentId>(car.getId());
     const std::size_t alone = specOf(world, id)->boxes.size();
-    NavHitch mounted;
-    mounted.towed = tool;
-    mounted.rigid = true;
-    car.getComponent<NavAgentComponent>()->hitch = mounted;
+    NavHitch towing;
+    towing.towed = tool;
+    car.getComponent<NavAgentComponent>()->hitch = towing;
     car.getComponent<NavAgentComponent>()->speedCap = 0.0f;
     car.getComponent<NavAgentComponent>()->active = false;
     world.scene.update(FRAME);
@@ -1100,58 +1095,40 @@ int main()
     CHECK(!fresh->hitch && fresh->active && std::isinf(fresh->speedCap));
   }
 
-  TEST("a mounted part's box should be its true size in the agent's own "
-       "frame (mountedBox): as its mount holds it (NavHitch::mount), never "
-       "with the body's pitch baked in; exactly where it's held")
+  TEST("a part held on an agent should be measured at its true size where "
+       "it's held in the agent's own frame, never with the body's pitch baked "
+       "in, and again on refresh() once it's moved")
   {
     Specs specs;
     World world;
     Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
-    // A 3 m x 4 m x 1 m blade ahead of the car, pitched 14 degrees up by its
-    // lift, the car's body pitched 5 degrees nose down on the ground.
-    Entity tool = world.solid({5.0f, 0.0f, 1.5f}, {3.0f, 4.0f, 1.0f});
-    const glm::quat lifted =
-        glm::angleAxis(glm::radians(-14.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-    const glm::quat nosedDown =
+    // A 3 m x 4 m x 1 m blade on the car, 5 m ahead of its origin, the car's
+    // body pitched 5 degrees nose down on the ground.
+    Entity blade = world.solid({5.0f, 0.0f, 1.0f}, {3.0f, 4.0f, 1.0f});
+    CHECK(hierarchy::setParent(blade, car));
+    car.getComponent<TransformComponent>()->rotation =
         glm::angleAxis(glm::radians(5.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-    car.getComponent<TransformComponent>()->rotation = nosedDown;
-    tool.getComponent<TransformComponent>()->rotation = nosedDown * lifted;
-    tool.getComponent<TransformComponent>()->position = glm::vec3(
-        glm::mat4_cast(nosedDown) * glm::vec4(5.0f, 0.0f, 1.5f, 1.0f));
-    NavHitch mounted;
-    mounted.towed = tool;
-    mounted.rigid = true;
-    // Its authored mount, lowered: level, 5 m ahead, 1 m up.
-    mounted.mount =
-        glm::translate(glm::mat4(1.0f), glm::vec3(5.0f, 0.0f, 1.0f));
-    car.getComponent<NavAgentComponent>()->hitch = mounted;
     world.scene.update(FRAME);
     const auto id = static_cast<nav::AgentId>(car.getId());
     const nav::AgentSpec* spec = specOf(world, id);
-    CHECK(spec && spec->boxes.size() == 2u);
+    CHECK(spec && spec->boxes.size() == 2u && !spec->trailer);
 
     if (spec && spec->boxes.size() == 2u)
     {
-      // Its true size from the mount, wherever it's held and however the
-      // body's pitched as it's measured.
       const nav::Box3 b = spec->boxes.back();
-      CHECK(std::abs(b.back - 3.5f) < 1.0e-4f);
-      CHECK(std::abs(b.front - 6.5f) < 1.0e-4f);
-      CHECK(std::abs(b.half - 2.0f) < 1.0e-4f);
-      CHECK(std::abs(b.bottom - 0.5f) < 1.0e-4f);
-      CHECK(std::abs(b.top - 1.5f) < 1.0e-4f);
-      const nav::Box3 same = nav::mountedBox(*mounted.mount,
-                                             glm::vec3(-1.5f, -2.0f, -0.5f),
-                                             glm::vec3(1.5f, 2.0f, 0.5f));
-      CHECK(b.back == same.back && b.front == same.front);
-      CHECK(b.bottom == same.bottom && b.top == same.top);
+      CHECK(std::abs(b.back - 3.5f) < 1.0e-3f);
+      CHECK(std::abs(b.front - 6.5f) < 1.0e-3f);
+      CHECK(std::abs(b.half - 2.0f) < 1.0e-3f);
+      CHECK(std::abs(b.bottom - 0.5f) < 1.0e-3f);
+      CHECK(std::abs(b.top - 1.5f) < 1.0e-3f);
     }
 
-    // No mount given: where it's held now relative to the agent, in the
-    // agent's own frame, with the lift's 14 degrees but not the body's 5.
-    mounted.mount.reset();
-    car.getComponent<NavAgentComponent>()->hitch = mounted;
-    world.scene.update(FRAME);
+    // Raised half a metre and pitched 14 degrees up by its lift.
+    auto* held = blade.getComponent<TransformComponent>();
+    held->position.z = 1.5f;
+    held->rotation =
+        glm::angleAxis(glm::radians(-14.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    world.navigation.refresh(car);
     spec = specOf(world, id);
     CHECK(spec && spec->boxes.size() == 2u);
 
@@ -1164,6 +1141,31 @@ int main()
       CHECK(std::abs(b.back - (5.0f - 1.5f * c - 0.5f * sn)) < 1.0e-3f);
       CHECK(std::abs(b.top - (1.5f + 1.5f * sn + 0.5f * c)) < 1.0e-3f);
     }
+  }
+
+  TEST("a part put on an agent should leave the obstacles, and be one again "
+       "taken off, without moving")
+  {
+    Specs specs;
+    World world;
+    Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
+    Entity part = world.solid({-2.0f, 0.0f, 0.5f}, {1.0f, 3.0f, 1.0f});
+    const auto solid = [&]
+    {
+      const auto* obstacle = part.getComponent<const NavObstacleState>();
+      return obstacle && !obstacle->shapes.empty();
+    };
+    world.step();
+    world.step();
+    CHECK(solid());
+    CHECK(hierarchy::setParentKeepWorld(part, car));
+    world.step();
+    world.step();
+    CHECK(!solid());
+    CHECK(hierarchy::setParentKeepWorld(part, {}));
+    world.step();
+    world.step();
+    CHECK(solid());
   }
 
   TEST("a towed trailer: its box measured from its axle (NavHitch::axle off "
