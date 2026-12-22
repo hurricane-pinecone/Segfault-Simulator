@@ -4,7 +4,7 @@ Every path job of a scene goes through ONE scheduler: `sfs::nav::PlanScheduler`
 (`engine/runtime/navigation/planScheduler.h`). `NavigationSystem` owns it,
 and game code gets it from the navigation facility,
 `navigation().scheduler()` (a `std::shared_ptr`); its fleet's plans (trips,
-wait spots, look-ahead), the coarse graph build and a game's own planning
+wait spots, look-ahead), the costmap's updates and a game's own planning
 (an area's sweep, turns, line-ups) all go through it. There are no other
 planning pools. Ask for it where it's used rather than keeping a copy of it
 anywhere: a game that keeps job handles beyond a frame (a route's job, a

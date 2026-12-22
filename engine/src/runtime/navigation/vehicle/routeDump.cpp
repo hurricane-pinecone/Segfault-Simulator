@@ -3,10 +3,10 @@
 #include "engine/core/logger/logger.h"
 #include "engine/core/util/debugFeatures.h"
 #include "engine/runtime/navigation/costLayer.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/planState.h"
-#include "engine/runtime/navigation/space.h"
-#include "engine/runtime/navigation/vehicle/motions.h"
+#include "engine/runtime/navigation/shape.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
@@ -14,7 +14,9 @@
 #include "engine/runtime/navigation/vehicleParams.h"
 
 #include <glm/glm/common.hpp>
+#include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/ext/vector_int2.hpp>
 #include <nlohmann/json.hpp>
 
@@ -26,7 +28,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -48,6 +49,12 @@ using nlohmann::json;
 
 /** The dumps a run writes at most, when SFS_ROUTE_DUMP_MOST doesn't say. */
 constexpr int DEFAULT_DUMP_MOST = 500;
+/** Turning radii round a plan's start and goals its cost layer is dumped over.
+ */
+constexpr float DUMP_ROOM_RADII = 4.0f;
+/** The least metres round a plan's start and goals its cost layer is dumped
+ * over. */
+constexpr float DUMP_ROOM_LEAST = 20.0f;
 
 /** The route dump's folder. */
 struct DumpFolder
@@ -454,23 +461,25 @@ Pose2 poseOf(const json& j)
  */
 json tunables(const Tunables& t)
 {
-  return {{"cell", t.cell},
-          {"checkStep", t.checkStep},
+  return {{"areaBudget", t.areaBudget},
+          {"areaSpans", t.areaSpans},
+          {"cell", t.cell},
+          {"costPenalty", t.costPenalty},
+          {"costScaling", t.costScaling},
           {"epsilon", t.epsilon},
-          {"forwardSlack", t.forwardSlack},
-          {"gap", t.gap},
           {"goalShotEvery", t.goalShotEvery},
           {"headingBin", t.headingBin},
           {"heuristicCell", t.heuristicCell},
           {"hitchBin", t.hitchBin},
-          {"mostReroutes", t.mostReroutes},
+          {"longTrip", t.longTrip},
+          {"nonStraight", t.nonStraight},
           {"room", t.room},
-          {"roomCost", t.roomCost},
-          {"roomStep", t.roomStep},
           {"sampleStep", t.sampleStep},
+          {"shotBound", t.shotBound},
           {"shotEveryLeast", t.shotEveryLeast},
-          {"turnSpeed", t.turnSpeed},
-          {"windowGrowth", t.windowGrowth}};
+          {"shotReach", t.shotReach},
+          {"turnPower", t.turnPower},
+          {"turnSpeed", t.turnSpeed}};
 }
 
 /**
@@ -483,31 +492,72 @@ json tunables(const Tunables& t)
 Tunables tunablesOf(const json& j)
 {
   const Tunables d;
-  return {.cell = j.at("cell").get<float>(),
-          .checkStep = j.at("checkStep").get<float>(),
+  return {.areaBudget = j.value("areaBudget", d.areaBudget),
+          .areaSpans = j.value("areaSpans", d.areaSpans),
+          .cell = j.value("cell", d.cell),
+          .costPenalty = j.value("costPenalty", d.costPenalty),
+          .costScaling = j.value("costScaling", d.costScaling),
           .epsilon = j.value("epsilon", d.epsilon),
-          .forwardSlack = j.value("forwardSlack", d.forwardSlack),
-          .gap = j.at("gap").get<float>(),
-          .goalShotEvery = j.at("goalShotEvery").get<float>(),
-          .headingBin = j.at("headingBin").get<float>(),
-          .heuristicCell = j.at("heuristicCell").get<float>(),
-          .hitchBin = j.at("hitchBin").get<float>(),
-          .mostReroutes = j.value("mostReroutes", d.mostReroutes),
-          .room = j.at("room").get<float>(),
-          .roomCost = j.at("roomCost").get<float>(),
-          .roomStep = j.at("roomStep").get<float>(),
+          .goalShotEvery = j.value("goalShotEvery", d.goalShotEvery),
+          .headingBin = j.value("headingBin", d.headingBin),
+          .heuristicCell = j.value("heuristicCell", d.heuristicCell),
+          .hitchBin = j.value("hitchBin", d.hitchBin),
+          .longTrip = j.value("longTrip", d.longTrip),
+          .nonStraight = j.value("nonStraight", d.nonStraight),
+          .room = j.value("room", d.room),
           .sampleStep = j.value("sampleStep", d.sampleStep),
+          .shotBound = j.value("shotBound", d.shotBound),
           .shotEveryLeast = j.value("shotEveryLeast", d.shotEveryLeast),
-          .turnSpeed = j.at("turnSpeed").get<float>(),
-          .windowGrowth = j.value("windowGrowth", d.windowGrowth)};
+          .shotReach = j.value("shotReach", d.shotReach),
+          .turnPower = j.value("turnPower", d.turnPower),
+          .turnSpeed = j.value("turnSpeed", d.turnSpeed)};
 }
 
 /**
- * A point as JSON.
- * @param v the point
- * @return [x, y]
+ * A shape as JSON.
+ * @param s the shape
+ * @return an object of its kind, place, sizes, turn, height band and owner
  */
-json vec(glm::vec2 v) { return json::array({v.x, v.y}); }
+json shape(const Shape& s)
+{
+  return {
+      {"bottom", s.bottom},
+      {"centre", json::array({s.centre.x, s.centre.y, s.centre.z})},
+      {"entity", s.entity},
+      {"half", json::array({s.half.x, s.half.y, s.half.z})},
+      {"kind", static_cast<int>(s.kind)},
+      {"part", s.part},
+      {"rotation",
+       json::array({s.rotation.w, s.rotation.x, s.rotation.y, s.rotation.z})},
+      {"top", s.top}};
+}
+
+/**
+ * A shape from JSON, as shape() wrote it.
+ * @param j the JSON
+ * @return the shape
+ */
+Shape shapeOf(const json& j)
+{
+  const json& c = j.at("centre");
+  const json& h = j.at("half");
+  const json& r = j.at("rotation");
+  return {.bottom = j.at("bottom").get<float>(),
+          .centre = {c.at(0).get<float>(),
+                     c.at(1).get<float>(),
+                     c.at(2).get<float>()},
+          .entity = j.at("entity").get<uint64_t>(),
+          .half = {h.at(0).get<float>(),
+                   h.at(1).get<float>(),
+                   h.at(2).get<float>()},
+          .kind = static_cast<ShapeKind>(j.at("kind").get<int>()),
+          .part = j.at("part").get<uint32_t>(),
+          .rotation = glm::quat(r.at(0).get<float>(),
+                                r.at(1).get<float>(),
+                                r.at(2).get<float>(),
+                                r.at(3).get<float>()),
+          .top = j.at("top").get<float>()};
+}
 
 /**
  * A point from JSON, as vec() wrote it.
@@ -518,6 +568,49 @@ glm::vec2 vecOf(const json& j)
 {
   return {j.at(0).get<float>(), j.at(1).get<float>()};
 }
+
+/**
+ * A solid's outline from a dump written before shapes were, as the shape
+ * it stood for: an upright box turned to its yaw, or a round collider as an
+ * upright capsule of its radius, its middle line as tall as its band less
+ * its ends. A round collider shorter than it is wide becomes a sphere-ended
+ * capsule as tall as it is wide, which reaches past its old band.
+ * @param j the outline's JSON
+ * @return the shape
+ */
+Shape outlineShapeOf(const json& j)
+{
+  const float bottom = j.at("bottom").get<float>();
+  const float top = j.at("top").get<float>();
+  const glm::vec2 centre = vecOf(j.at("centre"));
+  const glm::vec2 half = vecOf(j.at("half"));
+  const float yaw = j.at("yaw").get<float>();
+  Shape s{.bottom = bottom,
+          .centre = {centre.x, centre.y, 0.5f * (bottom + top)},
+          .entity = j.at("id").get<uint64_t>(),
+          .half = {half.x, half.y, 0.5f * (top - bottom)},
+          .top = top};
+
+  if (!j.at("circle").get<bool>())
+  {
+    s.rotation =
+        glm::quat(std::cos(0.5f * yaw), 0.0f, 0.0f, std::sin(0.5f * yaw));
+    return s;
+  }
+
+  // Upright: a capsule's middle line is along its own z, which stays the
+  // world's.
+  s.kind = ShapeKind::Capsule;
+  s.half = {half.x, half.x, std::max(0.5f * (top - bottom) - half.x, 0.0f)};
+  return s;
+}
+
+/**
+ * A point as JSON.
+ * @param v the point
+ * @return [x, y]
+ */
+json vec(glm::vec2 v) { return json::array({v.x, v.y}); }
 
 /**
  * A vehicle as JSON.
@@ -598,51 +691,42 @@ VehicleModel vehicleOf(const json& j)
 }
 
 /**
- * What a plan's world was as JSON, as routeJson() captures it: its solids'
- * outlines and its cost layer.
+ * What a plan's world was as JSON, as routeJson() captures it: its
+ * costmap's shapes and its overlay's, and its cost layer.
  * @param q the plan
  * @param reads what the plan read; null for none
- * @return an object of "solids" and, with a cost layer, "cost"
+ * @return an object of "shapes" and, with a cost layer, "cost"
  */
 json world(const PlanRequest& q, const RouteReads* reads)
 {
-  json solids = json::array();
+  json shapes = json::array();
 
-  if (q.space)
-    for (const SolidOutline& s : q.space->outlines())
-      solids.push_back({{"bottom", s.bottom},
-                        {"centre", vec(s.centre)},
-                        {"circle", s.circle},
-                        {"half", vec(s.half)},
-                        {"id", s.id},
-                        {"top", s.top},
-                        {"yaw", s.yaw}});
+  if (q.map)
+    for (uint32_t i = 0; i < q.map->shapeCount(); ++i)
+      shapes.push_back(shape(q.map->shape(i)));
 
-  json out = {{"solids", std::move(solids)}};
+  if (q.overlay)
+    for (const Shape& s : q.overlay->shapes())
+      shapes.push_back(shape(s));
+
+  json out = {{"shapes", std::move(shapes)}};
 
   if (!q.cost)
     return out;
 
-  // The cost layer at the heuristic's cells, over the widest window a plan
-  // searches round its start and goals (its margin and turning room, grown),
-  // and the whole area the plan read it over, a cell more all round.
+  // The cost layer at the heuristic's cells, over the turning room round its
+  // start and goals and the whole area the plan read it over, a cell more all
+  // round.
   const float cell = std::max(q.tunables.heuristicCell, 0.1f);
-  std::vector<glm::vec2> ends{q.from.position};
+  const float room =
+      std::max(DUMP_ROOM_RADII * q.vehicle.minRadius, DUMP_ROOM_LEAST);
+  Rect area{q.from.position - room, q.from.position + room};
 
   for (const Goal& g : q.goals)
-    ends.push_back(g.pose.position);
-
-  float turning = 0.0f;
-
-  if (q.space)
   {
-    const Motions rig(q, false);
-    turning = 2.0f * rig.minRadius + rig.length;
+    area.lo = glm::min(area.lo, g.pose.position - room);
+    area.hi = glm::max(area.hi, g.pose.position + room);
   }
-
-  Rect area = windowRound(ends,
-                          (std::max(q.margin, 0.0f) + turning) *
-                              std::max(q.tunables.windowGrowth, 1.0f));
 
   if (const std::optional<Rect> read = reads ? reads->costArea() : std::nullopt)
   {
@@ -853,25 +937,21 @@ nlohmann::json routeJson(const PlanRequest& request,
                      {"hitchTolerance", g.hitchTolerance},
                      {"pose", pose(g.pose)}});
 
-  json corridor = json::array();
-
-  for (const glm::vec2 p : q.corridor)
-    corridor.push_back(vec(p));
-
   json startIn = json::array();
 
   if (q.startIn)
-    for (const Space::Overlap& o : *q.startIn)
-      startIn.push_back({{"depth", o.depth}, {"id", o.id}, {"part", o.part}});
+    for (const Overlap& o : *q.startIn)
+      startIn.push_back({{"depth", o.depth},
+                         {"id", o.id},
+                         {"part", o.part},
+                         {"point", vec(o.point)}});
 
   json out = {{"request",
                {{"budgetCap", q.budgetCap},
-                {"corridor", std::move(corridor)},
                 {"from", pose(q.from)},
                 {"goalRegion", static_cast<bool>(q.goalTest)},
                 {"goals", std::move(goals)},
                 {"hitch", q.hitch},
-                {"margin", q.margin},
                 {"mode", q.mode},
                 {"nodeBudget", q.nodeBudget},
                 {"overhangs", q.overhangs},
@@ -901,8 +981,7 @@ nlohmann::json routeJson(const PlanRequest& request,
 
   out["result"] = {{"goal", result->goal},
                    {"nodes", result->stats.nodes},
-                   {"reroutes", result->stats.reroutes},
-                   {"windows", result->stats.windows},
+                   {"cost", number(result->cost)},
                    {"seconds", result->seconds},
                    {"state", static_cast<int>(result->state)},
                    {"why", result->why}};
@@ -955,9 +1034,6 @@ std::optional<PlanRequest> routeRequest(const nlohmann::json& dump)
 
     q.budgetCap = r.at("budgetCap");
 
-    for (const json& p : r.at("corridor"))
-      q.corridor.push_back(vecOf(p));
-
     q.from = poseOf(r.at("from"));
 
     for (const json& g : r.at("goals"))
@@ -973,7 +1049,6 @@ std::optional<PlanRequest> routeRequest(const nlohmann::json& dump)
     }
 
     q.hitch = r.at("hitch");
-    q.margin = r.at("margin");
     q.mode = r.at("mode");
     q.nodeBudget = r.at("nodeBudget");
     q.overhangs = r.value("overhangs", uint64_t{0});
@@ -983,33 +1058,39 @@ std::optional<PlanRequest> routeRequest(const nlohmann::json& dump)
 
     if (r.contains("startIn") && !r.at("startIn").empty())
     {
-      std::vector<Space::Overlap> held;
+      std::vector<Overlap> held;
 
       for (const json& o : r.at("startIn"))
         held.push_back({.depth = o.at("depth").get<float>(),
                         .id = o.at("id").get<uint64_t>(),
-                        .part = o.at("part").get<uint32_t>()});
+                        .part = o.at("part").get<uint32_t>(),
+                        .point = o.contains("point") ? vecOf(o.at("point"))
+                                                     : glm::vec2(0.0f)});
 
-      q.startIn =
-          std::make_shared<const std::vector<Space::Overlap>>(std::move(held));
+      q.startIn = std::make_shared<const std::vector<Overlap>>(std::move(held));
     }
 
     q.startSpeed = r.at("startSpeed");
     q.tunables = tunablesOf(r.at("tunables"));
     q.vehicle = vehicleOf(r.at("vehicle"));
-    std::vector<SolidOutline> solids;
-    solids.reserve(w.at("solids").size());
+    std::vector<Shape> shapes;
 
-    for (const json& s : w.at("solids"))
-      solids.push_back({.bottom = s.at("bottom").get<float>(),
-                        .centre = vecOf(s.at("centre")),
-                        .circle = s.at("circle").get<bool>(),
-                        .half = vecOf(s.at("half")),
-                        .id = s.at("id").get<uint64_t>(),
-                        .top = s.at("top").get<float>(),
-                        .yaw = s.at("yaw").get<float>()});
+    if (w.contains("shapes"))
+    {
+      shapes.reserve(w.at("shapes").size());
 
-    q.space = std::make_shared<BoxSpace>(std::move(solids));
+      for (const json& j : w.at("shapes"))
+        shapes.push_back(shapeOf(j));
+    }
+    else
+    {
+      shapes.reserve(w.at("solids").size());
+
+      for (const json& j : w.at("solids"))
+        shapes.push_back(outlineShapeOf(j));
+    }
+
+    q.map = Costmap::build(std::move(shapes));
 
     if (!w.contains("cost"))
       return q;

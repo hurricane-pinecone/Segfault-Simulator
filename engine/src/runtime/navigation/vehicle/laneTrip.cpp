@@ -1,23 +1,29 @@
 #include "engine/runtime/navigation/vehicle/laneTrip.h"
 
 #include "engine/core/util/stopwatch.h"
+#include "engine/runtime/navigation/costLayer.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/laneGraph.h"
 #include "engine/runtime/navigation/planState.h"
-#include "engine/runtime/navigation/vehicle/motions.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
+#include "engine/runtime/navigation/vehicle/rig.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
+#include "obstacleHeuristic.h"
 
+#include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <deque>
+#include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -26,6 +32,31 @@ namespace sfs::nav::vehicle
 
 namespace
 {
+
+/**
+ * The least m/s a way off the lanes is timed at, so a vehicle authored with
+ * no speed still has a finite time.
+ */
+constexpr float LEAST_SPEED = 0.1f;
+/**
+ * Turning radii round the stretch a Round window leaves the lane for that it
+ * keeps within: along it past both ends, and to either side of it.
+ */
+constexpr float ROUND_RADII = 2.0f;
+/**
+ * Turning radii the off-lane 2D way a trip's lanes are weighed against may
+ * reach past its ends and the costmap.
+ */
+constexpr float FREE_PAD_RADII = 4.0f;
+/** The eight neighbours of a cell, in cells. */
+const std::array<glm::vec2, 8> AROUND{glm::vec2(1, 0),
+                                      glm::vec2(1, 1),
+                                      glm::vec2(0, 1),
+                                      glm::vec2(-1, 1),
+                                      glm::vec2(-1, 0),
+                                      glm::vec2(-1, -1),
+                                      glm::vec2(0, -1),
+                                      glm::vec2(1, -1)};
 
 /**
  * Newton steps the clothoid fit takes at most: from its first guess it
@@ -152,8 +183,7 @@ public:
       // its trailer swung from where the window left it.
       const std::vector<Segment> steps = stepsOf(piece);
       const std::optional<float> touch =
-          q.space ? touchesAlong(q, piece.poses.front(), m_hitch, steps)
-                  : std::nullopt;
+          touchesAlong(q, piece.poses.front(), m_hitch, steps);
 
       if (!touch)
       {
@@ -196,6 +226,13 @@ public:
     r.startSpeed = m_rolling;
     r.goals = std::move(goals);
     r.vehicle.mayReverse = q.vehicle.mayReverse && reverse;
+
+    // Round what's too near the lane, it keeps to a zone round the stretch it
+    // leaves the lane for, as a driver pulls out round a parked car and back
+    // in, never off across the country.
+    if (kind == Window::Round)
+      r.cost = keptRound(q, m_at, r.goals.front().pose.position);
+
     LaneTrip::Part part;
     part.window = kind;
     part.to = r.goals.front().pose;
@@ -218,6 +255,28 @@ public:
   }
 
 private:
+  /**
+   * The keep-in zone of a Round window (WindowCost): the stretch from where
+   * it leaves the lane to where it's back on, ROUND_RADII turning radii past
+   * both ends and to either side, the trip's own ground inside.
+   * @param q the trip's request
+   * @param from where it leaves the lane
+   * @param to where it's back on
+   * @return the cost layer
+   */
+  static std::shared_ptr<const CostLayer>
+  keptRound(const PlanRequest& q, Pose2 from, glm::vec2 to)
+  {
+    const float pad = ROUND_RADII * std::max(q.vehicle.minRadius, 1.0f);
+    const glm::vec2 d = to - from.position;
+    const float run = glm::length(d);
+    const Pose2 frame{
+        from.position, run > 1e-3f ? std::atan2(d.y, d.x) : from.heading};
+    const float side = pad + q.vehicle.halfWidth();
+    return std::make_shared<WindowCost>(
+        q.cost, frame, glm::vec2(-pad, -side), glm::vec2(run + pad, side));
+  }
+
   /**
    * A stretch, or what's left of one, `metres` long, driven: its part, and
    * on from its end at the most it may go there: the lane's speed and the
@@ -505,30 +564,76 @@ LaneTrip::Stretch fitted(const LaneGraph::Stretch& s, float step)
 }
 
 /**
- * The seconds a trip takes off the lanes, its lanes are weighed against:
- * along the coarse graph's way at the vehicle's width, or straight there
- * without a coarse graph, at LaneGraph::Options::offSpeed.
+ * The seconds a trip takes off the lanes, its lanes are weighed against: the
+ * length of the 2D way there over the trip's costmap, the obstacle
+ * heuristic's (Silver's), read off its cost field by steepest descent from
+ * the start, at LaneGraph::Options::offSpeed.
  * @param request the trip
- * @return seconds; infinite when the coarse graph knows no way off the lanes
+ * @return seconds; infinite when no 2D way gets there
  */
 float freeSecondsOf(const LaneTripRequest& request)
 {
   const PlanRequest& q = request.plan;
+  const RigCheck rig(q);
   const glm::vec2 from = q.from.position;
   const glm::vec2 to = q.goals.front().pose.position;
-  float metres = glm::distance(from, to);
+  const float cell = std::max(q.tunables.heuristicCell, 0.1f);
+  const float pad = FREE_PAD_RADII * std::max(rig.minRadius, 1.0f);
+  Rect area{glm::min(from, to) - pad, glm::max(from, to) + pad};
 
-  if (q.graph)
+  if (rig.map && rig.map->shapeCount() > 0)
   {
-    const std::vector<glm::vec2> way =
-        q.graph->route(from, to, q.vehicle.halfWidth());
-
-    if (way.empty())
-      return INF;
-
-    metres = cumulativeLength(way).back();
+    area.lo = glm::min(area.lo, rig.map->bounds().lo - pad);
+    area.hi = glm::max(area.hi, rig.map->bounds().hi + pad);
   }
 
+  const Pose2 goal = q.goals.front().pose;
+  ObstacleHeuristic field;
+  field.reset(rig,
+              area,
+              cell,
+              std::span<const Pose2>(&goal, 1),
+              from,
+              rig.touches(q.from, q.hitch).has_value());
+  float here = field.at(from);
+
+  if (!std::isfinite(here))
+    return FOREVER;
+
+  // Down the cost field a cell at a time, to the neighbour it falls most to,
+  // until it's in the goal's cell or falls no further.
+  const glm::vec2 cells = (area.hi - area.lo) / cell;
+  const std::size_t most =
+      4 * static_cast<std::size_t>(std::max(cells.x, cells.y));
+  glm::vec2 at = from;
+  float metres = 0.0f;
+
+  for (std::size_t i = 0; i < most && glm::distance(at, to) > 1.5f * cell; ++i)
+  {
+    glm::vec2 next = at;
+    float lowest = here;
+
+    for (const glm::vec2& d : AROUND)
+    {
+      const glm::vec2 p = at + d * cell;
+      const float there = field.at(p);
+
+      if (there < lowest)
+      {
+        lowest = there;
+        next = p;
+      }
+    }
+
+    if (next == at)
+      break;
+
+    metres += glm::distance(at, next);
+    at = next;
+    here = lowest;
+  }
+
+  metres += glm::distance(at, to);
   return metres / std::max(request.lanes.offSpeed, LEAST_SPEED);
 }
 

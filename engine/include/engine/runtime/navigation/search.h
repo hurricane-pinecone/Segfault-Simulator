@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/runtime/navigation/space.h"
+#include "engine/runtime/navigation/costmap.h"
 
 #include <cstdint>
 #include <vector>
@@ -17,7 +17,7 @@ namespace sfs::nav
  * for every search: the steering (continuous-curvature words), the smoother,
  * the speed profile, the follower. Its contract:
  *
- * - It plans what the kind's request asks over the request's Space and
+ * - It plans what the kind's request asks over the request's costmap and
  *   CostLayer, through the kind's one check of a motion, and hands back the
  *   kind's own types.
  * - Budgets are NODES (whatever its unit of work is), never the clock: run(n)
@@ -26,11 +26,10 @@ namespace sfs::nav
  *   stopped (the same answer as one run with the bigger budget).
  * - Budget: out of budget, bestSoFar() is a clear way from the start (to
  *   drive meanwhile), possibly empty.
- * - Exhausted means every reachable state within its area (a window round
- *   the stretch it repairs) was tried and none gets there; leftArea() says
- *   whether the area's edge hemmed it in. The planner grows a window that's
- *   exhausted once, then routes round it. A search that gives up otherwise
- *   (sampling, RRT and the like) answers Unknown, never Exhausted.
+ * - Exhausted means every reachable state within its area (the plan's
+ *   bounds and any keep-in zone) was tried and none gets there; leftArea()
+ *   says whether the area's edge hemmed it in. A search that gives up
+ *   otherwise (sampling, RRT and the like) answers Unknown, never Exhausted.
  */
 class SearchBase
 {
@@ -45,7 +44,7 @@ public:
 
   virtual ~SearchBase() = default;
   /** Exhausted: what hems it in (for the debug marker). */
-  virtual std::vector<Space::Hit> blockers() const { return {}; }
+  virtual std::vector<Hit> blockers() const { return {}; }
   virtual uint32_t grown() const = 0;
   /** Whether its area's edge, not only what's solid, hemmed it in. */
   virtual bool leftArea() const = 0;

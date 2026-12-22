@@ -2,8 +2,8 @@
 
 What a scene shows of its world (its light, its sky, the wind, how wet things
 look) is [scene data](../../../core/ecs/index.md#scene-data) the render system
-reads live, each frame, where it lives. Each is optional: a scene adds the ones
-it uses.
+reads live, each frame, where it lives. Every scene holds one of each, at its
+defaults until the scene file or a game sets it.
 
 | Scene data | Like | What it is |
 | --- | --- | --- |
@@ -18,8 +18,6 @@ it uses.
 A game never tells the render system any of this: one of its systems (or a
 script) writes the scene data, and the next frame shows it. Each is authored in
 **Scene Settings > Scene Data** like any scene data, and saved with the scene.
-A new scene in the editor starts with a DirectionalLighting and an
-AmbientLighting (and, in 3D, a Wind), so it's lit as it always was.
 
 Lightning strikes are entities with a `LightningComponent` (see
 [Lightning](../meshes-and-lighting/index.md#lightning)), and local gusts are
@@ -33,12 +31,11 @@ The fields are in [Lighting](../meshes-and-lighting/index.md#lighting).
 - **DirectionalLighting** (`direction`, `color`, `intensity`) is one light:
   the sun by day, and by night the moon, less intense (a full moon's is about
   0.12). A game's day/night cycle writes whichever is shining, as games on
-  other engines turn and dim one directional light. Without it, the scene has
-  no directional light and no shadows from one.
+  other engines turn and dim one directional light. At `intensity` 0 the scene
+  has no directional light and no shadows from one.
 - **AmbientLighting** (`intensity`, `skyColor`) is the base brightness
   everything receives and the sky's colour (what the background, haze and
-  shiny things' reflections show under a flat sky). Without it, there's none,
-  and the sky is black.
+  shiny things' reflections show under a flat sky).
 - **Clouds** (`cover`, `darkness`) dim the directional light (as overcast as
   they are) and soften shadows; a physical sky draws them.
 - **CelestialBodies** (`sunDirection`, `moonDirection`, `moonPhase`) are a
@@ -46,9 +43,9 @@ The fields are in [Lighting](../meshes-and-lighting/index.md#lighting).
   horizon), both are drawn as discs (the moon's lit to its phase), the night
   sky glows brighter under the moon, and the sky works the directional light
   out from them itself, physically (the sun's colour through the air; once it
-  has set, the moon's light, fading in as the sun sinks). Without them, a
-  physical sky's sun is along the DirectionalLighting and it has no moon. A
-  flat sky draws neither, and its light is the DirectionalLighting as it is.
+  has set, the moon's light, fading in as the sun sinks). At their defaults
+  the sun is up and there's no moon. A physical sky doesn't use the
+  DirectionalLighting's direction. A flat sky draws neither, and its light is the DirectionalLighting as it is.
 
 A day/night cycle is a system that writes them from the time of day. By night
 it puts the moon in the directional light's place, as bright as
@@ -69,42 +66,35 @@ protected:
 
   void update(double deltaTime) override
   {
-    DayClock* clock = registry->sceneData<DayClock>();
-    if (!clock)
-      return;
-    clock->timeOfDay = std::fmod(
-        clock->timeOfDay + float(deltaTime) / clock->dayLength, 1.0f);
-    const float angle = (clock->timeOfDay - 0.25f) * glm::two_pi<float>();
+    DayClock& clock = registry->requireSceneData<DayClock>();
+    clock.timeOfDay = std::fmod(
+        clock.timeOfDay + float(deltaTime) / clock.dayLength, 1.0f);
+    const float angle = (clock.timeOfDay - 0.25f) * glm::two_pi<float>();
     const float height = std::sin(angle);
     const float day = glm::smoothstep(-0.1f, 0.2f, height);
 
-    sfs::CelestialBodies bodies;
+    auto& bodies = registry->requireSceneData<sfs::CelestialBodies>();
     bodies.sunDirection = {std::cos(angle), -0.4f, height};
     bodies.moonDirection = -bodies.sunDirection; // full, opposite the sun
-    if (auto* sky = registry->sceneData<sfs::CelestialBodies>())
-      *sky = bodies;
-    if (auto* ambient = registry->sceneData<sfs::AmbientLighting>())
-    {
-      ambient->intensity = glm::mix(0.08f, 0.5f, day);
-      ambient->skyColor = glm::mix(
-          glm::vec3(0.02f, 0.03f, 0.08f), glm::vec3(0.5f, 0.7f, 0.9f), day);
-    }
-    if (auto* light = registry->sceneData<sfs::DirectionalLighting>())
-    {
-      const bool sunUp = height > 0.0f;
-      light->direction = sunUp ? bodies.sunDirection : bodies.moonDirection;
-      light->color = sunUp ? glm::vec3(1.0f, 0.96f, 0.88f)
-                           : glm::vec3(0.62f, 0.72f, 1.0f);
-      light->intensity =
-          sunUp ? 0.85f * day : 0.12f * sfs::moonlight(bodies);
-    }
+
+    auto& ambient = registry->requireSceneData<sfs::AmbientLighting>();
+    ambient.intensity = glm::mix(0.08f, 0.5f, day);
+    ambient.skyColor = glm::mix(
+        glm::vec3(0.02f, 0.03f, 0.08f), glm::vec3(0.5f, 0.7f, 0.9f), day);
+
+    auto& light = registry->requireSceneData<sfs::DirectionalLighting>();
+    const bool sunUp = height > 0.0f;
+    light.direction = sunUp ? bodies.sunDirection : bodies.moonDirection;
+    light.color = sunUp ? glm::vec3(1.0f, 0.96f, 0.88f)
+                        : glm::vec3(0.62f, 0.72f, 1.0f);
+    light.intensity = sunUp ? 0.85f * day : 0.12f * sfs::moonlight(bodies);
   }
 };
 ```
 
 The system that writes each is its one writer; everything else that wants to
 know how light it is (a lamp that switches on at dusk) reads it with
-`registry->sceneData<const sfs::CelestialBodies>()` and the like.
+`registry->requireSceneData<const sfs::CelestialBodies>()` and the like.
 
 ## Wind
 
@@ -113,14 +103,13 @@ It holds the wind's physical properties only:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `direction` | 30 | Which way it blows, degrees from +X toward +Y |
-| `speed` | 4 | How fast the air moves, m/s along `direction` |
-| `gustiness` | 0.5 | How much it comes and goes in gusts, rolling across the land the way it blows (0: steady) |
+| `speed` | 0 | How fast the air moves, m/s along `direction` |
+| `gustiness` | 0 | How much it comes and goes in gusts, rolling across the land the way it blows (0: steady) |
 
 How hard things sway follows from the speed (`windSway()`): `kSwayAtBreeze`
 (0.35) in a breeze of `kBreezeSpeed` (4 m/s), in proportion to the speed,
 from `kLeastSway` (0.4) of that (a light stir, even in calm air) to
-`kMostSway` (2.5) of it (a gale). A scene without a Wind has still air: no
-sway at all. What sways, and how stiffly, is the material's: a
+`kMostSway` (2.5) of it (a gale). The defaults are still air. What sways, and how stiffly, is the material's: a
 [foliage material](../meshes-and-lighting/index.md#foliage-materials) (by its
 vertex colours), [grass](../meshes-and-lighting/index.md#grass), and the
 ground's sheen. Particles whose effect has a `windInfluence` drift on
@@ -177,28 +166,26 @@ protected:
 
   void update(double deltaTime) override
   {
-    Storm* storm = registry->sceneData<Storm>();
-    sfs::Clouds* clouds = registry->sceneData<sfs::Clouds>();
-    sfs::Rain* rain = registry->sceneData<sfs::Rain>();
-    sfs::Wind* wind = registry->sceneData<sfs::Wind>();
-    sfs::ShaderGlobals* globals = registry->sceneData<sfs::ShaderGlobals>();
-    if (!storm || !clouds || !rain || !wind || !globals)
-      return;
-    const float s = storm->strength;
+    auto& storm = registry->requireSceneData<Storm>();
+    auto& clouds = registry->requireSceneData<sfs::Clouds>();
+    auto& rain = registry->requireSceneData<sfs::Rain>();
+    auto& wind = registry->requireSceneData<sfs::Wind>();
+    auto& globals = registry->requireSceneData<sfs::ShaderGlobals>();
+    const float s = storm.strength;
     const float dt = float(deltaTime);
 
-    clouds->cover = glm::mix(0.2f, 1.0f, s);
-    clouds->darkness = s;
-    rain->intensity = glm::smoothstep(0.4f, 1.0f, s);
-    wind->speed = glm::mix(3.0f, 14.0f, s); // things sway harder with it
-    wind->gustiness = glm::mix(0.4f, 0.8f, s);
+    clouds.cover = glm::mix(0.2f, 1.0f, s);
+    clouds.darkness = s;
+    rain.intensity = glm::smoothstep(0.4f, 1.0f, s);
+    wind.speed = glm::mix(3.0f, 14.0f, s); // things sway harder with it
+    wind.gustiness = glm::mix(0.4f, 0.8f, s);
 
     // Things wet quickly in the rain and dry slowly after it.
-    storm->wet = rain->intensity > 0.0f
-                     ? std::min(storm->wet + rain->intensity * dt / 60.0f, 1.0f)
-                     : std::max(storm->wet - dt / 600.0f, 0.0f);
-    sfs::setShaderGlobal(*globals, "wetness", storm->wet);
-    sfs::setShaderGlobal(*globals, "puddles", storm->wet * storm->wet);
+    storm.wet = rain.intensity > 0.0f
+                     ? std::min(storm.wet + rain.intensity * dt / 60.0f, 1.0f)
+                     : std::max(storm.wet - dt / 600.0f, 0.0f);
+    sfs::setShaderGlobal(globals, "wetness", storm.wet);
+    sfs::setShaderGlobal(globals, "puddles", storm.wet * storm.wet);
 
     // Now and then a strike at the storm's height; clear away finished ones.
     for (auto [bolt, strike] : getEntities<sfs::LightningComponent>())
@@ -210,7 +197,7 @@ protected:
       bolt.addComponent<sfs::TransformComponent>(
           sfs::TransformComponent{randomPointAround(800.0f)});
       sfs::LightningComponent strike;
-      strike.seed = ++storm->strikes;
+      strike.seed = ++storm.strikes;
       bolt.addComponent<sfs::LightningComponent>(strike);
     }
   }
@@ -224,10 +211,10 @@ numbers.)
 
 Scenes saved before these were scene data kept them in their render settings
 (`"render"`: `"lighting"`, `"wind"`, `"weather"`). Loading one converts them,
-each only if the scene hasn't got that scene data already, and logs it once:
+each only if the file has no scene data of that type, and logs it once:
 
 - the lighting's sun becomes the DirectionalLighting, its ambient level and
-  sky colour the AmbientLighting, and a moon above the horizon, with the sun,
+  sky colour the AmbientLighting, and the sun, with a moon above the horizon,
   the CelestialBodies (a flat sky's moonlight is the game's to put in the
   directional light now: the old moon colour and strength aren't kept);
 - its cloud cover and the weather's cloud darkness become the Clouds, the

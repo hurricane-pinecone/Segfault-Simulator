@@ -78,16 +78,17 @@ struct SceneLighting
 };
 
 /**
- * The lighting a scene's light gives, each part optional: its directional
- * light as the sun (none: below the horizon, strength 0), its ambient light
- * (none: 0, and a black sky), its clouds' cover (none: clear) and, for a
- * physical sky, where its sun and moon are (none: the sun along the
- * directional light, no moon).
+ * The lighting a scene's light gives: its directional light as the sun, its
+ * ambient light, its clouds' cover and, for a physical sky, where its sun and
+ * moon are. Null parts are drawn with no scene (a renderer in no registry):
+ * no sun (below the horizon, strength 0), no ambient light and a black sky,
+ * a clear sky, and the sun along the directional light with no moon.
  *
- * @param light   the scene's DirectionalLighting (null: none)
- * @param ambient its AmbientLighting (null: none)
- * @param clouds  its Clouds (null: none)
- * @param bodies  its CelestialBodies, for a physical sky (null: none)
+ * @param light   the scene's DirectionalLighting (null: no scene)
+ * @param ambient its AmbientLighting (null: no scene)
+ * @param clouds  its Clouds (null: no scene)
+ * @param bodies  its CelestialBodies, for a physical sky (null: a flat sky,
+ *                or no scene)
  * @return the lighting
  */
 SceneLighting sceneLighting(const DirectionalLighting* light,

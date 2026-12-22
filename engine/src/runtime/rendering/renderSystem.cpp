@@ -88,9 +88,9 @@ constexpr float LIGHTNING_CHANNEL_GLOW = 40.0f;
 constexpr float LIGHTNING_SHADOW_REACH = 1200.0f;
 constexpr std::size_t MOST_LIGHTNING_STRIKES = 4;
 
-// The air of a scene without a Wind, and the sky of one without Clouds or
-// Rain.
-const sfs::Wind kStillAir{.speed = 0.0f, .gustiness = 0.0f};
+// The air and the sky drawn with no scene (a render system that isn't in a
+// registry).
+const sfs::Wind kStillAir{};
 const sfs::Clouds kClearSky{};
 const sfs::Rain kDry{};
 
@@ -239,21 +239,17 @@ void RenderSystem::setVisualStyle(std::string_view name,
 
 const Clouds& RenderSystem::sceneClouds() const
 {
-  const Clouds* clouds =
-      registry ? registry->sceneData<const Clouds>() : nullptr;
-  return clouds ? *clouds : kClearSky;
+  return registry ? registry->requireSceneData<const Clouds>() : kClearSky;
 }
 
 const Rain& RenderSystem::sceneRain() const
 {
-  const Rain* rain = registry ? registry->sceneData<const Rain>() : nullptr;
-  return rain ? *rain : kDry;
+  return registry ? registry->requireSceneData<const Rain>() : kDry;
 }
 
 const Wind& RenderSystem::sceneWind() const
 {
-  const Wind* wind = registry ? registry->sceneData<const Wind>() : nullptr;
-  return wind ? *wind : kStillAir;
+  return registry ? registry->requireSceneData<const Wind>() : kStillAir;
 }
 
 glm::vec3 RenderSystem::stepCamera()
@@ -462,13 +458,11 @@ void RenderSystem::render()
 
   frame.lighting = m_worldLighting;
   frame.wind = sceneWind();
-  frame.sway = registry && registry->sceneData<const Wind>()
-                   ? windSway(frame.wind)
-                   : 0.0f;
+  frame.sway = registry ? windSway(frame.wind) : 0.0f;
   frame.rainfall = unitInterval(sceneRain().intensity);
   frame.cloudDrift = m_cloudDrift;
   gatherShaderGlobals(
-      registry ? registry->sceneData<const ShaderGlobals>() : nullptr,
+      registry ? &registry->requireSceneData<const ShaderGlobals>() : nullptr,
       frame.globals);
 
   for (const std::size_t slot : {kShaderGlobalWetness, kShaderGlobalPuddles})

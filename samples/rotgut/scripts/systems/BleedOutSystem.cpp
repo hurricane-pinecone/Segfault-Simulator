@@ -38,12 +38,9 @@ void BleedOutSystem::create()
 
 void BleedOutSystem::update(double deltaTime)
 {
-  const Settings* settings = registry->sceneData<const Settings>();
+  const Settings& settings = registry->requireSceneData<const Settings>();
 
-  if (!settings)
-    return;
-
-  const GoreSpec& gore = settings->gore.getOrDefault();
+  const GoreSpec& gore = settings.gore.getOrDefault();
 
   for (auto [entity, bleed] : getEntities<BleedOut>())
   {

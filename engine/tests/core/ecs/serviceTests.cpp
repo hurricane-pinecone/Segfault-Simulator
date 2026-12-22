@@ -5,6 +5,8 @@
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/jobs/workerPool.h"
 #include "engine/core/logger/logger.h"
+#include "engine/core/reflection/reflection.h"
+#include "engine/core/reflection/registration.h"
 #include "engine/core/util/allocationMetrics.h"
 
 #include <atomic>
@@ -141,6 +143,24 @@ struct [[sfs::scene_data]] Tally
   int handled = 0;
 };
 
+// Registers Clock and Tally as scene data while it lives, as a module's
+// registration (sfs-codegen's) does, so a registry made meanwhile holds them.
+struct Registered
+{
+  Registered()
+  {
+    reflect::types().add(
+        reflect::sceneDataType<Clock>("Clock", "Clock", MODULE));
+    reflect::types().add(
+        reflect::sceneDataType<Tally>("Tally", "Tally", MODULE));
+  }
+  ~Registered() { reflect::types().removeModule(MODULE); }
+  Registered(const Registered&) = delete;
+  Registered& operator=(const Registered&) = delete;
+
+  static constexpr const char* MODULE = "serviceTests";
+};
+
 // Collects what is logged while it lives.
 struct LogCapture
 {
@@ -183,14 +203,13 @@ class Host : public Service
 public:
   explicit Host(std::function<void(Host&)> setUp) : m_setUp(std::move(setUp)) {}
 
-  using Service::addSceneData;
   using Service::cancel;
   using Service::consumer;
   using Service::createEntity;
   using Service::destroyEntity;
   using Service::events;
   using Service::requester;
-  using Service::sceneData;
+  using Service::requireSceneData;
   using Service::send;
 
   /** What a test's handlers count. */
@@ -717,52 +736,43 @@ int main()
   TEST("a service should read scene data and keep its own, which a system "
        "reads in the same step")
   {
+    const Registered registered;
     Registry registry;
-    bool missing = false;
+    registry.requireSceneData<Clock>().time = 4.5;
     Host& host = registry.addService<Host>(
         [&](Host& h)
         {
-          missing = h.sceneData<const Clock>() == nullptr;
           h.events().on<PingEvent>(
               &h,
               [&h](const PingEvent&)
               {
                 static_assert(
-                    std::is_same_v<decltype(h.sceneData<const Clock>()),
-                                   const Clock*>);
-
-                if (const Clock* clock = h.sceneData<const Clock>())
-                  h.time = clock->time;
-
-                if (Tally* tally = h.sceneData<Tally>())
-                  ++tally->handled;
+                    std::is_same_v<decltype(h.requireSceneData<const Clock>()),
+                                   const Clock&>);
+                h.time = h.requireSceneData<const Clock>().time;
+                ++h.requireSceneData<Tally>().handled;
               });
         });
-    CHECK(missing);
-    registry.addSceneData<Clock>(Clock{4.5});
-    Tally& tally = registry.addSceneData<Tally>();
     int systemRead = -1;
     Worker& worker = registry.addSystem<Worker>();
     worker.body = [&](Worker& w)
-    {
-      if (const Tally* tally = w.reg().sceneData<const Tally>())
-        systemRead = tally->handled;
-    };
+    { systemRead = w.reg().requireSceneData<const Tally>().handled; };
     registry.events().send(PingEvent{1});
     step(registry, {&worker});
     CHECK(host.time == 4.5);
     CHECK(systemRead == 1);
-    CHECK(host.sceneData<const Tally>() == &tally);
+    CHECK(&host.requireSceneData<const Tally>() ==
+          &registry.requireSceneData<const Tally>());
   }
 
-  TEST("a service should create and destroy entities, and add its own scene "
+  TEST("a service should create and destroy entities, and write its own scene "
        "data")
   {
+    const Registered registered;
     Registry registry;
     Host& host = registry.addService<Host>(
         [](Host& h)
         {
-          h.addSceneData<Tally>();
           h.events().on<SpawnEvent>(
               &h,
               [&h](const SpawnEvent& spawn)
@@ -778,10 +788,9 @@ int main()
                   made.erase(made.begin());
                 }
 
-                ++h.sceneData<Tally>()->handled;
+                ++h.requireSceneData<Tally>().handled;
               });
         });
-    CHECK(host.sceneData<const Tally>() != nullptr);
     Worker& worker = registry.addSystem<Worker>();
     registry.events().send(SpawnEvent{5});
     step(registry, {&worker});
@@ -796,7 +805,7 @@ int main()
     step(registry, {&worker});
     CHECK(!first.isValid());
     CHECK(worker.seen.empty());
-    CHECK(host.sceneData<const Tally>()->handled == 2);
+    CHECK(host.requireSceneData<const Tally>().handled == 2);
   }
 
   TEST("a handler should be handed a dead entity safely: null, an add "

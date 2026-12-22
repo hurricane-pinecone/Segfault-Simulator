@@ -1,10 +1,14 @@
 #include "engine/runtime/systems/navigationSystem.h"
 
 #include "engine/core/assets/assetDatabase.h"
+#include "engine/core/components/boxCollider3DComponent.h"
+#include "engine/core/components/capsuleCollider3DComponent.h"
 #include "engine/core/components/navAgentComponent.h"
+#include "engine/core/components/sphereCollider3DComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/facilityAccess.h"
+#include "engine/core/ecs/query.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/util/profiling.h"
@@ -15,15 +19,16 @@
 #include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/agentState.h"
-#include "engine/runtime/navigation/coarseGraph.h"
 #include "engine/runtime/navigation/costLayer.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/ground.h"
 #include "engine/runtime/navigation/laneGraph.h"
+#include "engine/runtime/navigation/obstacleState.h"
 #include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/planScheduler.h"
-#include "engine/runtime/navigation/space.h"
+#include "engine/runtime/navigation/shape.h"
 #include "engine/runtime/navigation/vehicle/vehicleKind.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
 
@@ -54,6 +59,17 @@ void NavigationSystem::create()
 {
   registerComponent<NavAgentComponent>();
   registerComponent<TransformComponent>();
+  // Every entity with a collider is an obstacle it keeps a state on, read
+  // again as it changes.
+  observe<Any<BoxCollider3DComponent,
+              SphereCollider3DComponent,
+              CapsuleCollider3DComponent>>(
+      [](const Entity& entity)
+      {
+        if (!entity.hasComponent<NavObstacleState>())
+          Entity(entity).addComponent<NavObstacleState>();
+      },
+      [this](const Entity& entity) { onObstacleGone(entity); });
   // Its tasks run on the scene's workers, in lockstep when the scene is, on
   // the scene's real-time clock (virtual under fixed frames).
   nav::PlanScheduler::Settings scheduling;
@@ -124,7 +140,7 @@ void NavigationSystem::onEntityRemoved(const Entity& entity)
   if (m_fleet->has(id))
   {
     m_fleet->remove(id);
-    // Its parts are back among the statics.
+    // Its parts are back among the obstacles.
     m_agentsChanged = true;
   }
 }
@@ -188,15 +204,6 @@ uint64_t NavigationSystem::requestGoals(const Entity& agent,
       agent.getId(), std::move(goals), std::move(test));
 }
 
-void NavigationSystem::setCoarseEdges(std::vector<nav::CoarseGraph::Edge> edges)
-{
-  if (edges == m_coarseEdges)
-    return;
-
-  m_coarseEdges = std::move(edges);
-  m_edgesDirty = true;
-}
-
 void NavigationSystem::setControls(const Entity& agent,
                                    const nav::Controls& controls)
 {
@@ -217,15 +224,10 @@ void NavigationSystem::setCostLayer(const std::string& name,
 void NavigationSystem::setGround(std::shared_ptr<const nav::Ground> ground)
 {
   m_ground = std::move(ground);
-  ++m_groundKey;
 
-  if (m_givenSpace || !m_statics)
-    return;
-
-  // The coarse graph is a corridor only, so it stays as it was made, and one
-  // being made goes on.
-  m_space = spaceOver(m_statics);
-  m_worldDirty = true;
+  // Shapes' heights are measured from the ground: every one is read again.
+  for (auto [entity, obstacle] : registry->query<NavObstacleState>())
+    obstacle.stale = true;
 }
 
 void NavigationSystem::setLaneGraph(const std::string& name,
@@ -262,15 +264,14 @@ void NavigationSystem::setRigProvider(
   nav::vehicle::setRigProvider(*m_planning, std::move(rig));
 }
 
-void NavigationSystem::setSpace(std::shared_ptr<const nav::Space> space)
+std::vector<nav::Shape> NavigationSystem::shapes(const nav::Rect& area) const
 {
-  m_givenSpace = std::move(space);
-  // Back on the physics' colliders, they're frozen and the coarse graph built
-  // from them again.
-  m_revision = ~0ull;
-  m_statics = nullptr;
-  m_graphFingerprint.reset();
-  m_graphSpace = nullptr;
+  std::vector<nav::Shape> out;
+
+  if (const std::shared_ptr<const nav::CostmapSnapshot>& map = world().map)
+    map->shapesIn(area, out);
+
+  return out;
 }
 
 nav::StandCheck NavigationSystem::standCheck(const Entity& agent,
@@ -279,7 +280,7 @@ nav::StandCheck NavigationSystem::standCheck(const Entity& agent,
   return m_fleet->standCheck(agent.getId(), std::move(ask));
 }
 
-std::optional<nav::Space::Hit>
+std::optional<nav::Hit>
 NavigationSystem::standHit(const Entity& agent,
                            nav::Pose2 pose,
                            const nav::StandAsk& ask) const
@@ -336,14 +337,14 @@ NavigationSystem::touchesAlong(const Entity& agent,
 nav::World NavigationSystem::worldFor(const Entity& agent,
                                       const nav::WorldAsk& ask) const
 {
-  // The colliders left out are left out of the scene's space by the space's
-  // own ignore list; the agents, by not standing their footprints in it.
-  std::shared_ptr<const nav::Space> base;
+  // The agents left out are left out of its overlay; the colliders, out of a
+  // costmap of its own.
+  nav::World world = m_fleet->worldFor(agent.getId(), ask);
 
-  if (!ask.ignore.empty() && m_statics && !m_givenSpace)
-    base = spaceOver(m_statics, ask.ignore);
+  if (!ask.ignore.empty() && world.map)
+    world.map = mapWithout(ask.ignore);
 
-  return m_fleet->worldFor(agent.getId(), ask, std::move(base));
+  return world;
 }
 
 } // namespace sfs

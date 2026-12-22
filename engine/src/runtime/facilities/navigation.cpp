@@ -7,14 +7,14 @@
 #include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/agentState.h"
-#include "engine/runtime/navigation/coarseGraph.h"
 #include "engine/runtime/navigation/costLayer.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/ground.h"
 #include "engine/runtime/navigation/laneGraph.h"
 #include "engine/runtime/navigation/planScheduler.h"
-#include "engine/runtime/navigation/space.h"
+#include "engine/runtime/navigation/shape.h"
 #include "engine/runtime/navigation/traffic.h"
 #include "engine/runtime/navigation/trafficState.h"
 #include "engine/runtime/navigation/vehicle/vehicleKind.h"
@@ -57,19 +57,6 @@ void Navigation::cancel(const Entity& agent) const
 {
   if (NavigationSystem* navigation = backend())
     navigation->cancel(agent);
-}
-
-const std::vector<nav::CoarseGraph::Edge>& Navigation::coarseEdges() const
-{
-  static const std::vector<nav::CoarseGraph::Edge> none;
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->coarseEdges() : none;
-}
-
-std::shared_ptr<const nav::CoarseGraph> Navigation::coarseGraph() const
-{
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->fleet().world().graph : nullptr;
 }
 
 void Navigation::cooperate(const Entity& a, const Entity& b, bool on) const
@@ -215,12 +202,6 @@ std::shared_ptr<nav::PlanScheduler> Navigation::scheduler() const
   return navigation ? navigation->sharedScheduler() : nullptr;
 }
 
-void Navigation::setCoarseEdges(std::vector<nav::CoarseGraph::Edge> edges) const
-{
-  if (NavigationSystem* navigation = backend())
-    navigation->setCoarseEdges(std::move(edges));
-}
-
 void Navigation::setControls(const Entity& agent,
                              const nav::Controls& controls) const
 {
@@ -268,17 +249,17 @@ void Navigation::setRigProvider(
     navigation->setRigProvider(std::move(rig));
 }
 
-void Navigation::setSpace(std::shared_ptr<const nav::Space> space) const
-{
-  if (NavigationSystem* navigation = backend())
-    navigation->setSpace(std::move(space));
-}
-
 const nav::Fleet::Settings& Navigation::settings() const
 {
   static const nav::Fleet::Settings defaults;
   const NavigationSystem* navigation = backend();
   return navigation ? navigation->fleet().settings() : defaults;
+}
+
+std::vector<nav::Shape> Navigation::shapes(const nav::Rect& area) const
+{
+  const NavigationSystem* navigation = backend();
+  return navigation ? navigation->shapes(area) : std::vector<nav::Shape>{};
 }
 
 bool Navigation::solid(const EntityView& agent) const
@@ -310,10 +291,9 @@ nav::StandCheck Navigation::standCheck(const Entity& agent,
   return navigation->standCheck(agent, std::move(ask));
 }
 
-std::optional<nav::Space::Hit>
-Navigation::standHit(const Entity& agent,
-                     nav::Pose2 pose,
-                     const nav::StandAsk& ask) const
+std::optional<nav::Hit> Navigation::standHit(const Entity& agent,
+                                             nav::Pose2 pose,
+                                             const nav::StandAsk& ask) const
 {
   NavigationSystem* navigation = backend();
   return navigation ? navigation->standHit(agent, pose, ask) : std::nullopt;

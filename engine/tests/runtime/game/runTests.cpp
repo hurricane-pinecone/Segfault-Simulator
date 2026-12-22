@@ -432,8 +432,8 @@ int main()
               ->scale == glm::vec3(2, 2, 2));
     CHECK(position("Box 2") == glm::vec3(0, 0, 4));
     CHECK(Spinner::speedsAtCreate == std::vector<float>({3.5f}));
-    const Wind* wind = played.sceneData<const Wind>();
-    CHECK(wind && wind->speed == 12.0f && wind->gustiness == 0.25f);
+    const Wind& wind = played.requireSceneData<const Wind>();
+    CHECK(wind.speed == 12.0f && wind.gustiness == 0.25f);
   }
 
   TEST("an override that names nothing should stop the scene being played")

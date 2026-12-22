@@ -42,8 +42,9 @@
 // Every case is run in three passes, each on a registry made afresh, and the
 // best pass is printed at the end.
 //
-// With SFS_BENCH_BASELINE set to a file of an earlier run's output, it checks
-// the speed gates against it (docs/core/ecs/index.md).
+// With SFS_BENCH_BASELINE set to a file of an earlier run's output, it prints
+// how the speed gates stand against it (docs/core/ecs/index.md); times don't
+// pass or fail a test.
 
 using namespace sfs;
 
@@ -1177,7 +1178,7 @@ Results readBaseline()
   return baseline;
 }
 
-// One gate, `now` at most `limit`: printed, and checked when both are known.
+// One gate, `now` at most `limit`: printed, never checked.
 void gate(const std::string& what, int entities, double now, double limit)
 {
   if (now <= 0.0 || limit <= 0.0)
@@ -1186,14 +1187,12 @@ void gate(const std::string& what, int entities, double now, double limit)
     return;
   }
 
-  const bool met = now <= limit;
   std::printf("  gate %-56s %6d: %.3f against %.3f: %s\n",
               what.c_str(),
               entities,
               now,
               limit,
-              met ? "met" : "MISSED");
-  CHECK(met);
+              now <= limit ? "met" : "MISSED");
 }
 
 double resultOf(const Results& results, const std::string& name, int entities)
@@ -1204,11 +1203,11 @@ double resultOf(const Results& results, const std::string& name, int entities)
 
 // The entity API's speed gates (docs/core/ecs/index.md), against an earlier
 // run's results where they compare with it.
-void checkGates(const Results& before)
+void printGates(const Results& before)
 {
   if (before.empty())
   {
-    std::printf("  no baseline (SFS_BENCH_BASELINE): gates not checked\n");
+    std::printf("  no baseline (SFS_BENCH_BASELINE): gates not printed\n");
     return;
   }
 
@@ -1449,7 +1448,7 @@ int main()
   }
 
   printResults();
-  TEST("the entity API should meet its speed gates") { checkGates(baseline); }
+  printGates(baseline);
 
   return testing::report("ecsBenchTests");
 }

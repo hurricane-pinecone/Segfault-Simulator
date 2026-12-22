@@ -10,7 +10,6 @@
 #include "engine/core/ecs/hierarchyLinks.h"
 #include "engine/core/rendering/camera.h"
 #include "engine/core/sceneData/ambientLighting.h"
-#include "engine/core/sceneData/directionalLighting.h"
 #include "engine/core/sceneData/wind.h"
 #include "engine/runtime/animation/animationSystem.h"
 #include "engine/runtime/rendering/renderSystem.h"
@@ -61,7 +60,7 @@ void EditorScene::clear(bool keepSceneData)
   flushEntities();
 
   if (!keepSceneData)
-    clearSceneData();
+    resetSceneData();
 }
 
 sfs::Entity EditorScene::createCamera(const std::string& name,
@@ -131,13 +130,12 @@ void EditorScene::resetToDefault(Style style)
 {
   clear();
   sceneScripts() = {};
-  // Lit by a sun and the light all round, and in 3D swaying in a breeze, as a
-  // new scene always was.
-  addSceneData<sfs::DirectionalLighting>();
-  addSceneData<sfs::AmbientLighting>();
 
+  // Lit by a sun and the light all round (their defaults), and in 3D swaying
+  // in a breeze, as a new scene always was.
   if (style == Style::ThreeD)
-    addSceneData<sfs::Wind>();
+    requireSceneData<sfs::Wind>() = {
+        .speed = sfs::kBreezeSpeed, .gustiness = 0.5f};
 
   sfs::RenderSystem* render = tryRenderSystem();
 
@@ -202,10 +200,6 @@ void EditorScene::showOnGrid()
     return;
 
   render->withModule<GridModule>(render->meshes());
-  sfs::AmbientLighting* ambient = sceneData<sfs::AmbientLighting>();
-
-  if (!ambient)
-    ambient = &addSceneData<sfs::AmbientLighting>();
-
-  ambient->skyColor = glm::vec3(0.075f, 0.08f, 0.078f);
+  requireSceneData<sfs::AmbientLighting>().skyColor =
+      glm::vec3(0.075f, 0.08f, 0.078f);
 }

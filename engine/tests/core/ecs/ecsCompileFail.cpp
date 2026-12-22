@@ -85,8 +85,7 @@ protected:
                             made.addComponent<Health>(Health{hit.value});
                             broadcast<HitEvent>();
 
-                            if (Score* own = sceneData<Score>())
-                              own->points += hit.value;
+                            requireSceneData<Score>().points += hit.value;
                           });
     events().onLatest<DiedEvent>(
         this,
@@ -137,7 +136,7 @@ protected:
     registry->query<Health>();
 #elif SFS_COMPILE_FAIL_CASE == 13
     // A component isn't scene data.
-    (void)sceneData<Health>();
+    (void)requireSceneData<Health>();
 #endif
     // A service reads what it reaches and changes what it's handed.
     events().on<DiedEvent>(
@@ -198,10 +197,9 @@ class SomeSystem : public sfs::System
 {
   registry.addService<Watcher>();
 #if SFS_COMPILE_FAIL_CASE == 0
-  registry.addSceneData<Score>(Score{1});
-  if (const Score* score = registry.sceneData<const Score>())
-    registry.sceneData<Score>()->points = score->points + 1;
-  registry.removeSceneData<Score>();
+  registry.requireSceneData<Score>().points =
+      registry.requireSceneData<const Score>().points + 1;
+  registry.resetSceneData();
   // A With group, const members and all, beside the other terms.
   (void)registry.query<sfs::With<const Health>, sfs::Excluding<Hidden>>();
   // A relationship's either-end term, plain and in each group.
@@ -217,9 +215,10 @@ class SomeSystem : public sfs::System
 #elif SFS_COMPILE_FAIL_CASE == 21
   (void)registry.query<const sfs::With<Health>>();
 #elif SFS_COMPILE_FAIL_CASE == 12
-  (void)registry.sceneData<const Health>();
+  (void)registry.requireSceneData<const Health>();
 #elif SFS_COMPILE_FAIL_CASE == 14
-  registry.addSceneData<Health>();
+  // Game code never makes scene data: every registered type already exists.
+  registry.addSceneData<Score>();
 #elif SFS_COMPILE_FAIL_CASE == 15
   // Scene data isn't a component: not on an entity, nor in a query.
   registry.createEntity().addComponent<Score>();
@@ -229,7 +228,7 @@ class SomeSystem : public sfs::System
   (void)registry.createEntity().getComponent<Score>();
 #elif SFS_COMPILE_FAIL_CASE == 18
   // A reader takes it const, and can't write through it.
-  registry.sceneData<const Score>()->points = 1;
+  registry.requireSceneData<const Score>().points = 1;
 #elif SFS_COMPILE_FAIL_CASE == 22
   // A relationship needs its target: it's added and removed as one.
   registry.createEntity().addComponent<MountedOn>();

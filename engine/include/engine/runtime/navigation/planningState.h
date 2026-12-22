@@ -1,6 +1,5 @@
 #pragma once
 
-#include "engine/runtime/navigation/collisionSpace.h"
 #include "engine/runtime/navigation/namedRegistry.h"
 
 #include <cstdint>
@@ -24,10 +23,9 @@ class AgentKind;
 /**
  * What a scene's plans share and keep between them, owned by its
  * NavigationSystem and handed to every plan in its World or request: the
- * agent kinds by name, the clearance fields and prepared probes kept over its
- * frozen worlds, and each kind's own part, such as the vehicle kind's
+ * agent kinds by name, and each kind's own part, such as the vehicle kind's
  * searches, its searches left at their budget caps to go on with, and its
- * tables and heuristics kept across plans. Nothing of it is process-wide, so
+ * tables kept across plans. Nothing of it is process-wide, so
  * two scenes, or two tests, share nothing. Safe from any thread.
  *
  * What's kept for later plans is kept for a number of steps, the engine's
@@ -62,9 +60,9 @@ public:
      */
     uint64_t keptSteps = 3600;
     /**
-     * The folder the vehicle planner's free-space tables are kept in between
+     * The folder the vehicle planner's distance tables are kept in between
      * runs, a file a table, each made only when it isn't there yet
-     * (vehicle::FreeSpaceTable). Empty: each process makes its own.
+     * (vehicle::DistanceTable). Empty: each process makes its own.
      */
     std::filesystem::path tableCache;
     /**
@@ -83,16 +81,6 @@ public:
   explicit PlanningState(const Settings& settings);
   PlanningState(const PlanningState&) = delete;
   PlanningState& operator=(const PlanningState&) = delete;
-
-  /**
-   * The clearance fields and prepared probes kept over the scene's frozen
-   * worlds, for CollisionSpace::Options::fields.
-   * @return the cache
-   */
-  inline const std::shared_ptr<CollisionSpace::Fields>& fields() const
-  {
-    return m_fields;
-  }
 
   /**
    * Lets go of what no plan asked at `step` or after may use, in every part.
@@ -148,7 +136,6 @@ public:
   inline const Settings& settings() const { return m_settings; }
 
 private:
-  std::shared_ptr<CollisionSpace::Fields> m_fields;
   NamedRegistry<std::shared_ptr<const AgentKind>> m_kinds;
   std::vector<std::pair<std::type_index, std::unique_ptr<Part>>> m_parts;
   std::mutex m_partsMutex;

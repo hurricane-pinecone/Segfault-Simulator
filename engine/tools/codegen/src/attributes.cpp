@@ -177,8 +177,8 @@ constexpr std::array<AttributeInfo, 20> ATTRIBUTES = {{
      "",
      "",
      "Mark the type as scene data: data the scene holds one of, apart "
-     "from every entity, read with `sceneData<T>()` and added with "
-     "`addSceneData<T>()`, never a component.",
+     "from every entity, which every scene holds at its defaults unless "
+     "authored, read with `requireSceneData<const T>()`, never a component.",
      "struct [[sfs::scene_data]] Scoreboard { int home = 0; int away = 0; };"},
     {Relationship,
      "relationship",

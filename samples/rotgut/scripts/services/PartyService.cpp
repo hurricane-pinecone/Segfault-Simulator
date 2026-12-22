@@ -16,45 +16,42 @@ namespace rotgut
 
 void PartyService::create()
 {
-  addSceneData<Party>();
   events().on<UpgradeChosenEvent>(this, &PartyService::onUpgradeChosen);
   events().on<ZombieKilledEvent>(this, &PartyService::onZombieKilled);
 }
 
 void PartyService::onUpgradeChosen(const UpgradeChosenEvent& chosen)
 {
-  Party* party = sceneData<Party>();
+  Party& party = requireSceneData<Party>();
   const Upgrade upgrade = chosen.offer.upgrade;
 
-  if (!party || static_cast<int>(upgrade) >= UPGRADE_COUNT ||
+  if (static_cast<int>(upgrade) >= UPGRADE_COUNT ||
       upgradeInfo(upgrade).scope == UpgradeScope::Gun)
     return;
 
-  party->upgrades = withOneMore(party->upgrades, upgrade);
+  party.upgrades = withOneMore(party.upgrades, upgrade);
 }
 
 void PartyService::onZombieKilled(const ZombieKilledEvent& killed)
 {
-  Party* party = sceneData<Party>();
-  const RunState* run = sceneData<const RunState>();
-  const Settings* settings = sceneData<const Settings>();
-  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
+  Party& party = requireSceneData<Party>();
+  const RunState& run = requireSceneData<const RunState>();
+  const Settings& settings = requireSceneData<const Settings>();
+  const ArenaSpec* arena = settings.arena.get();
 
-  if (!party || !arena || killed.xp <= 0 ||
-      (run && run->phase == RunPhase::Over))
+  if (!arena || killed.xp <= 0 || run.phase == RunPhase::Over)
     return;
 
   // Each level filled is one more pick due; a kill streak makes each kill
   // worth more.
-  const Combo* combo = sceneData<const Combo>();
-  party->xp += static_cast<int>(
-      std::round(killed.xp * (combo ? combo->multiplier : 1.0f)));
+  const Combo& combo = requireSceneData<const Combo>();
+  party.xp += static_cast<int>(std::round(killed.xp * combo.multiplier));
 
-  while (party->xp >= xpForLevel(*arena, party->level))
+  while (party.xp >= xpForLevel(*arena, party.level))
   {
-    party->xp -= xpForLevel(*arena, party->level);
-    ++party->level;
-    send(LevelUpEvent{party->level});
+    party.xp -= xpForLevel(*arena, party.level);
+    ++party.level;
+    send(LevelUpEvent{party.level});
   }
 }
 

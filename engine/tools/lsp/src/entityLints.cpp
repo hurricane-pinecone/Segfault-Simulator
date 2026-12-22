@@ -4568,12 +4568,14 @@ struct Rules
   }
 
   /*
-   * mutable-read on a getComponent<T>() or sceneData<T>() call (`call`,
-   * `type` its T) whose pointer is only read: held in one pointer variable
-   * declared by it (`T* p`, `auto* p`, `auto p`, a condition's) whose every
-   * use reads (readsOnly()), or one declared const already; or used where
-   * it's made (`E.getComponent<T>()->x`, a test). The fix takes `const T`,
-   * and a pointer variable's type gains `const`.
+   * mutable-read on a getComponent<T>() call's pointer or a
+   * requireSceneData<T>() call's reference (`call`, `type` its T) that is
+   * only read: held in one variable declared by it (`T* p`, `auto* p`,
+   * `auto p`, a condition's; `T& s`, `auto& s`) whose every use reads
+   * (readsOnly()), or one declared const already; or used where it's made
+   * (`E.getComponent<T>()->x`, `requireSceneData<T>().x`, a test). The fix
+   * takes `const T`, and a pointer or reference variable's type gains
+   * `const`.
    */
   void mutableLookup(TSNode call)
   {
@@ -4581,9 +4583,11 @@ struct Rules
     const std::string_view callee = f.calleeName(call, templateArguments);
     const uint32_t arguments = namedCount(field(call, "arguments"));
 
+    const bool lookup = callee == "getComponent";
+
     if (namedCount(templateArguments) != 1 ||
-        !(callee == "getComponent" ? arguments <= 1
-                                   : callee == "sceneData" && arguments == 0))
+        !(lookup ? arguments <= 1
+                 : callee == "requireSceneData" && arguments == 0))
       return;
 
     const TSNode type = namedChild(templateArguments, 0);
@@ -4598,7 +4602,7 @@ struct Rules
         (kind(up) == Kind::InitDeclarator || kind(up) == Kind::Declaration) &&
         same(field(up, "value"), call);
 
-    if (held ? !heldToRead(up, type, fix) : !readsOnly(call, true, 0))
+    if (held ? !heldToRead(up, type, lookup, fix) : !readsOnly(call, lookup, 0))
       return;
 
     const std::string spelled = tidy(text(type));
@@ -4612,26 +4616,34 @@ struct Rules
   }
 
   /*
-   * For mutableLookup(): whether the one pointer a declaration (`holder`, its
-   * init declarator or a condition's declaration) makes of a lookup of
-   * `type` is only read, its type T, a const T or `auto`. When its type
-   * isn't const already, `fix` gains the edit making it so (`const T*`,
-   * `const auto*`; a plain `auto` deduces it).
+   * For mutableLookup(): whether the one variable a declaration (`holder`,
+   * its init declarator or a condition's declaration) makes of a call giving
+   * `type` is only read, its type T, a const T or `auto`: for a `lookup`
+   * (getComponent()), a pointer; otherwise (requireSceneData()), a reference.
+   * When its type isn't const already, `fix` gains the edit making it so
+   * (`const T*`, `const auto*`, `const T&`, `const auto&`; a plain `auto`
+   * deduces a pointer's).
    */
-  bool heldToRead(TSNode holder, TSNode type, std::vector<TextEdit>& fix)
+  bool heldToRead(TSNode holder,
+                  TSNode type,
+                  bool lookup,
+                  std::vector<TextEdit>& fix)
   {
     const TSNode declaration =
         kind(holder) == Kind::Declaration ? holder : parent(holder);
     const TSNode declarator = field(holder, "declarator");
     const TSNode declared = typeOf(declaration);
     const bool placeholder = trimmed(text(declared)) == "auto";
-    const bool pointer = kind(declarator) == Kind::PointerDeclarator;
-    const TSNode name = pointer ? namedChild(declarator, 0) : declarator;
+    const Kind holds =
+        lookup ? Kind::PointerDeclarator : Kind::ReferenceDeclarator;
+    const bool indirect = kind(declarator) == holds;
+    const TSNode name = indirect ? namedChild(declarator, 0) : declarator;
 
     if (kind(declaration) != Kind::Declaration ||
         declaratorCount(declaration) != 1 || kind(name) != Kind::Identifier ||
-        (pointer && namedCount(declarator) != 1) ||
-        (!pointer && (!placeholder || kind(declarator) != Kind::Identifier)) ||
+        (indirect && namedCount(declarator) != 1) ||
+        (!indirect &&
+         (!lookup || !placeholder || kind(declarator) != Kind::Identifier)) ||
         (!placeholder && !sameType(text(declared), text(type))))
       return false;
 
@@ -4645,10 +4657,10 @@ struct Rules
     if (constType(declaration))
       return text(scope).find("const_cast") == std::string_view::npos;
 
-    if (!readsOnlyName(scope, end(declaration), text(name), true, 0))
+    if (!readsOnlyName(scope, end(declaration), text(name), lookup, 0))
       return false;
 
-    if (pointer)
+    if (indirect)
       fix.push_back(
           fileLines().edit(start(declared), start(declared), "const "));
 

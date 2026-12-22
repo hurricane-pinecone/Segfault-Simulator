@@ -30,12 +30,9 @@ void BloodTrailSystem::create()
 void BloodTrailSystem::update(double deltaTime)
 {
   const float dt = static_cast<float>(deltaTime);
-  const Settings* settings = registry->sceneData<const Settings>();
+  const Settings& settings = registry->requireSceneData<const Settings>();
 
-  if (!settings)
-    return;
-
-  const GoreSpec& gore = settings->gore.getOrDefault();
+  const GoreSpec& gore = settings.gore.getOrDefault();
 
   for (auto [trail, transform] :
        getEntities<BloodTrail, const sfs::TransformComponent>().components())

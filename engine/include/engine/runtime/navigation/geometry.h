@@ -29,6 +29,14 @@
 namespace sfs::nav
 {
 
+/**
+ * Metres every collision check adds round exact boxes, for rounding only: so
+ * one standing flush against something is always told the same. It's no
+ * margin to drive by: anything fits through a gap wider than itself by a
+ * little over twice this.
+ */
+inline constexpr float CONTACT_TOLERANCE = 0.001f;
+
 /** A time or distance never reached: no stop, no end. */
 constexpr float FOREVER = std::numeric_limits<float>::infinity();
 /** How many points groundSamples() judges a box by. */

@@ -2,9 +2,9 @@
 
 #include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/planScheduler.h"
-#include "engine/runtime/navigation/space.h"
 #include "engine/runtime/navigation/trafficState.h"
 
 #include <cstdint>
@@ -220,7 +220,7 @@ struct NavAgentState
   /** Proven blocked while still driving: it is blocked once it stands. */
   bool blockedAtEnd = false;
   /** What it was last found blocked by. */
-  std::vector<nav::Space::Hit> blockers;
+  std::vector<nav::Hit> blockers;
   /** What it has done, counted for diagnostics. */
   nav::AgentCounters counters;
   /**
@@ -249,10 +249,20 @@ struct NavAgentState
   bool growSearch = false;
   /** Its trailer's angle while it stands with no path. */
   float hitch = 0.0f;
+  /**
+   * Seconds the hold of the one it waits for (`waitingFor`) has been gone:
+   * it has resumed once that's Fleet::Settings::resumeAfter.
+   */
+  float holdGoneFor = 0.0f;
   /** Its plan on the way. */
   std::shared_ptr<nav::PlanJob> job;
   /** What its plan on the way is for. */
   nav::AgentWant jobFor = nav::AgentWant::None;
+  /**
+   * What its kind keeps between its plans for the next to reuse
+   * (nav::AgentKind::makeKeep()), handed to its trip plans; null for none.
+   */
+  std::shared_ptr<nav::PlanKeep> keep;
   /** Its agent kind. */
   std::shared_ptr<const nav::AgentKind> kind;
   /** What drives it along its path. */
@@ -270,6 +280,12 @@ struct NavAgentState
    * known stale on the next.
    */
   uint64_t pathId = 0;
+  /**
+   * The costmap its path is known clear over: the one it was planned over,
+   * then each later one whose changes left what's left of its way clear
+   * (Fleet::recheck()). Null for none known.
+   */
+  std::shared_ptr<const nav::CostmapSnapshot> pathMap;
   /** Where it stands with no path. */
   nav::Pose2 pose;
   /** Stood for its game to plan it again. */
@@ -304,7 +320,7 @@ struct NavAgentState
    * held to where it started, handed on to its next plan from where it
    * stands; null when that plan started clear.
    */
-  std::shared_ptr<const std::vector<nav::Space::Overlap>> startIn;
+  std::shared_ptr<const std::vector<nav::Overlap>> startIn;
   /** What it is doing, as its game reads it. */
   nav::AgentStatus status = nav::AgentStatus::Idle;
   /** Where it was last told to stand, in metres along its path. */
@@ -313,6 +329,11 @@ struct NavAgentState
   bool stuck = false;
   /** Driving to a wait spot, or planning it. */
   bool toWaitSpot = false;
+  /**
+   * A plan of its found its goal needs its towed body backed, which the
+   * planner doesn't do yet: logged once.
+   */
+  bool towedReversingLogged = false;
   /** Whose way it went to a wait spot off. */
   nav::AgentId waitFrom = 0;
   /** Seconds it has stood held by another, by Traffic::waitsOn(). */
@@ -321,6 +342,12 @@ struct NavAgentState
   nav::AgentId waitingFor = 0;
   /** A plan it wants once it stands. */
   nav::AgentWant want = nav::AgentWant::None;
+  /**
+   * Its way was found touching a solid the costmap gained after it was
+   * planned (Fleet::recheck()): it brakes to a stand, then it's planned
+   * again, by its game for a path its game gave.
+   */
+  bool wayTouched = false;
   /** What it last stood for. */
   nav::TrafficSchedule::Why why = nav::TrafficSchedule::Why::None;
   /**

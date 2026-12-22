@@ -4,7 +4,7 @@ A long trip along roads (or tracks, aisles: whatever a game calls its lanes)
 is the textbook split: a **graph search** over the lanes finds the quickest
 to take (milliseconds), the vehicle drives the lanes' own lines, fitted
 smooth, with no search, and the **hybrid A\*** planner searches only the
-short windows between: getting on, round a corner at a junction, getting off.
+short stretches between: getting on, round a corner at a junction, getting off.
 
 The engine knows nothing about roads. The game decides the graph and hands it
 over; the engine searches it and joins it to the vehicle planner.
@@ -82,8 +82,8 @@ with, so replacing it never disturbs a plan in progress.
 
 ```cpp
 sfs::nav::vehicle::LaneTripRequest trip;
-trip.plan = request;          // the vehicle, Space, CostLayer, from, goal,
-                              // and its coarse graph
+trip.plan = request;          // the vehicle, costmap, overlay, CostLayer,
+                              // from and goal
 trip.lanes.radius = 6.0f;     // the rig's turning circle
 trip.lanes.lead = 13.6f;      // room to turn on and off
 trip.lanes.offSpeed = 5.0f;   // how fast it goes off the lanes
@@ -102,9 +102,9 @@ The trip prices the graph search from its own vehicle, the one model:
   (`pullAwaySeconds()`), less driving the lanes' lines the arc cuts across.
   A sharp turn costs more than a gentle one, and more for a rig with a wide
   turning circle.
-- **Against going off the lanes**: the coarse graph's way from start to goal
-  at the vehicle's width (`plan.graph`), or straight there without one, at
-  `lanes.offSpeed`. When the coarse graph knows no way at all, the lanes are
+- **Against going off the lanes**: the obstacle heuristic's 2D way from start
+  to goal over the costmap (the search's own guide, at the vehicle's inscribed
+  half width), at `lanes.offSpeed`. When it knows no way at all, the lanes are
   taken if they go there.
 
 Each stretch is driven **fitted with clothoids** (G1 Hermite interpolation,
@@ -118,7 +118,7 @@ with its curvature and its metres along.
 The parts come back in order: a window (`Part::window`: `On`, `Corner`,
 `Round`, `Off`; its `PlanResult` in `found`, where it went in `to`) or a
 lane stretch (`Part::stretch`). Each window is a plain `planNow()` of the
-trip's own request (the same vehicle, Space and CostLayer: one model), from
+trip's own request (the same vehicle, costmap and CostLayer: one model), from
 where the part before ended, rolling as fast as the trip has it going there,
 set as the window's `PlanRequest::startSpeed`. Getting on, that's the trip's
 own `startSpeed`. After a lane stretch, it's the most the rig may go at the

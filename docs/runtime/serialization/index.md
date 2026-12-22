@@ -14,9 +14,12 @@ serializer.saveFile(scene, "scenes/main.scene");
 serializer.loadFile("scenes/main.scene", scene); // adds to the scene's entities
 ```
 
-`load` adds entities to the scene; it doesn't clear what is already there. To
+`load` adds entities to the scene; it doesn't clear what is already there, and
+puts the file's [scene data](../../core/ecs/index.md#scene-data) into the
+scene's own. To
 replace a scene's contents, destroy its entities and call
-`scene.flushEntities()` first, and `scene.clearSceneData()`.
+`scene.flushEntities()` first, and `scene.resetSceneData()`,
+which sets the scene data back to its defaults.
 
 ## What is saved
 

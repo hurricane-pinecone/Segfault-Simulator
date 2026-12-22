@@ -875,9 +875,11 @@ void renderFromJson(const json& value, RenderSystem& render)
 // parameters were scene data kept them in its render settings: "lighting",
 // "wind" and "weather". They become its DirectionalLighting,
 // AmbientLighting, CelestialBodies, Clouds, Rain, Wind and ShaderGlobals,
-// each only if the scene hasn't got one (logged once).
-void convertRenderSceneData(const json& value, Scene& scene)
+// each only if the file's scene data (`saved`) hasn't got one (logged once).
+void convertRenderSceneData(const json& value, const json& saved, Scene& scene)
 {
+  const auto authored = [&saved](const char* type)
+  { return saved.is_object() && saved.contains(type); };
   // Each block on its own: one that isn't an object is logged and skipped.
   const auto block = [&value](const char* key)
   {
@@ -901,56 +903,61 @@ void convertRenderSceneData(const json& value, Scene& scene)
   bool converted = false;
 
   // The sun as the directional light; the ambient level and the sky colour as
-  // the ambient light; a moon above the horizon as a physical sky's, with
-  // the sun (a flat sky's moonlight is the game's to put in the directional
+  // the ambient light; both the sun and a moon above the horizon as a physical
+  // sky's (a flat sky's moonlight is the game's to put in the directional
   // light now: its colour and strength aren't kept).
-  if (!lighting.empty() && !scene.sceneData<const DirectionalLighting>())
+  if (!lighting.empty() && !authored("DirectionalLighting"))
   {
-    DirectionalLighting& light = scene.addSceneData<DirectionalLighting>();
+    DirectionalLighting& light = scene.requireSceneData<DirectionalLighting>();
     light.direction = vec3Or(lighting, "sunDirection", light.direction);
     light.color = vec3Or(lighting, "sunColor", light.color);
     light.intensity = jsonValueOr(lighting, "sunStrength", light.intensity);
     converted = true;
   }
 
-  if (!lighting.empty() && !scene.sceneData<const AmbientLighting>())
+  if (!lighting.empty() && !authored("AmbientLighting"))
   {
-    AmbientLighting& ambient = scene.addSceneData<AmbientLighting>();
+    AmbientLighting& ambient = scene.requireSceneData<AmbientLighting>();
     ambient.intensity = jsonValueOr(lighting, "ambient", ambient.intensity);
     ambient.skyColor = vec3Or(lighting, "skyColor", ambient.skyColor);
     converted = true;
   }
 
-  if (const glm::vec3 moon =
-          vec3Or(lighting, "moonDirection", glm::vec3(0.0f, 0.0f, -1.0f));
-      moon.z > 0.0f && !scene.sceneData<const CelestialBodies>())
+  if (!lighting.empty() && !authored("CelestialBodies"))
   {
-    CelestialBodies& bodies = scene.addSceneData<CelestialBodies>();
+    CelestialBodies& bodies = scene.requireSceneData<CelestialBodies>();
     bodies.sunDirection = vec3Or(lighting, "sunDirection", bodies.sunDirection);
-    bodies.moonDirection = moon;
-    bodies.moonPhase = jsonValueOr(lighting, "moonPhase", bodies.moonPhase);
+
+    if (const glm::vec3 moon =
+            vec3Or(lighting, "moonDirection", bodies.moonDirection);
+        moon.z > 0.0f)
+    {
+      bodies.moonDirection = moon;
+      bodies.moonPhase = jsonValueOr(lighting, "moonPhase", bodies.moonPhase);
+    }
+
     converted = true;
   }
 
   if ((lighting.contains("cloudCover") || weather.contains("cloudDarkness")) &&
-      !scene.sceneData<const Clouds>())
+      !authored("Clouds"))
   {
-    Clouds& clouds = scene.addSceneData<Clouds>();
+    Clouds& clouds = scene.requireSceneData<Clouds>();
     clouds.cover = jsonValueOr(lighting, "cloudCover", clouds.cover);
     clouds.darkness = jsonValueOr(weather, "cloudDarkness", clouds.darkness);
     converted = true;
   }
 
-  if (weather.contains("rain") && !scene.sceneData<const Rain>())
+  if (weather.contains("rain") && !authored("Rain"))
   {
-    scene.addSceneData<Rain>().intensity = jsonValueOr(weather, "rain", 0.0f);
+    scene.requireSceneData<Rain>().intensity =
+        jsonValueOr(weather, "rain", 0.0f);
     converted = true;
   }
 
-  if ((!wind.empty() || weather.contains("wind")) &&
-      !scene.sceneData<const Wind>())
+  if ((!wind.empty() || weather.contains("wind")) && !authored("Wind"))
   {
-    Wind& sceneWind = scene.addSceneData<Wind>();
+    Wind& sceneWind = scene.requireSceneData<Wind>();
     sceneWind.direction = jsonValueOr(wind, "direction", sceneWind.direction);
     sceneWind.gustiness = jsonValueOr(wind, "gustiness", sceneWind.gustiness);
 
@@ -969,9 +976,9 @@ void convertRenderSceneData(const json& value, Scene& scene)
   }
 
   if ((weather.contains("wetness") || weather.contains("puddles")) &&
-      !scene.sceneData<const ShaderGlobals>())
+      !authored("ShaderGlobals"))
   {
-    ShaderGlobals& globals = scene.addSceneData<ShaderGlobals>();
+    ShaderGlobals& globals = scene.requireSceneData<ShaderGlobals>();
     setShaderGlobal(globals, "wetness", jsonValueOr(weather, "wetness", 0.0f));
     setShaderGlobal(globals, "puddles", jsonValueOr(weather, "puddles", 0.0f));
     converted = true;
@@ -1086,7 +1093,9 @@ bool SceneSerializer::load(const json& in,
 
   resolveRefs(op.refs, scene, nullptr, nullptr, nullptr);
 
-  if (const auto data = in.find(SCENE_DATA_KEY); data != in.end())
+  const auto data = in.find(SCENE_DATA_KEY);
+
+  if (data != in.end())
     loadSceneData(*data, scene);
 
   if (!unresolvedTypes.empty())
@@ -1111,7 +1120,8 @@ bool SceneSerializer::load(const json& in,
     if (RenderSystem* renderSystem = scene.tryGetSystem<RenderSystem>())
       renderFromJson(*render, *renderSystem);
 
-    convertRenderSceneData(*render, scene);
+    convertRenderSceneData(
+        *render, data != in.end() ? *data : json::object(), scene);
   }
 
   if (scripts)
@@ -1374,14 +1384,7 @@ void SceneSerializer::loadSceneData(const json& data, Scene& scene) const
   std::string unregistered;
   // Kept rather than lost, to be saved back as read.
   const auto keep = [&scene](const std::string& typeName, const json& fields)
-  {
-    UnresolvedSceneData* unresolved = scene.sceneData<UnresolvedSceneData>();
-
-    if (!unresolved)
-      unresolved = &scene.addSceneData<UnresolvedSceneData>();
-
-    unresolved->types[typeName] = fields;
-  };
+  { scene.unresolvedSceneData().types[typeName] = fields; };
 
   for (const auto& [typeName, fields] : data.items())
   {
@@ -1404,15 +1407,10 @@ void SceneSerializer::loadSceneData(const json& data, Scene& scene) const
       continue;
     }
 
-    if (scene.sceneDataOf(*type))
-    {
-      LOG_WARN("Loading a scene's scene data: the scene has a " + typeName +
-               " already; kept it, skipped the file's");
-      continue;
-    }
-
-    if (void* made = scene.addSceneData(*type))
-      loadObject(*type, made, fields);
+    // Every registered type is there already, at its defaults: the file's
+    // values go into it.
+    if (void* object = scene.sceneDataOf(*type))
+      loadObject(*type, object, fields);
   }
 
   if (!unregistered.empty())
@@ -1648,11 +1646,9 @@ json SceneSerializer::saveSceneData(Scene& scene) const
         data[type.name] = saveObject(type, object);
 
   // Those that didn't load (type not registered) go back out as read.
-  if (const UnresolvedSceneData* unresolved =
-          scene.sceneData<const UnresolvedSceneData>())
-    for (const auto& [name, fields] : unresolved->types.items())
-      if (!data.contains(name))
-        data[name] = fields;
+  for (const auto& [name, fields] : scene.unresolvedSceneData().types.items())
+    if (!data.contains(name))
+      data[name] = fields;
 
   return data;
 }

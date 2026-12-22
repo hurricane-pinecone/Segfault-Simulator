@@ -1,9 +1,6 @@
 #include "engine/runtime/navigation/planningState.h"
 
-#include "engine/runtime/navigation/collisionSpace.h"
-
 #include <cstdint>
-#include <memory>
 #include <mutex>
 
 namespace sfs::nav
@@ -11,10 +8,7 @@ namespace sfs::nav
 
 PlanningState::PlanningState() : PlanningState(Settings{}) {}
 
-PlanningState::PlanningState(const Settings& settings)
-    : m_fields(std::make_shared<CollisionSpace::Fields>()), m_settings(settings)
-{
-}
+PlanningState::PlanningState(const Settings& settings) : m_settings(settings) {}
 
 void PlanningState::forget(uint64_t step)
 {

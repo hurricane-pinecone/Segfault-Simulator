@@ -11,6 +11,7 @@
 #include "engine/core/events/eventOwner.h"
 #include "engine/core/events/eventVerbs.h"
 #include "engine/core/logger/logger.h"
+#include "engine/core/reflection/reflection.h"
 #include "engine/core/util/profiling.h"
 #include "engine/core/util/typeKey.h"
 
@@ -30,6 +31,8 @@
 
 namespace sfs
 {
+
+Registry::Registry() { makeSceneData(); }
 
 Registry::~Registry()
 {
@@ -57,12 +60,6 @@ void Registry::clearRelations(const Entity& entity, std::size_t relation)
 {
   removeRelation(entity, relation);
   clearSources(entity, relation);
-}
-
-void Registry::clearSceneData()
-{
-  for (std::unique_ptr<void, void (*)(void*)>& data : m_sceneData)
-    data.reset();
 }
 
 Entity Registry::createEntity()
@@ -291,6 +288,12 @@ void Registry::removeRelation(const Entity& source, std::size_t relation)
 
   if (table && table->relation == relation && isValid(source))
     unrelate(source, *table);
+}
+
+void Registry::resetSceneData()
+{
+  m_sceneData.clear();
+  makeSceneData();
 }
 
 void Registry::runServices()
@@ -654,6 +657,13 @@ uint32_t Registry::listOf(const QuerySignature& signature)
   return index;
 }
 
+void Registry::makeSceneData()
+{
+  for (const reflect::TypeInfo& type : reflect::types().types())
+    if (type.kind == reflect::TypeKind::SceneData && type.sceneData.make)
+      type.sceneData.make(*this);
+}
+
 void Registry::markRemoving(Entity::EntityId id)
 {
   const Signature& components = m_entityComponentSignatures[id];
@@ -843,10 +853,12 @@ bool Registry::removing(Entity::EntityId id) const
   return !alive(id) || (id < m_removing.size() && m_removing[id] != 0);
 }
 
-void Registry::sceneDataExists(std::string_view type)
+void Registry::sceneDataMissing(std::string_view type)
 {
-  LOG_ERROR("addSceneData<" + detail::readableTypeName(type) +
-            ">: the scene has one already; kept it, nothing added");
+  LOG_ERROR("requireSceneData<" + detail::readableTypeName(type) +
+            ">: the scene has none (is the type registered? sfs-codegen "
+            "registers every [[sfs::scene_data]] type it reads); made one at "
+            "its defaults");
 }
 
 bool Registry::settleEnd(Entity::EntityId id,

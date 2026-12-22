@@ -19,40 +19,36 @@ constexpr float MOST = 4.0f;
 
 void ComboSystem::create()
 {
-  registry->addSceneData<Combo>();
   events().on<ZombieKilledEvent>(this, &ComboSystem::onZombieKilled);
 }
 
 void ComboSystem::update(double deltaTime)
 {
-  Combo* combo = registry->sceneData<Combo>();
+  Combo& combo = registry->requireSceneData<Combo>();
 
-  if (!combo || combo->count == 0)
+  if (combo.count == 0)
     return;
 
-  combo->left -= static_cast<float>(deltaTime);
+  combo.left -= static_cast<float>(deltaTime);
 
-  if (combo->left > 0.0f)
+  if (combo.left > 0.0f)
     return;
 
-  combo->count = 0;
-  combo->left = 0.0f;
-  combo->multiplier = 1.0f;
+  combo.count = 0;
+  combo.left = 0.0f;
+  combo.multiplier = 1.0f;
 }
 
 void ComboSystem::onZombieKilled(const ZombieKilledEvent&)
 {
-  Combo* combo = registry->sceneData<Combo>();
+  Combo& combo = registry->requireSceneData<Combo>();
 
-  if (!combo)
-    return;
-
-  ++combo->count;
-  combo->left = COMBO_WINDOW;
-  combo->best = std::max(combo->best, combo->count);
+  ++combo.count;
+  combo.left = COMBO_WINDOW;
+  combo.best = std::max(combo.best, combo.count);
   // Whole steps only: the multiplier rises once every KILLS_A_STEP kills.
-  const int steps = combo->count / KILLS_A_STEP;
-  combo->multiplier = std::min(1.0f + STEP * static_cast<float>(steps), MOST);
+  const int steps = combo.count / KILLS_A_STEP;
+  combo.multiplier = std::min(1.0f + STEP * static_cast<float>(steps), MOST);
 }
 
 } // namespace rotgut

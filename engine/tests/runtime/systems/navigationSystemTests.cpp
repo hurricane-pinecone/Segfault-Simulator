@@ -17,20 +17,21 @@
 #include "engine/core/jobs/workerPool.h"
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/reflection/registration.h"
+#include "engine/core/sceneData/gravity.h"
 #include "engine/core/util/profiling.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/facilities/navigation.h"
-#include "engine/runtime/facilities/physics3D.h"
 #include "engine/runtime/navigation/agentEvent.h"
 #include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/agentState.h"
-#include "engine/runtime/navigation/coarseGraph.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/fleet.h"
+#include "engine/runtime/navigation/footprintCheck.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/ground.h"
 #include "engine/runtime/navigation/planScheduler.h"
-#include "engine/runtime/navigation/space.h"
+#include "engine/runtime/navigation/shape.h"
 #include "engine/runtime/navigation/traffic.h"
 #include "engine/runtime/navigation/trafficState.h"
 #include "engine/runtime/navigation/vehicle/speedProfile.h"
@@ -41,7 +42,6 @@
 #include "engine/runtime/scriptableObjects/scriptableObjects.h"
 #include "engine/runtime/scripting/scriptRegistry.h"
 #include "engine/runtime/systems/navigationSystem.h"
-#include "engine/runtime/systems/physicsSystem3D.h"
 
 #include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/matrix_transform.hpp>
@@ -207,7 +207,6 @@ struct Specs
   AssetId truck;
 };
 
-// A scene with the physics and the navigation.
 /**
  * An agent's navigation state, as its fleet keeps it on its entity.
  * @param agent the agent
@@ -229,6 +228,10 @@ nav::AgentStatus statusOf(const Entity& agent)
   return state ? state->status : nav::AgentStatus::Idle;
 }
 
+/**
+ * A scene with the navigation and no physics: what's solid is the costmap the
+ * navigation builds from the collider components itself.
+ */
 struct World
 {
   World() = default;
@@ -344,8 +347,6 @@ struct World
                                     ? std::optional(JobSystem::LockstepTiming{})
                                     : std::nullopt,
                     .workers = workers}};
-  /** Its physics. */
-  PhysicsSystem3D& physics = scene.addSystem<PhysicsSystem3D>();
   /** Its navigation. */
   NavigationSystem& navigation = scene.addSystem<NavigationSystem>();
   /** What the navigation's agents heard, read after each frame. */
@@ -363,6 +364,65 @@ const nav::AgentSpec* specOf(World& world, nav::AgentId id)
 {
   const NavAgentState* state = agentState(world.scene.getEntity(id));
   return state ? &state->spec : nullptr;
+}
+
+/**
+ * Whether an entity's shapes are in a costmap anywhere near a point.
+ * @param map the costmap
+ * @param entity the entity
+ * @param at where to look
+ * @return true when one of its shapes meets 2 m round the point
+ */
+bool holds(const nav::CostmapSnapshot* map, const Entity& entity, glm::vec2 at)
+{
+  if (!map)
+    return false;
+
+  std::vector<nav::Shape> near;
+  map->shapesIn({at - 2.0f, at + 2.0f}, near);
+  return std::ranges::any_of(near,
+                             [&](const nav::Shape& shape)
+                             { return shape.entity == entity.getId(); });
+}
+
+/**
+ * Whether a small box standing at a point touches anything in a world, by
+ * THE check.
+ * @param world the world
+ * @param box the box
+ * @param at where it stands, facing +X
+ * @return true when it touches its costmap or its overlay
+ */
+bool touchesIn(const nav::World& world, const nav::Box3& box, glm::vec2 at)
+{
+  if (!world.map)
+    return false;
+
+  const nav::CheckBody body =
+      nav::checkBodyOf(std::span<const nav::Box3>(&box, 1), 0.0f);
+  return nav::hitAt(body,
+                    {at, 0.0f},
+                    world.map->ground(),
+                    glm::vec2(0.0f),
+                    {.map = world.map.get(), .overlay = world.overlay.get()})
+      .has_value();
+}
+
+/**
+ * Steps a world till its costmap is another than one it had, at most 600
+ * frames.
+ * @param world the world
+ * @param than the costmap it had
+ * @return the one it has after
+ */
+std::shared_ptr<const nav::CostmapSnapshot>
+nextMap(World& world, const std::shared_ptr<const nav::CostmapSnapshot>& than)
+{
+  for (int frame = 0; frame < 600 && world.navigation.world().map == than;
+       ++frame)
+    world.step();
+
+  return world.navigation.world().map;
 }
 
 /**
@@ -461,15 +521,20 @@ int main()
     CHECK(legs.size() == 1 && std::any_cast<int>(legs.front()) == 42);
   }
 
-  TEST("an agent sent past a wall should drive round it and arrive, its "
-       "transform moved by the system")
+  TEST("in a scene with no physics, an agent sent past a wall of collider "
+       "components should drive round it and arrive, its transform moved by "
+       "the system")
   {
     Specs specs;
     World world;
-    world.solid({12.0f, 0.0f, 1.0f}, {1.0f, 8.0f, 2.0f});
+    Entity wall = world.solid({12.0f, 0.0f, 1.0f}, {1.0f, 8.0f, 2.0f});
     Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
-    // The physics picks up its bodies.
+    // The first costmap is built at the first update: the wall in it, the
+    // agent's own collider not.
     world.scene.update(FRAME);
+    const nav::CostmapSnapshot* map = world.navigation.world().map.get();
+    CHECK(holds(map, wall, {12.0f, 0.0f}));
+    CHECK(!holds(map, car, {0.0f, 0.0f}));
     world.navigation.requestGoal(car, {.pose = {{24.0f, 0.0f}, 0.0f}});
     const auto events = world.run(car, 90.0);
     CHECK(statusOf(car) == nav::AgentStatus::Arrived);
@@ -485,14 +550,14 @@ int main()
   }
 
   TEST("in lockstep an agent sent past a wall should arrive at the same "
-       "frame and place on 1 and 8 real threads, its coarse graph delivered "
-       "at a frame boundary")
+       "frame and place on 1 and 8 real threads, the costmap there from the "
+       "first frame")
   {
     struct Drive
     {
       int frames = 0;
       glm::vec3 at{0.0f};
-      bool graphAtFirstFrame = false;
+      bool mapAtFirstFrame = false;
     };
 
     const auto drive = [](unsigned threads)
@@ -503,10 +568,8 @@ int main()
       world.solid({12.0f, 0.0f, 1.0f}, {1.0f, 8.0f, 2.0f});
       Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
       Drive out;
-      // The physics picks up its bodies; the coarse graph is asked for.
       world.scene.update(FRAME);
-      world.scene.update(FRAME);
-      out.graphAtFirstFrame = world.navigation.fleet().world().graph != nullptr;
+      out.mapAtFirstFrame = world.navigation.world().map != nullptr;
       world.navigation.requestGoal(car, {.pose = {{24.0f, 0.0f}, 0.0f}});
 
       for (; out.frames < 90 * 60; ++out.frames)
@@ -525,7 +588,7 @@ int main()
     CHECK(glm::length(glm::vec2(one.at) - glm::vec2(24.0f, 0.0f)) < 0.1f);
     CHECK(one.frames == eight.frames);
     CHECK(one.at == eight.at);
-    CHECK(one.graphAtFirstFrame && eight.graphAtFirstFrame);
+    CHECK(one.mapAtFirstFrame && eight.mapAtFirstFrame);
   }
 
   TEST("an agent's news should be sent as nav::AgentEvent about its entity, "
@@ -594,206 +657,224 @@ int main()
     CHECK(blockers > 0u);
   }
 
-  TEST("a game's coarse edges (its worn tracks) should be put on the coarse "
-       "graph on the scheduler, and on again when they change, the graph "
-       "plans held keep as it was")
+  TEST("only obstacles added, moved or removed should be taken as changed, "
+       "however many stand")
   {
-    Specs specs;
     World world;
-    world.solid({12.0f, 0.0f, 1.0f}, {1.0f, 8.0f, 2.0f});
-    Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
-    // Frames till the graph has `edges` edges: each waits for the scheduler,
-    // so it's in within a couple. If it isn't in 600, what the frames saw is
-    // printed: how often the physics changed, what the scheduler ran, the
-    // graphs that came.
-    const auto graphWith = [&](std::size_t edges)
-    {
-      int revisions = 0;
-      int graphs = 0;
-      uint64_t revision = world.physics.revision();
-      const nav::CoarseGraph* last = nullptr;
 
-      for (int frame = 0; frame < 600; ++frame)
+    for (int i = 0; i < 3000; ++i)
+      world.solid({4.0f * static_cast<float>(i % 60),
+                   20.0f + 5.0f * static_cast<float>(i / 60),
+                   1.0f},
+                  {0.6f, 0.6f, 2.0f});
+
+    // Frames as a game runs them: its update, then its render phase, whose
+    // transform pass makes the world caches the scan compares.
+    const auto frames = [&world](int count)
+    {
+      for (int i = 0; i < count; ++i)
       {
         world.step();
-        const auto& g = world.navigation.fleet().world().graph;
-
-        if (g && g->edges().size() == edges)
-          return g;
-
-        revisions += world.physics.revision() != revision;
-        revision = world.physics.revision();
-        graphs += g && g.get() != last;
-        last = g.get();
+        world.scene.render();
       }
-
-      const nav::PlanScheduler::Stats stats =
-          world.navigation.scheduler().stats();
-      std::printf("      no graph of %zu edges in 600 frames: the physics "
-                  "changed in %d, %d graphs came (the last of %zu edges), the "
-                  "scheduler took %llu jobs, ran %llu steps, has %zu pending\n",
-                  edges,
-                  revisions,
-                  graphs,
-                  last ? last->edges().size() : 0,
-                  static_cast<unsigned long long>(stats.jobs),
-                  static_cast<unsigned long long>(stats.steps),
-                  world.navigation.scheduler().pending());
-      return std::shared_ptr<const nav::CoarseGraph>();
     };
-    const auto plain = graphWith(0);
-    CHECK(plain != nullptr);
-    const nav::CoarseGraph::Edge a{{0.0f, -6.0f}, {20.0f, -6.0f}, 0.85f, 2.0f};
-    const nav::CoarseGraph::Edge b{{20.0f, -6.0f}, {24.0f, 0.0f}, 0.85f, 2.0f};
-    world.navigation.setCoarseEdges({a, b});
-    const auto worn = graphWith(2);
-    CHECK(worn != nullptr && worn != plain);
-    CHECK(plain && plain->edges().empty());
-    world.navigation.setCoarseEdges({b});
-    const auto less = graphWith(1);
-    CHECK(less != nullptr && less->edges().front() == b);
-    CHECK(world.navigation.coarseEdges().size() == 1u);
-    (void)car;
-  }
-
-  TEST("the profiler should be told why the statics were frozen again: a "
-       "body added, moved or removed")
-  {
+    // How many obstacles the profiler has been told changed in all.
     const std::filesystem::path report =
-        std::filesystem::temp_directory_path() / "sfs-statics-frozen.json";
-    profiling::configure({.report = report});
+        std::filesystem::temp_directory_path() / "sfs-obstacles-changed.json";
+    const auto changed = [&report]
     {
-      World world;
-      Entity wall = world.solid({12.0f, 0.0f, 1.0f}, {1.0f, 8.0f, 2.0f});
-      world.step();
-      wall.getComponent<TransformComponent>()->position = {16.0f, 0.0f, 1.0f};
-      world.step();
-      world.scene.destroyEntity(wall);
-      world.step();
-      world.step();
-    }
-    profiling::endFrame();
-    profiling::finish();
-    profiling::configure({});
-    std::ifstream in(report);
-    const nlohmann::json counters = nlohmann::json::parse(in, nullptr, false)
-                                        .value("counters", nlohmann::json());
-    const auto total = [&counters](const std::string& name)
-    {
+      profiling::endFrame();
+      profiling::finish();
+      std::ifstream in(report);
+      const nlohmann::json counters = nlohmann::json::parse(in, nullptr, false)
+                                          .value("counters", nlohmann::json());
+
       for (const nlohmann::json& row : counters)
-        if (row.value("name", "") == name)
+        if (row.value("name", "") == "navigation/obstacles changed")
           return row.value("total", uint64_t{0});
 
       return uint64_t{0};
     };
-    CHECK(total("navigation/statics frozen") >= 3u);
-    CHECK(total("navigation/statics added") >= 1u);
-    CHECK(total("navigation/statics moved") >= 1u);
-    CHECK(total("navigation/statics removed") >= 1u);
+    profiling::configure({.report = report});
+    frames(2);
+    const uint64_t built = changed();
+    CHECK(built >= 3000u);
+    frames(60);
+    CHECK(changed() == built);
+
+    Entity wall = world.solid({12.0f, 0.0f, 1.0f}, {1.0f, 8.0f, 2.0f});
+    frames(2);
+    const uint64_t added = changed();
+    CHECK(added > built);
+    wall.getComponent<TransformComponent>()->position = {16.0f, 0.0f, 1.0f};
+    frames(2);
+    const uint64_t moved = changed();
+    CHECK(moved > added);
+    world.scene.destroyEntity(wall);
+    frames(2);
+    CHECK(changed() > moved);
+    profiling::configure({});
     std::filesystem::remove(report);
   }
 
-  TEST("the coarse graph should be built again only when the frozen "
-       "colliders hold other bodies: an agent's own part or a dynamic body "
-       "keeps it, a parked kinematic body doesn't, and plans keep the old "
-       "graph till the new one is in")
+  TEST("the costmap should change only when what's solid does: an agent's "
+       "own collider or a dynamic body leaves it as it was, a parked "
+       "kinematic body is built in, and plans keep the old costmap till the "
+       "new one is in")
   {
     Specs specs;
     World world;
     world.solid({12.0f, 0.0f, 1.0f}, {1.0f, 8.0f, 2.0f});
     Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
+    world.step();
+    const std::shared_ptr<const nav::CostmapSnapshot> before =
+        world.navigation.world().map;
+    CHECK(before != nullptr);
 
-    for (int frame = 0; frame < 600 && !world.navigation.fleet().world().graph;
-         ++frame)
-      world.step();
-
-    const nav::World before = world.navigation.fleet().world();
-    CHECK(before.graph != nullptr);
-
-    // The agent's own collider grows, so its body is built again, and a
-    // dynamic box comes: the space and the graph stay as they were.
+    // The agent's own collider grows and a dynamic box comes: neither is an
+    // obstacle, so the costmap stays the one it was.
     car.getComponent<BoxCollider3DComponent>()->size.z = 2.0f;
     Entity crate = world.solid({-6.0f, -6.0f, 3.0f}, {1.0f, 1.0f, 1.0f});
     crate.addComponent<RigidBody3DComponent>();
-    const uint64_t revision = world.physics.revision();
 
     for (int frame = 0; frame < 30; ++frame)
       world.step();
 
-    CHECK(world.physics.revision() != revision);
-    CHECK(world.navigation.fleet().world().space == before.space);
-    CHECK(world.navigation.fleet().world().graph == before.graph);
+    CHECK(world.navigation.world().map == before);
 
-    // A kinematic box is parked, an obstacle to plan round: the graph is
-    // built again, the old one planned with meanwhile.
+    // A kinematic box is parked, an obstacle to plan round: it's built in,
+    // the old costmap planned with meanwhile.
     Entity parked = world.solid({6.0f, -6.0f, 0.5f}, {1.0f, 1.0f, 1.0f});
     RigidBody3DComponent body;
     body.kinematic = true;
     parked.addComponent<RigidBody3DComponent>(body);
-    std::shared_ptr<const nav::CoarseGraph> graph = before.graph;
+    std::shared_ptr<const nav::CostmapSnapshot> map = before;
     bool keptMeanwhile = true;
 
-    for (int frame = 0; frame < 600 && graph == before.graph; ++frame)
+    for (int frame = 0; frame < 600 && map == before; ++frame)
     {
       world.step();
-      graph = world.navigation.fleet().world().graph;
-      keptMeanwhile = keptMeanwhile && graph != nullptr;
+      map = world.navigation.world().map;
+      keptMeanwhile = keptMeanwhile && map != nullptr;
     }
 
     CHECK(keptMeanwhile);
-    CHECK(graph != nullptr && graph != before.graph);
-    CHECK(world.navigation.fleet().world().space != before.space);
+    CHECK(map != nullptr && map != before);
+    CHECK(holds(map.get(), parked, {6.0f, -6.0f}));
+    CHECK(!holds(map.get(), crate, {-6.0f, -6.0f}));
+    CHECK(!holds(before.get(), parked, {6.0f, -6.0f}));
   }
 
-  TEST("a new ground should go for what's planned and checked after it, over "
-       "the same frozen colliders and coarse graph, and a space held from "
-       "before should keep the ground it had")
+  TEST("a kinematic door that moves should be built into the next costmap "
+       "where it went, its change met only near it, the tiles far from it "
+       "shared with the costmap before")
+  {
+    World world;
+    Entity door = world.solid({6.0f, 0.0f, 1.0f}, {0.2f, 3.0f, 2.0f});
+    RigidBody3DComponent body;
+    body.kinematic = true;
+    door.addComponent<RigidBody3DComponent>(body);
+    // A post far off, so the costmap has tiles there to share.
+    world.solid({60.0f, 40.0f, 1.0f}, {0.3f, 0.3f, 2.0f});
+    world.step();
+    const std::shared_ptr<const nav::CostmapSnapshot> before =
+        world.navigation.world().map;
+    CHECK(holds(before.get(), door, {6.0f, 0.0f}));
+
+    // It swings open: moved 3 m along its own line.
+    door.getComponent<TransformComponent>()->position = {6.0f, 3.0f, 1.0f};
+    const std::shared_ptr<const nav::CostmapSnapshot> after =
+        nextMap(world, before);
+    CHECK(after != nullptr && after != before);
+
+    if (!before || !after || after == before)
+      break;
+
+    CHECK(after->revision() > before->revision());
+    CHECK(holds(after.get(), door, {6.0f, 3.0f}));
+    CHECK(
+        after->changedSince(before->revision(), {{5.0f, -1.0f}, {7.0f, 1.0f}}));
+    CHECK(!after->changedSince(
+        before->revision(), {{59.0f, 39.0f}, {61.0f, 41.0f}}));
+    CHECK(after->sharesTile(*before, {60.0f, 40.0f}));
+    CHECK(
+        !after->changedSince(after->revision(), {{5.0f, -1.0f}, {7.0f, 1.0f}}));
+  }
+
+  TEST("a parked trailer should be solid to plans till it's hitched, then "
+       "the agent's own part, and solid again once it's unhitched")
   {
     Specs specs;
     World world;
-    world.solid({12.0f, 0.0f, 1.0f}, {1.0f, 8.0f, 2.0f});
     Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
+    Entity trailer = world.solid({-6.0f, 0.0f, 0.5f}, {4.0f, 2.0f, 1.0f});
+    world.step();
+    const glm::vec2 at{-6.0f, 0.0f};
+    CHECK(holds(world.navigation.world().map.get(), trailer, at));
 
-    for (int frame = 0; frame < 600 && !world.navigation.fleet().world().graph;
-         ++frame)
-      world.step();
+    NavHitch towed;
+    towed.towed = trailer;
+    car.getComponent<NavAgentComponent>()->hitch = towed;
+    std::shared_ptr<const nav::CostmapSnapshot> map =
+        nextMap(world, world.navigation.world().map);
+    CHECK(!holds(map.get(), trailer, at));
 
-    const nav::World before = world.navigation.fleet().world();
-    const uint64_t revision = world.physics.revision();
-    CHECK(before.graph != nullptr);
-    CHECK(before.space != nullptr);
+    car.getComponent<NavAgentComponent>()->hitch.reset();
+    map = nextMap(world, map);
+    CHECK(holds(map.get(), trailer, at));
+  }
 
-    if (before.graph && before.space)
+  TEST("a new ground should go for what's planned and checked after it, over "
+       "the same colliders, and a costmap held from before should keep the "
+       "ground it had")
+  {
+    World world;
+    world.solid({12.0f, 0.0f, 1.0f}, {1.0f, 8.0f, 2.0f});
+    world.step();
+    const nav::World before = world.navigation.world();
+    CHECK(before.map != nullptr);
+
+    // A box from 0.3 m to 1.5 m up meets the 2 m wall on level ground, and
+    // clears it on ground 5 m up, where the wall's top is below its bottom.
+    const nav::Box3 box{.back = -1.0f,
+                        .bottom = 0.3f,
+                        .front = 1.0f,
+                        .half = 1.0f,
+                        .top = 1.5f};
+    const glm::vec2 atWall{12.0f, 0.0f};
+    CHECK(touchesIn(before, box, atWall));
+
+    world.navigation.setGround(std::make_shared<nav::LevelGround>(5.0f));
+    const std::shared_ptr<const nav::CostmapSnapshot> map =
+        nextMap(world, before.map);
+    CHECK(map != nullptr && map != before.map);
+    CHECK(!touchesIn(world.navigation.world(), box, atWall));
+    CHECK(touchesIn(before, box, atWall));
+  }
+
+  TEST("an agent's weight should come from the scene's Gravity: on a scene "
+       "pulling with half of it, it corners at half the sideways "
+       "acceleration")
+  {
+    const auto cornering = [](float pull)
     {
-      // A box from 0.3 m to 1.5 m up meets the 2 m wall on level ground, and
-      // clears it on ground 5 m up, where the wall's top is below its bottom.
-      const nav::Box3 box{.back = -1.0f,
-                          .bottom = 0.3f,
-                          .front = 1.0f,
-                          .half = 1.0f,
-                          .top = 1.5f};
-      const nav::Pose2 atWall{{12.0f, 0.0f}, 0.0f};
-      const auto probeOf = [&](const nav::Space& space)
-      {
-        return space.prepare(
-            std::span<const nav::Box3>(&box, 1), 0.0f, 0.0f, 0.0f);
-      };
-      CHECK(!before.space->fits(probeOf(*before.space).get(), atWall));
+      Specs specs;
+      World world;
 
-      world.navigation.setGround(std::make_shared<nav::LevelGround>(5.0f));
-      world.step();
-      const nav::World after = world.navigation.fleet().world();
-      CHECK(after.space != nullptr && after.space != before.space);
-      CHECK(after.graph == before.graph);
-      CHECK(world.physics.revision() == revision);
+      if (pull != STANDARD_GRAVITY)
+        world.scene.requireSceneData<Gravity>().acceleration = {
+            0.0f, 0.0f, -pull};
 
-      if (after.space)
-        CHECK(after.space->fits(probeOf(*after.space).get(), atWall));
-
-      CHECK(!before.space->fits(probeOf(*before.space).get(), atWall));
-    }
-
-    (void)car;
+      Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
+      world.scene.update(FRAME);
+      const nav::AgentSpec* spec =
+          specOf(world, static_cast<nav::AgentId>(car.getId()));
+      return spec ? spec->lateralAccel : 0.0f;
+    };
+    const float standard = cornering(STANDARD_GRAVITY);
+    const float half = cornering(0.5f * STANDARD_GRAVITY);
+    CHECK(standard > 0.0f);
+    CHECK(std::abs(half - 0.5f * standard) < 1.0e-3f * standard);
   }
 
   TEST("a player at the wheel should drive the agent from where it was put, "
@@ -859,15 +940,12 @@ int main()
     nav::AgentSpec slippery;
     nav::vehicle::Rig rig;
     rig.effort = 1.0f;
-    nav::vehicle::applySpec(
-        alone, spec, rig, facility::Physics3D::STANDARD_GRAVITY);
+    nav::vehicle::applySpec(alone, spec, rig, STANDARD_GRAVITY);
     rig.extraMass = 5000.0f;
-    nav::vehicle::applySpec(
-        towing, spec, rig, facility::Physics3D::STANDARD_GRAVITY);
+    nav::vehicle::applySpec(towing, spec, rig, STANDARD_GRAVITY);
     rig.extraMass = 0.0f;
     rig.grip = 0.2f;
-    nav::vehicle::applySpec(
-        slippery, spec, rig, facility::Physics3D::STANDARD_GRAVITY);
+    nav::vehicle::applySpec(slippery, spec, rig, STANDARD_GRAVITY);
     CHECK(alone.accel > 0.0f && towing.accel < alone.accel * 0.6f);
     CHECK(towing.brake < alone.brake * 0.6f);
     CHECK(slippery.lateralAccel < alone.lateralAccel * 0.5f);
@@ -896,8 +974,7 @@ int main()
     nav::vehicle::Rig rig = given;
     rig.effort = NavAgentComponent{}.effort;
     nav::AgentSpec planned;
-    nav::vehicle::applySpec(
-        planned, *ref.get(), rig, facility::Physics3D::STANDARD_GRAVITY);
+    nav::vehicle::applySpec(planned, *ref.get(), rig, STANDARD_GRAVITY);
 
     if (driven)
     {
@@ -912,8 +989,7 @@ int main()
     given.extraMass = 1300.25f;
     world.scene.update(FRAME);
     rig.extraMass = given.extraMass;
-    nav::vehicle::applySpec(
-        planned, *ref.get(), rig, facility::Physics3D::STANDARD_GRAVITY);
+    nav::vehicle::applySpec(planned, *ref.get(), rig, STANDARD_GRAVITY);
     CHECK(specOf(world, truck.getId())->accel == planned.accel);
     // Its spec edited as the editor edits it, saved and read again in place:
     // the stand at a change of direction is re-derived too.
@@ -930,8 +1006,7 @@ int main()
     VehicleSpec measure;
     measure.wheelbase = 0.0f;
     nav::AgentSpec measured;
-    nav::vehicle::applySpec(
-        measured, measure, given, facility::Physics3D::STANDARD_GRAVITY);
+    nav::vehicle::applySpec(measured, measure, given, STANDARD_GRAVITY);
     CHECK(measured.wheelbase == 1.1f);
     CHECK(std::abs(measured.minRadius -
                    1.1f / std::tan(glm::radians(measure.maxSteerAngle))) <
@@ -1261,14 +1336,7 @@ int main()
                           .shift = 0.0f,
                           .top = 1.0f};
     const auto touches = [&](const nav::World& w, glm::vec2 at)
-    {
-      if (!w.space)
-        return false;
-
-      const std::shared_ptr<const void> prepared = w.space->prepare(
-          std::span<const nav::Box3>(&probe, 1), 0.0f, 0.0f, 0.0f);
-      return w.space->hit(prepared.get(), {at, 0.0f}).has_value();
-    };
+    { return touchesIn(w, probe, at); };
     const glm::vec2 atWall{10.0f, 0.0f};
     const glm::vec2 atOther{0.0f, 10.0f};
 

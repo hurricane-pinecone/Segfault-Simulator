@@ -2,10 +2,15 @@
 #include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/agentState.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/fleet.h"
+#include "engine/runtime/navigation/footprintCheck.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/ground.h"
 #include "engine/runtime/navigation/traffic.h"
 #include "engine/runtime/navigation/trafficState.h"
+
+#include <glm/glm/ext/vector_float2.hpp>
 
 #include <algorithm>
 #include <array>
@@ -37,7 +42,6 @@ void Fleet::claim(AgentId id, NavAgentState& a, float dt)
   a.kind->footprintInto(a.spec, a.where(), a.hitchNow(), c.body);
   c.here = c.body.size();
   c.escapeReach = a.kind->escapeReach();
-  c.gap = a.kind->gap();
   c.standing = a.standing();
   c.solid = obstacle(a, speedCapOf(id));
   c.still = std::abs(a.speed()) < STILL;
@@ -150,7 +154,7 @@ void Fleet::zones(NavAgentState& a,
 {
   const AgentPath* path = a.motion->path();
 
-  if (!path || !m_world.space || a.spec.boxes.empty())
+  if (!path || !m_world.map || a.spec.boxes.empty())
     return;
 
   const std::vector<AgentPath::Sample>& p = path->samples;
@@ -172,7 +176,7 @@ void Fleet::zones(NavAgentState& a,
     a.narrows.clear();
     const BoxBounds all = boundsOf(a.spec.boxes);
     const float gap = m_traffic.margin();
-    std::array<std::shared_ptr<const void>, 2> probe;
+    std::array<CheckBody, 2> probe;
 
     for (int side = 0; side < 2; ++side)
     {
@@ -183,11 +187,12 @@ void Fleet::zones(NavAgentState& a,
                    .half = all.half,
                    .shift = (side ? 1.0f : -1.0f) * (2.0f * all.half + gap),
                    .top = all.top};
-      probe[side] =
-          m_world.space->prepare(std::span<const Box3>(&b, 1), 0.0f, 0.0f);
+      probe[side] = checkBodyOf(std::span<const Box3>(&b, 1), 0.0f);
     }
 
     const float length = all.front - all.back;
+    const Obstacles statics{.map = m_world.map.get()};
+    const Ground* ground = m_world.map->ground();
     float last = -1.0e9f;
 
     for (const AgentPath::Sample& q : p)
@@ -195,8 +200,8 @@ void Fleet::zones(NavAgentState& a,
       if (!spaced(q.s, last, &q == &p.back()))
         continue;
 
-      if (m_world.space->fits(probe[0].get(), q.pose) ||
-          m_world.space->fits(probe[1].get(), q.pose))
+      if (!hitAt(probe[0], q.pose, ground, glm::vec2(0.0f), statics) ||
+          !hitAt(probe[1], q.pose, ground, glm::vec2(0.0f), statics))
         continue;
 
       if (!a.narrows.empty() && q.s - a.narrows.back().second < 2.0f * length)

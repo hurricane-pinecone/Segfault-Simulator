@@ -7,6 +7,7 @@
 #include "engine/core/ecs/entity.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/rendering/camera.h"
+#include "engine/core/sceneData/gravity.h"
 #include "engine/core/sceneData/physicsLayers3D.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/facilities/physics3D.h"
@@ -30,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <span>
 #include <thread>
 #include <vector>
@@ -728,15 +730,23 @@ int main()
     CHECK(listener.lastOther == floor);
   }
 
-  TEST("a snapshot should answer overlaps exactly, turned, by layer, leaving "
-       "out what it's told to")
+  TEST("a collision world should answer overlaps exactly, turned, by layer, "
+       "leaving out what it's told to")
   {
-    World world;
-    Entity post = world.box({0.0f, 0.0f, 0.6f}, {0.2f, 0.2f, 1.2f}, false);
-    Entity wall = world.box({5.0f, 0.0f, 1.0f}, {0.2f, 4.0f, 2.0f}, false);
-    wall.getComponent<BoxCollider3DComponent>()->layer = 3;
-    world.run(FRAME);
-    const auto frozen = world.physics.snapshot();
+    // A post 0.2 x 0.2 x 1.2 m at the origin, and a wall on layer 3.
+    const uint64_t post = 7;
+    const uint64_t wall = 9;
+    const CollisionWorld3D::Body bodies[] = {
+        {.id = post,
+         .position = {0.0f, 0.0f, 0.6f},
+         .shapes = {CollisionShape3D{
+             CollisionShape3D::Kind::Box, {0.2f, 0.2f, 1.2f}}}},
+        {.id = wall,
+         .layer = 3,
+         .position = {5.0f, 0.0f, 1.0f},
+         .shapes = {CollisionShape3D{
+             CollisionShape3D::Kind::Box, {0.2f, 4.0f, 2.0f}}}}};
+    const auto frozen = std::make_shared<const CollisionWorld3D>(bodies);
     CHECK(frozen->size() == 2);
     // A 2 x 1 x 1 box standing on the ground.
     const CollisionShape3D box{
@@ -755,36 +765,32 @@ int main()
     CHECK(frozen->overlaps(probe, {4.5f, 0.0f, 0.0f}, yawRotation(0.0f)));
     CHECK(!frozen->overlaps(
         probe, {4.5f, 0.0f, 0.0f}, yawRotation(0.0f), ~(1u << 3)));
-    const uint64_t skip[] = {wall.getId()};
+    const uint64_t skip[] = {wall};
     CHECK(!frozen->overlaps(
         probe, {4.5f, 0.0f, 0.0f}, yawRotation(0.0f), ~0u, skip));
     const auto hit =
         frozen->overlap(probe, {1.0f, 0.0f, 0.0f}, yawRotation(0.0f));
-    CHECK(hit && hit->id == post.getId() && hit->depth > 0.05f);
+    CHECK(hit && hit->id == post && hit->depth > 0.05f);
     // Swept along x from -3 m: it meets the post's side after 1.89 of 6 m.
     const auto along = frozen->cast(
         probe, {-3.0f, 0.0f, 0.0f}, yawRotation(0.0f), {3.0f, 0.0f, 0.0f});
     CHECK(along && testing::approx(*along * 6.0f, 1.89f, 0.02f));
   }
 
-  TEST("a snapshot should stay as it was when the scene changes, and be "
-       "queried from several threads at once")
+  TEST("a collision world should be queried from several threads at once")
   {
-    World world;
-    Entity post = world.box({0.0f, 0.0f, 0.5f}, {0.5f, 0.5f, 1.0f}, false);
-    world.run(FRAME);
-    const uint64_t before = world.physics.revision();
-    const auto frozen = world.physics.snapshot();
-    hierarchy::setWorldMatrix(
-        post, TransformComponent({10.0f, 0.0f, 0.5f}).matrix());
-    world.run(FRAME);
-    CHECK(world.physics.revision() != before);
+    const CollisionWorld3D::Body post{
+        .id = 1,
+        .position = {0.0f, 0.0f, 0.5f},
+        .shapes = {
+            CollisionShape3D{CollisionShape3D::Kind::Box, {0.5f, 0.5f, 1.0f}}}};
+    const auto frozen =
+        std::make_shared<const CollisionWorld3D>(std::span(&post, 1));
     const CollisionShape3D ball{
         CollisionShape3D::Kind::Sphere, {0.3f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.5f}};
     const CollisionWorld3D::Probe probe(std::span(&ball, 1));
     CHECK(frozen->overlaps(probe, {0.0f, 0.0f, 0.0f}, yawRotation(0.0f)));
-    CHECK(world.physics.snapshot()->overlaps(
-        probe, {10.0f, 0.0f, 0.0f}, yawRotation(0.0f)));
+    CHECK(!frozen->overlaps(probe, {10.0f, 0.0f, 0.0f}, yawRotation(0.0f)));
     std::atomic<int> wrong{0};
     std::vector<std::thread> threads;
 
@@ -810,47 +816,24 @@ int main()
     CHECK(wrong.load() == 0);
   }
 
-  TEST("the static revision should follow only the bodies a snapshot holds")
+  TEST("gravity should be the scene's Gravity, which setGravity() writes")
   {
     World world;
-    Entity post = world.box({0.0f, 0.0f, 0.5f}, {0.5f, 0.5f, 1.0f}, false);
     world.run(FRAME);
-    const uint64_t revision = world.physics.revision();
-    const uint64_t first = world.physics.staticRevision();
+    CHECK(world.physics.gravity() ==
+          glm::vec3(0.0f, 0.0f, -facility::Physics3D::STANDARD_GRAVITY));
 
-    // A dynamic body and a trigger come: the revision goes up, the static
-    // one doesn't, and no snapshot holds them.
-    world.box({-5.0f, 0.0f, 3.0f}, {0.5f, 0.5f, 0.5f}, true);
-    world.box({0.0f, 5.0f, 0.5f}, {1.0f, 1.0f, 1.0f}, false, true);
-    world.run(FRAME);
-    CHECK(world.physics.revision() != revision);
-    CHECK(world.physics.staticRevision() == first);
-    CHECK(world.physics.snapshot()->bodies().size() == 1u);
+    // Set through physics: the scene data has it, and so do the bodies.
+    world.physics.setGravity({0.0f, 0.0f, -2.0f});
+    CHECK(world.scene.requireSceneData<const Gravity>().acceleration ==
+          glm::vec3(0.0f, 0.0f, -2.0f));
+    CHECK(world.physics.gravity() == glm::vec3(0.0f, 0.0f, -2.0f));
 
-    // A kinematic body comes, which snapshots hold: it goes up. Moving it
-    // changes neither.
-    Entity cart = world.cart({5.0f, 0.0f, 0.5f});
+    // Set in the scene data, as the editor or a scene file does: physics
+    // pulls with it from its next update.
+    world.scene.requireSceneData<Gravity>().acceleration = {1.0f, 0.0f, 0.0f};
     world.run(FRAME);
-    const uint64_t came = world.physics.staticRevision();
-    CHECK(came > first);
-    CHECK(world.physics.snapshot()->bodies().size() == 2u);
-    const uint64_t before = world.physics.revision();
-    hierarchy::setWorldMatrix(
-        cart, TransformComponent({6.0f, 0.0f, 0.5f}).matrix());
-    world.run(FRAME);
-    CHECK(world.physics.revision() == before);
-    CHECK(world.physics.staticRevision() == came);
-
-    // The static body moves, then goes: it goes up each time.
-    hierarchy::setWorldMatrix(
-        post, TransformComponent({2.0f, 0.0f, 0.5f}).matrix());
-    world.run(FRAME);
-    const uint64_t moved = world.physics.staticRevision();
-    CHECK(moved > came);
-    world.scene.destroyEntity(post);
-    world.run(FRAME);
-    CHECK(world.physics.staticRevision() > moved);
-    CHECK(world.physics.snapshot()->bodies().size() == 1u);
+    CHECK(world.physics.gravity() == glm::vec3(1.0f, 0.0f, 0.0f));
   }
 
   TEST("an overlap query should find each live body a shape touches once, "
@@ -962,10 +945,6 @@ int main()
         !physics.overlaps(pole, {0.9f, 0.0f, 0.0f}, yawRotation(0.0f), moving));
     CHECK(
         !physics.overlaps(pole, {0.0f, 0.0f, 3.0f}, yawRotation(0.0f), moving));
-
-    const CollisionWorld3D::Probe probe(std::span(&pole, 1));
-    CHECK(!physics.snapshot()->overlaps(
-        probe, {0.7f, 0.0f, 0.1f}, yawRotation(0.0f)));
   }
 
   TEST("a kinematic body that asks to should begin and end contacts with "
@@ -1060,7 +1039,7 @@ int main()
 
     // Layers 1 and 2 pass through each other: it drops through the block
     // onto the ground (layer 0).
-    PhysicsLayers3D& layers = world.scene.addSceneData<PhysicsLayers3D>();
+    PhysicsLayers3D& layers = world.scene.requireSceneData<PhysicsLayers3D>();
     ignoreLayerCollision(layers, 1, 2);
     CHECK(!layersCollide(layers, 2, 1));
     CHECK(layersCollide(layers, 1, 0));

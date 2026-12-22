@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/runtime/navigation/agentKind.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
@@ -10,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -91,9 +93,9 @@ public:
                      Pose2 pose,
                      float hitch,
                      std::vector<Footprint>& out) const override;
-  float gap() const override;
   std::unique_ptr<AgentMotion>
   makeFollower(const AgentSpec& agent) const override;
+  std::shared_ptr<PlanKeep> makeKeep() const override;
   std::string paramsOf(const Entity& agent,
                        const NavAgentComponent& component,
                        PlanningState& state,
@@ -102,10 +104,10 @@ public:
   plan(const AgentSpec& agent,
        const PlanAsk& ask,
        const std::function<void(const AgentPlan&)>& onPartial) const override;
-  std::optional<Space::Hit> standHit(const AgentSpec& agent,
-                                     const World& world,
-                                     Pose2 pose,
-                                     const StandAsk& ask) const override;
+  std::optional<Hit> standHit(const AgentSpec& agent,
+                              const World& world,
+                              Pose2 pose,
+                              const StandAsk& ask) const override;
   std::optional<Pose2>
   towedPose(const AgentSpec& agent, Pose2 pose, float hitch) const override;
 };
@@ -126,8 +128,8 @@ void addKind(PlanningState& state);
  * @param agent the agent's spec, its motion filled
  * @param spec the vehicle's spec
  * @param rig what it moves, the grip under it and what was measured
- * @param gravity m/s^2 its scene's gravity pulls with (the physics world's),
- *   its weight on the ground for grip and braking
+ * @param gravity m/s^2 its scene's gravity pulls with (its Gravity scene
+ *   data), its weight on the ground for grip and braking
  */
 void applySpec(AgentSpec& agent,
                const VehicleSpec& spec,
@@ -143,7 +145,8 @@ VehicleModel modelOf(const AgentSpec& agent);
 
 /**
  * The planner's request for a spec and an ask: its vehicle, budgets, goals,
- * world and held start.
+ * world (costmap, overlay, costs and planning state), held start and the
+ * obstacle heuristic its agent keeps (PlanAsk::keep).
  * @param agent the agent's spec
  * @param ask what's asked
  * @return the request
@@ -161,8 +164,8 @@ void setRigProvider(PlanningState& state,
 
 /**
  * THE check of a way a game laid itself for an agent (touchesAlong() over the
- * request its spec and world make): its boxes and the gap at
- * Tunables::checkStep, the trailer swung from `hitch`, either gear allowed.
+ * request its spec and world make): its exact boxes, the
+ * trailer swung from `hitch`, either gear allowed.
  * @param agent the agent's spec, or the spec it would have
  * @param world what's solid
  * @param mode the mode it drives the way in: 0 travel, 1 and up its modes

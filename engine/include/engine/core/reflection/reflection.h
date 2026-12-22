@@ -251,14 +251,17 @@ struct RelationOps
 
 /**
  * Type-erased access to a registry's scene data T (a type marked
- * [[sfs::scene_data]]): Registry::sceneData<T>() and the rest.
+ * [[sfs::scene_data]]).
  */
 struct SceneDataOps
 {
-  void* (*get)(Registry& registry) = nullptr; // nullptr if it has none
-  /** Default-made; when it has one, that one, with an error logged. */
-  void* (*add)(Registry& registry) = nullptr;
-  void (*remove)(Registry& registry) = nullptr;
+  /** Its T: Registry::requireSceneData<T>(). */
+  void* (*get)(Registry& registry) = nullptr;
+  /**
+   * Makes its T at its defaults unless it has one, as the registry does for
+   * every registered type (Registry::Registry()); returns its T.
+   */
+  void* (*make)(Registry& registry) = nullptr;
 };
 
 /** Making and freeing objects of a scriptable object type

@@ -1,9 +1,10 @@
 #include "../../testHarness.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/laneCost.h"
 #include "engine/runtime/navigation/laneGraph.h"
 #include "engine/runtime/navigation/planState.h"
-#include "engine/runtime/navigation/space.h"
+#include "engine/runtime/navigation/shape.h"
 #include "engine/runtime/navigation/vehicle/laneTrip.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
@@ -424,7 +425,6 @@ int main()
     road(g, b, c, 1.5f);
     LaneTripRequest q;
     q.plan.vehicle = truck();
-    q.plan.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{});
     q.plan.from = {{10, -6}, 0.0f};
     q.plan.startSpeed = 1.0f;
     q.plan.goals = {{.pose = {{206, 180}, 1.5708f}}};
@@ -481,8 +481,10 @@ int main()
     // A window with no way ends the trip there, the parts before it good.
     LaneTripRequest blocked = q;
     blocked.search = {};
-    blocked.plan.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{
-        {.centre = {206, 180}, .half = {3.0f, 3.0f}, .id = 7, .top = 2.0f}});
+    blocked.plan.map = Costmap::build({{.centre = {206.0f, 180.0f, 1.0f},
+                                        .entity = 7,
+                                        .half = {3.0f, 3.0f, 1.0f},
+                                        .top = 2.0f}});
     const auto stopped = planLaneTrip(g, blocked);
     CHECK(stopped.has_value());
 
@@ -513,11 +515,10 @@ int main()
     q.plan.vehicle = truck();
     // A tree beside the lane going east, its trunk 0.1 m into the rig's side
     // as the rig drives the lane's line.
-    q.plan.space = std::make_shared<BoxSpace>(
-        std::vector<SolidOutline>{{.centre = {100.0f, 3.2f},
-                                   .half = {0.5f, 0.5f},
-                                   .id = 38,
-                                   .top = 4.0f}});
+    q.plan.map = Costmap::build({{.centre = {100.0f, 3.2f, 2.0f},
+                                  .entity = 38,
+                                  .half = {0.5f, 0.5f, 2.0f},
+                                  .top = 4.0f}});
     q.plan.from = {{10, -6}, 0.0f};
     q.plan.goals = {{.pose = {{206, 180}, 1.5708f}}};
     q.lanes.radius = 6.0f;
@@ -607,7 +608,6 @@ int main()
     g.addLane({a, b, arc, 10.0f, 1.0f, 0});
     LaneTripRequest q;
     q.plan.vehicle = truck();
-    q.plan.space = std::make_shared<BoxSpace>(std::vector<SolidOutline>{});
     q.plan.from = {arc.front() + glm::vec2(-12.0f, -4.0f), 0.0f};
     q.plan.goals = {{.pose = {arc.back() + glm::vec2(-10.0f, 4.0f), PI}}};
     q.lanes.radius = 6.0f;

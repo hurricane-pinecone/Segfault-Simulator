@@ -8,7 +8,7 @@
 #include <type_traits>
 
 // Scene data (docs/core/ecs): plain data types marked
-// `struct [[sfs::scene_data]] Scoreboard`, of which a scene holds at most one
+// `struct [[sfs::scene_data]] Scoreboard`, of which a scene holds exactly one
 // each, apart from every entity. sfs-codegen reads the attribute and writes a
 // SceneDataTraits specialization for each marked type into the traits header
 // every file of the type's target includes first
@@ -61,8 +61,8 @@ template <typename T>
 struct RequireSceneData
 {
   static_assert(!TRAITS_MADE || IS_SCENE_DATA<T>,
-                "sceneData<T>(), addSceneData<T>() and removeSceneData<T>() "
-                "take a type marked [[sfs::scene_data]] (struct "
+                "requireSceneData<T>() takes a type marked "
+                "[[sfs::scene_data]] (struct "
                 "[[sfs::scene_data]] Scoreboard {...}): data the scene holds "
                 "one of. A component goes on entities and is read through a "
                 "query");
@@ -78,8 +78,8 @@ struct NotAComponent
   static_assert(!IS_SCENE_DATA<T>,
                 "This type (NotAComponent<Type>) is marked "
                 "[[sfs::scene_data]]: data the scene holds, not a component on "
-                "an entity. Read it with sceneData<T>() and add it with "
-                "addSceneData<T>()");
+                "an entity. Every scene holds one: read it with "
+                "requireSceneData<const T>()");
 };
 
 } // namespace sfs::detail

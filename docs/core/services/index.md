@@ -52,8 +52,7 @@ protected:
 private:
   void onEnemyDied(const sfs::Entity&, const EnemyDiedEvent&)
   {
-    if (Score* score = sceneData<Score>())
-      ++score->kills;
+    ++requireSceneData<Score>().kills;
   }
 };
 ```
@@ -91,11 +90,11 @@ A service works on:
   `childrenOf()`, `descendants()`), and their
   [relationships](../relationships/index.md) either way: the other end
   (`entity.relation<R>()`) and every other end (`entity.relations<R>()`).
-- **The scene's data**, `sceneData<T>()` ([scene data](../ecs/index.md#scene-data)):
+- **The scene's data**, `requireSceneData<T>()` ([scene data](../ecs/index.md#scene-data)):
   a clock, the weather, or the service's own state. A service may keep its
   state in scene data as its one writer, taking it mutable with
-  `sceneData<T>()`: others read it there with `sceneData<const T>()` and hear
-  the service's news.
+  `requireSceneData<T>()`: others read it there with
+  `requireSceneData<const T>()` and hear the service's news.
 
 On those it reads and changes components as any code does: `getComponent`,
 `hasComponent`, `matches`, `addComponent`, `addTag`, `removeComponent`. A
@@ -104,18 +103,8 @@ the handle's, not the entity's.
 
 It can also make and destroy entities, `createEntity()` and
 `destroyEntity(entity)`: a new one joins the lists at the next flush, as one
-a system makes. It can add its own scene data in `create()`, or remove it
-(`removeSceneData<T>()`). Scripts start after the scene file has loaded, and
-the scene may already hold it (added in Scene Settings), so check first:
-
-```cpp
-void create() override
-{
-  if (!sceneData<Score>())
-    addSceneData<Score>();
-  // ... its handlers
-}
-```
+a system makes. Its scene data needs no making: every scene holds one of each
+type, at its defaults or as the scene file set it.
 
 Its handlers may use the engine's
 [facilities](../../runtime/facilities/index.md), as a system does: a raycast
@@ -350,8 +339,7 @@ systems.
 | `consumer<E>()` | Service `create()` | A consumer to read in a handler or answer requests by entity with, kept as a member. |
 | `requester<R>()` | Service `create()` | A requester's builder. |
 | `send(e)`, `send(entity, e)`, `cancel<E>(entity)`, `broadcast<E>()` | Service | As a system's. |
-| `sceneData<T>()` | Service | The scene's one T, or null. |
-| `addSceneData<T>(args...)`, `removeSceneData<T>()` | Service | Adds the scene's T (null outside a registry), or removes it. |
+| `requireSceneData<T>()` | Service | The scene's one T, by reference. |
 | `createEntity()`, `destroyEntity(entity)` | Service | Makes or destroys an entity (at the next flush). |
 | `enabled()`, `setEnabled(on)`, `settings()` | Service | Debug toggling and settings. |
 | `addService<T>()`, `forEachService(fn)` | Scene, Registry | Adds one; goes through them. |

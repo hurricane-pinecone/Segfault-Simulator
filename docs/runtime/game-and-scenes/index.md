@@ -143,8 +143,8 @@ handlers an object registers in its `onCreate` with `events().on<E>(this,
 makes there and keeps; not SDL's `Game::onEvent`),
 `query<Ts...>()` (see
 [ECS](../../core/ecs/index.md#queries-lists-of-entities-by-component)),
-`sceneData<T>()`, `addSceneData<T>()` and `removeSceneData<T>()` (the
-scene's [scene data](../../core/ecs/index.md#scene-data)),
+`requireSceneData<T>()` and `resetSceneData()` (the scene's
+[scene data](../../core/ecs/index.md#scene-data)),
 `holdersOf(type)` (a reflected component type's entities, for tools that work
 from [reflection](../../core/reflection/index.md)),
 plus the scene backends: `assetStore()` and `tryRenderer()`, the backend's

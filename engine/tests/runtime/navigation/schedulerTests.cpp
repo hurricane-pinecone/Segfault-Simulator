@@ -1033,12 +1033,12 @@ int main()
       const auto work = [](const std::atomic<bool>&) { return std::any(0); };
       const PlanScheduler::JobId trip =
           s.submitOne(1, "Sweeper 1: trip", clock.now(), work);
-      const PlanScheduler::JobId graph =
-          s.submitOne(2, "coarse graph", clock.now(), work);
+      const PlanScheduler::JobId map =
+          s.submitOne(2, "costmap", clock.now(), work);
       waitUntil(
           [&] { return s.collect(trip).state == PlanScheduler::State::Done; });
-      waitUntil(
-          [&] { return s.collect(graph).state == PlanScheduler::State::Done; });
+      waitUntil([&]
+                { return s.collect(map).state == PlanScheduler::State::Done; });
     }
     sfs::profiling::endFrame();
     sfs::profiling::finish();
@@ -1055,7 +1055,7 @@ int main()
       return 0;
     };
     CHECK(calls("job/trip") == 1);
-    CHECK(calls("job/coarse graph") == 1);
+    CHECK(calls("job/costmap") == 1);
     std::filesystem::remove(report);
   }
 

@@ -25,9 +25,8 @@ a compile error, not a run-time check:
   compile as any undeclared name does. The Services docs and the
   `service-reaches-registry` lint say why.
 - The real registry pointer, `m_registry`, is private; Registry is a friend
-  and sets it in `addService()`. The scene data calls (`sceneData<T>()`,
-  `addSceneData<T>()`, `removeSceneData<T>()`), `createEntity()` and
-  `destroyEntity()` are its only users. The scene data templates are defined
+  and sets it in `addService()`. `requireSceneData<T>()`, `createEntity()`
+  and `destroyEntity()` are its only users. The scene data template is defined
   in `service.inl`, which `registry.h` includes at its end (as it does
   `entity.inl`), where Registry is complete.
 - `update`, `lateUpdate`, `render` and the hooks aren't virtual in Service,
@@ -108,8 +107,8 @@ once warm.
 
 ## Benchmarks
 
-`engine/tests/core/ecs/serviceBenchTests.cpp` (Release; gates checked under
-`SFS_BENCH_GATES`):
+`engine/tests/core/ecs/serviceBenchTests.cpp` (Release; gates printed, never
+checked):
 
 | Case | Gate |
 | --- | --- |

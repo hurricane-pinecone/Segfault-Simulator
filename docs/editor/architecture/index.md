@@ -39,9 +39,9 @@ done to, and is coloured by what it does:
 | --- | --- |
 | `registers` | `registerComponent<T>()`: a system's own entities have it. |
 | `observes` | `observe<...>()`: it hears entities gain or lose it. |
-| `reads` | Const access: `getComponent<const T>()`, a `const T` query term, `sceneData<const T>()`. |
+| `reads` | Const access: `getComponent<const T>()`, a `const T` query term, `requireSceneData<const T>()`. |
 | `writes` | Mutable access: the code changes it. |
-| `adds`, `removes` | `addComponent<T>()`, `removeComponent<T>()`, `addSceneData<T>()`... |
+| `adds`, `removes` | `addComponent<T>()`, `removeComponent<T>()`... |
 | `filters` | `sfs::With`, `sfs::Excluding`, `hasComponent<T>()`: it only checks it's there. |
 | `sends` | `send(E{...})`, `broadcast<E>()`. |
 | `consumes` | `consumer<E>()`. |

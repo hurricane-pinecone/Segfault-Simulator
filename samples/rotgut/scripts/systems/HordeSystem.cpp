@@ -50,44 +50,43 @@ constexpr float ROOM = 0.5f;
 void HordeSystem::create()
 {
   m_random = sfs::random::Stream::named("horde");
-  registry->addSceneData<Horde>();
   events().on<TileClearedEvent>(this, &HordeSystem::onTileCleared);
   events().on<ZombieKilledEvent>(this, &HordeSystem::onZombieKilled);
 }
 
 void HordeSystem::update(double deltaTime)
 {
-  Horde* horde = registry->sceneData<Horde>();
-  const RunState* run = registry->sceneData<const RunState>();
-  const Settings* settings = registry->sceneData<const Settings>();
-  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
+  Horde& horde = registry->requireSceneData<Horde>();
+  const RunState& run = registry->requireSceneData<const RunState>();
+  const Settings& settings = registry->requireSceneData<const Settings>();
+  const ArenaSpec* arena = settings.arena.get();
 
-  if (!horde || !run || !arena || run->phase != RunPhase::Playing)
+  if (!arena || run.phase != RunPhase::Playing)
     return;
 
-  if (!horde->started)
+  if (!horde.started)
   {
-    horde->started = true;
-    horde->surgeIn = arena->surgeEvery;
+    horde.started = true;
+    horde.surgeIn = arena->surgeEvery;
     send(RunStartedEvent{});
   }
 
   const float dt = static_cast<float>(deltaTime);
-  const float minutes = run->time / 60.0f;
+  const float minutes = run.time / 60.0f;
 
   // A surge: warned of, then it pours in from one side.
-  const float before = horde->surgeIn;
-  horde->surgeIn -= dt;
+  const float before = horde.surgeIn;
+  horde.surgeIn -= dt;
 
-  if (before > arena->surgeWarning && horde->surgeIn <= arena->surgeWarning)
-    send(HordeSurgeEvent{std::max(horde->surgeIn, 0.0f)});
+  if (before > arena->surgeWarning && horde.surgeIn <= arena->surgeWarning)
+    send(HordeSurgeEvent{std::max(horde.surgeIn, 0.0f)});
 
-  if (horde->surgeIn <= 0.0f)
+  if (horde.surgeIn <= 0.0f)
   {
-    horde->surging += arena->surgeSize + arena->surgeGrowth * horde->surges;
-    horde->surgeFrom = sfs::math::randomAngle(m_random);
-    horde->surgeIn += arena->surgeEvery;
-    ++horde->surges;
+    horde.surging += arena->surgeSize + arena->surgeGrowth * horde.surges;
+    horde.surgeFrom = sfs::math::randomAngle(m_random);
+    horde.surgeIn += arena->surgeEvery;
+    ++horde.surges;
   }
 
   const auto leaders =
@@ -103,31 +102,28 @@ void HordeSystem::update(double deltaTime)
   const int most = std::min(
       arena->maxAliveCap,
       arena->maxAlive + static_cast<int>(arena->maxAliveGrowth * minutes));
-  const int limit = horde->surging > 0 ? arena->maxAliveCap : most;
-  horde->nextIn -= dt;
+  const int limit = horde.surging > 0 ? arena->maxAliveCap : most;
+  horde.nextIn -= dt;
 
-  for (int made = 0; made < MOST_A_STEP && horde->nextIn <= 0.0f; ++made)
+  for (int made = 0; made < MOST_A_STEP && horde.nextIn <= 0.0f; ++made)
   {
-    if (horde->alive >= limit)
+    if (horde.alive >= limit)
     {
-      horde->nextIn = 0.0f;
+      horde.nextIn = 0.0f;
       break;
     }
 
-    const bool surge = horde->surging > 0;
+    const bool surge = horde.surging > 0;
     const float rate =
         surge ? arena->surgeRate
               : arena->spawnRate + arena->spawnRateGrowth * minutes;
 
-    if (!spawn(*arena,
-               *horde,
-               player,
-               minutes,
-               surge ? &horde->surgeFrom : nullptr))
+    if (!spawn(
+            *arena, horde, player, minutes, surge ? &horde.surgeFrom : nullptr))
       break;
 
-    horde->surging = std::max(horde->surging - 1, 0);
-    horde->nextIn += 1.0f / std::max(rate, 0.1f);
+    horde.surging = std::max(horde.surging - 1, 0);
+    horde.nextIn += 1.0f / std::max(rate, 0.1f);
   }
 }
 
@@ -142,21 +138,19 @@ void HordeSystem::onTileCleared(const TileClearedEvent& cleared)
         covers(cleared, transform.position))
       m_cleared.push_back(entity);
 
-  Horde* horde = registry->sceneData<Horde>();
+  Horde& horde = registry->requireSceneData<Horde>();
 
   for (const sfs::Entity& zombie : m_cleared)
   {
     prefabs().despawn(zombie);
-
-    if (horde)
-      horde->alive = std::max(horde->alive - 1, 0);
+    horde.alive = std::max(horde.alive - 1, 0);
   }
 }
 
 void HordeSystem::onZombieKilled(const ZombieKilledEvent&)
 {
-  if (Horde* horde = registry->sceneData<Horde>())
-    horde->alive = std::max(horde->alive - 1, 0);
+  Horde& horde = registry->requireSceneData<Horde>();
+  horde.alive = std::max(horde.alive - 1, 0);
 }
 
 const sfs::PrefabRef* HordeSystem::pick(const ArenaSpec& arena, float minutes)

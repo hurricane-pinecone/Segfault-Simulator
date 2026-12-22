@@ -83,11 +83,6 @@ struct TrafficClaim
    */
   float escapeReach = 0.0f;
   /**
-   * Metres its planner keeps from exact boxes (AgentKind::gap()): one
-   * standing or still is passed at this gap, as planners plan past it.
-   */
-  float gap = 0.0f;
-  /**
    * How many of `body`'s first boxes are where it is now, the rest being
    * its stopping stretch; 0 when all of them are.
    */
@@ -117,9 +112,8 @@ struct TrafficClaim
    */
   std::vector<Footprint> start;
   /**
-   * Not moving, slower than the fleet's STILL: its body is passed at the
-   * planners' own gap, as one standing is, since planners plan past it at
-   * that gap.
+   * Not moving, slower than the fleet's STILL: its body is passed as close as
+   * its exact boxes allow, as one standing is, since planners plan past it so.
    */
   bool still = false;
   /**

@@ -434,7 +434,7 @@ sfs::Query<...>` doesn't compile (a `With` binds nothing, so `const` inside
 one means nothing: `With<const A>` is `With<A>`), and neither does adding or
 removing a `const` component. Code that only reads a component takes it const, so
 taking it mutably says the code changes it; `sfs-lsp` flags a lookup, a
-`sceneData<T>()` or a query term that's only read (`mutable-read`) and
+`requireSceneData<T>()` or a query term that's only read (`mutable-read`) and
 makes it const.
 
 A loop that doesn't need the entity leaves it out. A row that binds exactly
@@ -781,45 +781,54 @@ struct [[sfs::scene_data]] Scoreboard
 };
 ```
 
+Every scene holds one of every scene data type sfs-codegen registers (the
+engine's and the game module's), made at its defaults when the scene is, and
+the scene file's values loaded over them. Nothing adds or removes it: code
+relies on it being there, as Unity's RenderSettings or Godot's project
+settings are. An on/off is a field of it, never whether it exists.
+
 | Call | Where | |
 | --- | --- | --- |
-| `sceneData<T>()` | `registry->` (systems), Service, `scene()` (scripts) | The scene's T, or null when it has none; `sceneData<const T>()` reads it const (what every reader but its owner takes). |
-| `addSceneData<T>(args...)` | the same | Adds the scene's T, made from `args`, and gives it. When the scene has one, it logs an error and gives that one. A Service's gives a pointer. |
-| `removeSceneData<T>()` | the same | Destroys the scene's T at once: pointers to it go stale. |
+| `requireSceneData<T>()` | `registry->` (systems), Service, `scene()` (scripts) | The scene's T, by reference; `requireSceneData<const T>()` reads it const (what every reader but its owner takes). A type the scene hasn't got (one sfs-codegen didn't register) is logged as an error and made at its defaults. |
 
 ```cpp
 // GoalSystem owns the Scoreboard: the one that takes it mutable.
 void GoalSystem::update(double)
 {
-  Scoreboard* board = registry->sceneData<Scoreboard>();
-  if (!board)
-    return;
+  Scoreboard& board = registry->requireSceneData<Scoreboard>();
+
   for (const GoalEvent& goal : m_goals.read())
-    ++(goal.home ? board->home : board->away);
+    ++(goal.home ? board.home : board.away);
 }
 ```
 
-- `sceneData<T>()` costs one array index: call it every frame rather than
-  keep the pointer.
-- Readers take it const, `sceneData<const T>()`, which gives a `const T*`
-  that can't be written through. Only its owner, the one system or service
-  that writes its values, takes it mutable with `sceneData<T>()`.
-- These calls compile only for a marked type, and a marked type isn't a
-  component: `addComponent<Scoreboard>()`, `getComponent`, a query term or
+- `requireSceneData<T>()` costs one array index: call it every frame rather
+  than keep the reference.
+- Readers take it const, `requireSceneData<const T>()`, which gives a
+  `const T&` that can't be written through. Only its owner, the one system or
+  service that writes its values, takes it mutable with
+  `requireSceneData<T>()`.
+- It compiles only for a marked type, and a marked type isn't a component:
+  `addComponent<Scoreboard>()`, `getComponent`, a query term or
   `registerComponent` of one doesn't compile. Use a component for data an
   entity carries, even when a scene happens to have one such entity (a
   player); use scene data for what the scene as a whole has.
-- Scene data is reflected like a component: the editor edits it in
-  **Scene Settings > Scene Data** (Add Scene Data, and Remove on each), and the
-  scene file saves it under `"sceneData"`, by type name, with its fields as a
-  component's. Entity fields aren't saved in it. A prefab holds none.
-- Loading a scene, a type no module registers is kept as it was saved and
-  written back, as unregistered components are; one the scene has already is
-  logged and the file's skipped.
+- Scene data is reflected like a component: the editor edits every type in
+  **Scene Settings > Scene Data**, and the scene file saves each under
+  `"sceneData"`, by type name, with its fields as a component's. Entity fields
+  aren't saved in it. A prefab holds none.
+- Loading a scene, the file's values go into the scene's own, so a field the
+  file doesn't name keeps its default. A type no module registers is kept as
+  it was saved and written back, as unregistered components are.
 - The engine has scene data of its own: the scene's `DirectionalLighting`,
   `AmbientLighting`, `CelestialBodies`, `Clouds`, `Rain`, `Wind` and
   `ShaderGlobals`, which the render system and the particles read each frame
   (see [Light, sky, wind and global shader parameters](../../runtime/rendering/light-and-sky/index.md)).
+  Its `Gravity` (`engine/core/sceneData/gravity.h`, `acceleration`, the
+  standard (0, 0, −9.81) by default) is written by physics
+  (`physics().setGravity()`) and read by anything that derives motion from
+  weight, physics itself and [navigation](../../runtime/navigation/index.md)
+  among them, so a scene without physics still has one.
 
 ## GameObjects — the OOP layer
 

@@ -3,7 +3,6 @@
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/system.h"
 #include "engine/core/rendering/camera.h"
-#include "engine/core/util/functionRef.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
 #include "engine/runtime/systems/contactEvents3D.h"
 #include "engine/runtime/systems/overlapFilter3D.h"
@@ -61,7 +60,7 @@ class Scene;
  * system reads contacts. The getters are for tools and tests.
  *
  * Game code uses it through its physics() facility (facility::Physics3D:
- * raycasts, overlaps, forces, velocities, snapshots), never by looking it
+ * raycasts, overlaps, forces, velocities), never by looking it
  * up.
  *
  * A scene lists it by name ("PhysicsSystem3D") to have physics. It exists
@@ -148,7 +147,8 @@ public:
   const std::vector<Contact3D>& contactsEnded() const;
 
   /**
-   * The scene's gravity.
+   * The gravity bodies are pulled with: the scene's Gravity as of the last
+   * update, or as setGravity() set it since.
    * @return world units a second squared
    */
   glm::vec3 gravity() const;
@@ -216,14 +216,15 @@ public:
 
   /**
    * Goes up whenever a body is added, removed or rebuilt, or a static one is
-   * moved: a snapshot() is current while it hasn't changed.
+   * moved.
    * @return the revision
    */
   uint64_t revision() const;
 
   /**
-   * Sets the scene's gravity; (0, 0, -facility::Physics3D::STANDARD_GRAVITY)
-   * until it's set.
+   * Sets the scene's gravity: its Gravity scene data, which it adds when the
+   * scene has none, and the pull on bodies at once. A scene without one pulls
+   * with (0, 0, -STANDARD_GRAVITY).
    * @param gravity world units a second squared
    */
   void setGravity(const glm::vec3& gravity);
@@ -231,35 +232,6 @@ public:
   /** Whether a dynamic body is asleep: it's been still a while, so physics
    *  stopped moving it until something wakes it. False for anything else. */
   bool sleeping(const Entity& entity) const;
-
-  /**
-   * A frozen copy of the solid bodies that aren't dynamic (static ones, and
-   * kinematic ones where they are now), as of the last update, for queries on
-   * any thread (CollisionWorld3D): a planner trying shapes at many poses. A
-   * body's id is its entity's (Entity::getId()), its layer the lowest of its
-   * colliders'.
-   * @return the copy
-   */
-  std::shared_ptr<const CollisionWorld3D> snapshot() const;
-
-  /**
-   * A frozen copy, as snapshot(), of the bodies of the entities `include`
-   * accepts.
-   * @param include which entities' bodies to copy, asked once a body
-   * @return the copy
-   */
-  std::shared_ptr<const CollisionWorld3D>
-  snapshot(FunctionRef<bool(const Entity&)> include) const;
-
-  /**
-   * Goes up whenever a body a snapshot() holds, a solid one that isn't
-   * dynamic, is added, removed or rebuilt, or a static one moves: never for a
-   * dynamic body or a trigger. A snapshot is current while it hasn't changed,
-   * as with revision(), but what's built from snapshots alone, as a
-   * navigation graph is, isn't built again for the bodies they leave out.
-   * @return the revision
-   */
-  uint64_t staticRevision() const;
 
   /**
    * A dynamic body's motion.

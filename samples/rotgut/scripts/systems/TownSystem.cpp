@@ -79,14 +79,14 @@ float distanceTo(const glm::vec2& at, const glm::vec2& lo, const glm::vec2& hi)
 void TownSystem::create()
 {
   registerComponent<Tile>();
-  Town& town = registry->addSceneData<Town>();
+  Town& town = registry->requireSceneData<Town>();
   town.seed = sfs::random::Stream::named("town")();
 }
 
 void TownSystem::update(double)
 {
-  const Settings* settings = registry->sceneData<const Settings>();
-  const TownSpec* spec = settings ? settings->town.get() : nullptr;
+  const Settings& settings = registry->requireSceneData<const Settings>();
+  const TownSpec* spec = settings.town.get();
 
   if (!spec || spec->blocks.empty() || spec->tileSize <= 0.0f)
     return;
@@ -163,7 +163,7 @@ void TownSystem::clear(const sfs::Entity& tile, const TownSpec& spec)
       intact |= 1ull << slot.slot;
 
   if (const uint64_t spent = made->explosives & ~intact)
-    registry->sceneData<Town>()->spent[keyOf(made->x, made->y)] |= spent;
+    registry->requireSceneData<Town>().spent[keyOf(made->x, made->y)] |= spent;
 
   const glm::vec2 lo = glm::vec2(made->x, made->y) * spec.tileSize;
   send(TileClearedEvent{lo, lo + spec.tileSize});
@@ -172,10 +172,7 @@ void TownSystem::clear(const sfs::Entity& tile, const TownSpec& spec)
 
 void TownSystem::make(int x, int y, const TownSpec& spec)
 {
-  const Town* town = registry->sceneData<const Town>();
-
-  if (!town)
-    return;
+  const Town& town = registry->requireSceneData<const Town>();
 
   // Its block, by weight.
   const std::size_t picked = sfs::math::weightedIndex(
@@ -185,7 +182,7 @@ void TownSystem::make(int x, int y, const TownSpec& spec)
         const BlockSpec* candidate = spec.blocks.get(i);
         return candidate ? candidate->weight : 0.0f;
       },
-      unit(draw(town->seed, x, y, BLOCK)));
+      unit(draw(town.seed, x, y, BLOCK)));
   const BlockSpec* block = spec.blocks.get(picked);
 
   if (!block)
@@ -196,7 +193,7 @@ void TownSystem::make(int x, int y, const TownSpec& spec)
 
   // Its ground, turned a quarter at random about its middle.
   const float turn =
-      90.0f * static_cast<float>(draw(town->seed, x, y, TURN) % 4);
+      90.0f * static_cast<float>(draw(town.seed, x, y, TURN) % 4);
   sfs::TransformComponent placed;
   placed.position = glm::vec3((glm::vec2(x, y) + 0.5f) * spec.tileSize, 0.0f);
   placed.rotation =
@@ -206,8 +203,8 @@ void TownSystem::make(int x, int y, const TownSpec& spec)
   if (!tile.isValid())
     return;
 
-  const auto spentHere = town->spent.find(keyOf(x, y));
-  const uint64_t spent = spentHere == town->spent.end() ? 0 : spentHere->second;
+  const auto spentHere = town.spent.find(keyOf(x, y));
+  const uint64_t spent = spentHere == town.spent.end() ? 0 : spentHere->second;
   uint64_t explosives = 0;
   int slot = 0;
 
@@ -231,12 +228,12 @@ void TownSystem::place(const sfs::Entity& tile,
                        uint64_t spent,
                        uint64_t& explosives)
 {
-  const Town* town = registry->sceneData<const Town>();
+  const Town& town = registry->requireSceneData<const Town>();
 
-  if (spec.choices.empty() || !town)
+  if (spec.choices.empty())
     return;
 
-  const uint64_t drawn = draw(town->seed, x, y, SLOT + slot);
+  const uint64_t drawn = draw(town.seed, x, y, SLOT + slot);
 
   if (unit(drawn) >= spec.chance)
     return;

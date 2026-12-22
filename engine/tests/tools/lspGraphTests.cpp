@@ -56,8 +56,8 @@ void HealthSystem::update(double)
        registry->query<const Motion, sfs::With<Door>, sfs::Excluding<Frozen>>())
     calm(e);
 
-  const Score* score = registry->sceneData<const Score>();
-  registry->sceneData<Score>()->points = 1;
+  const Score& score = registry->requireSceneData<const Score>();
+  registry->requireSceneData<Score>().points = 1;
   const auto look = [this](const sfs::Entity& e)
   { return e.getComponent<const Door>(); };
   send(EnemyDiedEvent{1});
@@ -151,7 +151,7 @@ struct Project
     write("scripts/objects/Player.h",
           "#pragma once\nclass Player : public sfs::GameObject\n{\npublic:\n"
           "  void onUpdate(double) override\n  {\n    "
-          "scene().sceneData<const Score>();\n    "
+          "scene().requireSceneData<const Score>();\n    "
           "scene().events().send(EnemyDiedEvent{3});\n  }\n};\n");
     std::sort(files.begin(), files.end());
   }
@@ -363,13 +363,13 @@ int main()
     CHECK(
         hasSite(edge(graph, "system:HealthSystem", "reads", "sceneData:Score"),
                 health,
-                lineOf(kHealthSystem, "sceneData<const Score>"),
-                "sceneData"));
+                lineOf(kHealthSystem, "requireSceneData<const Score>"),
+                "requireSceneData"));
     CHECK(
         hasSite(edge(graph, "system:HealthSystem", "writes", "sceneData:Score"),
                 health,
-                lineOf(kHealthSystem, "sceneData<Score>"),
-                "sceneData"));
+                lineOf(kHealthSystem, "requireSceneData<Score>"),
+                "requireSceneData"));
     CHECK(
         hasSite(edge(graph, "system:MoveSystem", "writes", "component:Motion"),
                 move,

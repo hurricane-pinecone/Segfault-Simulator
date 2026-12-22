@@ -544,8 +544,9 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      false,
      false,
      "Code that only reads a component or scene data should take it as "
-     "const: `getComponent<const T>()`, `sceneData<const T>()`, a query's "
-     "`const T` term. Then taking it mutably says the code changes it."},
+     "const: `getComponent<const T>()`, `requireSceneData<const T>()`, a "
+     "query's `const T` term. Then taking it mutably says the code changes "
+     "it."},
     {EventHandleOutsideCreate,
      "event-handle-outside-create",
      W,

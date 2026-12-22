@@ -1,9 +1,11 @@
 #include "engine/runtime/navigation/vehicle/smoother.h"
 
+#include "engine/core/math/angles.h"
 #include "engine/runtime/navigation/geometry.h"
-#include "engine/runtime/navigation/vehicle/motions.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
+#include "engine/runtime/navigation/vehicle/rig.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
+#include "engine/runtime/navigation/vehicle/vehicleModel.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
 #include "engine/runtime/navigation/vehicle/vehicleSearch.h"
 
@@ -16,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -25,22 +28,10 @@ namespace sfs::nav::vehicle
 namespace
 {
 
-/**
- * Poses on from each pose every one of which a shortcut is tried to, past the
- * halvings of the way left: the turns of a first-found way are a few links
- * long, so a shortcut over one is never jumped over.
- */
-constexpr std::size_t NEAR_LINKS = 16;
-/** Words tried to each pose. */
-constexpr int WORD_TRIES = 3;
-/**
- * Radians a towing rig's trailer may come to a pose off the angle the search
- * had it at, for the way on from there to be the way it checked.
- */
-constexpr float SAME_HITCH = 0.05f;
-
 /** Metres between the curvature knots the gradient pass moves, at most. */
 constexpr float KNOT_SPACING = 1.0f;
+/** Metres between the knots a stretch's clothoid transitions are laid on. */
+constexpr float TRANSITION_SPACING = 0.25f;
 /** Gradient steps the gradient pass takes. */
 constexpr int GRADIENT_STEPS = 24;
 /**
@@ -49,32 +40,70 @@ constexpr int GRADIENT_STEPS = 24;
  */
 constexpr float STEP_SHARE = 0.04f;
 /** Gauss-Newton steps that bring a run's end back onto its pose. */
-constexpr int END_STEPS = 3;
+constexpr int END_STEPS = 6;
+/**
+ * The fewest knot spaces a stretch is bent or eased over, however short, so
+ * the closing has knots enough to bring it onto its end.
+ */
+constexpr std::size_t LEAST_KNOTS = 8;
+/**
+ * Rounds of closing a run onto its end and easing its steering back within
+ * the wheel's rate that a fit or a transition settles in.
+ */
+constexpr int SETTLE_ROUNDS = 6;
+/** Metres a run may end off its pose and still be taken. */
+constexpr float CLOSE_METRES = 0.001f;
+/** Radians a run may end off its pose's heading and still be taken. */
+constexpr float CLOSE_RADIANS = 0.001f;
 /** The gentleness term's weight: curvature squared, per metre. */
 constexpr float GENTLE_WEIGHT = 0.5f;
-/** The obstacle term's weight: the room's price, per metre. */
-constexpr float ROOM_WEIGHT = 1.0f;
-/** Metres either way the room's slope is read over. */
-constexpr float ROOM_PROBE = 0.1f;
+/** The obstacle term's weight: the inflation cost, per metre. */
+constexpr float INFLATION_WEIGHT = 1.0f;
+/** Metres either way the inflation's slope is read over. */
+constexpr float SLOPE_PROBE = 0.1f;
+/**
+ * Metres of clearance past the room kept at which a knot is far enough from
+ * everything that the gradient pass never reads its inflation again.
+ */
+constexpr float FAR_SPARE = 0.5f;
 
 /**
- * A stretch of a way in one gear, as the gradient pass bends it: the
- * curvature at evenly spaced knots, linear between them, from a pose to a
- * pose. Its first and last knots stay as they are, so the steering is
- * continuous where it joins the rest of the way.
+ * A stretch of a way in one gear, as the smoother bends it: the curvature at
+ * evenly spaced knots, linear between them, from a pose to a pose. Where the
+ * vehicle stands at an end (the way's start from a stand, a cusp), the wheel
+ * may be turned standing, so the curvature there is free to move.
  */
 struct Run
 {
+  /** Whether its first knot is free: it starts standing. */
+  bool freeFrom = false;
+  /** Whether its last knot is free: it ends standing at a cusp. */
+  bool freeTo = false;
+  /** Where it starts. */
+  Pose2 from;
   /** Its gear. */
   int gear = 1;
   /** Metres between knots. */
   float h = 0.0f;
   /** The curvature at each knot. */
   std::vector<float> k;
-  /** Where it starts. */
-  Pose2 from;
   /** Where it must end. */
   Pose2 to;
+
+  /**
+   * The first knot the smoother may move.
+   * @return its index
+   */
+  inline std::size_t firstFree() const { return freeFrom ? 0 : 1; }
+
+  /**
+   * One past the last knot the smoother may move.
+   * @return its index
+   */
+  inline std::size_t endFree() const
+  {
+    return freeTo ? k.size() : k.size() - 1;
+  }
 };
 
 /**
@@ -103,10 +132,13 @@ void knotPoses(const Run& run, std::vector<Pose2>& poses)
 }
 
 /**
- * Brings a run's end back onto its pose by Gauss-Newton on its inner knots:
- * a knot's curvature turns the rest of the run about it, so the end's
- * heading moves by the knot's share of the run and its place by that turn of
- * the arm from the knot to the end.
+ * Brings a run's end back onto its pose by Gauss-Newton on its free knots,
+ * bounded at full lock: a knot's curvature turns the rest of the run about
+ * it, so the end's heading moves by the knot's share of the run (half a
+ * space at an end knot, a whole one inside) and its place by that turn of
+ * the arm from the knot to the end. A knot at full lock that a step would
+ * push past it is held there and the step taken by the others (the active
+ * set of bounded least squares).
  * @param run the run, its inner knots moved
  * @param most full lock, which no knot passes
  * @param poses scratch for the knots' poses
@@ -114,7 +146,11 @@ void knotPoses(const Run& run, std::vector<Pose2>& poses)
 void closeRun(Run& run, float most, std::vector<Pose2>& poses)
 {
   const std::size_t m = run.k.size();
+  const std::size_t lo = run.firstFree();
+  const std::size_t hi = run.endFree();
   const float g = static_cast<float>(run.gear);
+  std::vector<glm::vec3> rows(m, glm::vec3(0.0f));
+  std::vector<char> held(m, 0);
 
   for (int step = 0; step < END_STEPS; ++step)
   {
@@ -122,100 +158,323 @@ void closeRun(Run& run, float most, std::vector<Pose2>& poses)
     const Pose2 end = poses.back();
     const glm::vec3 e{end.position - run.to.position,
                       math::wrapAngle(end.heading - run.to.heading)};
-    // J J^T of the end's x, y and heading by the inner knots, symmetric.
-    float a[3][3] = {};
 
-    for (std::size_t j = 1; j + 1 < m; ++j)
-    {
-      const glm::vec2 arm = end.position - poses[j].position;
-      const glm::vec3 row{-g * run.h * arm.y, g * run.h * arm.x, g * run.h};
-
-      for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 3; ++c)
-          a[r][c] += row[r] * row[c];
-    }
-
-    const glm::mat3 jj{a[0][0],
-                       a[1][0],
-                       a[2][0],
-                       a[0][1],
-                       a[1][1],
-                       a[2][1],
-                       a[0][2],
-                       a[1][2],
-                       a[2][2]};
-
-    if (std::abs(glm::determinant(jj)) < 1e-9f)
+    if (glm::length(glm::vec2(e)) <= 0.1f * CLOSE_METRES &&
+        std::abs(e.z) <= 0.1f * CLOSE_RADIANS)
       return;
 
-    const glm::vec3 lambda = glm::inverse(jj) * e;
-
-    for (std::size_t j = 1; j + 1 < m; ++j)
+    for (std::size_t j = lo; j < hi; ++j)
     {
       const glm::vec2 arm = end.position - poses[j].position;
-      const glm::vec3 row{-g * run.h * arm.y, g * run.h * arm.x, g * run.h};
-      run.k[j] = std::clamp(run.k[j] - glm::dot(row, lambda), -most, most);
+      const float share = j == 0 || j + 1 == m ? 0.5f * run.h : run.h;
+      rows[j] = {-g * share * arm.y, g * share * arm.x, g * share};
+      held[j] = 0;
     }
+
+    glm::vec3 lambda(0.0f);
+    bool settled = false;
+
+    while (!settled)
+    {
+      // J J^T of the end's x, y and heading by the knots still free.
+      glm::mat3 jj(0.0f);
+
+      for (std::size_t j = lo; j < hi; ++j)
+        if (!held[j])
+          jj += glm::outerProduct(rows[j], rows[j]);
+
+      if (std::abs(glm::determinant(jj)) < 1e-9f)
+        return;
+
+      lambda = glm::inverse(jj) * e;
+      settled = true;
+
+      for (std::size_t j = lo; j < hi; ++j)
+      {
+        if (held[j])
+          continue;
+
+        const float k = run.k[j] - glm::dot(rows[j], lambda);
+
+        if ((k > most && run.k[j] >= most - 1e-6f) ||
+            (k < -most && run.k[j] <= -most + 1e-6f))
+        {
+          held[j] = 1;
+          settled = false;
+        }
+      }
+    }
+
+    for (std::size_t j = lo; j < hi; ++j)
+      if (!held[j])
+        run.k[j] =
+            std::clamp(run.k[j] - glm::dot(rows[j], lambda), -most, most);
   }
 }
 
 /**
- * The gradient pass over a run (Dolgov et al.'s smoother, in the curvature
- * a driver steers by): its inner knots moved down the gradient of the
- * smoothness of the steering, its gentleness and, keeping room, the room's
- * price along it, each step brought back onto the run's end.
+ * Whether a run ends on its pose, to a millimetre and a milliradian.
+ * @param run the run
+ * @param poses scratch for the knots' poses
+ * @return true when it does
+ */
+bool closed(const Run& run, std::vector<Pose2>& poses)
+{
+  knotPoses(run, poses);
+  const Pose2 end = poses.back();
+  return glm::length(end.position - run.to.position) <= CLOSE_METRES &&
+         std::abs(math::wrapAngle(end.heading - run.to.heading)) <=
+             CLOSE_RADIANS;
+}
+
+/**
+ * Whether a run's steering is the rig's: never past full lock, and never
+ * turned faster along it than the wheel turns at the speed it manoeuvres at.
+ * @param run the run
+ * @param most full lock
+ * @param sigma the most curvature changes per metre
+ * @return true when it is
+ */
+bool steerable(const Run& run, float most, float sigma)
+{
+  for (std::size_t i = 0; i < run.k.size(); ++i)
+  {
+    if (std::abs(run.k[i]) > most + 1e-4f)
+      return false;
+
+    if (i > 0 && std::abs(run.k[i] - run.k[i - 1]) > sigma * run.h + 1e-4f)
+      return false;
+  }
+
+  return true;
+}
+
+/**
+ * Whether segments in one gear are steerable as they are: curvature
+ * continuous at every joint and turned no faster than `sigma` along each.
+ * @param segs the segments
+ * @param sigma the most curvature changes per metre
+ * @return true when they are
+ */
+bool steerable(std::span<const Segment> segs, float sigma)
+{
+  for (std::size_t i = 0; i < segs.size(); ++i)
+  {
+    if (std::abs(segs[i].k1 - segs[i].k0) > sigma * segs[i].length + 1e-4f)
+      return false;
+
+    if (i > 0 && std::abs(segs[i].k0 - segs[i - 1].k1) > 1e-4f)
+      return false;
+  }
+
+  return true;
+}
+
+/**
+ * Eases a run's steering within the wheel's rate (Fraichard and Scheuer's
+ * clothoid transitions): its curvature changed no faster than `sigma` per
+ * metre, limited from each end and the two met halfway, so each jump becomes
+ * a clothoid centred on it. Both limited runs keep the rate, so their mean
+ * does, and it stays within full lock.
+ * @param run the run, eased
+ * @param sigma the most curvature changes per metre
+ */
+void easeRun(Run& run, float sigma)
+{
+  const float step = sigma * run.h;
+  std::vector<float> ahead = run.k;
+  std::vector<float> back = run.k;
+
+  for (std::size_t i = 1; i < ahead.size(); ++i)
+    ahead[i] = std::clamp(ahead[i], ahead[i - 1] - step, ahead[i - 1] + step);
+
+  for (std::size_t i = back.size() - 1; i-- > 0;)
+    back[i] = std::clamp(back[i], back[i + 1] - step, back[i + 1] + step);
+
+  for (std::size_t i = 0; i < run.k.size(); ++i)
+    run.k[i] = 0.5f * (ahead[i] + back[i]);
+}
+
+/**
+ * Settles a run onto its end within the rig's steering, by alternating
+ * projections: closed onto its end (closeRun()), and where that turns the
+ * wheel faster than it turns, eased back within its rate (easeRun()) and
+ * closed again, up to SETTLE_ROUNDS times.
+ * @param run the run, settled
+ * @param sigma the most curvature changes per metre
+ * @param most full lock
+ * @param poses scratch for the knots' poses
+ */
+void settle(Run& run, float sigma, float most, std::vector<Pose2>& poses)
+{
+  for (int round = 0; round < SETTLE_ROUNDS; ++round)
+  {
+    closeRun(run, most, poses);
+
+    if (steerable(run, most, sigma))
+      return;
+
+    easeRun(run, sigma);
+  }
+
+  closeRun(run, most, poses);
+}
+
+/**
+ * What driving a stretch as searched costs past its walk: standing to turn
+ * the wheel at each jump in its curvature, braking to a stand and pulling
+ * away again, as metres at turnSpeed, the way a cusp's stand is priced.
+ * @param rig the rig
+ * @param laid the stretch, in one gear
+ * @return metres
+ */
+float standsOf(const RigCheck& rig, std::span<const Segment> laid)
+{
+  const VehicleModel& v = rig.request.vehicle;
+  const float vm = std::max(rig.request.tunables.turnSpeed, 0.1f);
+  const float stand = vm * (v.standSeconds(vm) + v.pullAwaySeconds(vm));
+  float cost = 0.0f;
+
+  for (std::size_t i = 1; i < laid.size(); ++i)
+    if (std::abs(laid[i].k0 - laid[i - 1].k1) > 1e-4f)
+      cost += stand;
+
+  return cost;
+}
+
+/**
+ * A run over a stretch of segments in one gear: knots at most `spacing`
+ * apart and at least LEAST_KNOTS spaces, each at the stretch's own curvature
+ * there.
+ * @param laid the stretch
+ * @param from where it starts
+ * @param to where it ends
+ * @param spacing the most metres between knots
+ * @param freeFrom whether it starts standing (Run::freeFrom)
+ * @param freeTo whether it ends standing at a cusp (Run::freeTo)
+ * @return the run
+ */
+Run runOf(std::span<const Segment> laid,
+          Pose2 from,
+          Pose2 to,
+          float spacing,
+          bool freeFrom,
+          bool freeTo)
+{
+  const float length = lengthOf(laid);
+  const auto knots = std::max<std::size_t>(
+      LEAST_KNOTS, static_cast<std::size_t>(std::ceil(length / spacing)));
+  Run run{.freeFrom = freeFrom,
+          .freeTo = freeTo,
+          .from = from,
+          .gear = laid.front().gear,
+          .h = length / static_cast<float>(knots),
+          .to = to};
+  run.k.reserve(knots + 1);
+  std::size_t si = 0;
+  float segStart = 0.0f;
+
+  for (std::size_t i = 0; i <= knots; ++i)
+  {
+    const float s = std::min(static_cast<float>(i) * run.h, length);
+
+    while (si + 1 < laid.size() && s > segStart + laid[si].length)
+      segStart += laid[si++].length;
+
+    const Segment& seg = laid[si];
+    const float t = seg.length > 0.0f
+                        ? std::clamp((s - segStart) / seg.length, 0.0f, 1.0f)
+                        : 0.0f;
+    run.k.push_back(seg.k0 + (seg.k1 - seg.k0) * t);
+  }
+
+  run.k.front() = laid.front().k0;
+  run.k.back() = laid.back().k1;
+  return run;
+}
+
+/**
+ * The gradient pass over a run (Dolgov et al.'s smoother, in the curvature a
+ * driver steers by): its free knots moved down the gradient of the
+ * smoothness of the steering, its gentleness (the bending energy, curvature
+ * squared, so a bend relaxes wherever the end lets it) and, keeping room,
+ * the inflation cost along it, each step brought back onto the run's end,
+ * and settled at the last (settle()).
  * @param rig the rig
  * @param run the run, bent
- * @param discs the rig's room discs, in its own frame
+ * @param hitch the trailer's angle where the run starts
+ * @param sigma the most curvature changes per metre
  */
-void bendRun(const Motions& rig, Run& run, const std::vector<glm::vec2>& discs)
+void bendRun(const RigCheck& rig, Run& run, float hitch, float sigma)
 {
   const std::size_t m = run.k.size();
-  const float most = rig.request.vehicle.maxCurvature();
+  const std::size_t lo = run.firstFree();
+  const std::size_t hi = run.endFree();
+  const float most = 1.0f / std::max(rig.minRadius, 0.01f);
   const float g = static_cast<float>(run.gear);
-  const bool roomy = rig.room > 0.0f && !discs.empty();
+  const float room = rig.request.tunables.room;
+  const bool roomy = room > 0.0f && rig.costs.costPenalty > 0.0f;
+  const float weight = INFLATION_WEIGHT * rig.costs.costPenalty;
   std::vector<Pose2> poses;
   std::vector<float> grad(m, 0.0f);
+  std::vector<float> hitches(m, hitch);
   std::vector<glm::vec2> pull(m, glm::vec2(0.0f));
-  // The room's price at a point.
-  const auto priced = [&](glm::vec2 at) { return rig.roomAround(at) - 1.0f; };
+  // Knots far from everything, whose inflation is never read again.
+  std::vector<char> far(m, 0);
 
   for (int step = 0; step < GRADIENT_STEPS; ++step)
   {
     knotPoses(run, poses);
     std::fill(grad.begin(), grad.end(), 0.0f);
 
-    for (std::size_t i = 1; i + 1 < m; ++i)
-      grad[i] = 2.0f * ((run.k[i] - run.k[i - 1]) - (run.k[i + 1] - run.k[i])) /
-                    run.h +
-                2.0f * GENTLE_WEIGHT * run.k[i] * run.h;
+    // The smoothness, the squared change between knots, and the gentleness,
+    // each knot standing for its share of the run.
+    for (std::size_t i = lo; i < hi; ++i)
+    {
+      const float before = i > 0 ? run.k[i] - run.k[i - 1] : 0.0f;
+      const float after = i + 1 < m ? run.k[i + 1] - run.k[i] : 0.0f;
+      const float share = i == 0 || i + 1 == m ? 0.5f * run.h : run.h;
+      grad[i] = 2.0f * (before - after) / run.h +
+                2.0f * GENTLE_WEIGHT * run.k[i] * share;
+    }
 
-    // The room's slope at each knot, carried back to every knot before it:
-    // a knot's curvature swings the rest of the run about it.
+    // The inflation's slope at each knot, carried back to every knot before
+    // it: a knot's curvature swings the rest of the run about it.
     if (roomy)
     {
+      for (std::size_t i = 0; i + 1 < m; ++i)
+        hitches[i + 1] = rig.hitchAfter(
+            hitches[i], g * run.h, 0.5f * (run.k[i] + run.k[i + 1]));
+
       for (std::size_t i = 0; i < m; ++i)
       {
-        const glm::vec2 f = math::directionOf(poses[i].heading);
-        const glm::vec2 l = math::leftOf(f);
-        glm::vec2 slope(0.0f);
+        pull[i] = glm::vec2(0.0f);
 
-        for (const glm::vec2 d : discs)
+        if (far[i])
+          continue;
+
+        const Pose2 at = poses[i];
+
+        if (rig.inflationAt(at, hitches[i]) <= 0.0f)
         {
-          const glm::vec2 at = poses[i].position + f * d.x + l * d.y;
-          slope.x += priced(at + glm::vec2(ROOM_PROBE, 0.0f)) -
-                     priced(at - glm::vec2(ROOM_PROBE, 0.0f));
-          slope.y += priced(at + glm::vec2(0.0f, ROOM_PROBE)) -
-                     priced(at - glm::vec2(0.0f, ROOM_PROBE));
+          far[i] =
+              step == 0 && rig.clearance(at, hitches[i]) > room + FAR_SPARE;
+          continue;
         }
 
-        pull[i] = ROOM_WEIGHT * run.h * slope / (2.0f * ROOM_PROBE);
+        const auto priced = [&](glm::vec2 d) {
+          return rig.inflationAt({at.position + d, at.heading}, hitches[i]);
+        };
+        const glm::vec2 slope{
+            priced({SLOPE_PROBE, 0.0f}) - priced({-SLOPE_PROBE, 0.0f}),
+            priced({0.0f, SLOPE_PROBE}) - priced({0.0f, -SLOPE_PROBE})};
+        pull[i] = weight * run.h * slope / (2.0f * SLOPE_PROBE);
       }
 
       float twist = 0.0f;
       glm::vec2 summed(0.0f);
 
-      for (std::size_t j = m - 1; j-- > 1;)
+      for (std::size_t j = m - 1; j-- > lo;)
       {
         const glm::vec2 p = poses[j + 1].position;
         twist += pull[j + 1].y * p.x - pull[j + 1].x * p.y;
@@ -227,7 +486,7 @@ void bendRun(const Motions& rig, Run& run, const std::vector<glm::vec2>& discs)
 
     float steepest = 0.0f;
 
-    for (std::size_t i = 1; i + 1 < m; ++i)
+    for (std::size_t i = lo; i < hi; ++i)
       steepest = std::max(steepest, std::abs(grad[i]));
 
     if (steepest <= 1e-6f)
@@ -238,133 +497,55 @@ void bendRun(const Motions& rig, Run& run, const std::vector<glm::vec2>& discs)
                        static_cast<float>(GRADIENT_STEPS - step) /
                        static_cast<float>(GRADIENT_STEPS);
 
-    for (std::size_t i = 1; i + 1 < m; ++i)
+    for (std::size_t i = lo; i < hi; ++i)
       run.k[i] = std::clamp(run.k[i] - rate * grad[i], -most, most);
 
     closeRun(run, most, poses);
   }
+
+  settle(run, sigma, most, poses);
 }
 
 /**
- * The gradient pass after shortcutting: each stretch in one gear bent by
- * bendRun(), its cusps and ends kept where they are. The bent way is taken
- * only when THE walk finds it clear, it comes to the goal as asked, its
- * steering is within the rig's, and it's no dearer than the way it bends,
- * room and all, so it only ever trades needless full lock and tight passes
- * for a way as quick.
- * @param rig the rig
- * @param segs the shortcut way
- * @param from where it starts
- * @param start the walk where it starts
- * @param goal the goal; null when its gear and trailer's angle don't matter
- * @return the bent way, or the shortcut way
- */
-std::vector<Segment> bent(const Motions& rig,
-                          const std::vector<Segment>& segs,
-                          Pose2 from,
-                          const Motions::Walk& start,
-                          const Goal* goal)
-{
-  const float checkStep = rig.request.tunables.checkStep;
-  Motions::Walk was = start;
-
-  // The shortcut way is clear: its price is all that's wanted of it.
-  if (segs.empty() || start.escape > 0.0f ||
-      !rig.walk(from, segs, checkStep, false, was))
-    return segs;
-
-  float sharpest = 0.0f;
-
-  for (const Steering& level : rig.levels)
-    sharpest = std::max(sharpest, level.sigma());
-
-  std::vector<glm::vec2> discs;
-
-  if (rig.room > 0.0f)
-    rig.roomDiscs(false, discs);
-
-  std::vector<Segment> out;
-  Pose2 at = from;
-  std::size_t first = 0;
-
-  while (first < segs.size())
-  {
-    std::size_t end = first + 1;
-    float length = segs[first].length;
-
-    while (end < segs.size() && segs[end].gear == segs[first].gear)
-      length += segs[end++].length;
-
-    const std::span<const Segment> laid(segs.data() + first, end - first);
-    const Pose2 to = endOf(at, laid);
-    const auto knots =
-        static_cast<std::size_t>(std::ceil(length / KNOT_SPACING));
-
-    // A short run has nothing to bend.
-    if (knots < 3)
-    {
-      out.insert(out.end(), laid.begin(), laid.end());
-      at = to;
-      first = end;
-      continue;
-    }
-
-    Run run{.gear = segs[first].gear,
-            .h = length / static_cast<float>(knots),
-            .from = at,
-            .to = to};
-    // The run's own curvature at each knot, linear along each segment.
-    std::size_t si = first;
-    float segStart = 0.0f;
-
-    for (std::size_t i = 0; i <= knots; ++i)
-    {
-      const float s = std::min(static_cast<float>(i) * run.h, length);
-
-      while (si + 1 < end && s > segStart + segs[si].length)
-        segStart += segs[si++].length;
-
-      const Segment& seg = segs[si];
-      const float t = seg.length > 0.0f
-                          ? std::clamp((s - segStart) / seg.length, 0.0f, 1.0f)
-                          : 0.0f;
-      run.k.push_back(seg.k0 + (seg.k1 - seg.k0) * t);
-    }
-
-    run.k.front() = segs[first].k0;
-    run.k.back() = segs[end - 1].k1;
-    bendRun(rig, run, discs);
-    std::vector<Pose2> poses;
-    knotPoses(run, poses);
-    bool steerable = arrives(poses.back(), to);
-
-    for (std::size_t i = 0; steerable && i + 1 < run.k.size(); ++i)
-      steerable = std::abs(run.k[i + 1] - run.k[i]) <= sharpest * run.h + 1e-4f;
-
-    if (steerable)
-      layRun(run, out);
-    else
-      out.insert(out.end(), laid.begin(), laid.end());
-
-    at = to;
-    first = end;
-  }
-
-  Motions::Walk w = start;
-
-  if (!rig.walk(from, out, checkStep, true, w) || w.cost > was.cost + 1e-3f ||
-      (goal &&
-       (!arrivesAsAsked(*goal, out, rig.length) || !goal->hitchOk(w.hitch))))
-    return segs;
-
-  return out;
-}
-
-/**
- * A search's way as it searched it: its links one after another.
+ * A way laid out flat, its arcs and straights merged where one runs on into
+ * the next alike (the prune before smoothing), each segment marked by whether
+ * any of it is the search's own (Way::curves).
  * @param way the way
- * @return its segments
+ * @param out given its segments
+ * @param searched given, for each, whether a search built any of it
  */
+void pruned(const Way& way,
+            std::vector<Segment>& out,
+            std::vector<uint8_t>& searched)
+{
+  for (std::size_t k = 0; k < way.links.size(); ++k)
+  {
+    const uint8_t built = k >= way.curves.size() || way.curves[k] == 0;
+
+    for (const Segment& seg : way.links[k])
+    {
+      if (seg.length <= 0.0f)
+        continue;
+
+      const bool constant = std::abs(seg.k1 - seg.k0) <= 1e-6f;
+
+      if (!out.empty() && constant && out.back().gear == seg.gear &&
+          std::abs(out.back().k1 - out.back().k0) <= 1e-6f &&
+          std::abs(out.back().k0 - seg.k0) <= 1e-6f)
+      {
+        out.back().length += seg.length;
+        searched.back() |= built;
+        continue;
+      }
+
+      out.push_back(seg);
+      searched.push_back(built);
+    }
+  }
+}
+
+} // namespace
+
 std::vector<Segment> asSearched(const Way& way)
 {
   std::vector<Segment> out;
@@ -375,153 +556,162 @@ std::vector<Segment> asSearched(const Way& way)
   return out;
 }
 
-/**
- * Whether the rest of a way, its links from a pose on, is still clear walked
- * on from another state than the search had there, as a shortcut's trailer
- * angle leaves it, and comes to the goal with its trailer as it asks.
- * @param rig the rig
- * @param way the way
- * @param from the pose its rest starts at
- * @param w the walk where it starts
- * @param goal the goal; null when its trailer's angle doesn't matter
- * @return true when the rest is clear
- */
-bool restClear(const Motions& rig,
-               const Way& way,
-               std::size_t from,
-               Motions::Walk w,
-               const Goal* goal)
+std::vector<Segment>
+smooth(const RigCheck& rig, const Way& way, const Goal* goal)
 {
-  for (std::size_t k = from; k < way.links.size(); ++k)
-    if (!rig.walk(way.poses[k],
-                  way.links[k],
-                  rig.request.tunables.checkStep,
-                  true,
-                  w))
-      return false;
+  // The curves the steering laid are continuous in curvature as they stand:
+  // a way made only of them needs no smoothing.
+  const bool built = std::any_of(way.curves.begin(),
+                                 way.curves.end(),
+                                 [](uint8_t curve) { return curve == 0; }) ||
+                     way.curves.size() < way.links.size();
 
-  return !goal || goal->hitchOk(w.hitch);
-}
+  if (!built || way.poses.empty() || way.hitch.empty())
+    return asSearched(way);
 
-} // namespace
+  std::vector<Segment> raw;
+  std::vector<uint8_t> searched;
+  pruned(way, raw, searched);
 
-std::vector<Segment> smooth(const Motions& rig, const Way& c, const Goal* goal)
-{
+  if (raw.empty())
+    return asSearched(way);
+
+  const Pose2 from = way.poses.front();
+  const RigCheck::Walk start = rig.startWalk(from, way.hitch.front());
+
+  // A way still getting out of a touch is kept as searched, as its way out
+  // was judged step by step.
+  if (start.escape > 0.0f)
+    return asSearched(way);
+
+  const float most = 1.0f / std::max(rig.minRadius, 0.01f);
+  const float sigma = rig.request.vehicle.curvatureRate() /
+                      std::max(rig.request.tunables.turnSpeed, 0.1f);
+  // It sets off from a stand unless it's rolling the way it sets off.
+  const float rolling = rig.request.startSpeed;
+  const bool standsAtStart =
+      rolling == 0.0f || (rolling > 0.0f) != (raw.front().gear > 0);
   std::vector<Segment> out;
-  const std::size_t n = c.poses.size();
+  out.reserve(raw.size());
+  std::vector<Pose2> poses;
+  std::vector<Segment> tried;
+  RigCheck::Walk w = start;
+  Pose2 at = from;
+  Pose2 rawAt = from;
+  std::size_t first = 0;
 
-  if (n < 2)
-    return out;
-
-  // Where the way drives forward, a shortcut that backs is taken only when
-  // it's quicker by more than Tunables::forwardSlack, as a driver doesn't
-  // back to save a moment.
-  const float slack = 1.0f + std::max(rig.request.tunables.forwardSlack, 0.0f);
-  const float checkStep = rig.request.tunables.checkStep;
-  const bool towing = rig.request.vehicle.trailer.has_value();
-  std::vector<std::size_t> backsBefore(n, 0);
-
-  for (std::size_t k = 0; k + 1 < n; ++k)
-    backsBefore[k + 1] = backsBefore[k] + (backs(c.links[k]) ? 1 : 0);
-
-  std::size_t cur = 0;
-  Motions::Walk state = rig.startWalk(c.poses[0], c.hitch[0]);
-  std::vector<std::size_t> tries;
-  Motions::WordList words;
-
-  while (cur + 1 < n)
+  while (first < raw.size())
   {
-    bool took = false;
-    tries.clear();
+    std::size_t end = first + 1;
 
-    // The farthest first (Dolgov et al.'s shortcutting): the halvings of the
-    // way left, then every pose within NEAR_LINKS.
-    const std::size_t left = n - 1 - cur;
+    while (end < raw.size() && raw[end].gear == raw[first].gear)
+      ++end;
 
-    for (std::size_t span = left; span > NEAR_LINKS; span /= 2)
-      tries.push_back(cur + span);
+    const std::span<const Segment> laid(raw.data() + first, end - first);
+    const Pose2 to = endOf(rawAt, laid);
+    RigCheck::Walk rawWalk = w;
+    const bool rawClear = rig.walk(at, laid, true, rawWalk);
+    const bool curves =
+        std::none_of(searched.begin() + static_cast<std::ptrdiff_t>(first),
+                     searched.begin() + static_cast<std::ptrdiff_t>(end),
+                     [](uint8_t built) { return built != 0; });
+    const bool rawSteerable = curves || steerable(laid, sigma);
+    // Between cusps it stands at both ends, and the wheel may be turned
+    // there; the way's own end is kept as it comes in.
+    const bool freeFrom = first > 0 || standsAtStart;
+    const bool freeTo = end < raw.size();
+    bool taken = false;
 
-    for (std::size_t span = std::min(left, NEAR_LINKS); span >= 2; --span)
-      tries.push_back(cur + span);
-
-    for (const std::size_t j : tries)
+    // The fit, when the search built some of the stretch and it's long
+    // enough to bend or has a jump to smooth; a stretch of the steering's
+    // curves stays as laid. It's taken where it costs no more than driving
+    // the stretch as searched, standing at each jump.
+    if (!curves && (lengthOf(laid) >= 3.0f * KNOT_SPACING || !rawSteerable))
     {
-      const float chain = c.g[j] - c.g[cur];
-      int tried = 0;
-      rig.wordsInto(c.poses[cur], c.poses[j], true, words);
+      Run run = runOf(laid, at, to, KNOT_SPACING, freeFrom, freeTo);
+      bendRun(rig, run, w.hitch, sigma);
+      tried.clear();
+      layRun(run, tried);
+      RigCheck::Walk fit = w;
+      const float asSearchedCost = rawWalk.cost + standsOf(rig, laid);
 
-      // Words come at every steering level, quickest first: a gentle curve
-      // that's quicker than a turn at full lock is taken before it.
-      for (std::size_t wi = 0; wi < words.size(); ++wi)
+      if (closed(run, poses) && steerable(run, most, sigma) &&
+          rig.walk(at, tried, true, fit) &&
+          (!rawClear || fit.cost <= asSearchedCost + 1e-3f))
       {
-        const std::span<const Segment> word = words.at(wi);
-
-        if (rig.estimate(word) > chain + 1e-3f || tried++ >= WORD_TRIES)
-          break;
-
-        Motions::Walk w = state;
-        w.cost = 0.0f;
-
-        if (!rig.walk(c.poses[cur], word, checkStep, true, w) ||
-            w.cost > chain + 1e-3f || !arrives(w.end, c.poses[j]))
-          continue;
-
-        if (backs(word) && backsBefore[j] == backsBefore[cur] &&
-            w.cost * slack >= chain)
-          continue;
-
-        // The goal must be come to in the gear it asks for, which is the
-        // last word's last gear.
-        if (j == n - 1 && goal &&
-            (!arrivesAsAsked(*goal, word, rig.length) ||
-             !goal->hitchOk(w.hitch)))
-          continue;
-
-        // Towing, a trailer come to pose j at another angle than the search
-        // had it there takes the shortcut only if the way on is still clear
-        // from it.
-        if (towing && j < n - 1 &&
-            std::abs(math::wrapAngle(w.hitch - c.hitch[j])) > SAME_HITCH &&
-            !restClear(rig, c, j, w, goal))
-          continue;
-
-        out.insert(out.end(), word.begin(), word.end());
-        state = w;
-        cur = j;
-        took = true;
-        break;
+        out.insert(out.end(), tried.begin(), tried.end());
+        w = fit;
+        taken = true;
       }
-
-      if (took)
-        break;
     }
 
-    if (took)
-      continue;
+    // Else clothoid transitions at its joints, where it has any to smooth.
+    if (!taken && !rawSteerable)
+    {
+      Run run = runOf(laid, at, to, TRANSITION_SPACING, freeFrom, freeTo);
+      easeRun(run, sigma);
+      settle(run, sigma, most, poses);
+      tried.clear();
+      layRun(run, tried);
+      RigCheck::Walk eased = w;
 
-    // With no shortcut, the way goes on as searched, one link on.
-    const std::vector<Segment>& link = c.links[cur];
-    Motions::Walk w = state;
+      if (closed(run, poses) && steerable(run, most, sigma) &&
+          rig.walk(at, tried, true, eased))
+      {
+        out.insert(out.end(), tried.begin(), tried.end());
+        w = eased;
+        taken = true;
+      }
+    }
 
-    // The search's own link from its own state is clear, and so is one from
-    // a trailer angle a shortcut changed, as that was walked on to the end.
-    // Only less reach to get out of a touch than the search had there can
-    // fail it: then the way is taken as searched, unsmoothed.
-    if (!rig.walk(c.poses[cur], link, checkStep, true, w))
-      return asSearched(c);
+    // A stretch of curves laid on from where a stretch before it was bent to
+    // end, a millimetre or a milliradian off where the search left it, is
+    // closed back onto its own end, so the way still ends where it's asked.
+    const bool drifted =
+        glm::distance(at.position, rawAt.position) > 1e-4f ||
+        std::abs(math::wrapAngle(at.heading - rawAt.heading)) > 1e-4f;
 
-    out.insert(out.end(), link.begin(), link.end());
-    state = w;
-    ++cur;
+    if (!taken && curves && drifted)
+    {
+      Run run = runOf(laid, at, to, TRANSITION_SPACING, freeFrom, freeTo);
+      settle(run, sigma, most, poses);
+      tried.clear();
+      layRun(run, tried);
+      RigCheck::Walk closedWalk = w;
+
+      if (closed(run, poses) && steerable(run, most, sigma) &&
+          rig.walk(at, tried, true, closedWalk))
+      {
+        out.insert(out.end(), tried.begin(), tried.end());
+        w = closedWalk;
+        taken = true;
+      }
+    }
+
+    // Else as searched: the speed profile stands the vehicle to turn its
+    // wheel where it jumps.
+    // A merged stretch walks in other steps than the search's, and THE
+    // check's look over a step grows with it: where it touches, the way is
+    // handed back in the search's own steps, which were clear.
+    if (!taken)
+    {
+      if (!rawClear)
+        return asSearched(way);
+
+      out.insert(out.end(), laid.begin(), laid.end());
+      w = rawWalk;
+    }
+
+    at = w.end;
+    rawAt = to;
+    first = end;
   }
 
-  // The links walked on from a shortcut's trailer angle must still leave it
-  // at the angle the goal asks for.
-  if (goal && !goal->hitchOk(state.hitch))
-    return asSearched(c);
+  if (goal &&
+      (!arrivesAsAsked(*goal, out, rig.length) || !goal->hitchOk(w.hitch)))
+    return asSearched(way);
 
-  return bent(
-      rig, out, c.poses[0], rig.startWalk(c.poses[0], c.hitch[0]), goal);
+  return out;
 }
 
 } // namespace sfs::nav::vehicle

@@ -46,10 +46,6 @@ bool SceneOverride::apply(Scene& scene, const SceneSerializer& serializer) const
     }
 
     void* data = scene.sceneDataOf(*type);
-
-    if (!data)
-      data = scene.addSceneData(*type);
-
     return data && applyToObject(*type, data, *where, serializer);
   }
 

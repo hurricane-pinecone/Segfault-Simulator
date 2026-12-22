@@ -92,41 +92,35 @@ bool pickPressed(const sfs::Input& input, int index)
 
 View Hud::body()
 {
-  const RunState* run = scene().sceneData<const RunState>();
-  const Progress* progress = scene().sceneData<const Progress>();
-  const Picks* picks = scene().sceneData<const Picks>();
+  const RunState& run = scene().requireSceneData<const RunState>();
+  const Progress& progress = scene().requireSceneData<const Progress>();
+  const Picks& picks = scene().requireSceneData<const Picks>();
 
-  if (!run || !progress)
-    return Empty();
-
-  switch (run->phase)
+  switch (run.phase)
   {
   case RunPhase::Choosing:
-    return picks && picks->due > 0 ? choosing(*picks) : fighting(*run);
+    return picks.due > 0 ? choosing(picks) : fighting(run);
   case RunPhase::Over:
-    return over(*run, *progress);
+    return over(run, progress);
   default:
-    return fighting(*run);
+    return fighting(run);
   }
 }
 
 void Hud::onProcessInput(const sfs::Input& input)
 {
-  const RunState* run = scene().sceneData<const RunState>();
-  const Picks* picks = scene().sceneData<const Picks>();
+  const RunState& run = scene().requireSceneData<const RunState>();
+  const Picks& picks = scene().requireSceneData<const Picks>();
 
-  if (!run)
-    return;
-
-  if (run->phase == RunPhase::Choosing && picks && picks->due > 0)
-    for (int i = 0; i < static_cast<int>(picks->choices.size()); ++i)
+  if (run.phase == RunPhase::Choosing && picks.due > 0)
+    for (int i = 0; i < static_cast<int>(picks.choices.size()); ++i)
       if (pickPressed(input, i))
       {
-        pick(picks->choices[i]);
+        pick(picks.choices[i]);
         break;
       }
 
-  if (run->phase == RunPhase::Over &&
+  if (run.phase == RunPhase::Over &&
       (input.keyboard().keyPressed(sfs::Key::R) ||
        input.gamepad().buttonPressed(sfs::GamepadButton::Start)))
     restart();
@@ -139,8 +133,8 @@ View Hud::choosing(const Picks& picks)
   for (std::size_t i = 0; i < picks.choices.size(); ++i)
     cards.push_back(offerCard(picks.choices[i], static_cast<int>(i) + 1));
 
-  const Party* party = scene().sceneData<const Party>();
-  const int level = party ? party->level : 1;
+  const Party& party = scene().requireSceneData<const Party>();
+  const int level = party.level;
 
   return VStack{
       Text("LEVEL " + std::to_string(level)).font(Font::title()).color(GOLD),
@@ -153,8 +147,8 @@ View Hud::choosing(const Picks& picks)
 
 View Hud::companions()
 {
-  const Boosts boosts = partyBoosts(
-      scene().sceneData<const Party>(), scene().sceneData<const Progress>());
+  const Boosts boosts = partyBoosts(scene().requireSceneData<const Party>(),
+                                    scene().requireSceneData<const Progress>());
   std::vector<View> rows;
 
   for (auto [survivor, gunner] :
@@ -373,11 +367,11 @@ View Hud::rounds(const Gunner& gunner,
 
 View Hud::status(const RunState& run, const Survivor& player)
 {
-  const Party* party = scene().sceneData<const Party>();
-  const Settings* settings = scene().sceneData<const Settings>();
-  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
-  const int level = party ? party->level : 1;
-  const float xp = party ? static_cast<float>(party->xp) : 0.0f;
+  const Party& party = scene().requireSceneData<const Party>();
+  const Settings& settings = scene().requireSceneData<const Settings>();
+  const ArenaSpec* arena = settings.arena.get();
+  const int level = party.level;
+  const float xp = static_cast<float>(party.xp);
   const float xpToNext =
       arena ? static_cast<float>(xpForLevel(*arena, level)) : 1.0f;
   const float health = player.health;
@@ -423,19 +417,19 @@ View Hud::status(const RunState& run, const Survivor& player)
 
 View Hud::streak()
 {
-  const Combo* combo = scene().sceneData<const Combo>();
+  const Combo& combo = scene().requireSceneData<const Combo>();
 
-  if (!combo || combo->count < COMBO_SHOWN_FROM)
+  if (combo.count < COMBO_SHOWN_FROM)
     return Empty();
 
   // The streak, and what it makes each kill worth, the time left to keep it
   // going below.
   return VStack{
-      Text(std::to_string(combo->count) + " KILL STREAK")
+      Text(std::to_string(combo.count) + " KILL STREAK")
           .font(Font::headline())
-          .color(combo->multiplier > 1.0f ? GOLD : BONE),
-      Text(multiplierText(combo->multiplier)).font(Font::title()).color(GOLD),
-      ProgressBar(std::clamp(combo->left / COMBO_WINDOW, 0.0f, 1.0f))
+          .color(combo.multiplier > 1.0f ? GOLD : BONE),
+      Text(multiplierText(combo.multiplier)).font(Font::title()).color(GOLD),
+      ProgressBar(std::clamp(combo.left / COMBO_WINDOW, 0.0f, 1.0f))
           .frame(140, 6)
           .tint(GOLD),
   }
@@ -446,15 +440,14 @@ View Hud::streak()
 
 View Hud::surge()
 {
-  const Horde* horde = scene().sceneData<const Horde>();
-  const Settings* settings = scene().sceneData<const Settings>();
-  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
+  const Horde& horde = scene().requireSceneData<const Horde>();
+  const Settings& settings = scene().requireSceneData<const Settings>();
+  const ArenaSpec* arena = settings.arena.get();
 
-  if (!horde || !arena ||
-      (horde->surging == 0 && horde->surgeIn > arena->surgeWarning))
+  if (!arena || (horde.surging == 0 && horde.surgeIn > arena->surgeWarning))
     return Empty();
 
-  return Text(horde->surging > 0 ? "HERE THEY COME" : "THE HORDE IS COMING")
+  return Text(horde.surging > 0 ? "HERE THEY COME" : "THE HORDE IS COMING")
       .font(Font::title().sized(40))
       .color(BLOOD)
       .padding(Insets{.top = 90.0f})
@@ -495,8 +488,8 @@ View Hud::weapon(const Gunner& gunner)
     return Empty();
 
   const WeaponSpec& held = gunner.weapon.getOrDefault();
-  const Boosts boosts = partyBoosts(
-      scene().sceneData<const Party>(), scene().sceneData<const Progress>());
+  const Boosts boosts = partyBoosts(scene().requireSceneData<const Party>(),
+                                    scene().requireSceneData<const Progress>());
 
   return VStack{
       Image(held.icon).frame(128, 52),

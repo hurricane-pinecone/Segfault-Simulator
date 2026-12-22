@@ -335,21 +335,23 @@ int main()
   {
     World plain;
     const nlohmann::json plainSaved = plain.serializer().save(plain.scene);
-    CHECK(!plainSaved.contains("sceneData"));
+    // Every scene holds the engine's scene data, saved at its defaults.
+    CHECK(plainSaved["sceneData"]["Wind"]["speed"] == 0.0);
 
     for (const char* old : {"lighting", "wind", "weather"})
       CHECK(!plainSaved["render"].contains(old));
 
     World source;
-    source.scene.addSceneData<AmbientLighting>(
-        AmbientLighting{.intensity = 0.2f, .skyColor = {0.1f, 0.2f, 0.3f}});
-    source.scene.addSceneData<DirectionalLighting>().intensity = 0.4f;
-    source.scene.addSceneData<CelestialBodies>().moonPhase = 0.25f;
-    source.scene.addSceneData<Clouds>(Clouds{.cover = 0.5f, .darkness = 0.25f});
-    source.scene.addSceneData<Rain>(Rain{.intensity = 0.75f});
-    source.scene.addSceneData<Wind>(
-        Wind{.direction = 200.0f, .speed = 6.5f, .gustiness = 0.1f});
-    ShaderGlobals& globals = source.scene.addSceneData<ShaderGlobals>();
+    source.scene.requireSceneData<AmbientLighting>() =
+        AmbientLighting{.intensity = 0.2f, .skyColor = {0.1f, 0.2f, 0.3f}};
+    source.scene.requireSceneData<DirectionalLighting>().intensity = 0.4f;
+    source.scene.requireSceneData<CelestialBodies>().moonPhase = 0.25f;
+    source.scene.requireSceneData<Clouds>() =
+        Clouds{.cover = 0.5f, .darkness = 0.25f};
+    source.scene.requireSceneData<Rain>() = Rain{.intensity = 0.75f};
+    source.scene.requireSceneData<Wind>() =
+        Wind{.direction = 200.0f, .speed = 6.5f, .gustiness = 0.1f};
+    ShaderGlobals& globals = source.scene.requireSceneData<ShaderGlobals>();
     setShaderGlobal(globals, "wetness", 0.25f);
     setShaderGlobal(globals, "glow", glm::vec4(0.5f, 1.0f, 1.5f, 2.0f));
     const nlohmann::json saved = source.serializer().save(source.scene);
@@ -361,24 +363,23 @@ int main()
 
     World target;
     target.serializer().load(saved, target.scene);
-    const AmbientLighting* ambient =
-        target.scene.sceneData<const AmbientLighting>();
-    CHECK(ambient && testing::approx(ambient->intensity, 0.2f));
-    CHECK(ambient && testing::approx(ambient->skyColor.b, 0.3f));
-    const DirectionalLighting* light =
-        target.scene.sceneData<const DirectionalLighting>();
-    CHECK(light && testing::approx(light->intensity, 0.4f));
-    const CelestialBodies* bodies =
-        target.scene.sceneData<const CelestialBodies>();
-    CHECK(bodies && testing::approx(bodies->moonPhase, 0.25f));
-    const Rain* rain = target.scene.sceneData<const Rain>();
-    CHECK(rain && testing::approx(rain->intensity, 0.75f));
-    const Wind* wind = target.scene.sceneData<const Wind>();
-    CHECK(wind && testing::approx(wind->direction, 200.0f));
-    CHECK(wind && testing::approx(wind->speed, 6.5f));
-    const ShaderGlobals* parameters =
-        target.scene.sceneData<const ShaderGlobals>();
-    CHECK(parameters && parameters->parameters == globals.parameters);
+    const AmbientLighting& ambient =
+        target.scene.requireSceneData<const AmbientLighting>();
+    CHECK(testing::approx(ambient.intensity, 0.2f));
+    CHECK(testing::approx(ambient.skyColor.b, 0.3f));
+    CHECK(testing::approx(
+        target.scene.requireSceneData<const DirectionalLighting>().intensity,
+        0.4f));
+    CHECK(testing::approx(
+        target.scene.requireSceneData<const CelestialBodies>().moonPhase,
+        0.25f));
+    CHECK(testing::approx(
+        target.scene.requireSceneData<const Rain>().intensity, 0.75f));
+    const Wind& wind = target.scene.requireSceneData<const Wind>();
+    CHECK(testing::approx(wind.direction, 200.0f));
+    CHECK(testing::approx(wind.speed, 6.5f));
+    CHECK(target.scene.requireSceneData<const ShaderGlobals>().parameters ==
+          globals.parameters);
     CHECK(target.serializer().save(target.scene) == saved);
   }
 
@@ -387,6 +388,8 @@ int main()
   {
     World source;
     nlohmann::json file = source.serializer().save(source.scene);
+    // Such a file is from before scene data.
+    file.erase("sceneData");
     file["render"]["lighting"] = {{"ambient", 0.3},
                                   {"sunDirection", {0.0, 1.0, 1.0}},
                                   {"sunStrength", 0.7},
@@ -404,48 +407,59 @@ int main()
     World target;
     target.serializer().load(file, target.scene);
     CHECK(log.count("converted") == 1);
-    const DirectionalLighting* light =
-        target.scene.sceneData<const DirectionalLighting>();
-    CHECK(light && light->direction == glm::vec3(0, 1, 1));
-    CHECK(light && testing::approx(light->intensity, 0.7f));
-    const AmbientLighting* ambient =
-        target.scene.sceneData<const AmbientLighting>();
-    CHECK(ambient && testing::approx(ambient->intensity, 0.3f));
+    const DirectionalLighting& light =
+        target.scene.requireSceneData<const DirectionalLighting>();
+    CHECK(light.direction == glm::vec3(0, 1, 1));
+    CHECK(testing::approx(light.intensity, 0.7f));
+    CHECK(testing::approx(
+        target.scene.requireSceneData<const AmbientLighting>().intensity,
+        0.3f));
     // The moon was up: a physical sky's, with the sun.
-    const CelestialBodies* bodies =
-        target.scene.sceneData<const CelestialBodies>();
-    CHECK(bodies && bodies->sunDirection == glm::vec3(0, 1, 1));
-    CHECK(bodies && testing::approx(bodies->moonPhase, 0.5f));
-    const Clouds* clouds = target.scene.sceneData<const Clouds>();
-    CHECK(clouds && testing::approx(clouds->cover, 0.4f));
-    CHECK(clouds && testing::approx(clouds->darkness, 0.6f));
-    const Rain* rain = target.scene.sceneData<const Rain>();
-    CHECK(rain && testing::approx(rain->intensity, 0.5f));
-    const Wind* wind = target.scene.sceneData<const Wind>();
+    const CelestialBodies& bodies =
+        target.scene.requireSceneData<const CelestialBodies>();
+    CHECK(bodies.sunDirection == glm::vec3(0, 1, 1));
+    CHECK(testing::approx(bodies.moonPhase, 0.5f));
+    const Clouds& clouds = target.scene.requireSceneData<const Clouds>();
+    CHECK(testing::approx(clouds.cover, 0.4f));
+    CHECK(testing::approx(clouds.darkness, 0.6f));
+    CHECK(testing::approx(
+        target.scene.requireSceneData<const Rain>().intensity, 0.5f));
+    const Wind& wind = target.scene.requireSceneData<const Wind>();
     // Its sway kept: the speed that sways things as hard.
-    CHECK(wind && testing::approx(wind->direction, 90.0f));
-    CHECK(wind && testing::approx(windSway(*wind), 0.6f));
-    CHECK(wind && testing::approx(wind->gustiness, 0.2f));
-    const ShaderGlobals* globals =
-        target.scene.sceneData<const ShaderGlobals>();
-    const glm::vec4* wetness =
-        globals ? shaderGlobal(*globals, "wetness") : nullptr;
+    CHECK(testing::approx(wind.direction, 90.0f));
+    CHECK(testing::approx(windSway(wind), 0.6f));
+    CHECK(testing::approx(wind.gustiness, 0.2f));
+    const ShaderGlobals& globals =
+        target.scene.requireSceneData<const ShaderGlobals>();
+    const glm::vec4* wetness = shaderGlobal(globals, "wetness");
     CHECK(wetness && testing::approx(wetness->x, 0.75f));
-    const glm::vec4* puddles =
-        globals ? shaderGlobal(*globals, "puddles") : nullptr;
+    const glm::vec4* puddles = shaderGlobal(globals, "puddles");
     CHECK(puddles && testing::approx(puddles->x, 0.25f));
     // Saved again, they're scene data.
     const nlohmann::json saved = target.serializer().save(target.scene);
     CHECK(!saved["render"].contains("lighting"));
     CHECK(saved["sceneData"].contains("DirectionalLighting"));
 
+    // With its moon down, a physical sky's sun is still where the light was.
+    nlohmann::json moonless = file;
+    moonless["render"]["lighting"].erase("moonDirection");
+    World day;
+    day.serializer().load(moonless, day.scene);
+    const CelestialBodies& daySky =
+        day.scene.requireSceneData<const CelestialBodies>();
+    CHECK(daySky.sunDirection == glm::vec3(0, 1, 1));
+    CHECK(daySky.moonDirection == CelestialBodies{}.moonDirection);
+
     // A block that isn't an object is logged and skipped, the rest converted.
     file["render"]["wind"] = nullptr;
     World broken;
     broken.serializer().load(file, broken.scene);
     CHECK(log.count("render \"wind\" isn't an object") == 1);
-    CHECK(broken.scene.sceneData<const AmbientLighting>() != nullptr);
-    CHECK(broken.scene.sceneData<const ShaderGlobals>() != nullptr);
+    CHECK(testing::approx(
+        broken.scene.requireSceneData<const AmbientLighting>().intensity,
+        0.3f));
+    CHECK(shaderGlobal(broken.scene.requireSceneData<const ShaderGlobals>(),
+                       "wetness") != nullptr);
   }
 
   TEST("contact shadows should round-trip; a scene without them saves as "
@@ -1177,14 +1191,15 @@ int main()
   {
     registerScoreboard();
     World source;
-    const json none = source.serializer().save(source.scene);
-    CHECK(!none.contains("sceneData"));
+    // Every scene holds one, at its defaults.
+    const json defaults = source.serializer().save(source.scene);
+    CHECK(defaults["sceneData"]["Scoreboard"] ==
+          json({{"home", 0}, {"away", 0}}));
 
-    source.scene.addSceneData<Scoreboard>(Scoreboard{3, 1});
+    source.scene.requireSceneData<Scoreboard>() = Scoreboard{3, 1};
     source.named("Ball");
     const json saved = source.serializer().save(source.scene);
-    CHECK(saved["sceneData"] ==
-          json({{"Scoreboard", {{"home", 3}, {"away", 1}}}}));
+    CHECK(saved["sceneData"]["Scoreboard"] == json({{"home", 3}, {"away", 1}}));
     // It's the scene's, not an entity's.
     CHECK(!saved["entities"][0].contains("Scoreboard"));
     // A prefab holds none.
@@ -1194,13 +1209,13 @@ int main()
 
     World target;
     CHECK(target.serializer().load(saved, target.scene));
-    const Scoreboard* board = target.scene.sceneData<const Scoreboard>();
-    CHECK(board != nullptr && board->home == 3 && board->away == 1);
+    const Scoreboard& board = target.scene.requireSceneData<const Scoreboard>();
+    CHECK(board.home == 3 && board.away == 1);
     CHECK(target.serializer().save(target.scene) == saved);
   }
 
   TEST("loading scene data should keep an unregistered type and one that "
-       "isn't scene data, and skip one the scene has")
+       "isn't scene data, and load the file's values into the scene's")
   {
     registerScoreboard();
     LogLines log;
@@ -1210,16 +1225,14 @@ int main()
                          {"NotBuiltYet", {{"level", 2}}},
                          {"TransformComponent", {{"position", {1, 2, 3}}}}};
     World target;
-    target.scene.addSceneData<Scoreboard>(Scoreboard{1, 0});
     CHECK(target.serializer().load(file, target.scene));
-    CHECK(target.scene.sceneData<const Scoreboard>()->home == 1);
-    CHECK(log.count("has a Scoreboard already; kept it") == 1);
+    CHECK(target.scene.requireSceneData<const Scoreboard>().home == 5);
     CHECK(log.count("TransformComponent isn't scene data") == 1);
     CHECK(log.count("scene data that isn't loaded (NotBuiltYet)") == 1);
     // The unregistered one goes back out as it was read.
     const json saved = target.serializer().save(target.scene);
     CHECK(saved["sceneData"]["NotBuiltYet"] == json({{"level", 2}}));
-    CHECK(saved["sceneData"]["Scoreboard"]["home"] == 1);
+    CHECK(saved["sceneData"]["Scoreboard"]["home"] == 5);
     CHECK(saved["sceneData"]["TransformComponent"] ==
           json({{"position", {1, 2, 3}}}));
   }
@@ -1234,7 +1247,7 @@ int main()
     file["entities"][0]["Scoreboard"] = {{"home", 7}};
     World target;
     CHECK(target.serializer().load(file, target.scene));
-    CHECK(target.scene.sceneData<const Scoreboard>() == nullptr);
+    CHECK(target.scene.requireSceneData<const Scoreboard>().home == 0);
     CHECK(log.count("Scoreboard is scene data, not a component") == 1);
     const json saved = target.serializer().save(target.scene);
     CHECK(saved["entities"][0]["Scoreboard"] == json({{"home", 7}}));

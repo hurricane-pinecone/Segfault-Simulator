@@ -4,35 +4,25 @@
 #include "engine/core/ecs/service.h"
 #include "engine/core/logger/logger.h"
 
-#include <utility>
+#include <type_traits>
 
 namespace sfs
 {
 
 template <typename T>
-T* Service::sceneData()
-{
-  return m_registry ? m_registry->template sceneData<T>() : nullptr;
-}
-
-template <typename T, typename... TArgs>
-T* Service::addSceneData(TArgs&&... args)
+T& Service::requireSceneData()
 {
   if (!m_registry)
   {
-    LOG_ERROR("A service added scene data before it was added to a registry; "
-              "nothing added");
-    return nullptr;
+    // Only before it's added to a registry (from its constructor): there's no
+    // scene to hold one, so a stand-in at the defaults.
+    LOG_ERROR("A service read scene data before it was added to a registry: "
+              "read it from create() or a handler");
+    static std::remove_cv_t<T> standIn{};
+    return standIn;
   }
 
-  return &m_registry->template addSceneData<T>(std::forward<TArgs>(args)...);
-}
-
-template <typename T>
-void Service::removeSceneData()
-{
-  if (m_registry)
-    m_registry->template removeSceneData<T>();
+  return m_registry->template requireSceneData<T>();
 }
 
 } // namespace sfs

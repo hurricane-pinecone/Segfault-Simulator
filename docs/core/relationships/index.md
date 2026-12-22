@@ -226,8 +226,8 @@ events().on<GuardIdleEvent>(
           wounded += health->value < 10 ? 1 : 0;
 
       // What it was handed, it changes.
-      if (const Barracks* barracks = sceneData<const Barracks>(); barracks && wounded > 2)
-        guard.addRelation<MemberOf>(barracks->reserves);
+      if (wounded > 2)
+        guard.addRelation<MemberOf>(requireSceneData<const Barracks>().reserves);
     });
 ```
 

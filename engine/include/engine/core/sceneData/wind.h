@@ -10,8 +10,8 @@ namespace sfs
  * WindDirectionalSource: its physical properties only. Foliage materials,
  * grass and the ground's sheen sway in it, as hard as its speed makes them
  * (windSway()), gusts rolling across the land the way it blows; it carries
- * particles (ParticleEffectDesc::windInfluence), clouds and rain. A scene
- * without one has still air. Local gusts are WindZoneComponents, which add to
+ * particles (ParticleEffectDesc::windInfluence), clouds and rain. Its
+ * defaults are still air. Local gusts are WindZoneComponents, which add to
  * it within their reach. A game's weather usually writes it each frame; the
  * renderer and the particles read it as it is.
  */
@@ -20,9 +20,9 @@ struct [[sfs::scene_data]] Wind
   /** Which way it blows, in degrees from +X toward +Y. */
   [[sfs::range(0, 360)]] float direction = 30.0f;
   /** How fast the air moves, in metres a second, along `direction`. */
-  [[sfs::range(0, 40)]] float speed = 4.0f;
+  [[sfs::range(0, 40)]] float speed = 0.0f;
   /** How much it comes and goes in gusts (0: steady). */
-  [[sfs::range(0, 1)]] float gustiness = 0.5f;
+  [[sfs::range(0, 1)]] float gustiness = 0.0f;
 };
 
 /** How hard things sway in a breeze of kBreezeSpeed (see windSway()). */

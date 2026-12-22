@@ -389,8 +389,8 @@ a game module agree.
 
 ## Benchmarks
 
-`eventsBenchTests` (Release) prints its results and gates, and checks the
-gates only when `SFS_BENCH_GATES` is set in an optimised build.
+`eventsBenchTests` (Release) prints its results and how they stand against
+the gates; a time never fails a test.
 
 | Case | Gate |
 | --- | --- |

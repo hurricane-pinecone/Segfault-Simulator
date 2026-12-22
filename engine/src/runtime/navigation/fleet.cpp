@@ -10,10 +10,10 @@
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/agentState.h"
 #include "engine/runtime/navigation/costLayer.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/planScheduler.h"
-#include "engine/runtime/navigation/space.h"
 #include "engine/runtime/navigation/traffic.h"
 #include "engine/runtime/navigation/trafficState.h"
 #include "engine/runtime/navigation/vehicle/vehicleKind.h"
@@ -77,6 +77,7 @@ bool Fleet::add(AgentId id, AgentSpec spec, Pose2 pose, float hitch)
   NavAgentState a;
   a.motion = kind->makeFollower(spec);
   a.spec = std::move(spec);
+  a.keep = kind->makeKeep();
   a.kind = std::move(kind);
   a.pose = pose;
   a.hitch = hitch;
@@ -211,6 +212,8 @@ void Fleet::setPath(AgentId id, std::shared_ptr<const AgentPath> path)
   cancel(id);
   a.request = m_nextRequest++;
   follow(a, std::move(path), sameGear ? std::abs(speed) : 0.0f);
+  // Known clear as its game laid it over the costmap as it is now.
+  a.pathMap = m_world.map;
   a.onTrip = true;
   a.replanning = false;
   a.stuck = false;
@@ -240,6 +243,7 @@ void Fleet::setSpec(AgentId id, AgentSpec spec)
 
     stand(a);
     a.kind = std::move(kind);
+    a.keep = a.kind->makeKeep();
     a.motion = a.kind->makeFollower(spec);
   }
   else if (a.motion)
@@ -308,6 +312,12 @@ void Fleet::update(double deltaTime, uint64_t step)
 
     for (auto [entity, a] : agents())
       poll(entity.getId(), a);
+  }
+  {
+    SFS_PROFILE_SCOPE("navigation/recheck");
+
+    for (auto [entity, a] : agents())
+      recheck(a);
   }
   {
     SFS_PROFILE_SCOPE("navigation/claims");
@@ -401,7 +411,7 @@ void Fleet::event(AgentEvent::Kind kind,
                   AgentId id,
                   uint64_t request,
                   AgentId other,
-                  std::vector<Space::Hit> blockers)
+                  std::vector<Hit> blockers)
 {
   m_events.push_back({.agent = id,
                       .blockers = std::move(blockers),

@@ -35,8 +35,8 @@ public:
   sfs::Entity atSaveOrder(std::size_t index);
 
   /**
-   * Remove every entity and, unless `keepSceneData`, the scene data (applied
-   * immediately).
+   * Remove every entity and, unless `keepSceneData`, set the scene data back
+   * to its defaults (applied immediately).
    *
    * @param keepSceneData keep the scene data (a prefab's tab restoring its
    *        content, which holds none, keeps its own backdrop)

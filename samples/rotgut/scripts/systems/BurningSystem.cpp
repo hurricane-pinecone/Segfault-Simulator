@@ -63,10 +63,8 @@ void BurningSystem::update(double deltaTime)
   if (dt <= 0.0f)
     return;
 
-  // How it looks: none drawn where the scene has no settings.
-  const Settings* settings = registry->sceneData<const Settings>();
-  const EffectsSpec* effects =
-      settings ? &settings->effects.getOrDefault() : nullptr;
+  const EffectsSpec& effects =
+      registry->requireSceneData<const Settings>().effects.getOrDefault();
 
   for (auto [entity, burning, zombie, transform] :
        getEntities<Burning, const Zombie, const sfs::TransformComponent>())
@@ -115,18 +113,13 @@ void BurningSystem::update(double deltaTime)
     burning.flare += FLARE;
 
     // Flames up the whole body (from its feet), and now and then an ember.
-    if (effects)
-    {
-      sfs::ParticleSpawnParams upward;
-      upward.aimAlongVelocity = false;
-      const glm::vec3 base(
-          glm::vec2(middle), lying ? middle.z : transform.position.z);
-      particles().burst(
-          lying ? effects->fireLying : effects->fire, base, upward);
-      const glm::vec3 above(
-          glm::vec2(middle), middle.z + (lying ? 0.2f : 0.6f));
-      particles().burst(effects->embers, above, upward);
-    }
+    sfs::ParticleSpawnParams upward;
+    upward.aimAlongVelocity = false;
+    const glm::vec3 base(
+        glm::vec2(middle), lying ? middle.z : transform.position.z);
+    particles().burst(lying ? effects.fireLying : effects.fire, base, upward);
+    const glm::vec3 above(glm::vec2(middle), middle.z + (lying ? 0.2f : 0.6f));
+    particles().burst(effects.embers, above, upward);
 
     if (dead)
       continue;

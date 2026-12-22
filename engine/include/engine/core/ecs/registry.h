@@ -51,11 +51,20 @@ namespace hierarchy
 bool setParent(Entity child, const Entity& parent);
 }
 
+namespace detail
+{
+struct SceneDataAccess;
+}
+
 class Registry
 {
 public:
-  /** An empty registry: no entities, systems, services or scene data. */
-  Registry() = default;
+  /**
+   * An empty registry (no entities, systems or services) holding one of
+   * every scene data type registered (reflect::types(): each type marked
+   * [[sfs::scene_data]] that sfs-codegen registered), at its defaults.
+   */
+  Registry();
   /**
    * Destroys the services first, in the order they were added, then the
    * systems, while every entity, component, query and the events still
@@ -496,31 +505,22 @@ public:
   /**
    * The registry's one T, a type marked [[sfs::scene_data]]: data the scene
    * holds one of, apart from every entity (a match's scoreboard, the
-   * weather). In constant time, an index into the registry's slots. Compiles
-   * only for a marked type.
-   * @return it, or null when the registry has none
+   * weather). Every registered scene data type always exists (Registry()),
+   * so code relies on it rather than checking for it; read it as
+   * requireSceneData<const T>(), write it (its owner) as
+   * requireSceneData<T>(). In constant time, an index into the registry's
+   * slots. Compiles only for a marked type.
+   * @return it; one the registry hasn't got (a type sfs-codegen didn't
+   *         register) is logged as an error and made at its defaults
    */
   template <typename T>
-  T* sceneData();
+  T& requireSceneData();
 
   /**
-   * Gives the registry its one T, a type marked [[sfs::scene_data]], made from
-   * `args` (as `T{args...}`, or T's constructor). When it has one already, it
-   * logs an error and keeps that one. Compiles only for a marked type.
-   * @return the registry's T: the new one, or the one it had
+   * Sets every scene data the registry holds back to its type's defaults,
+   * made afresh, at once: references to them go stale.
    */
-  template <typename T, typename... TArgs>
-  T& addSceneData(TArgs&&... args);
-
-  /**
-   * Destroys the registry's T, a type marked [[sfs::scene_data]], at once:
-   * pointers to it go stale. Nothing if it has none.
-   */
-  template <typename T>
-  void removeSceneData();
-
-  /** Destroys every scene data the registry holds, at once. */
-  void clearSceneData();
+  void resetSceneData();
 
   /**
    * The entities that match these terms, in id order: the living ones that
@@ -597,8 +597,13 @@ private:
   void componentsChanged(const Entity& entity,
                          const Signature& before,
                          std::size_t componentId);
-  // addSceneData() of a type the registry has: logged, naming it.
-  static void sceneDataExists(std::string_view type);
+  // Makes the registry's T at its defaults, unless it has one.
+  template <typename T>
+  T& addSceneData();
+  // Makes one of every registered scene data type at its defaults.
+  void makeSceneData();
+  // requireSceneData() of a type the registry hasn't got: logged, naming it.
+  static void sceneDataMissing(std::string_view type);
   // Counts a change for every component that differs between two
   // signatures.
   void countChanges(const Signature& before, const Signature& after);
@@ -756,6 +761,7 @@ private:
   friend class Scene;
   friend class System;
   friend struct detail::HostAccess;
+  friend struct detail::SceneDataAccess;
   template <typename... TTerms>
   friend class QueryIterator;
   friend bool hierarchy::setParent(Entity child, const Entity& parent);
@@ -872,9 +878,9 @@ private:
   std::vector<std::unique_ptr<Service>> m_services;
 
   // By scene data slot id (detail::sceneDataId()): the registry's one of
-  // each scene data type, or null. Each is made on the heap once, so a
-  // pointer to one lasts until it's removed, and the slots grow only as types
-  // are first added.
+  // each scene data type, or null for an id no registered type has. Each is
+  // made on the heap once, so a reference to one lasts until
+  // resetSceneData().
   std::vector<std::unique_ptr<void, void (*)(void*)>> m_sceneData;
 
   // The asset store its scene loads through, set by the scene that owns it
@@ -889,6 +895,30 @@ private:
   // ~Registry() destroys them in its body, before any member.
   Events m_events;
 };
+
+namespace detail
+{
+
+/**
+ * The engine's way to make a registry's scene data at its defaults, for the
+ * type-erased ops reflection keeps (reflect::SceneDataOps::make): game code
+ * never makes scene data, as every registered type already exists.
+ */
+struct SceneDataAccess
+{
+  /**
+   * Makes the registry's T at its defaults, unless it has one.
+   * @param registry the registry
+   * @return its T
+   */
+  template <typename T>
+  static T& make(Registry& registry)
+  {
+    return registry.addSceneData<T>();
+  }
+};
+
+} // namespace detail
 
 } // namespace sfs
 

@@ -304,7 +304,7 @@ bool Fleet::yieldFor(AgentId id,
                      NavAgentState& a,
                      const std::vector<AgentId>& members)
 {
-  if (a.motion->handDriven() || speedCapOf(id) <= 0.0f || !m_world.space)
+  if (a.motion->handDriven() || speedCapOf(id) <= 0.0f || !m_world.map)
     return false;
 
   AgentId from = m_traffic.waitsOn(id);
@@ -323,6 +323,7 @@ bool Fleet::yieldFor(AgentId id,
     event(AgentEvent::Kind::Yielding, id, a.request, from);
 
   a.waitingFor = from;
+  a.holdGoneFor = 0.0f;
   a.forTraffic = true;
   a.toWaitSpot = true;
   avoidNone(a);

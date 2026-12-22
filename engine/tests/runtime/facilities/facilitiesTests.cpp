@@ -232,7 +232,6 @@ int main()
       const facility::Physics3D physics = scene.physics();
       CHECK(!physics.available());
       CHECK(!physics.raycast(downRay()));
-      CHECK(!physics.snapshot());
       EntityView found[1];
       CHECK(physics.overlap(CollisionShape3D{}, {}, yawRotation(0.0f), found) ==
             0u);
@@ -402,19 +401,6 @@ int main()
       CHECK(render->debugLines().empty());
       debugFeatures::allow(true);
     }
-  }
-
-  TEST("a physics snapshot should outlive the physics it came from")
-  {
-    World world;
-    world.step();
-    const std::shared_ptr<const CollisionWorld3D> snapshot =
-        world.scene->physics().snapshot();
-    world.scene->removeSystem<PhysicsSystem3D>();
-    world.physics = nullptr;
-    CHECK(!world.scene->physics().available());
-    CHECK(snapshot && snapshot->size() == 1u);
-    CHECK(snapshot && snapshot->bodies().front().id == world.box.getId());
   }
 
   TEST("cameras().shake() should start a shake on a following camera, and "

@@ -9,18 +9,18 @@
 #include "engine/core/util/functionRef.h"
 #include "engine/runtime/facilities/debugDraw.h"
 #include "engine/runtime/navigation/agentKind.h"
-#include "engine/runtime/navigation/coarseGraph.h"
 #include "engine/runtime/navigation/costLayer.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/ground.h"
 #include "engine/runtime/navigation/laneGraph.h"
+#include "engine/runtime/navigation/obstacleState.h"
 #include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/planScheduler.h"
-#include "engine/runtime/navigation/space.h"
+#include "engine/runtime/navigation/shape.h"
 #include "engine/runtime/navigation/vehicle/vehicleKind.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
-#include "engine/runtime/systems/collisionWorld3D.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
@@ -37,6 +37,12 @@
 namespace sfs
 {
 
+struct BoxCollider3DComponent;
+struct CapsuleCollider3DComponent;
+struct RigidBody3DComponent;
+struct SphereCollider3DComponent;
+struct WorldTransformComponent;
+
 /**
  * Navigation for AI agents, the entities with a NavAgentComponent: it plans
  * their ways round the scene's colliders on its planning scheduler, a
@@ -47,36 +53,40 @@ namespace sfs
  * agent itself meanwhile: the system writes the agent's transform, and its
  * trailer's, each update.
  *
- * What's solid comes from PhysicsSystem3D: a frozen copy of the colliders
- * that aren't dynamic, PhysicsSystem3D::snapshot(), taken again when
- * PhysicsSystem3D::staticRevision() changes or an agent joins, leaves or
- * changes shape, and kept as it was when it holds the same bodies. The coarse
- * graph long trips take their corridor from is built over them on the
- * scheduler, again only when they hold other bodies, and plans go on with the
- * graph there was till the new one is in. The
- * colliders' heights are over the ground setGround() gives; a new ground
- * applies to the plans and checks after it with the same frozen colliders and
- * coarse graph. Agents leave themselves out. One with nothing to do, or held
- * by its game, is solid to the others' plans; one moving never is, as they
- * keep out of each other's reservations by rank instead, through nav::Fleet
- * and nav::Traffic. A game adds what ground costs with setCostLayer(), the
- * layers multiplying, and who goes first by writing each agent's
- * NavAgentComponent::priority, which the fleet reads live.
+ * What's solid is its own costmap (nav::CostmapSnapshot), built from the
+ * scene's collider components, never from a physics engine: every box,
+ * sphere and capsule collider that isn't a trigger, is on a layer the agents
+ * use, and is static or kinematic, but not the agents' own, nor what they
+ * tow, nor anything under either. Each such entity carries a hidden
+ * NavObstacleState; each update the system compares its cached world
+ * transform's version and its colliders' hash with what it last read, reads
+ * the changed ones' shapes again, and has the changes built into the next
+ * costmap on the scheduler (nav::Costmap::update()), only the tiles round
+ * them made again; the agents go on planning over the costmap there is till
+ * the next is in. The first is built at the first update, before any plan.
+ * Shapes' heights are over the ground setGround() gives. One agent with
+ * nothing to do, or held by its game, is solid to the others' plans, in their
+ * overlay; one moving never is, as they keep out of each other's
+ * reservations by rank instead, through nav::Fleet and nav::Traffic. A moving
+ * agent's way is checked again where the costmap changes under it. A game
+ * adds what ground costs with setCostLayer(), the layers multiplying, and who
+ * goes first by writing each agent's NavAgentComponent::priority, which the
+ * fleet reads live.
  *
  * What an agent plans by comes from its kind, nav::AgentKind::paramsOf(),
  * and its boxes from its colliders, nav::specOf(). An agent of kind
  * "vehicle" needs a VehicleComponent: its motion is derived from that
  * component's VehicleSpec and its rig, from setRigProvider(): the mass it
- * moves, the grip under it and a measured wheelbase. One whose kind can't
- * plan it is left out, with an error logged.
+ * moves, the grip under it and a measured wheelbase, its weight from the
+ * scene's Gravity. One whose kind can't plan it is left out, with an error
+ * logged.
  *
  * Everything its plans share and keep between them is the scene's own
  * nav::PlanningState, planningState(): its agent kinds, "vehicle" built in,
  * and each kind's path searches, the vehicle's
  * nav::vehicle::searches(state) besides its built-in "hybridAStar", picked by
- * the component's fields; the clearance fields and probes kept over the
- * frozen colliders; and the searches left at their budget caps, kept for
- * PlanningState::Settings::keptSteps steps and let go by the step count.
+ * the component's fields; and the searches left at their budget caps, kept
+ * for PlanningState::Settings::keptSteps steps and let go by the step count.
  *
  * What the game keeps on an agent's NavAgentComponent it writes there: what
  * it tows, `hitch`, how fast it may go, `speedCap`, and whether it's an agent
@@ -84,14 +94,14 @@ namespace sfs
  * that plans. Game code gives orders and reads agents through its
  * navigation() facility, facility::Navigation, never by looking it up.
  *
- * Debug views of paths, claims and what blocks a way are drawn with
- * debugDraw() while debugFeatures::enabled(), switched on in settings(). A
- * scene lists it by name, "NavigationSystem", after "PhysicsSystem3D".
+ * Debug views of paths, claims, what blocks a way and the costmap are drawn
+ * with debugDraw() while debugFeatures::enabled(), switched on in settings().
+ * A scene lists it by name, "NavigationSystem".
  *
  * Its sources are split by part: this file's orders and queries,
  * navigationAgents.cpp's mirror of the agents' components in the fleet,
- * navigationWorld.cpp's frozen colliders and coarse graph, and
- * navigationDebugDraw.cpp's debug views and settings.
+ * navigationWorld.cpp's obstacles and costmap, and navigationDebugDraw.cpp's
+ * debug views and settings.
  */
 class NavigationSystem : public System
 {
@@ -113,15 +123,6 @@ public:
    * @param agent the agent's entity
    */
   void cancel(const Entity& agent);
-
-  /**
-   * The game's own edges on the coarse graph, as setCoarseEdges() gave them.
-   * @return the edges
-   */
-  inline const std::vector<nav::CoarseGraph::Edge>& coarseEdges() const
-  {
-    return m_coarseEdges;
-  }
 
   /**
    * Everything about the agents: their paths, claims and counters.
@@ -201,21 +202,10 @@ public:
 
   /**
    * THE planning scheduler: every path job of the scene, the agents', the
-   * coarse graph's and a game's own, runs on its one pool.
+   * costmap's and a game's own, runs on its one pool.
    * @return the scheduler
    */
   inline nav::PlanScheduler& scheduler() { return *m_scheduler; }
-
-  /**
-   * The game's own edges on the coarse graph, such as its dirt paths,
-   * cheaper to route along so long trips' corridors take them, replacing the
-   * last ones. They're put on the graph as it is, and on every one built
-   * after, on the scheduler by nav::CoarseGraph::withEdges(), which prices
-   * only the cells round what came or went again. Plans holding the old
-   * graph finish on it.
-   * @param edges the edges
-   */
-  void setCoarseEdges(std::vector<nav::CoarseGraph::Edge> edges);
 
   /**
    * Steers an agent driven by hand since takeWheel().
@@ -234,12 +224,10 @@ public:
 
   /**
    * Sets the ground the colliders' heights are measured from; level at 0
-   * until it's set. The space over the frozen colliders is made again over
-   * the new ground, with a ground key of its own, so plans and checks started
-   * after it go by it at once. The colliders aren't frozen again and the
-   * coarse graph isn't built again, and every plan already under way keeps
-   * the space, and so the ground, it started with. A space the game gave by
-   * setSpace() has its own ground.
+   * until it's set. Every obstacle's shapes are read again over it at the
+   * next update and built into the next costmap; plans go on over the
+   * costmap there is till it's in, and each plan under way keeps the costmap,
+   * and so the ground, it started with.
    * @param ground the ground, read from planning threads and never changed
    *   once given; null for level at 0
    */
@@ -285,14 +273,15 @@ public:
    */
   void setRigProvider(std::function<nav::vehicle::Rig(const Entity&)> rig);
 
-  /**
-   * Has the agents plan in this space instead of the physics' colliders, as
-   * with no PhysicsSystem3D.
-   * @param space the space; null for the colliders again
-   */
-  void setSpace(std::shared_ptr<const nav::Space> space);
-
   std::vector<ModuleSetting> settings() override;
+
+  /**
+   * The obstacle shapes of the costmap whose footprints meet an area, with
+   * their height bands: what's solid there to the agents' plans.
+   * @param area the area
+   * @return the shapes, by entity and part; none before the first costmap
+   */
+  std::vector<nav::Shape> shapes(const nav::Rect& area) const;
 
   /**
    * The planning scheduler, shared, for a game's job handles that may
@@ -322,9 +311,9 @@ public:
    * @return what it touches; nothing when it stands clear, or it isn't an
    *   agent
    */
-  std::optional<nav::Space::Hit> standHit(const Entity& agent,
-                                          nav::Pose2 pose,
-                                          const nav::StandAsk& ask) const;
+  std::optional<nav::Hit> standHit(const Entity& agent,
+                                   nav::Pose2 pose,
+                                   const nav::StandAsk& ask) const;
 
   /**
    * A driver, such as a player, takes the wheel: the agent's goal or path is
@@ -362,17 +351,19 @@ public:
                std::span<const uint64_t> endAgainst) const;
 
   /**
-   * What the agents plan in: the scene's world, the physics' colliders that
-   * aren't agents' parts (or the space setSpace() gave), what ground costs,
-   * the coarse graph and the planning state, with no agent in it.
-   * @return the world; one with no space before the first update
+   * What the agents plan in: the costmap of the scene's colliders that
+   * aren't agents' parts, what ground costs and the planning state, with no
+   * agent in it.
+   * @return the world; one with no costmap before the first update
    */
   inline const nav::World& world() const { return m_fleet->world(); }
 
   /**
    * The world an agent's plans see (nav::Fleet::worldFor()): world() with the
-   * other agents that stand in its way as solids, when `ask` wants them, and
-   * the agents and colliders it leaves out left out.
+   * other agents that stand in its way in its overlay, when `ask` wants them,
+   * and the agents and colliders it leaves out left out: the agents out of
+   * the overlay, the colliders out of a costmap made from the scene's for it
+   * (nav::Costmap::update(), the tiles round them made again on this thread).
    * @param agent the agent's entity
    * @param ask whether the others count and what's left out
    * @return the world, frozen: safe to plan in on any thread
@@ -385,6 +376,52 @@ protected:
   void update(double deltaTime) override;
 
 private:
+  /**
+   * How often an entity gained or lost each component the obstacle scan
+   * reads (Registry::componentChanges()): while none has moved, the scan's
+   * watches stand.
+   */
+  struct ObstacleParts
+  {
+    bool operator==(const ObstacleParts&) const = default;
+
+    /** RigidBody3DComponent's. */
+    uint64_t body = ~0ull;
+    /** BoxCollider3DComponent's. */
+    uint64_t box = ~0ull;
+    /** WorldTransformComponent's. */
+    uint64_t cache = ~0ull;
+    /** CapsuleCollider3DComponent's. */
+    uint64_t capsule = ~0ull;
+    /** NavObstacleState's. */
+    uint64_t obstacle = ~0ull;
+    /** SphereCollider3DComponent's. */
+    uint64_t sphere = ~0ull;
+  };
+
+  /**
+   * An obstacle's components the per-update scan reads, found once while no
+   * entity gains or loses one (ObstacleParts): they stay where they are in
+   * the registry's pools till then, as physics' watches do.
+   */
+  struct ObstacleWatch
+  {
+    /** Its body; null for none. */
+    const RigidBody3DComponent* body = nullptr;
+    /** Its box collider; null for none. */
+    const BoxCollider3DComponent* box = nullptr;
+    /** Its cached world transform; null for none. */
+    const WorldTransformComponent* cache = nullptr;
+    /** Its capsule collider; null for none. */
+    const CapsuleCollider3DComponent* capsule = nullptr;
+    /** Its entity. */
+    Entity entity;
+    /** Its state. */
+    NavObstacleState* obstacle = nullptr;
+    /** Its sphere collider; null for none. */
+    const SphereCollider3DComponent* sphere = nullptr;
+  };
+
   /**
    * An agent as it stands: a view of its NavAgentComponent, made when it's
    * looked at and never kept.
@@ -415,26 +452,19 @@ private:
   };
 
   /**
-   * Takes the coarse graph the scheduler finished, if one did.
-   * @return the graph; null for none yet
+   * The hash of an obstacle's colliders, each one's fields in THE fixed order
+   * (collision::forEachColliderShape()), and its body's kind: what tells
+   * whether its shapes may have changed besides its transform.
+   * @param watch the obstacle's components
+   * @return the hash
    */
-  std::shared_ptr<const nav::CoarseGraph> collectGraph();
+  static uint64_t colliderHashOf(const ObstacleWatch& watch);
 
   /**
    * The game's ground costs, all of them multiplied.
    * @return the cost; null with none
    */
   std::shared_ptr<const nav::CostLayer> combinedCost() const;
-
-  /**
-   * Tells the profiler which bodies changed when the statics were frozen
-   * again: the counters `navigation/statics added`, `navigation/statics
-   * removed` and `navigation/statics moved` (its pose or shapes changed).
-   * @param was the statics frozen before; null for none
-   * @param now the statics frozen now
-   */
-  static void countStaticChanges(const CollisionWorld3D* was,
-                                 const CollisionWorld3D& now);
 
   /** Draws the debug views switched on in settings(). */
   void draw();
@@ -454,20 +484,20 @@ private:
   void drawClaims(facility::DebugDraw lines, Entity::EntityId id) const;
 
   /**
+   * Draws the costmap round an agent: the distances its cells keep from the
+   * shapes near it, those shapes, and the overlay its last trip was planned
+   * with.
+   * @param lines where it's drawn
+   * @param id the agent
+   */
+  void drawCostmap(facility::DebugDraw lines, Entity::EntityId id) const;
+
+  /**
    * Draws an agent's path, by gear, and its goals.
    * @param lines where it's drawn
    * @param id the agent
    */
   void drawPaths(facility::DebugDraw lines, Entity::EntityId id) const;
-
-  /**
-   * A frozen world's fingerprint: the same for the same bodies, in any
-   * order, and the same layers, and almost surely different otherwise.
-   * @param world the world
-   * @param layers the collider layers a space over it counts
-   * @return the fingerprint
-   */
-  static uint64_t fingerprintOf(const CollisionWorld3D& world, uint32_t layers);
 
   /**
    * Calls fn(id, view) for every agent, from a list of them made first, so
@@ -487,6 +517,23 @@ private:
   void listAgentParts();
 
   /**
+   * The costmap the agents plan in with some colliders left out, made from
+   * it on this thread: only the tiles round them are made again.
+   * @param ignore the entities left out
+   * @return the costmap; the agents' own when none of them is in it, null
+   *   before the first
+   */
+  std::shared_ptr<const nav::CostmapSnapshot>
+  mapWithout(std::span<const uint64_t> ignore) const;
+
+  /**
+   * An entity left the obstacles, its colliders gone or it destroyed: its
+   * shapes leave the costmap.
+   * @param entity the entity
+   */
+  void onObstacleGone(const Entity& entity);
+
+  /**
    * What an agent plans by besides its boxes, from its kind.
    * @param agent the agent
    * @return its parameters; none if it can't be an agent, with an error
@@ -496,7 +543,7 @@ private:
 
   /**
    * Whether an entity is an agent, or what one tows, or a part of either, as
-   * listAgentParts() last listed them.
+   * listAgentParts() last listed them: never an obstacle.
    * @param entity the entity
    * @return true if it is
    */
@@ -516,23 +563,17 @@ private:
                      float yaw);
 
   /**
-   * The space over some frozen colliders, by the agents' layers and the
-   * ground and its key as they are now.
-   * @param statics the frozen colliders
-   * @param ignore the colliders left out (their bodies' ids)
-   * @return the space
+   * Reads an obstacle's shapes again, and puts a change in the next costmap
+   * when they're not what it holds.
+   * @param entity the obstacle's entity
+   * @param obstacle its state, written
+   * @param version its cached world transform's version now; 0 for none
+   * @param hash its colliders' hash now (colliderHashOf())
    */
-  std::shared_ptr<const nav::Space>
-  spaceOver(std::shared_ptr<const CollisionWorld3D> statics,
-            std::vector<uint64_t> ignore = {}) const;
-
-  /**
-   * Builds the coarse graph on the scheduler, needed soon, not now, in place
-   * of one being built: over a space, or from the graph there is with the
-   * game's edges as they are now. The game's edges go on either.
-   * @param over the space to build it over; null for the edges alone
-   */
-  void submitGraph(std::shared_ptr<const nav::Space> over);
+  void readObstacle(const Entity& entity,
+                    NavObstacleState& obstacle,
+                    uint32_t version,
+                    uint64_t hash);
 
   /**
    * Brings one agent in the fleet up to date with its component: in or out,
@@ -547,24 +588,25 @@ private:
   void syncAgents();
 
   /**
-   * Builds the coarse graph again when the frozen colliders it's built over
-   * hold other bodies, or the game's space or edges changed, and takes a
-   * finished one.
-   * @return the graph that came; null for none
+   * Takes the costmap the scheduler finished, if one did, and has the
+   * obstacles' changes built into the next one: on the scheduler, one at a
+   * time, and on this thread for the first, so there's one before any plan.
+   * @return whether a new costmap came
    */
-  std::shared_ptr<const nav::CoarseGraph> syncGraph();
+  bool syncMap();
 
   /**
-   * Freezes the colliders again when they may have changed, keeping them as
-   * they were when they hold the same bodies.
-   * @param agentsChanged whether what the statics leave out changed
-   * @return whether the space changed
+   * Finds the obstacles whose shapes may have changed, their transforms' or
+   * colliders', or what's an agent's part, and reads them again: one compare
+   * of each one's transform version and colliders' hash through its watch,
+   * the watches found again only when an entity gained or lost a component
+   * they read.
    */
-  bool syncSpace(bool agentsChanged);
+  void syncObstacles();
 
   /**
-   * Freezes the colliders again and builds the coarse graph again when
-   * they've changed, and hands the fleet the world.
+   * Brings the obstacles and the costmap up to date and hands the fleet the
+   * world when it changed.
    */
   void syncWorld();
 
@@ -587,48 +629,52 @@ private:
 
   /**
    * The agents in the fleet and what they tow, by entity id: what the
-   * statics leave out, with everything below them.
+   * costmap leaves out, with everything below them.
    */
   FlatHashSet<Entity::EntityId> m_agentParts;
   /**
-   * Whether an agent joined, left or changed shape since the statics were
-   * last frozen: what they leave out changed.
+   * Whether an agent joined, left or changed shape since the obstacles were
+   * last read for it: what the costmap leaves out changed.
    */
   bool m_agentsChanged = true;
-  std::vector<nav::CoarseGraph::Edge> m_coarseEdges;
+  /**
+   * The obstacles' changes not yet in a costmap, built into the next one;
+   * an entity may be in it more than once, its last one counting.
+   */
+  std::vector<nav::ObstacleChange> m_changes;
   std::map<std::string, std::shared_ptr<const nav::CostLayer>> m_costs;
   bool m_drawBlocked = true;
   bool m_drawClaims = false;
+  bool m_drawCostmap = false;
   bool m_drawPaths = false;
-  /** Whether the coarse graph has yet to take the game's edges. */
-  bool m_edgesDirty = false;
   /** update()'s scratch: the fleet's events, taken each update. */
   std::vector<nav::Fleet::Event> m_events;
   std::unique_ptr<nav::Fleet> m_fleet;
-  std::shared_ptr<const nav::Space> m_givenSpace;
-  /** The statics' fingerprint the coarse graph was last built over. */
-  std::optional<uint64_t> m_graphFingerprint;
-  /** The coarse graph being built, a job on the scheduler; 0 for none. */
-  nav::PlanScheduler::JobId m_graphJob = 0;
-  /** The game's space the coarse graph was last built over; null for none. */
-  std::shared_ptr<const nav::Space> m_graphSpace;
   std::shared_ptr<const nav::Ground> m_ground;
-  /** Names the ground, a new one each time it's set. */
-  uint64_t m_groundKey = 0;
+  /** The costmap being built, a job on the scheduler; 0 for none. */
+  nav::PlanScheduler::JobId m_job = 0;
+  /** The ground the costmap being built is built over. */
+  std::shared_ptr<const nav::Ground> m_jobGround;
   std::map<std::string, std::shared_ptr<const nav::LaneGraph>> m_laneGraphs;
-  /** The collider layers the agents use, as the statics were frozen with. */
+  /** The collider layers the agents use, the obstacles' shapes read with. */
   uint32_t m_layers = ~0u;
+  /**
+   * The last costmap built, the next one's base; null before the first, and
+   * after a failed update till it's built again whole.
+   */
+  std::shared_ptr<const nav::CostmapSnapshot> m_map;
+  /** The ground m_map was built over. */
+  std::shared_ptr<const nav::Ground> m_mapGround;
+  /** The component changes the obstacle scan's watches were found at. */
+  ObstacleParts m_obstacleParts;
+  /** The obstacle scan's watches, one an obstacle (ObstacleWatch). */
+  std::vector<ObstacleWatch> m_obstacleWatches;
   /** The scene's planning state, shared with the fleet and its plans. */
   std::shared_ptr<nav::PlanningState> m_planning;
-  /** The physics' static revision the statics were frozen at. */
-  uint64_t m_revision = ~0ull;
   /** Outlives m_fleet: the destructor lets the fleet go first. */
   std::shared_ptr<nav::PlanScheduler> m_scheduler;
-  std::shared_ptr<const nav::Space> m_space;
-  /** The frozen colliders; null before the first or with a given space. */
-  std::shared_ptr<const CollisionWorld3D> m_statics;
-  /** m_statics' fingerprint with the agents' layers. */
-  uint64_t m_staticsFingerprint = 0;
+  /** readObstacle()'s scratch: an obstacle's shapes as they are now. */
+  std::vector<nav::Shape> m_shapes;
   /** forEachTracked()'s list, reused. */
   mutable std::vector<TrackedEntry> m_tracked;
   /**
@@ -636,6 +682,7 @@ private:
    * callback, makes its own list.
    */
   mutable bool m_walkingTracked = false;
+  /** Whether the fleet's world is to be made again: its costs changed. */
   bool m_worldDirty = true;
 };
 

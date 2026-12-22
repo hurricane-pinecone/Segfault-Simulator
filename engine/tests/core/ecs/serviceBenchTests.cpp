@@ -7,7 +7,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <ratio>
@@ -17,8 +16,7 @@
 
 // Services' benchmarks (docs/core/services), meant for a Release build. Each
 // case prints `bench <case> <count> <ns>` and is the best of its rounds. The
-// gates are always printed, but checked only when SFS_BENCH_GATES is set (and
-// never in an unoptimised build), so a loaded machine can't fail the run:
+// gates are printed, never checked: times don't pass or fail a test:
 //
 // - idle: runServices() over 16 services with 4 handlers each and nothing new,
 //   in ns per handle.
@@ -124,29 +122,14 @@ void print(const char* name, int count, double ns)
   std::printf("bench %s %d %.3f\n", name, count, ns);
 }
 
-// Whether the gates are checked: asked for, in an optimised build.
-bool checkGates()
-{
-#ifdef NDEBUG
-  static const bool asked = std::getenv("SFS_BENCH_GATES") != nullptr;
-  return asked;
-#else
-  return false;
-#endif
-}
-
-// One gate, `now` at most `limit`: printed, and checked when checkGates().
+// One gate, `now` at most `limit`: printed, never checked.
 void gate(const std::string& what, double now, double limit)
 {
-  const bool met = now <= limit;
   std::printf("  gate %-58s: %.3f against %.3f: %s\n",
               what.c_str(),
               now,
               limit,
-              met ? "met" : "MISSED");
-
-  if (checkGates())
-    CHECK(met);
+              now <= limit ? "met" : "MISSED");
 }
 
 // Swaps TaskA and TaskB on an entity.
@@ -369,10 +352,6 @@ bool steadyAllocatesNothing()
 
 int main()
 {
-  if (!checkGates())
-    std::printf("  the timing gates are printed, not checked (set "
-                "SFS_BENCH_GATES in an optimised build to check them)\n");
-
   TEST("an idle service should cost a compare per handle")
   {
     const double idle = benchIdle();

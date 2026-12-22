@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/core/ecs/entityView.h"
-#include "engine/runtime/navigation/space.h"
+#include "engine/runtime/navigation/costmap.h"
 
 #include <cstdint>
 #include <vector>
@@ -43,7 +43,7 @@ struct [[sfs::event_entity_news]] AgentEvent
   };
 
   /** For Blocked, what blocks it. */
-  std::vector<Space::Hit> blockers;
+  std::vector<Hit> blockers;
   /** What happened. */
   Kind kind = Kind::Arrived;
   /**

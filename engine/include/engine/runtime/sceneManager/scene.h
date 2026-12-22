@@ -32,6 +32,7 @@ using SceneId = uint32_t;
 class Game;
 class IRenderer;
 class WorkerPool;
+struct UnresolvedSceneData;
 namespace reflect
 {
 struct TypeInfo;
@@ -99,27 +100,6 @@ public:
   virtual ~Scene();
 
   /**
-   * Gives the scene its one T, a type marked [[sfs::scene_data]], made from
-   * `args`: Registry::addSceneData(). When it has one already, it logs an error
-   * and keeps that one.
-   * @return the scene's T
-   */
-  template <typename T, typename... TArgs>
-  T& addSceneData(TArgs&&... args)
-  {
-    return m_registry.addSceneData<T>(std::forward<TArgs>(args)...);
-  }
-
-  /**
-   * Gives the scene default-made data of a reflected scene data type:
-   * addSceneData<T>() for a type known only at run time. One it has is kept,
-   * with an error logged.
-   * @param type the reflected type
-   * @return the scene's one; null when the type isn't scene data
-   */
-  void* addSceneData(const reflect::TypeInfo& type);
-
-  /**
    * Adds a service (docs/core/services), as Registry::addService() does: it
    * runs at the start of each step, before the systems, whenever its event
    * handles have something new.
@@ -174,9 +154,6 @@ public:
 
   /** The scene's cameras (facility::Cameras). */
   inline facility::Cameras cameras();
-
-  /** Destroys all the scene's scene data, at once. */
-  inline void clearSceneData() { m_registry.clearSceneData(); }
 
   /** @return a new entity (Registry::createEntity()) */
   Entity createEntity();
@@ -422,20 +399,6 @@ public:
     return m_registry.query<TTerms...>();
   }
 
-  /** Destroys the scene's T, a type marked [[sfs::scene_data]], at once. */
-  template <typename T>
-  void removeSceneData()
-  {
-    m_registry.removeSceneData<T>();
-  }
-
-  /**
-   * Destroys the scene's data of a reflected scene data type; nothing when
-   * it has none or the type isn't scene data.
-   * @param type the reflected type
-   */
-  void removeSceneData(const reflect::TypeInfo& type);
-
   /** Removes and destroys every system that is a TSystem. */
   template <typename TSystem>
   void removeSystem();
@@ -449,6 +412,26 @@ public:
   void render();
 
   /**
+   * The scene's one T, a type marked [[sfs::scene_data]] (a match's scoreboard,
+   * the weather), in constant time: Registry::requireSceneData(). Every
+   * registered type always exists.
+   * @return it; one the scene hasn't got is logged as an error and made at
+   *         its defaults
+   */
+  template <typename T>
+  T& requireSceneData()
+  {
+    return m_registry.requireSceneData<T>();
+  }
+
+  /**
+   * Sets every scene data back to its type's defaults, made afresh, and
+   * forgets the scene data a file held that didn't load
+   * (unresolvedSceneData()): Registry::resetSceneData().
+   */
+  void resetSceneData();
+
+  /**
    * The root entities (those with no parent), in id order: hierarchy::roots()
    * of the scene's registry.
    * @return a range of Entity, read from the registry as it goes
@@ -460,22 +443,10 @@ public:
   inline facility::Saves saves();
 
   /**
-   * The scene's one T, a type marked [[sfs::scene_data]] (a match's scoreboard,
-   * the weather), in constant time: Registry::sceneData().
-   * @return it, or null when the scene has none
-   */
-  template <typename T>
-  T* sceneData()
-  {
-    return m_registry.sceneData<T>();
-  }
-
-  /**
-   * The scene's data of a reflected scene data type: sceneData<T>() for a type
-   * known only at run time (the editor, the scene file).
+   * The scene's data of a reflected scene data type: requireSceneData<T>()
+   * for a type known only at run time (the editor, the scene file).
    * @param type the reflected type
-   * @return it, or null when the scene has none or the type isn't scene
-   *         data
+   * @return it; null when the type isn't scene data
    */
   void* sceneDataOf(const reflect::TypeInfo& type);
 
@@ -511,6 +482,14 @@ public:
    * @return it; null without one (a tool or test with no GPU)
    */
   inline IRenderer* tryRenderer() const { return m_renderer; }
+
+  /**
+   * The scene data a file held whose types aren't registered right now
+   * (typically a game's, before its module is loaded), kept by the scene
+   * serializer to save back as read.
+   * @return the scene's record of it
+   */
+  UnresolvedSceneData& unresolvedSceneData();
 
   /**
    * A frame: the flush, the jobs' frame boundary (JobSystem::deliver(): in
@@ -611,6 +590,8 @@ private:
   Registry m_registry;
   // Constructor-injected by SceneManager; null where there's no renderer.
   IRenderer* m_renderer = nullptr;
+  // unresolvedSceneData(); made with the scene.
+  std::unique_ptr<UnresolvedSceneData> m_unresolvedSceneData;
 };
 
 template <typename TObject, typename... TArgs>

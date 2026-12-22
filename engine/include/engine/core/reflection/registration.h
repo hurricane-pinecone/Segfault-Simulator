@@ -156,11 +156,9 @@ sceneDataType(std::string name, std::string displayName, std::string module)
   type.module = std::move(module);
   type.kind = TypeKind::SceneData;
   type.sceneData.get = [](Registry& registry) -> void*
-  { return registry.sceneData<T>(); };
-  type.sceneData.add = [](Registry& registry) -> void*
-  { return &registry.addSceneData<T>(); };
-  type.sceneData.remove = [](Registry& registry)
-  { registry.removeSceneData<T>(); };
+  { return &registry.requireSceneData<T>(); };
+  type.sceneData.make = [](Registry& registry) -> void*
+  { return &detail::SceneDataAccess::make<T>(registry); };
   return type;
 }
 

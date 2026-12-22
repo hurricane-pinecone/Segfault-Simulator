@@ -21,7 +21,7 @@ editor it doesn't exist while you edit.
 
 Game code uses it through its [facility](../facilities/index.md), `physics()`,
 on every system, service, game object and scene: raycasts, overlaps,
-snapshots, a body's motion and pushes. In a scene without physics the facility's commands do
+a body's motion and pushes. In a scene without physics the facility's commands do
 nothing and its queries give empty answers, with one warning a run; code that
 does something else then asks `physics().available()`.
 
@@ -49,7 +49,7 @@ Colliders:
 
 Each has an `offset` from the entity's origin, a `trigger` flag (see below)
 and a `layer` (0 to 31, 0 by default): which layer a mask-based query such as
-[`CollisionWorld3D`](#querying-without-stepping) counts it in. It plays no
+[`CollisionWorld3D`](#a-frozen-collision-world) counts it in. It plays no
 part in the simulation itself. Colliders turn and scale with the entity. A
 sphere scales by the entity's largest scale axis, so it stays round. An
 entity may have one of each kind; they combine into one shape.
@@ -62,8 +62,13 @@ too; see [Collisions and triggers](#collisions-and-triggers)). A body flattens
 [grass](../../editor/index.md#grass) only with a `GrassBenderComponent`
 (`fitColliders` sizes it by its colliders).
 
-The world is Z-up, in metres. Gravity defaults to (0, 0, −9.81);
-`physics().setGravity()` changes it.
+The world is Z-up, in metres. Gravity is the scene's `sfs::Gravity`
+[scene data](../../core/ecs/index.md#scene-data) (`acceleration`, default
+(0, 0, −9.81)): `physics().setGravity()` writes it, physics reads it each
+update, and anything else that derives motion from weight, such as
+[navigation](../navigation/index.md)'s cornering, reads it with
+`requireSceneData<const sfs::Gravity>()`, so a scene without physics still
+has one.
 
 ### Fitting colliders to meshes
 
@@ -445,19 +450,22 @@ for (const sfs::EntityView& entity : std::span(found).first(count))
 - It sees the bodies where the simulation last put them, dynamic ones
   included: a body added this frame counts from the next physics update, and
   a kinematic body may trail its transform by up to one step. Many poses
-  tried from worker threads want a snapshot instead (below).
+  tried from worker threads want a frozen collision world instead (below).
 
-## Querying without stepping
+## A frozen collision world
 
 A raycast asks the live simulation, on the main thread. Something that tries
-many poses instead, such as a vehicle planner checking thousands of spots for
-where a shape would fit, wants its own frozen copy it can query from worker
-threads while the game goes on. `physics().snapshot()` makes one, a
-`CollisionWorld3D`, from every static body and every kinematic one where it is
-right now:
+many poses instead, such as a placement tool checking thousands of spots for
+where a shape would fit, may want its own frozen copy it can query from
+worker threads while the game goes on: a `CollisionWorld3D`
+(`engine/runtime/systems/collisionWorld3D.h`), built from a list of bodies
+the caller gathers (`CollisionWorld3D::Body`: an id, a layer and its shapes
+placed in the world). Navigation needs none of it: it builds its own
+[costmap](../navigation/index.md#whats-solid-the-costmap) from the collider
+components.
 
 ```cpp
-const auto world = physics().snapshot(); // every solid body that doesn't move by force
+const auto world = std::make_shared<const sfs::CollisionWorld3D>(bodies);
 
 const sfs::CollisionShape3D box{sfs::CollisionShape3D::Kind::Box, size};
 const sfs::CollisionWorld3D::Probe probe(std::span(&box, 1)); // built once, tried at many poses
@@ -469,19 +477,9 @@ if (!world->overlaps(probe, position, sfs::yawRotation(heading)))
 - A `CollisionWorld3D` never changes once built, so any number of threads may
   query it at once. It's shared and outlives the physics: hand it to workers,
   never the facility.
-- `snapshot(include)` copies only the bodies whose entity `include` accepts (a
-  vehicle leaving out its own parts), or every one with no filter given. Each
-  body's id is its entity's `Entity::getId()`, and its layer the lowest of its
-  (non-trigger) colliders' `layer`.
 - `physics().revision()` goes up whenever a body is added, removed or rebuilt,
-  or a static one moves. A snapshot stays correct for querying while it
-  hasn't changed; take a new one once it has.
-- `physics().staticRevision()` follows only the bodies a snapshot holds: it
-  goes up when a solid body that isn't dynamic is added, removed or rebuilt,
-  or a static one moves, never for a dynamic body or a trigger. Whatever is
-  built from snapshots alone, such as a navigation graph, checks it instead
-  of `revision()`, so it isn't built again for bodies a snapshot leaves
-  out.
+  or a static one moves: a world gathered from the bodies stays correct while
+  it hasn't changed.
 - A `Probe` holds the shapes to try, built once (the costly part) and reused
   at however many poses are asked. A shape is a box (full size), a sphere
   (`size.x` its radius) or an upright capsule (`size.x` radius, `size.y` total
@@ -513,7 +511,7 @@ through each other, both ways, and `layersCollide` asks.
 ```cpp
 // Ragdoll bones (layer 1) pass through living characters (layer 2), but
 // still land on the ground (layer 0).
-auto& layers = scene.addSceneData<sfs::PhysicsLayers3D>();
+auto& layers = scene.requireSceneData<sfs::PhysicsLayers3D>();
 sfs::ignoreLayerCollision(layers, 1, 2);
 ```
 

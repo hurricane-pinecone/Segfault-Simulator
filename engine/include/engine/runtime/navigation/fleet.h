@@ -5,10 +5,10 @@
 #include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/agentState.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/planScheduler.h"
-#include "engine/runtime/navigation/space.h"
 #include "engine/runtime/navigation/traffic.h"
 #include "engine/runtime/navigation/trafficState.h"
 
@@ -74,7 +74,7 @@ public:
     /** The agent it happened to. */
     AgentId agent = 0;
     /** For Blocked, what blocks it. */
-    std::vector<Space::Hit> blockers;
+    std::vector<Hit> blockers;
     /** What happened. */
     AgentEvent::Kind kind = AgentEvent::Kind::Arrived;
     /**
@@ -131,6 +131,18 @@ public:
      * parkedAfter before the one waited on counts as parked for good.
      */
     float parkedForGood = 2.0f;
+    /**
+     * Metres between the poses of a moving agent's way checked again where
+     * the costmap changed under it since it was planned.
+     */
+    float recheckEvery = 0.25f;
+    /**
+     * Seconds the hold an agent waits for must have been gone before it
+     * counts as resumed (Resumed): the hysteresis that keeps a reservation
+     * flickering at its edge, as the one it waits for leaves, from sending
+     * Yielding and Resumed again and again.
+     */
+    float resumeAfter = 1.0f;
     /**
      * How near a way handed back must end to the last one handed back, in
      * metres, to count as the same way.
@@ -358,7 +370,7 @@ public:
   inline const Settings& settings() const { return m_settings; }
 
   /**
-   * Sets what plans from now on plan in, when the statics change.
+   * Sets what plans from now on plan in, when the costmap changes.
    * @param world the new world; its state is the fleet's own, whatever it's
    *   given
    */
@@ -393,7 +405,7 @@ public:
    * @return what it touches; nothing when it stands clear, or there's no
    *   such agent
    */
-  std::optional<Space::Hit>
+  std::optional<Hit>
   standHit(AgentId id, Pose2 pose, const StandAsk& ask) const;
 
   /**
@@ -438,17 +450,14 @@ public:
 
   /**
    * The world an agent's plans and checks see: the scene's, with the other
-   * agents that won't move as solids when `ask` wants them, and those it
-   * leaves out left out.
+   * agents that won't move in its overlay when `ask` wants them, but those
+   * it leaves out. Colliders it leaves out are NavigationSystem's to leave
+   * out of the costmap, which it owns.
    * @param id the agent
    * @param ask whether the other agents count, and the agents left out
-   * @param base what's solid besides the agents, in place of the scene's
-   *   space; null for the scene's
    * @return the world
    */
-  World worldFor(AgentId id,
-                 const WorldAsk& ask,
-                 std::shared_ptr<const Space> base = nullptr) const;
+  World worldFor(AgentId id, const WorldAsk& ask) const;
 
 private:
   /** A cycle in waiting order, or a chain, standing deadlocked. */
@@ -558,7 +567,7 @@ private:
              AgentId id,
              uint64_t request,
              AgentId other = 0,
-             std::vector<Space::Hit> blockers = {});
+             std::vector<Hit> blockers = {});
 
   /**
    * A plan job's plan once it's done.
@@ -586,6 +595,20 @@ private:
   static HeightBand heightsOf(const NavAgentState& a);
 
   /**
+   * Its way touches a solid the costmap gained since it was planned
+   * (recheck()): brakes to a stand, then is planned again, by its game for a
+   * path its game gave (NeedsPlan).
+   * @param id the agent
+   * @param a its state
+   * @param sched its schedule, where traffic has it stop
+   * @param dt seconds this step
+   */
+  void meetChange(AgentId id,
+                  NavAgentState& a,
+                  const TrafficSchedule& sched,
+                  float dt);
+
+  /**
    * Meets a static obstacle on its way: brakes to a stand short of it, then
    * plans round it or hands it back to its game.
    */
@@ -601,7 +624,8 @@ private:
 
   /**
    * Keeps its record of who holds it up current: who it waits for, with the
-   * news of it, and the meetings and deferrals that have ended.
+   * news of it, a wait ending once its hold has stayed gone for
+   * Settings::resumeAfter, and the meetings and deferrals that have ended.
    * @return whether it could move off to a wait spot, as its claim told
    * traffic this frame
    */
@@ -653,18 +677,16 @@ private:
 
   /**
    * The world an agent plans in: the scene's, with the others that stand in
-   * its way as solids (standsInWay()).
+   * its way in its overlay (standsInWay()), each footprint a box at the
+   * heights the agent takes up (heightsOf()), stood on the costmap's ground.
    * @param except the agent planning
-   * @param more ground to keep off too
+   * @param more ground to keep off too, at the planning agent's own heights
    * @param ignore the agents left out besides it
-   * @param base what's solid besides the agents, in place of the scene's
-   *   space; null for the scene's
    * @return the world
    */
   World planWorld(AgentId except,
                   const std::vector<Footprint>& more,
-                  std::span<const uint64_t> ignore = {},
-                  std::shared_ptr<const Space> base = nullptr) const;
+                  std::span<const uint64_t> ignore = {}) const;
 
   /**
    * Takes its finished plans and asks for those it wants.
@@ -682,6 +704,16 @@ private:
 
   /** Reached its way's end: on from a wait spot, blocked or arrived. */
   void reachEnd(AgentId id, NavAgentState& a);
+
+  /**
+   * Checks a moving agent's way again where the costmap changed under it
+   * since it was known clear: every Settings::recheckEvery metres of what's
+   * left of it whose footprint a change met, by its kind's stand-here check
+   * over the scene's solids. Touching, it's planned again: by the fleet from
+   * a stand, or, its path being its game's, by its game (NeedsPlan), once.
+   * @param a the agent's state
+   */
+  void recheck(NavAgentState& a);
 
   /**
    * Empties a claim to be filled again, its samples' and zones' box buffers
@@ -838,6 +870,8 @@ private:
   uint64_t m_nextRequest = 1;
   /** The next resume key a trip's search is asked with. */
   uint64_t m_nextSearch = 1;
+  /** recheck()'s scratch: an agent's boxes at one pose of its way. */
+  std::vector<Footprint> m_recheckFeet;
   /** The agents' registry. */
   Registry& m_registry;
   /** Where plans run; null to plan in update(). */

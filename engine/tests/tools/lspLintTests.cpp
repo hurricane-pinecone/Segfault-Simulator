@@ -2790,12 +2790,14 @@ int main()
          "static_cast<int>(e.getComponent<Score>()->value);\n",
          "  total = std::max(e.getComponent<const Health>()->points, 1.0f) + "
          "static_cast<int>(e.getComponent<const Score>()->value);\n"},
-        {"  const Clock* clock = scene().sceneData<Clock>();\n"
-         "  if (Clock* now = registry->sceneData<Clock>())\n"
-         "    total = now->time + (clock ? clock->time : 0);\n",
-         "  const Clock* clock = scene().sceneData<const Clock>();\n"
-         "  if (const Clock* now = registry->sceneData<const Clock>())\n"
-         "    total = now->time + (clock ? clock->time : 0);\n"}};
+        {"  const Clock& clock = scene().requireSceneData<Clock>();\n"
+         "  Clock& now = registry->requireSceneData<Clock>();\n"
+         "  auto& then = scene().requireSceneData<Clock>();\n"
+         "  total = now.time + clock.time + then.time;\n",
+         "  const Clock& clock = scene().requireSceneData<const Clock>();\n"
+         "  const Clock& now = registry->requireSceneData<const Clock>();\n"
+         "  const auto& then = scene().requireSceneData<const Clock>();\n"
+         "  total = now.time + clock.time + then.time;\n"}};
 
     for (const auto& [before, after] : forms)
     {
@@ -2810,12 +2812,12 @@ int main()
     }
 
     const auto sceneData =
-        takes("  total = scene().sceneData<Clock>()->time;\n");
+        takes("  total = scene().requireSceneData<Clock>().time;\n");
     const auto* clock = lspTest::first(*sceneData, RuleId::MutableRead);
     CHECK(clock && clock->message ==
                        "This only reads Clock. Take it as const, "
-                       "sceneData<const Clock>(), so it's clear the code "
-                       "doesn't change it.");
+                       "requireSceneData<const Clock>(), so it's clear the "
+                       "code doesn't change it.");
 
     // A value returned by copy or const reference reads it; by reference,
     // not.
@@ -2898,9 +2900,11 @@ int main()
           "  e.getComponent<const Health>()->points;\n",
           "  const Health* health = e.getComponent<Health>();\n"
           "  const_cast<Health*>(health)->points = 1;\n",
-          "  Clock* clock = registry->sceneData<Clock>();\n"
-          "  clock->time += 1;\n",
-          "  scene().sceneData<Clock>()->time = 0;\n",
+          "  Clock& clock = registry->requireSceneData<Clock>();\n"
+          "  clock.time += 1;\n",
+          "  scene().requireSceneData<Clock>().time = 0;\n",
+          "  Clock copy = registry->requireSceneData<Clock>();\n"
+          "  show(copy.time);\n",
           "  switch (mode)\n  {\n  case 0:\n"
           "    Health* health = e.getComponent<Health>();\n"
           "    show(health->points);\n  case 1:\n"
@@ -3100,8 +3104,8 @@ int main()
         "  auto shield = e.getComponent<Shield>();\n"
         "  float total = health->points + (motion ? motion->speed : 0.0f);\n"
         "  if (shield)\n    total += shield->strength;\n"
-        "  if (Clock* clock = registry->sceneData<Clock>())\n"
-        "    total += static_cast<float>(clock->time);\n"
+        "  Clock& clock = registry->requireSceneData<Clock>();\n"
+        "  total += static_cast<float>(clock.time);\n"
         "  auto& armour = *e.getComponent<Armour>();\n"
         "  return total + static_cast<float>(armour.dents) + "
         "e.getComponent<Health>()->points;\n}\n";

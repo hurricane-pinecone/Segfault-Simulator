@@ -9,12 +9,12 @@ namespace sfs
  * The scene's directional light, as a directional light in Unity, Unreal or
  * Godot: the sun by day, the moon by night (less intense), as a game's
  * day/night cycle writes it each frame. The renderer reads it each frame, in
- * every style. A scene without one has no directional light: no light and
- * no shadows from it. The sky's clouds (Clouds) dim it on their own.
+ * every style. Below the horizon it gives no light and no shadows.
+ * The sky's clouds (Clouds) dim it on their own.
  *
  * Under a physical sky the sky works the light out itself from where its sun
- * and moon are (CelestialBodies; without them, a sun along `direction`):
- * their colour through the air and their brightness are the sky's.
+ * and moon are (CelestialBodies; `direction` isn't used): their colour through
+ * the air and their brightness are the sky's.
  */
 struct [[sfs::scene_data]] DirectionalLighting
 {

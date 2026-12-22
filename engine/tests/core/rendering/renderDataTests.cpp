@@ -40,8 +40,8 @@ int main()
     Wind broken;
     broken.speed = std::numeric_limits<float>::quiet_NaN();
     CHECK(windSway(broken) == kLeastSway * kSwayAtBreeze);
-    // A new Wind blows a breeze.
-    CHECK(windSway(Wind{}) == kSwayAtBreeze);
+    // A new Wind is still air: a light stir.
+    CHECK(windSway(Wind{}) == kLeastSway * kSwayAtBreeze);
   }
 
   TEST("a scene's lighting should be its directional and ambient light, "

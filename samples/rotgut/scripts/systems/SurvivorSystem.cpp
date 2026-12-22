@@ -46,11 +46,10 @@ void SurvivorSystem::create()
 void SurvivorSystem::update(double deltaTime)
 {
   const float dt = static_cast<float>(deltaTime);
-  const Party* party = registry->sceneData<const Party>();
-  const Progress* progress = registry->sceneData<const Progress>();
-  const uint64_t taken = party ? party->upgrades : 0;
-  const float toughness =
-      progress ? 20.0f * levelOf(*progress, MetaUpgrade::Toughness) : 0.0f;
+  const Party& party = registry->requireSceneData<const Party>();
+  const Progress& progress = registry->requireSceneData<const Progress>();
+  const uint64_t taken = party.upgrades;
+  const float toughness = 20.0f * levelOf(progress, MetaUpgrade::Toughness);
 
   // The player, who gets the downed up.
   glm::vec2 helper{0.0f};

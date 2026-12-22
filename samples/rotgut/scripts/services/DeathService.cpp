@@ -98,14 +98,11 @@ void DeathService::onZombieKilled(const ZombieKilledEvent& killed)
 
   fall(killed.zombie);
   push(killed.zombie, killed.point, killed.direction, killed.damage);
-  const Settings* settings = sceneData<const Settings>();
-
-  if (!settings)
-    return;
+  const Settings& settings = requireSceneData<const Settings>();
 
   killed.zombie.addComponent<Remains>(Remains{RemainsKind::Corpse});
   killed.zombie.addComponent<sfs::LifespanComponent>(
-      sfs::LifespanComponent{settings->gore.getOrDefault().corpseTime});
+      sfs::LifespanComponent{settings.gore.getOrDefault().corpseTime});
 }
 
 void DeathService::push(const sfs::Entity& body,

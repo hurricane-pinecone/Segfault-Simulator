@@ -39,8 +39,8 @@ struct AgentEntities
 
 /**
  * Traffic over a registry of its own, its agents' claims given a vehicle's
- * planner gap and let-off, as a fleet of vehicles fills them, when they're
- * scheduled or checked.
+ * let-off, as a fleet of vehicles fills them, when they're scheduled or
+ * checked.
  */
 class TestTraffic : private AgentEntities, public Traffic
 {
@@ -74,7 +74,6 @@ private:
   static void asVehicle(TrafficClaim& c)
   {
     c.escapeReach = vehicle::ESCAPE_REACH;
-    c.gap = vehicle::Tunables{}.gap;
   }
 };
 

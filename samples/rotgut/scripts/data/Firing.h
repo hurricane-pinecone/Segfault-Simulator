@@ -37,20 +37,16 @@ struct Boosts
 
 /**
  * What helps every gun in the party.
- * @param party the party's upgrades; none: none
- * @param progress the lasting upgrades; none: none
+ * @param party the party's upgrades
+ * @param progress the lasting upgrades
  * @return the boosts
  */
-inline Boosts partyBoosts(const Party* party, const Progress* progress)
+inline Boosts partyBoosts(const Party& party, const Progress& progress)
 {
   Boosts boosts;
-  const uint64_t taken = party ? party->upgrades : 0;
-
-  if (progress)
-  {
-    boosts.damage += 0.1f * levelOf(*progress, MetaUpgrade::Firepower);
-    boosts.rate += 0.08f * levelOf(*progress, MetaUpgrade::Trigger);
-  }
+  const uint64_t taken = party.upgrades;
+  boosts.damage += 0.1f * levelOf(progress, MetaUpgrade::Firepower);
+  boosts.rate += 0.08f * levelOf(progress, MetaUpgrade::Trigger);
 
   boosts.damage *= std::pow(1.15f, countOf(taken, Upgrade::RangeDay));
   boosts.rate *= std::pow(1.15f, countOf(taken, Upgrade::Rally));

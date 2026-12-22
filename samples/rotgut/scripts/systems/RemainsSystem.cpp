@@ -37,12 +37,9 @@ void RemainsSystem::create()
 
 void RemainsSystem::update(double)
 {
-  const Settings* settings = registry->sceneData<const Settings>();
+  const Settings& settings = registry->requireSceneData<const Settings>();
 
-  if (!settings)
-    return;
-
-  const GoreSpec& gore = settings->gore.getOrDefault();
+  const GoreSpec& gore = settings.gore.getOrDefault();
   m_gibs.clear();
   m_corpses.clear();
   m_wrecks.clear();

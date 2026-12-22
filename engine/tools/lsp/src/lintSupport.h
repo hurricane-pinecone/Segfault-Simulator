@@ -529,7 +529,7 @@ struct LintFile
    * mutable-read.
    */
   std::vector<TSNode> lookups;
-  /** sceneData<T>() calls, for mutable-read. */
+  /** requireSceneData<T>() calls, for mutable-read. */
   std::vector<TSNode> sceneDataCalls;
   /**
    * Range-for loops, for the row rules (row-lookup, filter-in-loop, ...) and

@@ -4,13 +4,18 @@
 #include "engine/runtime/facilities/debugDraw.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/agentState.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/geometry.h"
-#include "engine/runtime/navigation/space.h"
+#include "engine/runtime/navigation/ground.h"
+#include "engine/runtime/navigation/shape.h"
 #include "engine/runtime/systems/navigationSystem.h"
 
+#include <glm/glm/ext/matrix_float4x4.hpp>
+#include <glm/glm/ext/matrix_transform.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/ext/vector_float4.hpp>
+#include <glm/glm/gtc/quaternion.hpp>
 
 #include <algorithm>
 #include <array>
@@ -18,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -31,6 +37,15 @@ namespace
 
 /** The height debug lines are drawn at, in metres. */
 constexpr float LINE_HEIGHT = 0.15f;
+
+/** Metres round an agent its costmap is drawn. */
+constexpr float COSTMAP_REACH = 12.0f;
+
+/** Metres between the costmap's drawn cells. */
+constexpr float COSTMAP_STEP = 0.5f;
+
+/** Metres from a shape within which a cell's distance is drawn. */
+constexpr float COSTMAP_NEAR = 2.0f;
 
 /**
  * A debug line colour.
@@ -63,6 +78,31 @@ void drawFootprint(facility::DebugDraw lines,
     lines.line(glm::vec3(p[i], z), glm::vec3(p[(i + 1) % 4], z), c);
 }
 
+/**
+ * Draws a shape navigation plans round, as it stands in the world.
+ * @param lines where it's drawn
+ * @param shape the shape
+ * @param c its colour
+ */
+void drawShape(facility::DebugDraw lines, const nav::Shape& shape, uint32_t c)
+{
+  const glm::mat4 placed = glm::translate(glm::mat4(1.0f), shape.centre) *
+                           glm::mat4_cast(shape.rotation);
+
+  switch (shape.kind)
+  {
+  case nav::ShapeKind::Box:
+    lines.box(placed, glm::vec3(0.0f), shape.half, c);
+    break;
+  case nav::ShapeKind::Sphere:
+    lines.sphere(placed, glm::vec3(0.0f), shape.half.x, c);
+    break;
+  case nav::ShapeKind::Capsule:
+    lines.capsule(placed, glm::vec3(0.0f), shape.half.x, shape.half.z, c);
+    break;
+  }
+}
+
 } // namespace
 
 std::vector<ModuleSetting> NavigationSystem::settings()
@@ -82,6 +122,7 @@ std::vector<ModuleSetting> NavigationSystem::settings()
   toggle("Draw paths", m_drawPaths);
   toggle("Draw claims", m_drawClaims);
   toggle("Draw blocked ways", m_drawBlocked);
+  toggle("Draw costmap", m_drawCostmap);
   {
     ModuleSetting s;
     s.label = "Agents";
@@ -151,7 +192,7 @@ std::vector<ModuleSetting> NavigationSystem::settings()
 void NavigationSystem::draw()
 {
   if (!debugFeatures::enabled() ||
-      !(m_drawPaths || m_drawClaims || m_drawBlocked))
+      !(m_drawPaths || m_drawClaims || m_drawBlocked || m_drawCostmap))
     return;
 
   const facility::DebugDraw lines = debugDraw();
@@ -170,6 +211,9 @@ void NavigationSystem::draw()
 
         if (m_drawClaims)
           drawClaims(lines, id);
+
+        if (m_drawCostmap)
+          drawCostmap(lines, id);
 
         const NavAgentState* a = t->entity.getComponent<const NavAgentState>();
 
@@ -193,7 +237,7 @@ void NavigationSystem::drawBlocked(facility::DebugDraw lines,
   for (const nav::Footprint& f : a->footprint())
     drawFootprint(lines, f, z, red);
 
-  for (const nav::Space::Hit& h : a->blockers)
+  for (const nav::Hit& h : a->blockers)
   {
     lines.line(glm::vec3(h.point + glm::vec2(-0.5f, -0.5f), LINE_HEIGHT),
                glm::vec3(h.point + glm::vec2(0.5f, 0.5f), LINE_HEIGHT),
@@ -241,6 +285,50 @@ void NavigationSystem::drawClaims(facility::DebugDraw lines,
     for (const nav::Footprint& f : a->kind->footprint(a->spec, p.pose, p.hitch))
       drawFootprint(lines, f, LINE_HEIGHT, color(0.6f, 0.6f, 1.0f, 0.3f));
   }
+}
+
+void NavigationSystem::drawCostmap(facility::DebugDraw lines,
+                                   Entity::EntityId id) const
+{
+  const NavAgentState* a =
+      registry->getComponent<const NavAgentState>(registry->getEntity(id));
+  const std::shared_ptr<const nav::CostmapSnapshot>& map = world().map;
+
+  if (!a || !map)
+    return;
+
+  const glm::vec2 at = a->where().position;
+  const nav::Ground* ground = map->ground();
+
+  // Each cell near a shape a tick, taller and redder the nearer it is.
+  for (float y = -COSTMAP_REACH; y <= COSTMAP_REACH; y += COSTMAP_STEP)
+    for (float x = -COSTMAP_REACH; x <= COSTMAP_REACH; x += COSTMAP_STEP)
+    {
+      const glm::vec2 p = at + glm::vec2(x, y);
+      const float d = map->distance(p);
+
+      if (d >= COSTMAP_NEAR)
+        continue;
+
+      const float closeness = 1.0f - d / COSTMAP_NEAR;
+      const float z = (ground ? ground->heightAt(p) : 0.0f) + LINE_HEIGHT;
+      lines.line(glm::vec3(p, z),
+                 glm::vec3(p, z + 0.1f + 0.5f * closeness),
+                 color(1.0f, 1.0f - closeness, 0.1f));
+    }
+
+  std::vector<nav::Shape> nearby;
+  map->shapesIn({.lo = at - glm::vec2(COSTMAP_REACH),
+                 .hi = at + glm::vec2(COSTMAP_REACH)},
+                nearby);
+
+  for (const nav::Shape& shape : nearby)
+    drawShape(lines, shape, color(0.9f, 0.9f, 0.9f, 0.8f));
+
+  // The others standing about, as its last trip was planned round them.
+  if (const nav::Overlay* overlay = a->searchWorld.overlay.get())
+    for (const nav::Shape& shape : overlay->shapes())
+      drawShape(lines, shape, color(0.2f, 0.5f, 1.0f, 0.8f));
 }
 
 void NavigationSystem::drawPaths(facility::DebugDraw lines,

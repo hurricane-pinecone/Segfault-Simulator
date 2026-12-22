@@ -9,7 +9,7 @@ namespace sfs
  * scene's DirectionalLighting, or a physical sky's sun or moon) and soften
  * shadows, the more the more there are; under a physical sky they're drawn,
  * a layer about 1.5 km up drifting on the scene's Wind, casting moving
- * shadows. A scene without them has a clear sky. A 3D scene's.
+ * shadows. Their defaults are a clear sky. A 3D scene's.
  */
 struct [[sfs::scene_data]] Clouds
 {

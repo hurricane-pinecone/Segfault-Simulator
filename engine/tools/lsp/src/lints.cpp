@@ -705,7 +705,7 @@ struct Linter::Walk : lint::LintFile
       hasCalls.push_back(call);
     else if (name == "getComponent" && hasArguments)
       lookups.push_back(call);
-    else if (name == "sceneData" && hasArguments)
+    else if (name == "requireSceneData" && hasArguments)
       sceneDataCalls.push_back(call);
     else if (name == "isAlive" && !hasArguments)
       aliveCalls.push_back(call);

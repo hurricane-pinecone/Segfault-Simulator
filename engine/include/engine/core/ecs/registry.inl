@@ -305,53 +305,32 @@ QueryView<TTerms...> Registry::query()
 }
 
 template <typename T>
-T* Registry::sceneData()
+T& Registry::requireSceneData()
 {
   (void)sizeof(detail::RequireSceneData<T>);
-  const std::size_t id = detail::sceneDataId<T>();
-  return id < m_sceneData.size()
-             ? static_cast<std::remove_cv_t<T>*>(m_sceneData[id].get())
-             : nullptr;
+  using Data = std::remove_cv_t<T>;
+  const std::size_t id = detail::sceneDataId<Data>();
+
+  if (id < m_sceneData.size() && m_sceneData[id])
+    return *static_cast<Data*>(m_sceneData[id].get());
+
+  sceneDataMissing(detail::componentTypeKey<Data>());
+  return addSceneData<Data>();
 }
 
-template <typename T, typename... TArgs>
-T& Registry::addSceneData(TArgs&&... args)
+template <typename T>
+T& Registry::addSceneData()
 {
-  (void)sizeof(detail::RequireSceneData<T>);
-  static_assert(!std::is_const_v<T> && !std::is_volatile_v<T>,
-                "add the scene data itself, not a const one: const is for "
-                "reading it (sceneData<const T>())");
   const std::size_t id = detail::sceneDataId<T>();
 
   while (m_sceneData.size() <= id)
     m_sceneData.emplace_back(nullptr, [](void*) {});
 
-  if (m_sceneData[id])
-  {
-    sceneDataExists(detail::componentTypeKey<T>());
-    return *static_cast<T*>(m_sceneData[id].get());
-  }
+  if (!m_sceneData[id])
+    m_sceneData[id] = {
+        new T{}, [](void* data) { delete static_cast<T*>(data); }};
 
-  T* made = nullptr;
-
-  if constexpr (std::is_constructible_v<T, TArgs&&...>)
-    made = new T(std::forward<TArgs>(args)...);
-  else
-    made = new T{std::forward<TArgs>(args)...};
-
-  m_sceneData[id] = {made, [](void* data) { delete static_cast<T*>(data); }};
-  return *made;
-}
-
-template <typename T>
-void Registry::removeSceneData()
-{
-  (void)sizeof(detail::RequireSceneData<T>);
-  static_assert(!std::is_const_v<T> && !std::is_volatile_v<T>,
-                "remove the scene data itself, not a const one");
-
-  if (const std::size_t id = detail::sceneDataId<T>(); id < m_sceneData.size())
-    m_sceneData[id].reset();
+  return *static_cast<T*>(m_sceneData[id].get());
 }
 
 template <typename TComponent>

@@ -45,15 +45,6 @@ public:
   virtual std::vector<ModuleSetting> settings() { return {}; }
 
 protected:
-  /**
-   * Gives the scene its one T, a type marked [[sfs::scene_data]]
-   * (Registry::addSceneData()): a service may make its own state so. When the
-   * scene has one already, it logs an error and keeps that one.
-   * @return the scene's T; null if the service isn't in a registry
-   */
-  template <typename T, typename... TArgs>
-  T* addSceneData(TArgs&&... args);
-
   /** The engine's animation clips (facility::Animation). */
   inline facility::Animation animation() const;
   /** The scene's asset loading (facility::Assets). */
@@ -114,23 +105,18 @@ protected:
   inline facility::Prefabs prefabs() const;
 
   /**
-   * Destroys the scene's T, a type marked [[sfs::scene_data]]
-   * (Registry::removeSceneData()); nothing if it has none.
+   * The scene's one T, a type marked [[sfs::scene_data]] (a clock, the weather,
+   * the service's own state): Registry::requireSceneData(). Every registered
+   * type always exists.
+   * @return it; one the scene hasn't got is logged as an error and made at
+   *         its defaults
    */
   template <typename T>
-  void removeSceneData();
+  T& requireSceneData();
 
   /** The game's saves: reflected structs kept between runs (facility::Saves).
    */
   inline facility::Saves saves() const;
-
-  /**
-   * The scene's one T, a type marked [[sfs::scene_data]] (a clock, the weather,
-   * the service's own state): Registry::sceneData().
-   * @return it, or null when the scene has none
-   */
-  template <typename T>
-  T* sceneData();
 
   /** The scene's clocks: game and real time, frames, pace (facility::Time). */
   inline facility::Time time() const;

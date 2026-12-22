@@ -1,32 +1,32 @@
 #include "hybridAStar.h"
 
+#include "distanceTable.h"
+#include "engine/core/math/angles.h"
 #include "engine/core/util/flatHashMap.h"
 #include "engine/core/util/stopwatch.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/geometry.h"
-#include "engine/runtime/navigation/space.h"
-#include "engine/runtime/navigation/vehicle/motions.h"
+#include "engine/runtime/navigation/grid.h"
+#include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
-#include "engine/runtime/navigation/vehicle/steering.h"
+#include "engine/runtime/navigation/vehicle/rig.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
+#include "engine/runtime/navigation/vehicle/vehiclePath.h"
 #include "engine/runtime/navigation/vehicle/vehicleSearch.h"
-#include "engine/runtime/navigation/vehicleParams.h"
-#include "freeSpaceTable.h"
-#include "heuristic.h"
-#include "heuristic2d.h"
+#include "obstacleHeuristic.h"
 #include "primitives.h"
 #include "searchScratch.h"
 
-#include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
-#include <any>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <limits>
 #include <memory>
-#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -37,6 +37,8 @@ namespace sfs::nav::vehicle
 namespace
 {
 
+/** A cost never reached. */
+constexpr float NEVER = std::numeric_limits<float>::infinity();
 /** What a bin key's cell coordinates are offset by, so they're never < 0. */
 constexpr int64_t BIN_CELL_BIAS = int64_t{1} << 19;
 /** A bin key's cell coordinates' bits. */
@@ -55,70 +57,66 @@ constexpr int64_t BIN_HITCH_BIAS = 15;
 constexpr int64_t BIN_HITCH_MASK = 0x1F;
 /** Where a bin key's trailer angle lies. */
 constexpr int BIN_HITCH_SHIFT = 12;
-
-/** Poses the blockers are looked for from, the nearest to the goal. */
+/** Nodes the blockers are looked for from, the nearest a goal first. */
 constexpr std::size_t BLOCKER_FROM = 12;
+/** A bin's entry once its node is grown: the bin is closed. */
+constexpr uint32_t CLOSED = 1u << 31;
 /** The most blockers handed back. */
-constexpr std::size_t BLOCKER_MOST = 8;
-/** Metres between the poses a blocker is looked for at. */
-constexpr float BLOCKER_STEP = 0.1f;
-/** Metres either way along a blocker probe stands for. */
-constexpr float BLOCKER_PROBE_ALONG = 0.05f;
-/** Metres sideways a blocker probe stands for. */
-constexpr float BLOCKER_PROBE_WIDE = 0.04f;
+constexpr std::size_t BLOCKER_MOST = ObstacleHeuristic::BLOCKER_MOST;
+/** Turning radii a node's shot reaches at least (Smac's analytic expansion). */
+constexpr float SHOT_REACH_RADII = 5.0f;
 
 } // namespace
 
-HybridAStar::HybridAStar(const SearchContext& ctx)
-    : HybridAStar(ctx, *SearchScratch::take())
+HybridAStar::HybridAStar(const SearchContext& context)
+    : HybridAStar(context,
+                  context.scratch ? *context.scratch : *SearchScratch::take(),
+                  context.scratch == nullptr)
 {
 }
 
-HybridAStar::HybridAStar(const SearchContext& ctx, SearchScratch& scratch)
-    : m_area(ctx.area), m_open(scratch.open), m_request(ctx.motions.request),
-      m_rig(ctx.motions), m_scratch(scratch),
-      m_towing(ctx.motions.request.vehicle.trailer.has_value())
+HybridAStar::HybridAStar(const SearchContext& context,
+                         SearchScratch& scratch,
+                         bool owned)
+    : m_area(context.area), m_cell(std::max(context.cell, 0.01f)),
+      m_goals(context.goals), m_obstacle(context.obstacle),
+      m_obstacleBase(context.obstacleBase), m_open(scratch.open),
+      m_owned(owned), m_request(context.rig.request), m_rig(context.rig),
+      m_scratch(scratch), m_shots(context.rig, scratch),
+      m_startIn(context.start.startIn), m_towing(context.rig.towed() != nullptr)
 {
-  if (ctx.kept)
-  {
-    if (!ctx.kept->has_value())
-      ctx.kept->emplace<std::shared_ptr<HeuristicCache>>(
-          std::make_shared<HeuristicCache>());
-
-    m_cache = std::any_cast<std::shared_ptr<HeuristicCache>>(ctx.kept)->get();
-  }
-
-  for (const Goal& g : m_request.goals)
-    m_scratch.seeds.push_back(g.pose);
-
-  m_linedIn.assign(2 * m_request.goals.size(), 0);
+  m_scratch.clearSearch();
+  const Tunables& t = m_request.tunables;
+  m_epsilon = std::max(t.epsilon, 1.0f);
+  m_headingBins = std::clamp(
+      static_cast<int>(std::lround(TWO_PI / std::max(t.headingBin, 1e-3f))),
+      8,
+      127);
+  m_shotReach = std::max(SHOT_REACH_RADII * m_rig.minRadius, t.shotReach);
+  m_shotClosest = NEVER;
+  m_linedIn.assign(2 * m_goals.size(), 0);
 
   SearchNode root;
-  root.pose = m_request.from;
-  root.hitch = m_request.hitch;
-  root.speed = std::abs(m_request.startSpeed);
-  root.escape = m_rig.startWalk(m_request.from, m_request.hitch).escape;
-  m_startIn = root.escape > 0.0f
-                  ? m_rig.startOf(m_request.from, m_request.hitch, {})
-                  : nullptr;
-
-  if (!m_startIn)
-    root.escape = 0.0f;
-
+  root.pose = context.from;
+  root.hitch = context.start.hitch;
+  root.gear = context.start.gear;
+  root.escape = m_startIn ? context.start.escape : 0.0f;
+  root.cleared = context.start.cleared;
   m_scratch.nodes.push_back(root);
 }
 
-HybridAStar::~HybridAStar() { SearchScratch::give(&m_scratch); }
+HybridAStar::~HybridAStar()
+{
+  if (m_owned)
+    SearchScratch::give(&m_scratch);
+}
 
 Way HybridAStar::bestSoFar() const { return chainTo(m_closest, false); }
 
-std::vector<Space::Hit> HybridAStar::blockers() const
+std::vector<Hit> HybridAStar::blockers() const
 {
-  if (m_sealed)
-    return m_scratch.walls;
-
+  // What the nodes nearest a goal ran into, growing them again.
   const std::vector<SearchNode>& nodes = m_scratch.nodes;
-  std::vector<Space::Hit> out;
   std::vector<uint32_t> order(nodes.size());
 
   for (uint32_t k = 0; k < order.size(); ++k)
@@ -131,58 +129,25 @@ std::vector<Space::Hit> HybridAStar::blockers() const
       order.end(),
       [&](uint32_t x, uint32_t y)
       { return nodes[x].h != nodes[y].h ? nodes[x].h < nodes[y].h : x < y; });
-  const std::optional<Towed>& trailer = m_request.vehicle.trailer;
-  const void* body =
-      m_rig.probe(false, BLOCKER_PROBE_ALONG, BLOCKER_PROBE_WIDE);
-  const void* tow =
-      trailer ? m_rig.probe(true, BLOCKER_PROBE_ALONG, BLOCKER_PROBE_WIDE)
-              : nullptr;
+  std::vector<Hit> out;
 
   for (std::size_t o = 0; o < look && out.size() < BLOCKER_MOST; ++o)
   {
-    const SearchNode& c = nodes[order[o]];
+    const SearchNode& n = nodes[order[o]];
 
-    for (const Primitive& p : m_scratch.prims)
+    for (const Primitive& prim : m_scratch.prims)
     {
-      Pose2 at = c.pose;
-      float hitch = c.hitch;
+      RigCheck::Walk w = walkFrom(n);
 
-      for (const Segment& seg : p.segs)
-      {
-        if (seg.length <= 0.0f)
-          continue;
+      if (m_rig.walk(
+              n.pose, std::span<const Segment>(&prim.seg, 1), true, w, true) ||
+          !w.hit)
+        continue;
 
-        TrailerAlong along(m_rig.towed(), seg, hitch);
-        const bool hitHere = !m_rig.steps(
-            at,
-            seg,
-            BLOCKER_STEP,
-            [&](const Motions::Step& s)
-            {
-              at = s.at;
-              hitch =
-                  *along.to(s.part, s.parts, [](float, float) { return true; });
-              std::optional<Space::Hit> h =
-                  body ? m_rig.space.hit(body, at) : std::nullopt;
-
-              if (!h && tow)
-                h = m_rig.space.hit(tow, trailerPose(*trailer, at, hitch));
-
-              if (!h)
-                return true;
-
-              if (std::none_of(out.begin(),
-                               out.end(),
-                               [&](const Space::Hit& x)
-                               { return x.id == h->id; }))
-                out.push_back(*h);
-
-              return false;
-            });
-
-        if (hitHere)
-          break;
-      }
+      if (out.size() < BLOCKER_MOST &&
+          std::ranges::none_of(
+              out, [&](const Hit& h) { return h.id == w.hit->id; }))
+        out.push_back(*w.hit);
     }
   }
 
@@ -200,39 +165,32 @@ VehicleSearch::Status HybridAStar::run(uint32_t budget)
   if (m_found >= 0)
     return Status::Found;
 
-  // The start's own shot first: a window often needs no search at all.
-  if (!m_ready && !m_request.goals.empty() && tryShots(0))
+  // The start's own shot first, uncapped: a way with nothing in it needs no
+  // search.
+  if (!m_ready && !m_goals.empty() && shotsFrom(0, true))
     return Status::Found;
 
   ready();
-
-  if (m_sealed)
-    return takeSpare() ? Status::Found : Status::Exhausted;
-
   std::vector<SearchNode>& nodes = m_scratch.nodes;
 
   while (!m_open.empty())
   {
-    // At the plan's cap the spare way beats none.
     if (m_grown >= budget)
-      return budget >= m_request.budgetCap && takeSpare() ? Status::Found
-                                                          : Status::Budget;
+      return Status::Budget;
 
     if (m_request.cancel && m_request.cancel->load(std::memory_order_relaxed))
       return Status::Budget;
 
-    // Nothing left to grow can beat the spare way within the bound.
-    if (m_open.top().f >= m_spareCost && takeSpare())
-      return Status::Found;
+    const uint32_t i = m_open.pop().i;
 
-    const OpenItem top = m_open.pop();
-    const uint32_t i = top.i;
-
-    // A pose a cheaper one has taken its bin from since it was queued is
-    // skipped, and the cheaper one is grown in its stead: lazy deletion.
+    // A node a cheaper one has taken its bin from since it was queued is
+    // skipped, the cheaper one grown in its stead: lazy deletion.
     if (superseded(i))
       continue;
 
+    // Grown once: its bin is closed, and no node reaching it later is grown
+    // (Dolgov et al.).
+    m_scratch.best[nodes[i].key] = i | CLOSED;
     ++m_grown;
     // A copy: growing it adds nodes, which may move them.
     const SearchNode n = nodes[i];
@@ -247,46 +205,51 @@ VehicleSearch::Status HybridAStar::run(uint32_t budget)
       return Status::Found;
     }
 
-    if (shotDue(n) && tryShots(i))
+    if (shotDue(n) && shotsFrom(i, false))
       return Status::Found;
-
-    const glm::vec2 fw = math::directionOf(n.pose.heading);
-    const glm::vec2 lw = math::leftOf(fw);
-    const Heuristic& heur = m_scratch.heur;
 
     for (std::size_t p = 0; p < m_scratch.prims.size(); ++p)
     {
       const Primitive& prim = m_scratch.prims[p];
-      Motions::Walk w = walkFrom(n);
+      RigCheck::Walk w = walkFrom(n);
+      bool clear = false;
 
-      // Getting out of a touch goes pose by pose, by the general walk.
-      bool grown = false;
       {
         ProfTimes& prof = profTimes();
         const StopwatchScope<8> timed(prof.grow, prof.growCalls++);
-        grown =
-            n.escape > 0.0f
-                ? m_rig.walk(
-                      n.pose, prim.segs, m_request.tunables.checkStep, true, w)
-                : grow(n, fw, lw, prim, w);
+        clear =
+            m_rig.walk(n.pose, std::span<const Segment>(&prim.seg, 1), true, w);
       }
 
-      if (!grown)
+      if (!clear)
         continue;
 
-      SearchNode c = childOf(i, w, static_cast<int32_t>(p));
+      SearchNode c;
+      c.pose = {w.end.position, math::wrapAngle(w.end.heading)};
+      c.hitch = w.hitch;
+      c.gear = w.gear;
+      c.g = n.g + w.cost;
+      c.escape = w.escape;
+      c.cleared = w.cleared;
+      c.parent = static_cast<int32_t>(i);
+      c.prim = static_cast<int32_t>(p);
 
-      if (!heur.contains(c.pose.position))
+      if (!m_area.contains(c.pose.position))
       {
         m_leftArea = true;
         continue;
       }
 
-      c.h = hOf(c);
       c.key = binOf(c);
       const uint32_t* best = m_scratch.best.find(c.key);
 
-      if (best && nodes[*best].g <= c.g)
+      if (best && ((*best & CLOSED) != 0 || nodes[*best].g <= c.g))
+        continue;
+
+      // A pose no 2D way leaves for a goal is out of reach of every way.
+      c.h = hOf(c.pose);
+
+      if (!std::isfinite(c.h))
         continue;
 
       const auto idx = static_cast<uint32_t>(nodes.size());
@@ -296,24 +259,23 @@ VehicleSearch::Status HybridAStar::run(uint32_t budget)
     }
   }
 
-  return takeSpare() ? Status::Found : Status::Exhausted;
+  return Status::Exhausted;
 }
 
-uint32_t HybridAStar::shots() const { return m_shots; }
+uint32_t HybridAStar::shots() const { return m_shots.walked(); }
 
 uint64_t HybridAStar::binOf(const SearchNode& n) const
 {
-  const Tunables& t = m_request.tunables;
   const int64_t ix =
-      static_cast<int64_t>(std::floor(n.pose.position.x / t.cell)) +
+      static_cast<int64_t>(std::floor(n.pose.position.x / m_cell)) +
       BIN_CELL_BIAS;
   const int64_t iy =
-      static_cast<int64_t>(std::floor(n.pose.position.y / t.cell)) +
+      static_cast<int64_t>(std::floor(n.pose.position.y / m_cell)) +
       BIN_CELL_BIAS;
-  const int64_t ih = static_cast<int64_t>(
-      std::floor(math::wrapAnglePositive(n.pose.heading) / t.headingBin));
+  const int64_t ih = headingBin(n.pose.heading, m_headingBins, false);
   const int64_t hb =
-      m_towing ? static_cast<int64_t>(std::lround(n.hitch / t.hitchBin)) +
+      m_towing ? static_cast<int64_t>(std::lround(
+                     n.hitch / std::max(m_request.tunables.hitchBin, 1e-3f))) +
                      BIN_HITCH_BIAS
                : 0;
   return (static_cast<uint64_t>(ix & BIN_CELL_MASK) << BIN_X_SHIFT) |
@@ -331,13 +293,14 @@ Way HybridAStar::chainTo(int32_t i, bool withShot) const
   for (int32_t k = i; k >= 0; k = nodes[static_cast<std::size_t>(k)].parent)
     ids.push_back(k);
 
-  std::reverse(ids.begin(), ids.end());
+  std::ranges::reverse(ids);
   Way c;
   c.goal = withShot ? m_goal : -1;
   c.poses.reserve(ids.size() + 1);
   c.g.reserve(ids.size() + 1);
   c.hitch.reserve(ids.size() + 1);
   c.links.reserve(ids.size());
+  c.curves.reserve(ids.size());
 
   for (std::size_t k = 0; k < ids.size(); ++k)
   {
@@ -346,8 +309,11 @@ Way HybridAStar::chainTo(int32_t i, bool withShot) const
     c.g.push_back(n.g);
     c.hitch.push_back(n.hitch);
 
-    if (k > 0)
-      c.links.push_back(m_scratch.prims[static_cast<std::size_t>(n.prim)].segs);
+    if (k == 0)
+      continue;
+
+    c.links.push_back({m_scratch.prims[static_cast<std::size_t>(n.prim)].seg});
+    c.curves.push_back(0);
   }
 
   const std::vector<Segment>& shot = m_scratch.shot;
@@ -355,150 +321,40 @@ Way HybridAStar::chainTo(int32_t i, bool withShot) const
   if (!withShot || shot.empty() || ids.empty())
     return c;
 
-  const SearchNode& last = nodes[static_cast<std::size_t>(i)];
-  Motions::Walk w = walkFrom(last);
-  w.cost = 0.0f;
-  m_rig.walk(c.poses.back(), shot, m_request.tunables.checkStep, false, w);
+  RigCheck::Walk w = walkFrom(nodes[static_cast<std::size_t>(i)]);
+  m_rig.walk(c.poses.back(), shot, false, w);
   c.links.push_back(shot);
+  c.curves.push_back(1);
   c.poses.push_back(w.end);
   c.g.push_back(c.g.back() + w.cost);
   c.hitch.push_back(w.hitch);
   return c;
 }
 
-SearchNode
-HybridAStar::childOf(uint32_t from, const Motions::Walk& w, int32_t prim) const
+float HybridAStar::hOf(Pose2 p)
 {
-  SearchNode c;
-  c.pose = w.end;
-  c.hitch = w.hitch;
-  c.gear = w.gear;
-  c.g = m_scratch.nodes[from].g + w.cost;
-  c.escape = w.escape;
-  c.cleared = w.cleared;
-  c.speed = w.speed;
-  c.parent = static_cast<int32_t>(from);
-  c.prim = prim;
-  return c;
-}
+  if (m_request.goalTest || m_goals.empty())
+    return 0.0f;
 
-bool HybridAStar::grow(const SearchNode& n,
-                       glm::vec2 f,
-                       glm::vec2 l,
-                       const Primitive& prim,
-                       Motions::Walk& w)
-{
-  if (!m_rig.mayDrive(prim.gear) ||
-      !m_rig.gearChangeKept(w.gear, prim.gear, w.hitch))
-    return false;
-
-  if (prim.lead < prim.segs.size())
-    m_rig.startOn(prim.segs[prim.lead], w);
-
-  std::vector<Pose2>& poses = m_scratch.poses;
-  std::vector<float>& hitches = m_scratch.hitches;
-  poses.clear();
-  hitches.clear();
-  poses.push_back(n.pose);
-  hitches.push_back(w.hitch);
-  std::size_t first = 0;
-  std::size_t laid = 0;
-
-  // The trailer's angle by THE motion model along each segment, from the
-  // node's own: the search's state is the one its way's samples hold.
-  for (const Segment& seg : prim.segs)
-  {
-    if (seg.length <= 0.0f)
-      continue;
-
-    const std::size_t end = prim.ends[laid++];
-    const int parts = static_cast<int>(end - first);
-    TrailerAlong along(m_rig.towed(), seg, w.hitch);
-    const auto kept = [&](float was, float now)
-    { return m_rig.hitchKept(was, now, seg.gear); };
-
-    for (std::size_t i = first; i < end; ++i)
-    {
-      const std::optional<float> swung =
-          along.to(static_cast<int>(i - first) + 1, parts, kept);
-
-      if (!swung)
-        return false;
-
-      const Primitive::Sample& sm = prim.samples[i];
-      w.hitch = *swung;
-      poses.push_back({n.pose.position + f * sm.p.x + l * sm.p.y,
-                       n.pose.heading + sm.turn});
-      hitches.push_back(w.hitch);
-    }
-
-    first = end;
-  }
-
-  std::size_t from = 0;
-
-  for (std::size_t sg = 0; sg < prim.ends.size(); ++sg)
-  {
-    const std::size_t to = prim.ends[sg];
-
-    if (to > from && !m_rig.clearRange(poses,
-                                       hitches,
-                                       prim.bend[sg],
-                                       std::abs(prim.samples[to - 1].ds),
-                                       from,
-                                       to))
-      return false;
-
-    from = to;
-  }
-
-  // Priced once it's found clear, in the same order: a motion that touches
-  // is never priced.
-  if (!m_rig.priceSteps(poses, hitches, prim.dts, prim.lengths, true, w))
-    return false;
-
-  m_rig.settleRoom(poses.back(), hitches.back(), w);
-  w.end = poses.back();
-  w.end.heading = math::wrapAngle(w.end.heading);
-  return true;
-}
-
-float HybridAStar::hOf(const SearchNode& n) const
-{
-  const Heuristic& heur = m_scratch.heur;
-  const VehicleModel& v = m_request.vehicle;
-  const float top =
-      std::min(std::max(v.topSpeed, v.reverseSpeed), m_request.speedCap);
   ProfTimes& prof = profTimes();
-  const StopwatchScope<8> timed(prof.lookups, prof.lookupCalls++);
-  const float secs = heur.at(n.pose.position);
+  const StopwatchScope<8> timed(prof.heur, m_scratch.nodes.size());
+  float table = NEVER;
 
-  if (secs >= UNKNOWN)
-    return secs * std::max(m_request.tunables.epsilon, 1.0f);
+  for (const Goal& g : m_goals)
+    table = std::min(table, m_table ? m_table->at(p, g.pose) : 0.0f);
 
-  // The time lost getting up to speed is reckoned over the way round what's
-  // solid, and never over less than the straight line to the nearest goal.
-  float straight = INF;
-
-  for (const Goal& g : m_request.goals)
-    straight =
-        std::min(straight, glm::length(g.pose.position - n.pose.position));
-
-  const float metres = std::isfinite(straight)
-                           ? std::max(heur.metresAt(n.pose.position), straight)
-                           : heur.metresAt(n.pose.position);
-
+  // The obstacle heuristic toward a pose along the route is its cost less
+  // the cost there: a lower bound still, by the triangle inequality.
   const float obstacle =
-      secs + (metres > 0.0f ? v.speedUpSeconds(n.speed, metres, top) : 0.0f);
-  const float table =
-      freeSpaceSeconds(m_rig, m_tables, m_request.goals, n.pose, n.hitch);
-  return std::max(obstacle, table) * std::max(m_request.tunables.epsilon, 1.0f);
+      m_obstacle ? std::max(m_obstacle->at(p.position) - m_obstacleBase, 0.0f)
+                 : 0.0f;
+  return m_epsilon * std::max(table * m_rig.floor, obstacle);
 }
 
 void HybridAStar::queue(uint32_t i)
 {
   const SearchNode& n = m_scratch.nodes[i];
-  m_open.push({n.g + n.h, n.g, i});
+  m_open.push({.f = n.g + n.h, .h = n.h, .i = i});
 }
 
 void HybridAStar::ready()
@@ -507,39 +363,27 @@ void HybridAStar::ready()
     return;
 
   m_ready = true;
-  const StopwatchScope prof(profTimes().heur);
-  Heuristic& heur = m_scratch.heur;
-  heur.reset(obstacleFor(m_rig, m_area, m_scratch.seeds, m_cache));
-
-  // Sealed off within the window round the solids and barred ground, no way
-  // gets there in it: known before anything is grown. Only from a start that
-  // stands clear and to goals that are poses, as a way let off its touches
-  // near either end may pass through solid cells, and with steps no longer
-  // than the 2D map's cells, so no step jumps one.
   const Tunables& t = m_request.tunables;
+  const bool forwardOnly = m_rig.forwardOnly || m_towing;
+  primitivesInto(
+      m_rig.minRadius, m_cell, t.headingBin, forwardOnly, m_scratch.prims);
 
-  if (!m_startIn && !m_request.goalTest && heur.obstacle() &&
-      t.checkStep <= t.heuristicCell &&
-      heur.obstacle()->sealedFrom(
-          m_rig, m_scratch.seeds, m_request.from.position, m_scratch.walls))
+  if (!m_request.goalTest && !m_goals.empty())
   {
-    m_sealed = true;
-    return;
+    // The rig's distance table, made once for every plan of a rig alike.
+    const std::filesystem::path folder =
+        m_request.state ? m_request.state->settings().tableCache
+                        : std::filesystem::path();
+    const StopwatchScope timed(profTimes().heur);
+    const StopwatchScope got(profTimes().tables);
+    m_table = DistanceTable::shared(
+        DistanceTable::keyOf(
+            m_rig.minRadius, !forwardOnly, m_cell, t.headingBin),
+        folder);
   }
 
-  // The rig's free-space table for each goal, made once for every plan of a
-  // rig alike.
-  if (!m_request.goalTest)
-    for (const GoalKind& kind : GoalKind::ofAll(m_request.goals, m_towing))
-    {
-      const Stopwatch got;
-      m_tables.push_back(FreeSpaceTable::shared(m_rig, kind));
-      profTimes().tables += got.milliseconds();
-    }
-
-  primitivesInto(m_rig, m_scratch.prims);
   SearchNode& root = m_scratch.nodes[0];
-  root.h = hOf(root);
+  root.h = hOf(root.pose);
   root.key = binOf(root);
   m_scratch.best[root.key] = 0;
   queue(0);
@@ -547,15 +391,15 @@ void HybridAStar::ready()
 
 bool HybridAStar::shotDue(const SearchNode& n)
 {
-  if (m_request.goals.empty())
+  if (m_goals.empty())
     return false;
 
   // Nav2 Smac's analytic expansion schedule (Dolgov et al.: more often as
   // the goal nears): once every Tunables::goalShotEvery metres of the
-  // closest any pose has come to a goal, but never more often than every
-  // Tunables::shotEveryLeast poses, the countdown cut short as soon as a
-  // pose comes closer.
-  for (const Goal& g : m_request.goals)
+  // closest any node has come to a goal, but never more often than every
+  // Tunables::shotEveryLeast nodes, the countdown cut short as soon as a
+  // node comes closer.
+  for (const Goal& g : m_goals)
     m_shotClosest =
         std::min(m_shotClosest, glm::length(g.pose.position - n.pose.position));
 
@@ -575,20 +419,57 @@ bool HybridAStar::shotDue(const SearchNode& n)
   return true;
 }
 
+bool HybridAStar::shotsFrom(uint32_t from, bool root)
+{
+  const SearchNode n = m_scratch.nodes[from];
+
+  // Shot from once per bin: another node there would shoot the same words.
+  if (!m_scratch.shotFrom.insert(binOf(n)))
+    return false;
+
+  const RigCheck::Walk w = walkFrom(n);
+
+  for (std::size_t gi = 0; gi < m_goals.size(); ++gi)
+  {
+    const Goal& g = m_goals[gi];
+
+    // A node's shot reaches only so far (Smac's analytic expansion max
+    // length); the start's own reaches any goal.
+    if (!root && glm::length(g.pose.position - n.pose.position) > m_shotReach)
+      continue;
+
+    RigCheck::Walk end;
+
+    if (!m_shots.shoot(w,
+                       n.pose,
+                       g,
+                       root ? NEVER : m_shotReach,
+                       &m_linedIn[2 * gi],
+                       m_scratch.shot,
+                       end))
+      continue;
+
+    m_found = static_cast<int32_t>(from);
+    m_goal = static_cast<int>(gi);
+    return true;
+  }
+
+  return false;
+}
+
 bool HybridAStar::superseded(uint32_t i) const
 {
   const uint32_t* best = m_scratch.best.find(m_scratch.nodes[i].key);
-  return best && *best != i;
+  return best && (*best & ~CLOSED) != i;
 }
 
-Motions::Walk HybridAStar::walkFrom(const SearchNode& n) const
+RigCheck::Walk HybridAStar::walkFrom(const SearchNode& n) const
 {
-  Motions::Walk w;
+  RigCheck::Walk w;
   w.hitch = n.hitch;
   w.gear = n.gear;
   w.escape = n.escape;
   w.cleared = n.cleared;
-  w.speed = n.speed;
   w.startIn = m_startIn;
   return w;
 }

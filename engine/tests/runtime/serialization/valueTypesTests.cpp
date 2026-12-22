@@ -420,7 +420,7 @@ int main()
   TEST("string lists and shader parameters should keep their JSON")
   {
     World w;
-    ShaderGlobals& globals = w.scene.addSceneData<ShaderGlobals>();
+    ShaderGlobals& globals = w.scene.requireSceneData<ShaderGlobals>();
     setShaderGlobal(globals, "wetness", 0.5f);
     setShaderGlobal(globals, "glow", glm::vec4(1, 2, 3, 4));
     const json saved = w.serializer().save(w.scene);
@@ -433,10 +433,11 @@ int main()
     World other;
     json scene = saved;
     other.serializer().load(scene, other.scene);
-    const ShaderGlobals* loaded = other.scene.sceneData<const ShaderGlobals>();
-    CHECK(loaded && loaded->parameters.size() == 2u &&
-          loaded->parameters[1].name == "glow" &&
-          loaded->parameters[1].value == glm::vec4(1, 2, 3, 4));
+    const ShaderGlobals& loaded =
+        other.scene.requireSceneData<const ShaderGlobals>();
+    CHECK(loaded.parameters.size() == 2u &&
+          loaded.parameters[1].name == "glow" &&
+          loaded.parameters[1].value == glm::vec4(1, 2, 3, 4));
 
     const std::vector<reflect::FieldInfo>& fields =
         typeOf("MeshRendererComponent").fields;

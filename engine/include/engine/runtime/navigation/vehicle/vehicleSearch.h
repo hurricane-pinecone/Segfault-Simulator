@@ -5,14 +5,15 @@
 #include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/planState.h"
 #include "engine/runtime/navigation/search.h"
-#include "engine/runtime/navigation/vehicle/motions.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
+#include "engine/runtime/navigation/vehicle/rig.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 
 #include <any>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <span>
@@ -21,15 +22,24 @@
 namespace sfs::nav::vehicle
 {
 
+class ObstacleHeuristic;
+struct SearchScratch;
+
 /**
- * A way a search found: its poses, the start first, the cost in seconds to
- * each, the trailer's angle there, and the segments between them. Every joint
- * is at zero curvature, as a search's motions start and end straight, so the
- * smoother may shortcut between any two.
+ * A way a search found: its poses, the start first, the search cost to each,
+ * the trailer's angle there, and the segments between them.
  */
 struct Way
 {
-  /** Seconds from the start to each pose. */
+  /**
+   * Per link, whether it's a curve the steering laid (THE shot, or one of
+   * the two-tier planner's curves): continuous in curvature and steered no
+   * faster than the rig's wheel as it stands, so the smoother leaves it as
+   * it is. 0 for a link a search built of its motions; a link past its end
+   * (a game's search may leave it empty) is one of those.
+   */
+  std::vector<uint8_t> curves;
+  /** The search cost from the start to each pose, metres times penalties. */
   std::vector<float> g;
   /** Which of the request's goals it reaches; -1 for none. */
   int goal = -1;
@@ -45,28 +55,75 @@ struct Way
 };
 
 /**
- * What a search is given: the request's vehicle as Motions, and where to look.
+ * What a search is given: the request's rig and its check, where to look,
+ * and where from and to. The planner searches a plan's whole trip, or a
+ * bounded area of it from a pose along the way to a pose further on (its
+ * two-tier planner, planNow()); a search goes by these, never by the
+ * request's own start and goals.
  */
 struct SearchContext
 {
-  /** The window the search keeps within. */
+  /**
+   * The bounds the search keeps within: the plan's (the costmap's, the
+   * start's and the goals' boxes, and four turning radii round them), or a
+   * bounded area of them.
+   */
   Rect area;
   /**
-   * A search's own data kept across the windows of one plan, for it to reuse
-   * where what it's built from is the same: the built-in search keeps its
-   * heuristic's parts there, shared with every plan over the same space and
-   * cost for the same vehicle when the request has a state. Null: nothing
-   * kept.
+   * Metres: the search's position bins for this plan, Tunables::cell or its
+   * rig's or a long trip's own (Tunables::cell's rules).
+   */
+  float cell = 0.5f;
+  /** Where the search starts. */
+  Pose2 from;
+  /**
+   * The poses it searches to: the request's goals, or the one a bounded
+   * search rejoins the plan's route at. Empty only with the request's goal
+   * test.
+   */
+  std::span<const Goal> goals;
+  /**
+   * Metres: the obstacle heuristic's cells for this plan,
+   * Tunables::heuristicCell or a long trip's.
+   */
+  float heuristicCell = 0.5f;
+  /**
+   * A search's own data kept across the searches of one plan, such as the
+   * downsampled one and its retry at the fine cells, for it to reuse where
+   * what it's built from is the same. Null: nothing kept.
    */
   std::any* kept = nullptr;
-  /** The request's vehicle, its space and costs. */
-  const Motions& motions;
+  /**
+   * The plan's obstacle heuristic, set up by the planner over its bounds
+   * toward the request's goals, which the built-in search reads; null for
+   * none.
+   */
+  ObstacleHeuristic* obstacle = nullptr;
+  /**
+   * The obstacle heuristic's cost at the search's own target, taken off its
+   * cost everywhere when that target is a pose along the route rather than a
+   * goal: what's left is still a lower bound (a differential heuristic). 0
+   * for the request's goals.
+   */
+  float obstacleBase = 0.0f;
+  /** The request's rig, its costmap and costs: THE check of every motion. */
+  const RigCheck& rig;
+  /**
+   * The plan's scratch, which the built-in search grows into and leaves for
+   * the plan's next search; null for one of its own.
+   */
+  SearchScratch* scratch = nullptr;
+  /**
+   * The walk as it stands at `from`: the trailer's angle, the gear it came
+   * in and what's left of a way out of a touch the plan started in.
+   */
+  RigCheck::Walk start;
 };
 
 /**
- * A vehicle's window search, keeping SearchBase's contract: it hands back its
- * way as a Way of zero-curvature joints, which the smoother, speed profile and
- * follower take on whatever search found it.
+ * A vehicle's search, keeping SearchBase's contract: it hands back its way as
+ * a Way, which the smoother, speed profile and follower take on whatever
+ * search found it.
  */
 class VehicleSearch : public SearchBase
 {
@@ -90,18 +147,6 @@ using SearchFactory =
 
 /** The vehicle kind's searches by name, besides the built-in one. */
 using Searches = NamedRegistry<SearchFactory>;
-
-/** The built-in search's heuristic's seconds where no way gets. */
-constexpr float UNKNOWN = 1.0e5f;
-
-/**
- * The window a plan's search covers round some points: their box with
- * `margin` round it.
- * @param points the points, such as a stretch's ends and the route between
- * @param margin metres round them
- * @return the window
- */
-Rect windowRound(std::span<const glm::vec2> points, float margin);
 
 /**
  * A new search for a plan: the built-in hybrid A* for DEFAULT_SEARCH, else the

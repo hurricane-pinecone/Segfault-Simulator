@@ -3,15 +3,19 @@
 #include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/agentState.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/ground.h"
 #include "engine/runtime/navigation/planScheduler.h"
 #include "engine/runtime/navigation/planState.h"
-#include "engine/runtime/navigation/space.h"
+#include "engine/runtime/navigation/shape.h"
 #include "engine/runtime/navigation/traffic.h"
 #include "engine/runtime/navigation/trafficState.h"
 
+#include <glm/glm/ext/quaternion_trigonometric.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
+#include <glm/glm/ext/vector_float3.hpp>
 
 #include <algorithm>
 #include <any>
@@ -78,7 +82,7 @@ bool Fleet::planAhead(AgentId id, PlanAsk ask)
     ask.hitch = a.hitchNow();
   }
 
-  if (!ask.world.space)
+  if (!ask.world.map)
     ask.world = planWorld(id, {});
 
   a.aheadJob = start(id,
@@ -99,10 +103,12 @@ AgentPlan Fleet::planNow(AgentId id, PlanAsk ask) const
 
   const NavAgentState& a = *it;
 
-  if (!ask.world.space)
+  if (!ask.world.map)
     ask.world = planWorld(id, {});
 
-  return a.kind->plan(a.spec, ask, {});
+  AgentPlan plan = a.kind->plan(a.spec, ask, {});
+  plan.map = ask.world.map;
+  return plan;
 }
 
 uint64_t Fleet::requestGoal(AgentId id, AgentGoal goal)
@@ -150,7 +156,7 @@ StandCheck Fleet::standCheck(AgentId id, StandAsk ask) const
   { return !kind->standHit(spec, world, pose, ask); };
 }
 
-std::optional<Space::Hit>
+std::optional<Hit>
 Fleet::standHit(AgentId id, Pose2 pose, const StandAsk& ask) const
 {
   const NavAgentState* a = stateOf(id);
@@ -162,19 +168,12 @@ Fleet::standHit(AgentId id, Pose2 pose, const StandAsk& ask) const
       a->spec, worldFor(id, {.others = ask.others}), pose, ask);
 }
 
-World Fleet::worldFor(AgentId id,
-                      const WorldAsk& ask,
-                      std::shared_ptr<const Space> base) const
+World Fleet::worldFor(AgentId id, const WorldAsk& ask) const
 {
   if (ask.others)
-    return planWorld(id, {}, ask.ignore, std::move(base));
+    return planWorld(id, {}, ask.ignore);
 
-  World w = m_world;
-
-  if (base)
-    w.space = std::move(base);
-
-  return w;
+  return m_world;
 }
 
 void Fleet::ask(AgentId, NavAgentState& a, AgentWant want)
@@ -231,7 +230,6 @@ Fleet::planRound(AgentId id, NavAgentState& a, const AgentPlan& plan)
   TrafficClaim way;
   way.priority = priorityOf(id);
   way.escapeReach = a.kind->escapeReach();
-  way.gap = a.kind->gap();
   way.body = a.kind->footprint(a.spec, a.where(), a.hitchNow());
   way.here = way.body.size();
   way.still = true;
@@ -306,18 +304,28 @@ Fleet::planRound(AgentId id, NavAgentState& a, const AgentPlan& plan)
 
 World Fleet::planWorld(AgentId except,
                        const std::vector<Footprint>& more,
-                       std::span<const uint64_t> ignore,
-                       std::shared_ptr<const Space> base) const
+                       std::span<const uint64_t> ignore) const
 {
-  std::vector<SolidOutline> solids;
-  const auto put = [&](const Footprint& f, uint64_t id, const HeightBand& band)
+  const Ground* ground = m_world.map ? m_world.map->ground() : nullptr;
+  std::vector<Shape> shapes;
+  // Each footprint an upright box from the band's bottom to its top, stood
+  // on the ground at its middle as the costmap's shapes are.
+  const auto put = [&](const Footprint& f,
+                       uint64_t id,
+                       uint32_t part,
+                       const HeightBand& band)
   {
-    solids.push_back({.bottom = band.bottom,
-                      .centre = f.centre,
-                      .half = f.half,
-                      .id = id,
-                      .top = band.top,
-                      .yaw = f.heading});
+    const float level = ground ? ground->heightAt(f.centre) : 0.0f;
+    const float half = 0.5f * std::max(band.top - band.bottom, 0.0f);
+    shapes.push_back(
+        {.bottom = band.bottom,
+         .centre = glm::vec3(f.centre, level + band.bottom + half),
+         .entity = id,
+         .half = glm::vec3(f.half, half),
+         .kind = ShapeKind::Box,
+         .part = part,
+         .rotation = glm::angleAxis(f.heading, glm::vec3(0.0f, 0.0f, 1.0f)),
+         .top = band.top});
   };
 
   std::vector<Footprint> feet;
@@ -334,24 +342,21 @@ World Fleet::planWorld(AgentId except,
     a.kind->footprintInto(a.spec, a.where(), a.hitchNow(), feet);
     const HeightBand band = heightsOf(a);
 
-    for (const Footprint& f : feet)
-      put(f, id, band);
+    for (std::size_t k = 0; k < feet.size(); ++k)
+      put(feet[k], id, static_cast<uint32_t>(k), band);
   }
 
   // Ground it keeps off, at the heights it takes up itself.
   const NavAgentState* self = stateOf(except);
   const HeightBand own = self ? heightsOf(*self) : HeightBand{};
 
-  for (const Footprint& f : more)
-    put(f, 0, own);
+  for (std::size_t k = 0; k < more.size(); ++k)
+    put(more[k], 0, static_cast<uint32_t>(k), own);
 
   World w = m_world;
 
-  if (base)
-    w.space = std::move(base);
-
-  if (!solids.empty() && w.space)
-    w.space = std::make_shared<SpaceWithSolids>(w.space, std::move(solids));
+  if (!shapes.empty())
+    w.overlay = std::make_shared<const Overlay>(std::move(shapes));
 
   return w;
 }
@@ -382,6 +387,7 @@ std::shared_ptr<PlanJob> Fleet::start(AgentId id,
   if (!m_scheduler)
   {
     job->plan = a.kind->plan(a.spec, ask, {});
+    job->plan->map = ask.world.map;
     return job;
   }
 
@@ -394,7 +400,9 @@ std::shared_ptr<PlanJob> Fleet::start(AgentId id,
           const std::atomic<bool>& cancel) mutable
       {
         ask.cancel = &cancel;
-        return std::any(kind->plan(spec, ask, {}));
+        AgentPlan plan = kind->plan(spec, ask, {});
+        plan.map = ask.world.map;
+        return std::any(std::move(plan));
       },
       lookAhead);
   return job;
@@ -433,7 +441,7 @@ void Fleet::submit(AgentId id, NavAgentState& a)
     // Each one's claimed body: where it is and, moving, its stopping
     // stretch, so its way passes where one still rolling to its stop will
     // stand. Those it yields to in a deadlock kept the traffic margin off,
-    // not just the planners' gap: going by them it's never in their way, so
+    // not just clear of touching: going by them it's never in their way, so
     // none of them goes off to a wait spot too.
     for (const AgentId oid : others)
     {
@@ -502,6 +510,7 @@ void Fleet::submit(AgentId id, NavAgentState& a)
     ask.nodeBudget = m_settings.nodeBudget;
     ask.budgetCap = m_settings.budgetCap;
     ask.mostDoublings = m_settings.mostDoublings;
+    ask.keep = a.keep;
     ask.requester = id;
     ask.resumeKey = a.searchKey;
     ask.step = m_step;
@@ -602,6 +611,7 @@ void Fleet::take(AgentId id, NavAgentState& a, const AgentPlan& plan)
     }
 
     follow(a, plan.path, std::abs(a.speed()));
+    a.pathMap = plan.map;
     a.toWaitSpot = true;
     avoidNone(a);
     return;
@@ -611,6 +621,14 @@ void Fleet::take(AgentId id, NavAgentState& a, const AgentPlan& plan)
   {
     a.blockers = plan.blockers;
     a.onTrip = false;
+
+    if (plan.why == NEEDS_TOWED_REVERSING && !a.towedReversingLogged)
+    {
+      a.towedReversingLogged = true;
+      LOG_WARN("Navigation: " + nameOf(id) +
+               "'s goal needs its towed body backed in, which planning "
+               "doesn't do yet: it's blocked");
+    }
 
     if (a.standing())
     {
@@ -649,6 +667,7 @@ void Fleet::take(AgentId id, NavAgentState& a, const AgentPlan& plan)
   }
 
   follow(a, plan.path, std::abs(a.speed()));
+  a.pathMap = plan.map;
   a.onTrip = true;
   avoidNone(a);
 }

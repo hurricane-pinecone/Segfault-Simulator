@@ -222,8 +222,6 @@ int main()
         world.physics->raycast(Ray{{20.0f, -5.0f, 1.0f}, {1.0f, 0.0f, 0.0f}});
     CHECK(hit.has_value() && hit->entity == root);
     CHECK(hit && testing::approx(hit->distance, 9.5f, 1e-2f));
-    // ... and the static snapshot navigation plans against has it.
-    CHECK(world.physics->snapshot()->bodies().size() == 1u);
   }
 
   TEST("spawning an unreadable prefab should log, return an invalid entity and "

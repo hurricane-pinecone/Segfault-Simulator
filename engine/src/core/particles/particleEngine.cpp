@@ -662,8 +662,7 @@ void ParticleEngine::gatherWind()
   if (!registry)
     return;
 
-  if (const Wind* wind = registry->sceneData<const Wind>())
-    m_wind = windVelocity(*wind);
+  m_wind = windVelocity(registry->requireSceneData<const Wind>());
 
   for (const auto& [entity, zone] :
        registry->query<WindZoneComponent, With<TransformComponent>>())

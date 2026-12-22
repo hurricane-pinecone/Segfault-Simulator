@@ -644,9 +644,9 @@ a day/night cycle and a storm).
 | `Rain` | `intensity` | How hard it's raining (0..1; see [Rain](#rain)) |
 | `CelestialBodies` | `sunDirection`, `moonDirection`, `moonPhase` | A physical sky's sun and moon (below) |
 
-Without a DirectionalLighting there's no directional light (and no shadows
-from one); without an AmbientLighting no ambient light, and a black sky;
-without Clouds a clear sky; without Rain none.
+Every scene has them: at their defaults, a sun and the light all round, under
+a clear, dry sky. A directional light pointed below the horizon gives no light
+and no shadows.
 
 What the renderer and the render modules light with is the frame's
 `SceneLighting` (`FrameParams::lighting`, `RenderContext::lighting`), which it
@@ -675,8 +675,8 @@ instead (`setSkySettings()`, or a visual style's `"sky"`): an atmosphere the
 sun lights, behind everything, whose light then lights the scene physically
 (the sun's colour through the air, the sky's diffuse light and reflections).
 It takes where its sun and moon are and the moon's phase from the scene's
-`CelestialBodies` (without them, a sun along the DirectionalLighting and no
-moon), and works the directional light out itself: the sun's, and once it has
+`CelestialBodies` (at their defaults, a sun up by day and no moon; the
+DirectionalLighting's direction isn't used), and works the directional light out itself: the sun's, and once it has
 set, the moon's, fading in as above (it lights the scene and casts shadows).
 It draws the moon's disk, lit to its phase, and glows brighter under it. Its diffuse light is worked out again on a
 worker thread as the sun moves, the frame keeping the last until it's ready.

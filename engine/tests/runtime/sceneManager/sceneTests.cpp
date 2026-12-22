@@ -20,6 +20,8 @@
 #include "engine/core/reflection/reflection.h"
 #include "engine/core/rendering/aabb.h"
 #include "engine/core/rendering/mesh.h"
+#include "engine/core/sceneData/gravity.h"
+#include "engine/core/sceneData/wind.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/facilities/animation.h"
 #include "engine/runtime/facilities/time.h"
@@ -57,11 +59,6 @@ namespace
 {
 struct Tagged
 {
-};
-
-struct [[sfs::scene_data]] Scoreboard
-{
-  int home = 0;
 };
 
 struct World
@@ -524,17 +521,17 @@ std::vector<glm::vec2> particlePlaces(const ParticleEngine& particles)
 
 int main()
 {
-  TEST("a scene's scene data should be added, read const and removed")
+  TEST("a scene should hold the engine's scene data at its defaults, read "
+       "const, and reset it")
   {
     World world;
-    CHECK(world.scene.sceneData<const Scoreboard>() == nullptr);
-    Scoreboard& board = world.scene.addSceneData<Scoreboard>(Scoreboard{2});
-    const Scoreboard* read = world.scene.sceneData<const Scoreboard>();
-    static_assert(std::is_same_v<decltype(read), const Scoreboard*>);
-    CHECK(read == &board && read->home == 2);
-    CHECK(world.scene.sceneData<const Scoreboard>() == &board);
-    world.scene.removeSceneData<Scoreboard>();
-    CHECK(world.scene.sceneData<const Scoreboard>() == nullptr);
+    world.scene.requireSceneData<Wind>().speed = 6.0f;
+    const Wind& read = world.scene.requireSceneData<const Wind>();
+    CHECK(read.speed == 6.0f);
+    CHECK(world.scene.requireSceneData<const Gravity>().acceleration ==
+          glm::vec3(0.0f, 0.0f, -STANDARD_GRAVITY));
+    world.scene.resetSceneData();
+    CHECK(world.scene.requireSceneData<const Wind>().speed == 0.0f);
   }
 
   TEST("findEntity should find by name, parents before children")

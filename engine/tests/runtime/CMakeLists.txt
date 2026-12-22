@@ -37,21 +37,26 @@ add_runtime_test(gameTests game/gameTests.cpp)
 # navigation/
 add_runtime_test(steeringTests navigation/vehicle/steeringTests.cpp)
 add_runtime_test(plannerTests navigation/vehicle/plannerTests.cpp)
-add_runtime_test(plannerBenchTests navigation/vehicle/plannerBenchTests.cpp)
 add_runtime_test(wayCheckTests navigation/vehicle/wayCheckTests.cpp)
-# The way checks the two share (wayChecks.h).
-foreach(wayCheckUser plannerBenchTests wayCheckTests)
+add_runtime_test(navBenchTests navigation/navBenchTests.cpp)
+# The way checks, navBench's scenarios, behaviour checks and planner runner,
+# which these share (wayChecks.h, navBench.h, behaviourChecks.h,
+# benchPlanner.h).
+foreach(wayCheckUser wayCheckTests navBenchTests)
     target_sources(${wayCheckUser} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/navigation/vehicle/wayChecks.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/navigation/vehicle/wayChecks.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/navigation/navBench.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/navigation/behaviourChecks.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/navigation/benchPlanner.cpp)
 endforeach()
 add_runtime_test(trafficTests navigation/trafficTests.cpp)
-add_runtime_test(coarseGraphTests navigation/coarseGraphTests.cpp)
 add_runtime_test(distanceFieldTests navigation/distanceFieldTests.cpp)
 add_runtime_test(gridTests navigation/gridTests.cpp)
 add_runtime_test(laneGraphTests navigation/laneGraphTests.cpp)
 add_runtime_test(fleetTests navigation/fleetTests.cpp)
 add_runtime_test(schedulerTests navigation/schedulerTests.cpp)
-add_runtime_test(collisionSpaceTests navigation/collisionSpaceTests.cpp)
+add_runtime_test(costmapTests navigation/costmapTests.cpp)
+add_runtime_test(footprintCheckTests navigation/footprintCheckTests.cpp)
 add_runtime_test(navigationSystemTests systems/navigationSystemTests.cpp)
 
 # particles/

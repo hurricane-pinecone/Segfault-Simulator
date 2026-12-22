@@ -87,27 +87,28 @@ void dumpRoute(const PlanRequest& request,
 
 /**
  * A plan's dump as JSON: "request", the vehicle, tunables, start, goals and
- * the rest; "world", the solids' outlines and the captured cost layer; and,
- * given a result, "result": its state, seconds, the goal reached, the poses
+ * the rest; "world", the shapes and the captured cost layer; and, given a
+ * result, "result": its state, cost, seconds, the goal reached, the poses
  * grown and why, and the way it found: "start", "startHitch" and its
  * "segments", each [gear, length, k0, k1].
  *
- * The world is captured as its solids' outlines, Space::outlines()'s, replayed
- * in a BoxSpace: exact for upright boxes and round colliders on flat ground,
- * as near as their footprints for the rest. A cost layer is captured at the
- * heuristic's cells over the request's margin round its start and goals, and
- * the whole area the plan read it over, from `reads`: its
- * factor at each cell's middle facing heading 0, which a pose anywhere in the
- * cell is priced by on replay whatever its heading, its raster() over the
- * same cells, and its floor(), which the replay caps at 1. Outside those
- * cells the replay prices ordinary ground. A cost that depends on the
- * heading, or that changes within a cell, is replayed as near as that. A
+ * The world is captured as its costmap's shapes and its overlay's, exactly,
+ * and replayed as one costmap of them all on level ground; a dump written
+ * before shapes were has its solids' outlines read as the shapes they stood
+ * for. A cost layer is captured at the heuristic's cells over the turning
+ * room round its start and goals, and the whole area the plan read it over,
+ * from `reads`: its factor at each cell's middle facing heading 0, which a pose
+ * anywhere in the cell is priced by on replay whatever its heading, its
+ * raster() over the same cells, and its floor(), which the replay caps at 1.
+ * Outside those cells the replay prices ordinary ground. A cost that depends on
+ * the heading, or that changes within a cell, is replayed as near as that. A
  * layer with cells of its own (CostLayer::costCells()) has them captured as
  * they are over the same area, with what a footprint pays over them, and
  * replayed exactly; off them it's ordinary ground. A goal
  * region is captured as its answers, from `reads`, a pose it was never asked
- * about refused on replay. A coarse graph, a cancel flag and the cost layer's
- * noWait() aren't captured.
+ * about refused on replay. The ground's heights, the costmap's settings, a
+ * kept heuristic, a cancel flag and the cost layer's noWait() aren't
+ * captured.
  * @param request what was asked
  * @param result what was found, or null
  * @param reads what the plan read, from captureReads(); null for none
@@ -119,7 +120,7 @@ nlohmann::json routeJson(const PlanRequest& request,
 
 /**
  * A plan request made again from a dump's JSON, as routeJson() wrote it: its
- * world a BoxSpace of the outlines, its cost layer the captured one, its goal
+ * world a costmap of the shapes, its cost layer the captured one, its goal
  * region its captured answers. A dump that can't be read, whose cost layer's
  * grid isn't whole, or whose request had a goal region without its answers
  * captured, is refused with a warning.

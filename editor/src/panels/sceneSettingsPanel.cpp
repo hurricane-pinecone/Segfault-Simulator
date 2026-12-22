@@ -136,10 +136,9 @@ void sceneScriptList(const char* title,
   ImGui::PopID();
 }
 
-// The scene's scene data: each it holds, its fields edited as the Inspector
-// edits a component's, with a remove button; and an Add combo of the
-// registered scene data types it hasn't got, the engine's first, then each
-// game module's. A prefab's tab only says a prefab holds none.
+// The scene's scene data: every registered type, the engine's first, then the
+// game module's, its fields edited as the Inspector edits a component's. A
+// prefab's tab only says a prefab holds none.
 void sceneData(const EditorContext& context, EditorHistory& history)
 {
   EditorScene& scene = *context.scene;
@@ -160,29 +159,23 @@ void sceneData(const EditorContext& context, EditorHistory& history)
   }
 
   ImGui::PushID("sceneData");
-  std::vector<const sfs::reflect::TypeInfo*> held;
-  std::vector<const sfs::reflect::TypeInfo*> candidates;
+  std::vector<const sfs::reflect::TypeInfo*> types;
 
   for (const sfs::reflect::TypeInfo& type : sfs::reflect::types().types())
     if (type.kind == sfs::reflect::TypeKind::SceneData)
-      (scene.sceneDataOf(type) ? held : candidates).push_back(&type);
+      types.push_back(&type);
 
+  std::stable_sort(
+      types.begin(),
+      types.end(),
+      [](const sfs::reflect::TypeInfo* a, const sfs::reflect::TypeInfo* b)
+      { return (a->module == "engine") > (b->module == "engine"); });
   sfs::RenderSystem* render = scene.tryRenderSystem();
   sfs::MeshLibrary* meshes = render ? &render->meshes() : nullptr;
 
-  for (const sfs::reflect::TypeInfo* type : held)
+  for (const sfs::reflect::TypeInfo* type : types)
   {
     ImGui::PushID(type->name.c_str());
-
-    if (ImGui::SmallButton("x"))
-    {
-      history.change([&] { scene.removeSceneData(*type); });
-      ImGui::PopID();
-      break;
-    }
-
-    ImGui::SetItemTooltip("Remove %s", type->displayName.c_str());
-    ImGui::SameLine();
     ImGui::SeparatorText(type->displayName.c_str());
 
     if (void* object = scene.sceneDataOf(*type))
@@ -191,38 +184,9 @@ void sceneData(const EditorContext& context, EditorHistory& history)
     ImGui::PopID();
   }
 
-  if (held.empty())
-    ImGui::TextDisabled("None");
-
-  if (ImGui::BeginCombo("##add", "Add Scene Data"))
-  {
-    std::stable_sort(
-        candidates.begin(),
-        candidates.end(),
-        [](const sfs::reflect::TypeInfo* a, const sfs::reflect::TypeInfo* b)
-        { return (a->module == "engine") > (b->module == "engine"); });
-    const std::string* section = nullptr;
-
-    for (const sfs::reflect::TypeInfo* type : candidates)
-    {
-      if (!section || *section != type->module)
-      {
-        section = &type->module;
-        ImGui::SeparatorText(*section == "engine" ? "Engine"
-                                                  : section->c_str());
-      }
-
-      if (ImGui::Selectable(type->displayName.c_str()))
-        history.change([&] { scene.addSceneData(*type); });
-    }
-
-    if (candidates.empty())
-      ImGui::TextDisabled(held.empty() ? "No scene data types (mark a struct "
-                                         "[[sfs::scene_data]], then Build)"
-                                       : "The scene has every scene data type");
-
-    ImGui::EndCombo();
-  }
+  if (types.empty())
+    ImGui::TextDisabled(
+        "No scene data types (mark a struct [[sfs::scene_data]], then Build)");
 
   ImGui::PopID();
 }

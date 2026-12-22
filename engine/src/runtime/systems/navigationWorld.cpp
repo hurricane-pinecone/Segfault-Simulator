@@ -1,64 +1,93 @@
+#include "engine/core/components/boxCollider3DComponent.h"
+#include "engine/core/components/capsuleCollider3DComponent.h"
+#include "engine/core/components/rigidBody3DComponent.h"
+#include "engine/core/components/sphereCollider3DComponent.h"
+#include "engine/core/components/worldTransformComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/entityView.h"
 #include "engine/core/hierarchy/hierarchy.h"
+#include "engine/core/logger/logger.h"
 #include "engine/core/util/hash.h"
 #include "engine/core/util/profiling.h"
-#include "engine/runtime/facilities/physics3D.h"
-#include "engine/runtime/facilities/time.h"
-#include "engine/runtime/navigation/coarseGraph.h"
-#include "engine/runtime/navigation/collisionSpace.h"
+#include "engine/runtime/collision/colliderShapes.h"
 #include "engine/runtime/navigation/costLayer.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/fleet.h"
-#include "engine/runtime/navigation/planningState.h"
+#include "engine/runtime/navigation/ground.h"
+#include "engine/runtime/navigation/obstacleShapes.h"
+#include "engine/runtime/navigation/obstacleState.h"
 #include "engine/runtime/navigation/planScheduler.h"
-#include "engine/runtime/navigation/space.h"
-#include "engine/runtime/systems/collisionWorld3D.h"
+#include "engine/runtime/navigation/shape.h"
 #include "engine/runtime/systems/navigationSystem.h"
 
 #include <algorithm>
 #include <any>
+#include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
 namespace sfs
 {
 
-namespace
+uint64_t NavigationSystem::colliderHashOf(const ObstacleWatch& watch)
 {
+  const auto bits = [](float f)
+  { return static_cast<uint64_t>(std::bit_cast<uint32_t>(f)); };
+  const auto flags = [](bool trigger, int layer)
+  {
+    return (trigger ? uint64_t{1} << 32 : 0) |
+           static_cast<uint64_t>(static_cast<uint32_t>(layer));
+  };
 
-/**
- * How soon a new coarse graph is needed, in real seconds: soon, not now, as
- * plans go on with the one there is meanwhile.
- */
-constexpr std::chrono::seconds GRAPH_NEEDED_IN{3};
+  // Each collider's kind and fields, then the body's kind, as raw words.
+  std::array<uint64_t, 22> words{};
+  std::size_t n = 0;
 
-} // namespace
+  if (const BoxCollider3DComponent* box = watch.box)
+    for (const uint64_t w : {uint64_t{1},
+                             bits(box->size.x),
+                             bits(box->size.y),
+                             bits(box->size.z),
+                             bits(box->offset.x),
+                             bits(box->offset.y),
+                             bits(box->offset.z),
+                             flags(box->trigger, box->layer)})
+      words[n++] = w;
 
-std::shared_ptr<const nav::CoarseGraph> NavigationSystem::collectGraph()
-{
-  if (!m_graphJob)
-    return nullptr;
+  if (const SphereCollider3DComponent* sphere = watch.sphere)
+    for (const uint64_t w : {uint64_t{2},
+                             bits(sphere->radius),
+                             bits(sphere->offset.x),
+                             bits(sphere->offset.y),
+                             bits(sphere->offset.z),
+                             flags(sphere->trigger, sphere->layer)})
+      words[n++] = w;
 
-  const nav::PlanScheduler::Collected c = m_scheduler->collect(m_graphJob);
-  std::shared_ptr<const nav::CoarseGraph> came;
+  if (const CapsuleCollider3DComponent* capsule = watch.capsule)
+    for (const uint64_t w : {uint64_t{3},
+                             bits(capsule->radius),
+                             bits(capsule->height),
+                             bits(capsule->offset.x),
+                             bits(capsule->offset.y),
+                             bits(capsule->offset.z),
+                             flags(capsule->trigger, capsule->layer)})
+      words[n++] = w;
 
-  for (const std::any& leg : c.legs)
-    if (const auto* built =
-            std::any_cast<std::shared_ptr<const nav::CoarseGraph>>(&leg))
-      came = *built;
+  // Static 0, kinematic 1, dynamic 2: a dynamic body is never an obstacle.
+  uint64_t kind = 0;
 
-  if (c.state != nav::PlanScheduler::State::Queued &&
-      c.state != nav::PlanScheduler::State::Running)
-    m_graphJob = 0;
+  if (watch.body)
+    kind = watch.body->kinematic ? 1 : 2;
 
-  return came;
+  words[n++] = kind;
+  return hashWords(words.data(), n);
 }
 
 std::shared_ptr<const nav::CostLayer> NavigationSystem::combinedCost() const
@@ -73,114 +102,6 @@ std::shared_ptr<const nav::CostLayer> NavigationSystem::combinedCost() const
     layers.push_back(layer);
 
   return std::make_shared<nav::CombinedCost>(std::move(layers));
-}
-
-void NavigationSystem::countStaticChanges(const CollisionWorld3D* was,
-                                          const CollisionWorld3D& now)
-{
-  using Body = CollisionWorld3D::Body;
-  // Both sides' bodies by id, so each body is looked for once.
-  std::vector<const Body*> before;
-  std::vector<const Body*> after;
-  const auto byId = [](const Body* a, const Body* b) { return a->id < b->id; };
-
-  if (was)
-    for (const Body& b : was->bodies())
-      before.push_back(&b);
-
-  for (const Body& b : now.bodies())
-    after.push_back(&b);
-
-  std::ranges::sort(before, byId);
-  std::ranges::sort(after, byId);
-  const auto sameShape =
-      [](const CollisionShape3D& a, const CollisionShape3D& b)
-  {
-    return a.kind == b.kind && a.size == b.size && a.offset == b.offset &&
-           a.rotation == b.rotation;
-  };
-  const auto same = [&](const Body& a, const Body& b)
-  {
-    return a.layer == b.layer && a.position == b.position &&
-           a.rotation == b.rotation &&
-           std::ranges::equal(a.shapes, b.shapes, sameShape);
-  };
-  uint64_t added = 0;
-  uint64_t removed = 0;
-  uint64_t moved = 0;
-  std::size_t i = 0;
-  std::size_t j = 0;
-
-  while (i < before.size() || j < after.size())
-  {
-    if (j == after.size() ||
-        (i < before.size() && before[i]->id < after[j]->id))
-    {
-      ++removed;
-      ++i;
-      continue;
-    }
-
-    if (i == before.size() || after[j]->id < before[i]->id)
-    {
-      ++added;
-      ++j;
-      continue;
-    }
-
-    moved += same(*before[i], *after[j]) ? 0 : 1;
-    ++i;
-    ++j;
-  }
-
-  SFS_PROFILE_COUNT("navigation/statics added", added);
-  SFS_PROFILE_COUNT("navigation/statics removed", removed);
-  SFS_PROFILE_COUNT("navigation/statics moved", moved);
-}
-
-uint64_t NavigationSystem::fingerprintOf(const CollisionWorld3D& world,
-                                         uint32_t layers)
-{
-  const auto bits = [](float f)
-  { return static_cast<uint64_t>(std::bit_cast<uint32_t>(f)); };
-  // Each body is hashed alone and the hashes summed, so the order the
-  // bodies come in doesn't count.
-  uint64_t sum = 0;
-
-  for (const CollisionWorld3D::Body& b : world.bodies())
-  {
-    uint64_t h = hashCombine(mix64(b.id), b.layer);
-
-    for (const float f : {b.position.x,
-                          b.position.y,
-                          b.position.z,
-                          b.rotation.w,
-                          b.rotation.x,
-                          b.rotation.y,
-                          b.rotation.z})
-      h = hashCombine(h, bits(f));
-
-    for (const CollisionShape3D& shape : b.shapes)
-    {
-      h = hashCombine(h, static_cast<uint64_t>(shape.kind));
-
-      for (const float f : {shape.size.x,
-                            shape.size.y,
-                            shape.size.z,
-                            shape.offset.x,
-                            shape.offset.y,
-                            shape.offset.z,
-                            shape.rotation.w,
-                            shape.rotation.x,
-                            shape.rotation.y,
-                            shape.rotation.z})
-        h = hashCombine(h, bits(f));
-    }
-
-    sum += mix64(h);
-  }
-
-  return hashCombine(hashCombine(mix64(layers), world.bodies().size()), sum);
 }
 
 uint32_t NavigationSystem::layersOfAgents() const
@@ -217,6 +138,55 @@ void NavigationSystem::listAgentParts()
       });
 }
 
+std::shared_ptr<const nav::CostmapSnapshot>
+NavigationSystem::mapWithout(std::span<const uint64_t> ignore) const
+{
+  const std::shared_ptr<const nav::CostmapSnapshot>& map = world().map;
+
+  if (!map)
+    return nullptr;
+
+  std::vector<nav::ObstacleChange> gone;
+
+  for (const uint64_t id : ignore)
+  {
+    const auto entityId = static_cast<Entity::EntityId>(id);
+
+    if (static_cast<uint64_t>(entityId) != id)
+      continue;
+
+    const Entity entity = registry->getEntity(entityId);
+    const NavObstacleState* obstacle =
+        entity.isValid() ? entity.getComponent<const NavObstacleState>()
+                         : nullptr;
+
+    if (obstacle && !obstacle->shapes.empty())
+      gone.push_back({.entity = id});
+  }
+
+  if (gone.empty())
+    return map;
+
+  SFS_PROFILE_SCOPE("navigation/costmap without");
+  return nav::Costmap::update(map, gone, m_mapGround);
+}
+
+void NavigationSystem::onObstacleGone(const Entity& entity)
+{
+  const NavObstacleState* obstacle =
+      entity.getComponent<const NavObstacleState>();
+
+  if (!obstacle)
+    return;
+
+  if (!obstacle->shapes.empty())
+    m_changes.push_back({.entity = entity.getId()});
+
+  // Destroyed, it keeps its components till the flush takes them all.
+  if (!collision::Colliders::of(entity).any())
+    entity.removeComponent<NavObstacleState>();
+}
+
 bool NavigationSystem::partOfAgent(const EntityView& entity) const
 {
   for (EntityView e = entity; e.isValid(); e = hierarchy::parentOf(e))
@@ -226,148 +196,193 @@ bool NavigationSystem::partOfAgent(const EntityView& entity) const
   return false;
 }
 
-std::shared_ptr<const nav::Space>
-NavigationSystem::spaceOver(std::shared_ptr<const CollisionWorld3D> statics,
-                            std::vector<uint64_t> ignore) const
+void NavigationSystem::readObstacle(const Entity& entity,
+                                    NavObstacleState& obstacle,
+                                    uint32_t version,
+                                    uint64_t hash)
 {
-  nav::CollisionSpace::Options o;
-  o.fields = m_planning->fields();
-  o.ignore = std::move(ignore);
-  o.ground = m_ground;
-  o.groundKey = m_groundKey;
-  o.layers = m_layers;
-  return std::make_shared<nav::CollisionSpace>(
-      std::vector<std::shared_ptr<const CollisionWorld3D>>{std::move(statics)},
-      std::move(o));
-}
+  obstacle.colliderHash = hash;
+  obstacle.stale = false;
+  obstacle.transformVersion = version;
+  m_shapes.clear();
+  const RigidBody3DComponent* body =
+      entity.getComponent<const RigidBody3DComponent>();
 
-void NavigationSystem::submitGraph(std::shared_ptr<const nav::Space> over)
-{
-  if (m_graphJob)
-    m_scheduler->cancel(m_graphJob);
+  // A dynamic body moves under physics, as an agent's parts move under it:
+  // neither is anything a plan keeps off.
+  if ((!body || body->kinematic) && !partOfAgent(entity))
+    nav::shapesOf(entity,
+                  hierarchy::worldMatrix(entity),
+                  m_ground.get(),
+                  m_layers,
+                  m_shapes);
 
-  SFS_PROFILE_COUNT("navigation/coarse graphs asked", 1);
-  const char* label = over ? "coarse graph" : "coarse graph edges";
-  m_graphJob = m_scheduler->submitOne(
-      0,
-      label,
-      time().realNow() + GRAPH_NEEDED_IN,
-      [over = std::move(over),
-       base = m_fleet->world().graph,
-       edges = m_coarseEdges](const std::atomic<bool>&)
-      {
-        if (!over)
-          return std::any(
-              std::shared_ptr<const nav::CoarseGraph>(base->withEdges(edges)));
-
-        std::shared_ptr<nav::CoarseGraph> built =
-            nav::CoarseGraph::build(*over, over->bounds());
-
-        for (const nav::CoarseGraph::Edge& e : edges)
-          built->addEdge(e.a, e.b, e.factor, e.width);
-
-        return std::any(std::shared_ptr<const nav::CoarseGraph>(built));
-      });
-  m_edgesDirty = false;
-}
-
-std::shared_ptr<const nav::CoarseGraph> NavigationSystem::syncGraph()
-{
-  if (m_givenSpace)
+  const auto same = [](const nav::Shape& a, const nav::Shape& b)
   {
-    if (m_graphSpace != m_givenSpace)
+    return a.bottom == b.bottom && a.centre == b.centre &&
+           a.entity == b.entity && a.half == b.half && a.kind == b.kind &&
+           a.part == b.part && a.rotation == b.rotation && a.top == b.top;
+  };
+
+  if (std::ranges::equal(m_shapes, obstacle.shapes, same))
+    return;
+
+  obstacle.shapes = m_shapes;
+  m_changes.push_back({.entity = entity.getId(), .shapes = m_shapes});
+}
+
+bool NavigationSystem::syncMap()
+{
+  bool came = false;
+
+  if (m_job)
+  {
+    const nav::PlanScheduler::Collected c = m_scheduler->collect(m_job);
+
+    for (const std::any& leg : c.legs)
+      if (const auto* built =
+              std::any_cast<std::shared_ptr<const nav::CostmapSnapshot>>(&leg))
+      {
+        m_map = *built;
+        m_mapGround = m_jobGround;
+        came = true;
+      }
+
+    if (c.state == nav::PlanScheduler::State::Queued ||
+        c.state == nav::PlanScheduler::State::Running)
+      return came;
+
+    m_job = 0;
+
+    // Its changes went with it: every obstacle is read again and the next
+    // costmap built whole, the agents planning over this one meanwhile.
+    if (!came)
     {
-      m_graphSpace = m_givenSpace;
-      SFS_PROFILE_COUNT("navigation/coarse graphs asked: space given", 1);
-      submitGraph(m_givenSpace);
+      LOG_WARN("NavigationSystem: a costmap update failed: the costmap is "
+               "built again whole");
+
+      for (auto [entity, obstacle] : registry->query<NavObstacleState>())
+      {
+        obstacle.shapes.clear();
+        obstacle.stale = true;
+      }
+
+      m_changes.clear();
+      m_map = nullptr;
+      return false;
     }
   }
-  else if (m_statics && m_graphFingerprint != m_staticsFingerprint)
+
+  const bool groundChanged = m_map && m_mapGround != m_ground;
+
+  if (m_map && m_changes.empty() && !groundChanged)
+    return came;
+
+  // An entity changed more than once since the last costmap counts by its
+  // last change: sorted by entity, keeping their order, the last of each
+  // stays.
+  std::ranges::stable_sort(m_changes, {}, &nav::ObstacleChange::entity);
+  const auto kept =
+      std::unique(m_changes.rbegin(),
+                  m_changes.rend(),
+                  [](const nav::ObstacleChange& a, const nav::ObstacleChange& b)
+                  { return a.entity == b.entity; });
+  m_changes.erase(m_changes.begin(), kept.base());
+  SFS_PROFILE_COUNT("navigation/obstacles changed", m_changes.size());
+
+  // The first is built here, so no plan is ever made with no costmap.
+  if (!m_map)
   {
-    m_graphFingerprint = m_staticsFingerprint;
-    SFS_PROFILE_COUNT("navigation/coarse graphs asked: statics changed", 1);
-    submitGraph(m_space);
-  }
-
-  // The game's edges changed: the graph is made again with them, from the
-  // one there is, once no graph's being made.
-  if (m_edgesDirty && !m_graphJob && m_fleet->world().graph)
-  {
-    SFS_PROFILE_COUNT("navigation/coarse graphs asked: edges changed", 1);
-    submitGraph(nullptr);
-  }
-
-  return collectGraph();
-}
-
-bool NavigationSystem::syncSpace(bool agentsChanged)
-{
-  if (m_givenSpace)
-  {
-    if (m_space == m_givenSpace)
-      return false;
-
-    m_space = m_givenSpace;
+    SFS_PROFILE_SCOPE("navigation/costmap first");
+    m_map = nav::Costmap::update(nullptr, m_changes, m_ground);
+    m_mapGround = m_ground;
+    m_changes.clear();
     return true;
   }
 
-  const facility::Physics3D solids = physics();
+  m_jobGround = m_ground;
+  m_job = m_scheduler->submitOne(
+      0,
+      "costmap",
+      nav::PlanScheduler::Deadline(),
+      [previous = m_map, changes = std::move(m_changes), ground = m_ground](
+          const std::atomic<bool>&)
+      { return std::any(nav::Costmap::update(previous, changes, ground)); });
+  m_changes.clear();
+  return came;
+}
 
-  // Bodies a snapshot leaves out, dynamic ones and triggers, never change it.
-  if (!solids.available() ||
-      (solids.staticRevision() == m_revision && !agentsChanged))
-    return false;
-
-  m_revision = solids.staticRevision();
-  listAgentParts();
-  const uint32_t layers = layersOfAgents();
-  SFS_PROFILE_COUNT("navigation/statics frozen", 1);
-  std::shared_ptr<const CollisionWorld3D> statics =
-      solids.snapshot([this](const EntityView& e) { return !partOfAgent(e); });
-
-  if (!statics)
-    return false;
-
-  // The same bodies as before, as when only an agent's own part changed: the
-  // space, and the fields kept over it, stay as they were.
-  const uint64_t fingerprint = fingerprintOf(*statics, layers);
-
-  if (m_statics && fingerprint == m_staticsFingerprint)
+void NavigationSystem::syncObstacles()
+{
+  // What's an agent's part changed: every obstacle is read again, as it may
+  // have joined an agent or left one.
+  if (std::exchange(m_agentsChanged, false))
   {
-    SFS_PROFILE_COUNT("navigation/statics unchanged", 1);
-    return false;
+    listAgentParts();
+    m_layers = layersOfAgents();
+
+    for (auto [entity, obstacle] : registry->query<NavObstacleState>())
+      obstacle.stale = true;
   }
 
-  if (profiling::active())
-    countStaticChanges(m_statics.get(), *statics);
+  // The watches stand while no entity gains or loses what they read: then
+  // the scan is a compare an obstacle, with no lookup.
+  const ObstacleParts parts{
+      .body = registry->componentChanges<RigidBody3DComponent>(),
+      .box = registry->componentChanges<BoxCollider3DComponent>(),
+      .cache = registry->componentChanges<WorldTransformComponent>(),
+      .capsule = registry->componentChanges<CapsuleCollider3DComponent>(),
+      .obstacle = registry->componentChanges<NavObstacleState>(),
+      .sphere = registry->componentChanges<SphereCollider3DComponent>()};
 
-  m_statics = std::move(statics);
-  m_staticsFingerprint = fingerprint;
-  m_layers = layers;
-  m_space = spaceOver(m_statics);
-  return true;
+  if (parts != m_obstacleParts)
+  {
+    m_obstacleParts = parts;
+    m_obstacleWatches.clear();
+    const auto bodies = registry->finder<const RigidBody3DComponent>();
+    const auto boxes = registry->finder<const BoxCollider3DComponent>();
+    const auto caches = registry->finder<const WorldTransformComponent>();
+    const auto capsules = registry->finder<const CapsuleCollider3DComponent>();
+    const auto spheres = registry->finder<const SphereCollider3DComponent>();
+
+    for (auto [entity, obstacle] : registry->query<NavObstacleState>())
+    {
+      const Entity::EntityId id = entity.getId();
+      m_obstacleWatches.push_back({.body = bodies(id),
+                                   .box = boxes(id),
+                                   .cache = caches(id),
+                                   .capsule = capsules(id),
+                                   .entity = Entity(entity),
+                                   .obstacle = &obstacle,
+                                   .sphere = spheres(id)});
+    }
+  }
+
+  for (const ObstacleWatch& watch : m_obstacleWatches)
+  {
+    NavObstacleState& obstacle = *watch.obstacle;
+    const uint32_t version = watch.cache ? watch.cache->version : 0;
+    const uint64_t hash = colliderHashOf(watch);
+
+    if (!obstacle.stale && version != 0 &&
+        version == obstacle.transformVersion && hash == obstacle.colliderHash)
+      continue;
+
+    readObstacle(watch.entity, obstacle, version, hash);
+  }
 }
 
 void NavigationSystem::syncWorld()
 {
-  const bool agentsChanged = std::exchange(m_agentsChanged, false);
+  syncObstacles();
 
-  if (syncSpace(agentsChanged))
+  if (syncMap())
     m_worldDirty = true;
 
-  // Plans go on with the graph there is till a new one is in.
-  std::shared_ptr<const nav::CoarseGraph> graph = syncGraph();
-
-  if (graph)
-    m_worldDirty = true;
-  else
-    graph = m_fleet->world().graph;
-
-  if (!m_worldDirty || !m_space)
+  if (!m_worldDirty || !m_map)
     return;
 
-  m_fleet->setWorld(
-      {.cost = combinedCost(), .graph = std::move(graph), .space = m_space});
+  m_fleet->setWorld({.cost = combinedCost(), .map = m_map});
   m_worldDirty = false;
 }
 

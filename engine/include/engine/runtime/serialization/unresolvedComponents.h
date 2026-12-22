@@ -45,10 +45,10 @@ struct [[sfs::component]] UnresolvedComponents
 /**
  * A scene file's scene data whose type isn't registered right now (typically
  * a game's, whose module hasn't been built or loaded yet), kept by
- * SceneSerializer as the scene's own scene data and saved back unchanged, to
- * apply the next time the scene loads once it can.
+ * SceneSerializer in its scene (Scene::unresolvedSceneData()) and saved back
+ * unchanged, to apply the next time the scene loads once it can.
  */
-struct [[sfs::scene_data]] UnresolvedSceneData
+struct UnresolvedSceneData
 {
   /** { "TypeName": { fields... }, ... }, as read. */
   nlohmann::json types = nlohmann::json::object();

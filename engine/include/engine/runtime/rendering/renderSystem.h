@@ -372,17 +372,17 @@ private:
   // Give every CameraFeedComponent without a picture its picture.
   void makeFeedPictures();
 
-  // The scene's T, or null while it has none.
+  // The scene's T, or null with no scene (the system isn't in a registry).
   template <typename T>
   const T* sceneDataOf() const
   {
-    return registry ? registry->sceneData<const T>() : nullptr;
+    return registry ? &registry->requireSceneData<const T>() : nullptr;
   }
 
-  // The scene's Wind, or still air while it has none.
+  // The scene's Wind, or still air with no scene.
   const Wind& sceneWind() const;
 
-  // The scene's Clouds and Rain, or a clear, dry sky while it has none.
+  // The scene's Clouds and Rain, or a clear, dry sky with no scene.
   const Clouds& sceneClouds() const;
   const Rain& sceneRain() const;
 

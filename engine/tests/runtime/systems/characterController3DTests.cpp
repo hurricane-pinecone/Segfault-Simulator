@@ -441,8 +441,8 @@ int main()
     CHECK(World::controller(walker).ground == CharacterGround::OnGround);
   }
 
-  TEST("a crowd of characters should cost no more to move than the same "
-       "crowd of rigid capsules (benchmark)")
+  // A benchmark: its times are printed, never checked.
+  TEST("a crowd of characters against the same crowd of rigid capsules")
   {
     for (const int count : {220, 1100})
     {
@@ -493,7 +493,6 @@ int main()
                   characters * 1000.0,
                   flat * 1000.0,
                   rigid * 1000.0);
-      CHECK(characters > 0.0);
     }
   }
 

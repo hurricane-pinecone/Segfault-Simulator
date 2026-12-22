@@ -10,12 +10,14 @@
 #include <vector>
 
 // sfs::nav::vehicle is the "vehicle" agent kind: cars, trucks and rigs towing a
-// trailer. It is the textbook layered stack: HC/CC Reeds-Shepp
-// continuous-curvature steering, a coarse route laid with those curves and
-// searched by hybrid A* only in windows where the curves fail, a smoother, a
-// speed profile and a follower that drives the path exactly. A
-// vehicle's pose is that of its reference point: the middle of its fixed rear
-// axle, the point that turns on a circle.
+// trailer, planned as Nav2's Smac hybrid A* plans: a lane graph on roads, one
+// hybrid A* over the costmap for the whole trip off them, priced by distance
+// times penalties from the rig's properties and guided by the max of a
+// Dubins or Reeds-Shepp distance table and a cost-aware 2D obstacle
+// heuristic, with analytic continuous-curvature shots; then a smoother to
+// curvature-continuous, a speed profile and a follower that drives the path
+// exactly. A vehicle's pose is that of its reference point: the middle of its
+// fixed rear axle, the point that turns on a circle.
 namespace sfs::nav::vehicle
 {
 
@@ -26,106 +28,162 @@ namespace sfs::nav::vehicle
 constexpr float ESCAPE_REACH = 3.0f;
 
 /**
- * The costs a plan is priced by, all in seconds: the time the motion takes, so
- * a three-point turn and a loop are compared by how long each takes. The
- * defaults are general ones; a game sets its own.
+ * The settings a plan is searched and priced by. Costs are metres times
+ * penalties (Nav2 Smac's), the penalties derived from the vehicle's
+ * properties at turnSpeed (searchCosts()), so a cost is close to the time at
+ * manoeuvring speed times turnSpeed; a way's seconds come from the speed
+ * profile afterwards. The defaults are general ones; a game sets its own.
  */
 struct Tunables
 {
   bool operator==(const Tunables&) const = default;
 
-  /** Metres: the window search's position bins. */
+  /**
+   * The most nodes a bounded search of the two-tier planner grows in its
+   * first area of a stretch: enough for a yard manoeuvre, a three-point turn
+   * or a way through a gateway (about twice the most a yard's area grew in
+   * navBench). A grown area's budget is this times how many times larger it
+   * is. An area out of its budget is taken as exhausted, so it grows, and
+   * the whole-trip search is the last fallback.
+   */
+  uint32_t areaBudget = 4096;
+  /**
+   * How far a bounded search of the two-tier planner reaches, in spans of
+   * the rig (its tightest turn radius plus its length): its rejoin this far
+   * along the route past the stretch no curve got past, and its area grown
+   * this far round the stretch. Doubled for the stretch each time an area is
+   * exhausted or out of its budget (areaBudget), until the area is the
+   * plan's bounds.
+   */
+  float areaSpans = 1.0f;
+  /**
+   * Metres: the search's position bins. Rigs that turn tighter than two
+   * cells search at a quarter of their turning radius instead, never below
+   * 0.1 m, and long trips (longTrip) at twice this.
+   */
   float cell = 0.5f;
   /**
-   * Metres between the poses every check of a motion takes: the search's,
-   * the final check's and a game's look-ahead's alike. Each look covers the
-   * motion between two poses, its boxes stretched by the most any point of
-   * the rig moves over it, and is halved where it touches, so nothing slips
-   * between poses and no finer second check is needed.
+   * How much dearer a pose with no room at all is, per metre, than one with
+   * room enough (Nav2 Smac's cost_penalty): its inflation, 0..1, times this
+   * is added to the step's factor.
    */
-  float checkStep = 0.3f;
+  float costPenalty = 2.0f;
   /**
-   * The weighted A* factor of the window search: its heuristic is multiplied
-   * by this, and its first way to a goal is taken, never more than this times
-   * the quickest within the window when the heuristic is a lower bound
-   * (Pohl 1970).
+   * 1/m: how fast the inflation cost falls off with clearance, exp(-this c)
+   * (Nav2 costmap_2d's cost_scaling_factor).
+   */
+  float costScaling = 3.0f;
+  /**
+   * The search's heuristic is multiplied by this (weighted A*, Pohl 1970): a
+   * way found costs at most this many times the cheapest within the search's
+   * bins; 1 for the cheapest.
    */
   float epsilon = 2.0f;
   /**
-   * How much quicker a way that backs up must be than the quickest forward
-   * way to be taken instead, as a share of the forward way's time: a farmer
-   * drives on forward rather than shunt for a few seconds. The planner's
-   * choice between drivable curves and any check of it use this one value.
-   */
-  float forwardSlack = 0.1f;
-  /** Metres kept round the exact boxes: the one gap every check keeps. */
-  float gap = 0.02f;
-  /**
-   * Metres a goal is off per pose the window search grows between its
-   * analytic shots at it, by the closest any pose has come to it so far
-   * (Nav2 Smac's analytic expansion ratio): shots come more often as the
-   * search nears the goal, never from every pose (shotEveryLeast).
+   * Metres a goal is off per pose the search grows between its analytic
+   * shots at it, by the closest any pose has come to it so far (Nav2 Smac's
+   * analytic expansion ratio): shots come more often as the search nears the
+   * goal, never from every pose (shotEveryLeast).
    */
   float goalShotEvery = 6.0f;
   /**
-   * Radians: the window search's heading bins, 5 degrees by default. With
-   * hitchBin, authored: fine enough that every rig of the way checks' gate
-   * suite (a car, a wide tool, a towing rig) finds its way through a gap a
-   * few centimetres wider than itself at every angle tried.
+   * Radians: the search's heading bins, 5 degrees by default: fine enough
+   * that a car, a wide tool and a towing rig find their way through a gap a
+   * few centimetres wider than themselves at every angle tried.
    */
   float headingBin = 0.0873f;
-  /** Metres: the 2D heuristic's raster. */
+  /** Metres: the obstacle heuristic's cells; twice this on long trips. */
   float heuristicCell = 0.5f;
   /**
    * Radians: the bins of a trailer's angle on its hitch. Only which poses
-   * count as the same: the angle each node holds is exact, as THE motion
+   * count as the same: the angle each node holds is exact, as THE hitch
    * model integrated it.
    */
   float hitchBin = 0.35f;
   /**
-   * How many times a trip's coarse route is planned again round a stretch
-   * whose window search found no way, before the trip is given up as having
-   * none.
+   * Metres between a trip's ends past which it's searched downsampled, its
+   * cells and heuristic cells doubled (Nav2 Smac's downsample_costmap), and
+   * searched again at the fine cells only if that finds no way.
    */
-  int mostReroutes = 3;
+  float longTrip = 150.0f;
   /**
-   * Metres a driver keeps off solids where there's room. A way passing
-   * nearer costs more, by roomCost, so it goes through the middle of an opening
-   * and gives posts and walls this much room when it can. It's a cost, never a
-   * barrier: a gap the boxes fit through, keeping `gap`, stays usable, and the
-   * middle of one narrower than the vehicle and twice this costs nothing. At
-   * 0 no room is kept, as for a tight squeeze along a wall, and the term isn't
-   * priced.
+   * How much dearer a metre on full lock is than a straight one: a metre
+   * costs 1 + this (|k| / kmax)^turnPower. Authored per kind of request, as
+   * epsilon is: 1.0 at the cubic power for travel, so a gentler way round is
+   * the cheaper wherever it isn't much longer; a request turning in a tight
+   * space of its own, such as a turn at the end of a row, may author 0.3 at
+   * power 1, the quickest turn that fits.
+   */
+  float nonStraight = 1.0f;
+  /**
+   * Metres a driver keeps off solids where there's room: the inflation
+   * radius. A way passing nearer costs more, so it goes through the middle
+   * of an opening and gives posts and walls this much room when it can. It's
+   * a cost, never a barrier: a gap the boxes fit through stays usable. At 0 no
+   * room is kept and nothing is priced.
    */
   float room = 1.0f;
-  /**
-   * The extra fraction of its time a second driven with no room at all costs,
-   * falling smoothly to nothing at `room`: 2 makes it three times as dear.
-   */
-  float roomCost = 2.0f;
-  /**
-   * Metres of a way the room is read for at once. Each stretch this long is
-   * priced by the room where it ends, read over the shape the rig sweeps along
-   * the stretch's arc, as Nav2 Smac prices a motion by its end pose: a post
-   * passed on the way is read as the rig passes it. A search's motion is one
-   * stretch, and a cusp ends one. Shorter reads more often, no differently.
-   */
-  float roomStep = 2.0f;
   /** Metres between a way's points, as it's handed back sampled. */
   float sampleStep = 0.05f;
   /**
-   * The fewest poses the window search grows between its analytic shots,
-   * however close the goal (Nav2 Smac: the ratio rounded up).
+   * How many times the shortest way between its ends a shot's word may be
+   * long: the closed-form Reeds-Shepp length (Dubins for a rig driven
+   * forward only), the shortest any way there can be. The steering can't lay
+   * a turn smaller than its clothoids, so a word far longer than that is a
+   * loop standing in for a short way, a shunt or a lane change, which the
+   * search lays instead. A length, not a cost, so dear ground never turns a
+   * straight shot away.
+   */
+  float shotBound = 2.0f;
+  /**
+   * The fewest poses the search grows between its analytic shots, however
+   * close the goal (Nav2 Smac: the ratio rounded up).
    */
   int shotEveryLeast = 4;
-  /** Metres a second through the path's steering transitions. */
-  float turnSpeed = 2.0f;
   /**
-   * How many times wider a window that found no way is searched again, its
-   * margin round the stretch it repairs times this, before the stretch is
-   * barred and the route planned again round it.
+   * Metres a shot from a node may reach, at least: five turning radii when
+   * that's more (Nav2 Smac's analytic_expansion_max_length). The shot from
+   * a search's start and the two-tier planner's curves are never capped.
    */
-  float windowGrowth = 2.0f;
+  float shotReach = 15.0f;
+  /**
+   * The power the share of full lock is raised to in a metre's turn price
+   * (nonStraight): 3 by default, so the same angle turned costs a quarter as
+   * much at half lock as at full lock; 1 prices every radius the same per
+   * angle turned, so the search takes the shortest turn.
+   */
+  float turnPower = 3.0f;
+  /**
+   * Metres a second the vehicle manoeuvres at: the speed the search's
+   * penalties are derived at, and the one its path's steering transitions
+   * are laid for.
+   */
+  float turnSpeed = 2.0f;
+};
+
+/**
+ * The search's penalties for one vehicle (Nav2 Smac's, derived from the
+ * vehicle's properties, never authored as outcomes).
+ */
+struct SearchCosts
+{
+  /** Tunables::costPenalty. */
+  float costPenalty = 2.0f;
+  /**
+   * Metres a change of direction costs (Dolgov's switching penalty): the
+   * shuttle, braking and pulling away at turnSpeed, as metres at turnSpeed.
+   */
+  float cuspMetres = 0.0f;
+  /** Tunables::nonStraight. */
+  float nonStraight = 1.0f;
+  /**
+   * The factor a metre backing costs over one forward: the vehicle's
+   * reversePenalty times how much slower it backs than it goes forward at
+   * turnSpeed.
+   */
+  float reverseFactor = 1.0f;
+  /** Tunables::turnPower. */
+  float turnPower = 3.0f;
 };
 
 /**
@@ -372,6 +430,31 @@ private:
   /** m/s^2 it brakes at, never so little that it never stops. */
   float stoppingBrake() const { return std::max(brake, 0.05f); }
 };
+
+/**
+ * THE search's penalties for a vehicle, from its properties at the speed it
+ * manoeuvres at (Tunables::turnSpeed, v_m): backing costs its reversePenalty
+ * times min(topSpeed, v_m) / min(reverseSpeed, v_m); a cusp costs v_m times
+ * the shuttle, braking from and pulling away to v_m
+ * (VehicleModel::reverseSeconds()) and its cuspPenalty.
+ * @param vehicle the vehicle
+ * @param tunables the plan's settings
+ * @return the penalties
+ */
+inline SearchCosts searchCosts(const VehicleModel& vehicle,
+                               const Tunables& tunables)
+{
+  const float vm = std::max(tunables.turnSpeed, 0.1f);
+  const float ahead = std::max(std::min(vehicle.topSpeed, vm), 0.1f);
+  const float back = std::max(std::min(vehicle.reverseSpeed, vm), 0.1f);
+  return {
+      .costPenalty = std::max(tunables.costPenalty, 0.0f),
+      .cuspMetres = vm * (vehicle.reverseSeconds(vm, vm) +
+                          std::max(vehicle.cuspPenalty, 0.0f)),
+      .nonStraight = std::max(tunables.nonStraight, 0.0f),
+      .reverseFactor = std::max(vehicle.reversePenalty, 1.0f) * ahead / back,
+      .turnPower = std::max(tunables.turnPower, 0.0f)};
+}
 
 /**
  * The bicycle model's curvature at a steering angle: a rear axle rolling

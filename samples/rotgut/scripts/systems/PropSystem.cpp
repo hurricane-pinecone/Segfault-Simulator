@@ -50,8 +50,8 @@ void PropSystem::create()
 
 void PropSystem::update(double deltaTime)
 {
-  const Settings* settings = registry->sceneData<const Settings>();
-  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
+  const Settings& settings = registry->requireSceneData<const Settings>();
+  const ArenaSpec* arena = settings.arena.get();
 
   if (!arena || arena->props.empty())
     return;

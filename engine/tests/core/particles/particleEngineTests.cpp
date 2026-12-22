@@ -115,7 +115,7 @@ Entity windZone(Registry& registry,
 // The scene's wind, blowing `speed` m/s along +X.
 void sceneWind(Registry& registry, float speed)
 {
-  registry.addSceneData<Wind>(Wind{.direction = 0.0f, .speed = speed});
+  registry.requireSceneData<Wind>() = Wind{.direction = 0.0f, .speed = speed};
 }
 } // namespace
 

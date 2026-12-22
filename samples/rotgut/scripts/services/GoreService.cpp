@@ -126,13 +126,10 @@ void GoreService::markHit(const GoreSpec& gore, const ZombieShotEvent& shot)
 
 void GoreService::onLimbSevered(const LimbSeveredEvent& severed)
 {
-  const Settings* settings = sceneData<const Settings>();
+  const Settings& settings = requireSceneData<const Settings>();
 
-  if (!settings)
-    return;
-
-  const GoreSpec& gore = settings->gore.getOrDefault();
-  const EffectsSpec& effects = settings->effects.getOrDefault();
+  const GoreSpec& gore = settings.gore.getOrDefault();
+  const EffectsSpec& effects = settings.effects.getOrDefault();
   const bool arm = severed.part == Part::ArmL || severed.part == Part::ArmR;
   const sfs::PrefabRef& limb = arm ? gore.armGib : gore.legGib;
   const sfs::PrefabRef& prefab =
@@ -181,12 +178,9 @@ void GoreService::onLimbSevered(const LimbSeveredEvent& severed)
 
 void GoreService::onZombieKilled(const ZombieKilledEvent& killed)
 {
-  const Settings* settings = sceneData<const Settings>();
+  const Settings& settings = requireSceneData<const Settings>();
 
-  if (!settings)
-    return;
-
-  const GoreSpec& gore = settings->gore.getOrDefault();
+  const GoreSpec& gore = settings.gore.getOrDefault();
   // It falls along the shot: its middle lies a little way on from its feet.
   const glm::vec2 under =
       glm::vec2(killed.position) + glm::vec2(killed.direction) * 0.7f;
@@ -230,7 +224,7 @@ void GoreService::onZombieKilled(const ZombieKilledEvent& killed)
              1.2f + 0.8f * sfs::math::randomRange(m_random, -1.0f, 1.0f));
   }
 
-  const EffectsSpec& effects = settings->effects.getOrDefault();
+  const EffectsSpec& effects = settings.effects.getOrDefault();
   sfs::ParticleSpawnParams spray;
   spray.velocity = glm::vec2(killed.direction) * 2.0f;
   spray.aimAlongVelocity = false;
@@ -248,12 +242,9 @@ void GoreService::onZombieShot(const ZombieShotEvent& shot)
   // The harder the hit, the more it sprays, the faster and the wider the
   // splatter it leaves behind.
   const float hard = std::clamp(shot.damage / 45.0f, 0.3f, 2.0f);
-  const Settings* settings = sceneData<const Settings>();
+  const Settings& settings = requireSceneData<const Settings>();
 
-  if (!settings)
-    return;
-
-  const GoreSpec& gore = settings->gore.getOrDefault();
+  const GoreSpec& gore = settings.gore.getOrDefault();
   audio().playAt(gore.splat, shot.point, 0.35f + 0.2f * hard);
   markHit(gore, shot);
   // Thrown out the far side, on the ground behind it.
@@ -262,7 +253,7 @@ void GoreService::onZombieShot(const ZombieShotEvent& shot)
          glm::vec2(shot.direction),
          std::clamp(hard, 0.35f, 1.5f));
   // Out the far side, along the shot, and a little back toward the gun.
-  const EffectsSpec& effects = settings->effects.getOrDefault();
+  const EffectsSpec& effects = settings.effects.getOrDefault();
   sfs::ParticleSpawnParams through;
   through.velocity = glm::vec2(shot.direction) * (1.5f + 2.5f * hard);
 

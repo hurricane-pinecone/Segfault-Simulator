@@ -70,7 +70,6 @@ bool sameOffer(const Offer& a, const Offer& b)
 void PickSystem::create()
 {
   m_random = sfs::random::Stream::named("picks");
-  registry->addSceneData<Picks>();
   events().on<LevelUpEvent>(this, &PickSystem::onLevelUp);
   events().on<UpgradeChosenEvent>(this, &PickSystem::onUpgradeChosen);
 }
@@ -157,9 +156,9 @@ void PickSystem::offer(Picks& picks)
 
 bool PickSystem::offerRecruit(Offer& offer)
 {
-  const Settings* settings = registry->sceneData<const Settings>();
-  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
-  const RosterSpec* roster = settings ? settings->roster.get() : nullptr;
+  const Settings& settings = registry->requireSceneData<const Settings>();
+  const ArenaSpec* arena = settings.arena.get();
+  const RosterSpec* roster = settings.roster.get();
 
   if (!arena || !roster || roster->recruits.empty())
     return false;
@@ -204,8 +203,8 @@ bool PickSystem::offerRecruit(Offer& offer)
 
 bool PickSystem::offerWeapon(Offer& offer)
 {
-  const Settings* settings = registry->sceneData<const Settings>();
-  const ArsenalSpec* arsenal = settings ? settings->arsenal.get() : nullptr;
+  const Settings& settings = registry->requireSceneData<const Settings>();
+  const ArsenalSpec* arsenal = settings.arsenal.get();
 
   if (!arsenal || arsenal->weapons.empty() || m_gunners.empty())
     return false;
@@ -237,30 +236,30 @@ bool PickSystem::offerWeapon(Offer& offer)
 
 void PickSystem::onLevelUp(const LevelUpEvent&)
 {
-  Picks* picks = registry->sceneData<Picks>();
+  Picks& picks = registry->requireSceneData<Picks>();
 
-  if (picks && ++picks->due == 1)
-    offer(*picks);
+  if (++picks.due == 1)
+    offer(picks);
 }
 
 void PickSystem::onUpgradeChosen(const UpgradeChosenEvent& chosen)
 {
-  Picks* picks = registry->sceneData<Picks>();
+  Picks& picks = registry->requireSceneData<Picks>();
 
-  if (!picks || picks->due <= 0)
+  if (picks.due <= 0)
     return;
 
   m_last = chosen.offer;
-  ++picks->made;
+  ++picks.made;
   LOG_INFO("Rotgut: picked " + describe(chosen.offer));
 
-  if (--picks->due > 0)
+  if (--picks.due > 0)
   {
-    offer(*picks);
+    offer(picks);
     return;
   }
 
-  send(PicksDoneEvent{picks->made});
+  send(PicksDoneEvent{picks.made});
 }
 
 } // namespace rotgut

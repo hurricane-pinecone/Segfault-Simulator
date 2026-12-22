@@ -13,7 +13,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -34,8 +36,6 @@ constexpr float HALF_PI = 0.5f * PI;
  * is taken by the series, sin(x) / x = 1 - x^2 / 6, exact in a float there.
  */
 constexpr float SMALL_TURN = 1.0e-3f;
-/** Metres of drawbar a trailer's angle is followed with, at least. */
-constexpr float LEAST_DRAWBAR = 0.1f;
 /**
  * Radians up to which turnedBy() turns by the sine's and cosine's series,
  * exact in a float there: their first term left out is under 2e-12.
@@ -118,6 +118,12 @@ struct DrivenPoint
   /** Where it is. */
   Pose2 pose;
 };
+
+/** Below this a closed-form path's parameter counts as 0 (Reeds-Shepp). */
+constexpr double RS_ZERO = 1e-10;
+
+/** Pi, to the closed forms' double precision. */
+constexpr double RS_PI = 3.14159265358979323846;
 
 /**
  * The sine and cosine of an angle a little further round than one whose
@@ -209,6 +215,275 @@ std::vector<Segment> stepsBetween(std::size_t n, PointAt&& pointAt)
   }
 
   return out;
+}
+
+/**
+ * An angle wrapped to [0, 2 pi).
+ * @param a radians
+ * @return radians
+ */
+double mod2pi(double a)
+{
+  const double twoPi = 2.0 * RS_PI;
+  const double m = std::fmod(a, twoPi);
+  return m < 0.0 ? m + twoPi : m;
+}
+
+/**
+ * An angle wrapped to about [-pi, pi], as Reeds and Shepp's closed forms
+ * take their parameters.
+ * @param a radians
+ * @return radians
+ */
+double wrapPi(double a)
+{
+  double v = std::fmod(a, 2.0 * RS_PI);
+
+  if (v < -RS_PI)
+    v += 2.0 * RS_PI;
+  else if (v > RS_PI)
+    v -= 2.0 * RS_PI;
+
+  return v;
+}
+
+/**
+ * A point in polar form.
+ * @param x along
+ * @param y across
+ * @param r given its distance from the origin
+ * @param theta given its angle
+ */
+void polar(double x, double y, double& r, double& theta)
+{
+  r = std::sqrt(x * x + y * y);
+  theta = std::atan2(y, x);
+}
+
+/**
+ * The tau and omega of Reeds and Shepp's CCCC words.
+ * @param u the middle turns' parameter
+ * @param v the other middle turn's
+ * @param xi the goal's x, moved as the family takes it
+ * @param eta its y, moved likewise
+ * @param phi its heading
+ * @param tau given the first turn
+ * @param omega given the last
+ */
+void tauOmega(double u,
+              double v,
+              double xi,
+              double eta,
+              double phi,
+              double& tau,
+              double& omega)
+{
+  const double delta = wrapPi(u - v);
+  const double a = std::sin(u) - std::sin(delta);
+  const double b = std::cos(u) - std::cos(delta) - 1.0;
+  const double t1 = std::atan2(eta * a - xi * b, xi * a + eta * b);
+  const double t2 = 2.0 * (std::cos(delta) - std::cos(v) - std::cos(u)) + 3.0;
+  tau = t2 < 0.0 ? wrapPi(t1 + RS_PI) : wrapPi(t1);
+  omega = wrapPi(tau - u + v - phi);
+}
+
+/** Reeds and Shepp's L+S+L+, its length in turning radii, or none. */
+std::optional<double> lpSpLp(double x, double y, double phi)
+{
+  double u = 0.0;
+  double t = 0.0;
+  polar(x - std::sin(phi), y - 1.0 + std::cos(phi), u, t);
+
+  if (t < -RS_ZERO)
+    return std::nullopt;
+
+  const double v = wrapPi(phi - t);
+
+  if (v < -RS_ZERO)
+    return std::nullopt;
+
+  return std::abs(t) + std::abs(u) + std::abs(v);
+}
+
+/** Reeds and Shepp's L+S+R+. */
+std::optional<double> lpSpRp(double x, double y, double phi)
+{
+  double u1 = 0.0;
+  double t1 = 0.0;
+  polar(x + std::sin(phi), y - 1.0 - std::cos(phi), u1, t1);
+  u1 = u1 * u1;
+
+  if (u1 < 4.0)
+    return std::nullopt;
+
+  const double u = std::sqrt(u1 - 4.0);
+  const double t = wrapPi(t1 + std::atan2(2.0, u));
+  const double v = wrapPi(t - phi);
+
+  if (t < -RS_ZERO || v < -RS_ZERO)
+    return std::nullopt;
+
+  return std::abs(t) + std::abs(u) + std::abs(v);
+}
+
+/** Reeds and Shepp's L+R-L. */
+std::optional<double> lpRmL(double x, double y, double phi)
+{
+  const double xi = x - std::sin(phi);
+  const double eta = y - 1.0 + std::cos(phi);
+  double u1 = 0.0;
+  double theta = 0.0;
+  polar(xi, eta, u1, theta);
+
+  if (u1 > 4.0)
+    return std::nullopt;
+
+  const double u = -2.0 * std::asin(0.25 * u1);
+  const double t = wrapPi(theta + 0.5 * u + RS_PI);
+  const double v = wrapPi(phi - t + u);
+
+  if (t < -RS_ZERO || u > RS_ZERO)
+    return std::nullopt;
+
+  return std::abs(t) + std::abs(u) + std::abs(v);
+}
+
+/** Reeds and Shepp's L+R+L-R-. */
+std::optional<double> lpRupLumRm(double x, double y, double phi)
+{
+  const double xi = x + std::sin(phi);
+  const double eta = y - 1.0 - std::cos(phi);
+  const double rho = 0.25 * (2.0 + std::sqrt(xi * xi + eta * eta));
+
+  if (rho > 1.0)
+    return std::nullopt;
+
+  const double u = std::acos(rho);
+  double t = 0.0;
+  double v = 0.0;
+  tauOmega(u, -u, xi, eta, phi, t, v);
+
+  if (t < -RS_ZERO || v > RS_ZERO)
+    return std::nullopt;
+
+  return std::abs(t) + 2.0 * std::abs(u) + std::abs(v);
+}
+
+/** Reeds and Shepp's L+R-L-R+. */
+std::optional<double> lpRumLumRp(double x, double y, double phi)
+{
+  const double xi = x + std::sin(phi);
+  const double eta = y - 1.0 - std::cos(phi);
+  const double rho = (20.0 - xi * xi - eta * eta) / 16.0;
+
+  if (rho < 0.0 || rho > 1.0)
+    return std::nullopt;
+
+  const double u = -std::acos(rho);
+
+  if (u < -0.5 * RS_PI)
+    return std::nullopt;
+
+  double t = 0.0;
+  double v = 0.0;
+  tauOmega(u, u, xi, eta, phi, t, v);
+
+  if (t < -RS_ZERO || v < -RS_ZERO)
+    return std::nullopt;
+
+  return std::abs(t) + 2.0 * std::abs(u) + std::abs(v);
+}
+
+/** Reeds and Shepp's L+R-S-L-. */
+std::optional<double> lpRmSmLm(double x, double y, double phi)
+{
+  const double xi = x - std::sin(phi);
+  const double eta = y - 1.0 + std::cos(phi);
+  double rho = 0.0;
+  double theta = 0.0;
+  polar(xi, eta, rho, theta);
+
+  if (rho < 2.0)
+    return std::nullopt;
+
+  const double r = std::sqrt(rho * rho - 4.0);
+  const double u = 2.0 - r;
+  const double t = wrapPi(theta + std::atan2(r, -2.0));
+  const double v = wrapPi(phi - 0.5 * RS_PI - t);
+
+  if (t < -RS_ZERO || u > RS_ZERO || v > RS_ZERO)
+    return std::nullopt;
+
+  return std::abs(t) + std::abs(u) + std::abs(v) + 0.5 * RS_PI;
+}
+
+/** Reeds and Shepp's L+R-S-R-. */
+std::optional<double> lpRmSmRm(double x, double y, double phi)
+{
+  const double xi = x + std::sin(phi);
+  const double eta = y - 1.0 - std::cos(phi);
+  double rho = 0.0;
+  double theta = 0.0;
+  polar(-eta, xi, rho, theta);
+
+  if (rho < 2.0)
+    return std::nullopt;
+
+  const double t = theta;
+  const double u = 2.0 - rho;
+  const double v = wrapPi(t + 0.5 * RS_PI - phi);
+
+  if (t < -RS_ZERO || u > RS_ZERO || v > RS_ZERO)
+    return std::nullopt;
+
+  return std::abs(t) + std::abs(u) + std::abs(v) + 0.5 * RS_PI;
+}
+
+/** Reeds and Shepp's L+R-S-L-R+. */
+std::optional<double> lpRmSLmRp(double x, double y, double phi)
+{
+  const double xi = x + std::sin(phi);
+  const double eta = y - 1.0 - std::cos(phi);
+  double rho = 0.0;
+  double theta = 0.0;
+  polar(xi, eta, rho, theta);
+
+  if (rho < 2.0)
+    return std::nullopt;
+
+  const double u = 4.0 - std::sqrt(rho * rho - 4.0);
+
+  if (u > RS_ZERO)
+    return std::nullopt;
+
+  const double t = wrapPi(
+      std::atan2((4.0 - u) * xi - 2.0 * eta, -2.0 * xi + (u - 4.0) * eta));
+  const double v = wrapPi(t - phi);
+
+  if (t < -RS_ZERO || v < -RS_ZERO)
+    return std::nullopt;
+
+  return std::abs(t) + std::abs(u) + std::abs(v) + RS_PI;
+}
+
+/**
+ * The least of a Reeds-Shepp family's word over its four symmetries: as
+ * given, time-flipped, reflected, and both.
+ * @param word the word, its length in radii or none
+ * @param x the goal's x in radii, the start at the origin facing +x
+ * @param y its y
+ * @param phi its heading
+ * @param best the least so far, lowered
+ */
+template <typename Word>
+void leastOfFour(Word&& word, double x, double y, double phi, double& best)
+{
+  for (const auto& [sx, sy, sp] : {std::array{1.0, 1.0, 1.0},
+                                   std::array{-1.0, 1.0, -1.0},
+                                   std::array{1.0, -1.0, -1.0},
+                                   std::array{-1.0, -1.0, 1.0}})
+    if (const std::optional<double> l = word(sx * x, sy * y, sp * phi))
+      best = std::min(best, *l);
 }
 
 } // namespace
@@ -782,9 +1057,11 @@ TrailerAlong::TrailerAlong(const Towed* trailer,
                            const Segment& seg,
                            float hitch)
     : m_hitch(hitch), m_seg(seg),
-      m_steps(std::max<int64_t>(
-          1,
-          static_cast<int64_t>(std::ceil(seg.length / HITCH_STEP)))),
+      m_steps(trailer
+                  ? std::max<int64_t>(1,
+                                      static_cast<int64_t>(std::ceil(
+                                          seg.length / hitchGrid(*trailer))))
+                  : 1),
       m_trailer(trailer)
 {
 }
@@ -888,6 +1165,82 @@ std::vector<Segment> drivenSteps(const VehiclePath& path)
                       });
 }
 
+float dubinsLength(Pose2 from, Pose2 to, float r)
+{
+  const double rr = std::max(static_cast<double>(r), 1e-6);
+  const double dx = to.position.x - from.position.x;
+  const double dy = to.position.y - from.position.y;
+  const double d = std::sqrt(dx * dx + dy * dy) / rr;
+  const double theta = d > 0.0 ? mod2pi(std::atan2(dy, dx)) : 0.0;
+  const double alpha = mod2pi(from.heading - theta);
+  const double beta = mod2pi(to.heading - theta);
+  const double sa = std::sin(alpha);
+  const double sb = std::sin(beta);
+  const double ca = std::cos(alpha);
+  const double cb = std::cos(beta);
+  const double cab = std::cos(alpha - beta);
+  double best = std::numeric_limits<double>::infinity();
+
+  // LSL and RSR. With no straight between its arcs the word is one arc, and
+  // the straight's heading, an angle of two vanishing numbers, is no guide:
+  // the arc is taken whole.
+  if (const double p2 = 2.0 + d * d - 2.0 * cab + 2.0 * d * (sa - sb);
+      p2 >= 0.0)
+  {
+    const double t1 = std::atan2(cb - ca, d + sa - sb);
+    const double arcs = p2 < RS_ZERO ? mod2pi(beta - alpha)
+                                     : mod2pi(t1 - alpha) + mod2pi(beta - t1);
+    best = std::min(best, arcs + std::sqrt(p2));
+  }
+
+  if (const double p2 = 2.0 + d * d - 2.0 * cab + 2.0 * d * (sb - sa);
+      p2 >= 0.0)
+  {
+    const double t1 = std::atan2(ca - cb, d - sa + sb);
+    const double arcs = p2 < RS_ZERO ? mod2pi(alpha - beta)
+                                     : mod2pi(alpha - t1) + mod2pi(t1 - beta);
+    best = std::min(best, arcs + std::sqrt(p2));
+  }
+
+  // LSR and RSL.
+  if (const double p2 = -2.0 + d * d + 2.0 * cab + 2.0 * d * (sa + sb);
+      p2 >= 0.0)
+  {
+    const double p = std::sqrt(p2);
+    const double t0 = std::atan2(-ca - cb, d + sa + sb) - std::atan2(-2.0, p);
+    best = std::min(best, mod2pi(t0 - alpha) + p + mod2pi(t0 - mod2pi(beta)));
+  }
+
+  if (const double p2 = -2.0 + d * d + 2.0 * cab - 2.0 * d * (sa + sb);
+      p2 >= 0.0)
+  {
+    const double p = std::sqrt(p2);
+    const double t0 = std::atan2(ca + cb, d - sa - sb) - std::atan2(2.0, p);
+    best = std::min(best, mod2pi(alpha - t0) + p + mod2pi(beta - t0));
+  }
+
+  // RLR and LRL.
+  if (const double c = (6.0 - d * d + 2.0 * cab + 2.0 * d * (sa - sb)) / 8.0;
+      std::abs(c) <= 1.0)
+  {
+    const double phi = std::atan2(ca - cb, d - sa + sb);
+    const double p = mod2pi(2.0 * RS_PI - std::acos(c));
+    const double t = mod2pi(alpha - phi + mod2pi(0.5 * p));
+    best = std::min(best, t + p + mod2pi(alpha - beta - t + mod2pi(p)));
+  }
+
+  if (const double c = (6.0 - d * d + 2.0 * cab + 2.0 * d * (sb - sa)) / 8.0;
+      std::abs(c) <= 1.0)
+  {
+    const double phi = std::atan2(ca - cb, d + sa - sb);
+    const double p = mod2pi(2.0 * RS_PI - std::acos(c));
+    const double t = mod2pi(-alpha - phi + 0.5 * p);
+    best = std::min(best, t + p + mod2pi(mod2pi(beta) - alpha - t + mod2pi(p)));
+  }
+
+  return static_cast<float>(best * rr);
+}
+
 Pose2 endOf(Pose2 from, std::span<const Segment> segments)
 {
   for (const Segment& seg : segments)
@@ -896,18 +1249,24 @@ Pose2 endOf(Pose2 from, std::span<const Segment> segments)
   return from;
 }
 
+float hitchGrid(const Towed& trailer)
+{
+  return std::min(
+      HITCH_SHARE * std::max(trailer.drawbar, LEAST_DRAWBAR), HITCH_STEP);
+}
+
 float hitchStep(const Towed& trailer, float hitch, float ds, float k)
 {
   // An off-axle hitch, d(angle) = d(turn) (1 + hitchBehind cos(angle) /
   // drawbar) - d(distance) sin(angle) / drawbar, integrated by RK4 in steps
-  // of at most HITCH_STEP.
+  // of at most hitchGrid().
   const float hb = trailer.hitchBehind;
   const float db = std::max(trailer.drawbar, LEAST_DRAWBAR);
   const float turn = ds * k;
   const int steps = std::max(
       1,
-      static_cast<int>(
-          std::ceil(std::max(std::abs(ds), std::abs(turn) * hb) / HITCH_STEP)));
+      static_cast<int>(std::ceil(std::max(std::abs(ds), std::abs(turn) * hb) /
+                                 hitchGrid(trailer))));
   const float s = ds / static_cast<float>(steps);
   const float t = turn / static_cast<float>(steps);
   const auto rate = [&](SinCos a)
@@ -934,6 +1293,36 @@ float lengthOf(std::span<const Segment> segments)
     l += seg.length;
 
   return l;
+}
+
+float reedsSheppLength(Pose2 from, Pose2 to, float r)
+{
+  const double rr = std::max(static_cast<double>(r), 1e-6);
+  const double dx = to.position.x - from.position.x;
+  const double dy = to.position.y - from.position.y;
+  const double c = std::cos(from.heading);
+  const double sn = std::sin(from.heading);
+  const double x = (c * dx + sn * dy) / rr;
+  const double y = (-sn * dx + c * dy) / rr;
+  const double phi = wrapPi(to.heading - from.heading);
+  // The words driven backwards from the goal: the goal's frame seen from it.
+  const double xb = x * std::cos(phi) + y * std::sin(phi);
+  const double yb = x * std::sin(phi) - y * std::cos(phi);
+  double best = std::numeric_limits<double>::infinity();
+
+  leastOfFour(lpSpLp, x, y, phi, best);
+  leastOfFour(lpSpRp, x, y, phi, best);
+  leastOfFour(lpRmL, x, y, phi, best);
+  leastOfFour(lpRmL, xb, yb, phi, best);
+  leastOfFour(lpRupLumRm, x, y, phi, best);
+  leastOfFour(lpRumLumRp, x, y, phi, best);
+  leastOfFour(lpRmSmLm, x, y, phi, best);
+  leastOfFour(lpRmSmRm, x, y, phi, best);
+  leastOfFour(lpRmSmLm, xb, yb, phi, best);
+  leastOfFour(lpRmSmRm, xb, yb, phi, best);
+  leastOfFour(lpRmSLmRp, x, y, phi, best);
+
+  return std::isfinite(best) ? static_cast<float>(best * rr) : 0.0f;
 }
 
 std::vector<Segment> reversed(std::span<const Segment> segments)

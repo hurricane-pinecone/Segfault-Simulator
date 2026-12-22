@@ -17,22 +17,23 @@ namespace sfs::nav::vehicle
  * A long trip along a LaneGraph, the textbook split. The graph search,
  * LaneGraph::route(), finds the lanes to take in milliseconds, by time: the
  * vehicle's corners priced from its own turning radius and speeds, and the
- * lanes taken only when quicker than going there off them, by the coarse
- * graph's way; along each stretch the vehicle drives the lanes' own line,
- * fitted with continuous-curvature segments, with no search; and the vehicle
- * planner's hybrid A* searches only the short windows between: getting on,
- * from where it stands to the first stretch; round each corner from one
- * stretch to the next, forward; and getting off to the goal. Every window is a
- * plain planNow() of the trip's own request, with the same vehicle, Space and
- * CostLayer: one model.
+ * lanes taken only when quicker than going there off them, by the obstacle
+ * heuristic's 2D way timed by the speed profile; along each stretch the vehicle
+ * drives the lanes' own line, fitted with continuous-curvature segments, with
+ * no search; and the vehicle planner's hybrid A* searches only the short
+ * windows between: getting on, from where it stands to the first stretch; round
+ * each corner from one stretch to the next, forward; and getting off to the
+ * goal. Every window is a plain planNow() of the trip's own request, with the
+ * same vehicle, costmap and CostLayer: one model.
  *
  * Each stretch is checked whole, as it's driven, by the planner's own check of
- * a laid way, touchesAlong(): the boxes, THE gap, and the trailer swung on its
+ * a laid way, touchesAlong(): the exact boxes, and the trailer swung on its
  * hitch from its angle where the stretch starts. Where it touches something,
  * such as a tree the lane line passes too near or a trailer cutting in on a
  * bend, the trip leaves the lane there: the stretch ends short of it and a
- * forward Window::Round searches round it, back onto the lane past it, the
- * textbook local repair of a global route. The lane graph stays the game's
+ * forward Window::Round searches round it, back onto the lane past it, kept
+ * to a zone round the stretch it leaves (WindowCost), the textbook local
+ * repair of a global route. The lane graph stays the game's
  * plain geometry, whatever stands beside it and whatever rig drives it;
  * nothing that touches is ever handed back, so planning again never returns
  * the same blocked way.
@@ -60,9 +61,9 @@ struct LaneTripRequest
    */
   int mostRounds = 16;
   /**
-   * The vehicle, its Space and CostLayer, where it is and its goal. Its
-   * coarse graph, if any, gives the way off the lanes the lanes are weighed
-   * against.
+   * The vehicle, its costmap and CostLayer, where it is and its goal. The
+   * way off the lanes the lanes are weighed against is searched over its
+   * costmap.
    */
   PlanRequest plan;
   /** Whether getting off may back up, as into a spot. */

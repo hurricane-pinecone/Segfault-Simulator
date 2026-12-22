@@ -3,9 +3,9 @@
 #include "engine/core/ecs/entity.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
+#include "engine/core/sceneData/gravity.h"
 #include "engine/core/util/functionRef.h"
 #include "engine/core/util/profiling.h"
-#include "engine/runtime/facilities/physics3D.h"
 #include "engine/runtime/navigation/agentColliders.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/agentState.h"
@@ -112,8 +112,8 @@ std::optional<nav::AgentParams> NavigationSystem::paramsOf(Tracked& t)
     return complain("has an unknown kind '" + c->kind + "'");
 
   nav::AgentParams p;
-  p.gravity = physics().available() ? glm::length(physics().gravity())
-                                    : facility::Physics3D::STANDARD_GRAVITY;
+  p.gravity =
+      glm::length(registry->requireSceneData<const Gravity>().acceleration);
   p.spec.kind = c->kind;
   p.spec.search = c->search;
   p.spec.room = c->room;
@@ -198,7 +198,7 @@ void NavigationSystem::syncAgent(Entity::EntityId id, Tracked& t)
     t.hitch = hitch;
     m_fleet->add(id, nav::specOf(e, *params, hitch), {at, yaw});
     t.inFleet = true;
-    // Its parts leave the statics.
+    // Its parts leave the costmap.
     m_agentsChanged = true;
   }
   else

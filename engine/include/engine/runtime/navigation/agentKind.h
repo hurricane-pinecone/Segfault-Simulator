@@ -1,9 +1,9 @@
 #pragma once
 
 #include "engine/runtime/navigation/costLayer.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/planState.h"
-#include "engine/runtime/navigation/space.h"
 #include "engine/runtime/navigation/vehicleParams.h"
 
 #include <glm/glm/ext/vector_float3.hpp>
@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sfs
@@ -27,28 +28,44 @@ struct NavAgentComponent;
 namespace sfs::nav
 {
 
-class CoarseGraph;
 class PlanningState;
 
 /**
- * What an agent plans in: the Space saying what's solid, the CostLayer saying
- * what ground costs, and the coarse graph long trips take their corridor
- * from.
+ * What an agent plans in: the costmap saying what's solid, the overlay of the
+ * other agents standing about, and the CostLayer saying what ground costs.
  * Immutable while plans use it: a change makes a new World.
  */
 struct World
 {
   /** What ground costs; null for ordinary ground everywhere. */
   std::shared_ptr<const CostLayer> cost;
-  /** The coarse graph long trips take their corridor from; null for none. */
-  std::shared_ptr<const CoarseGraph> graph;
-  /** What's solid. */
-  std::shared_ptr<const Space> space;
+  /**
+   * What's solid: the costmap navigation builds from the scene's colliders
+   * that aren't agents' parts; null before the first is built.
+   */
+  std::shared_ptr<const CostmapSnapshot> map;
+  /**
+   * The other agents standing in the way, on top of the costmap
+   * (facility::Navigation::worldFor()); null for none.
+   */
+  std::shared_ptr<const Overlay> overlay;
   /**
    * The scene's planning state: its agent kinds, and what its plans share
    * and keep between them. Null: no kinds, nothing kept.
    */
   std::shared_ptr<PlanningState> state;
+};
+
+/**
+ * What a kind keeps between one agent's plans for the next to reuse, such as
+ * a vehicle's obstacle heuristic: made by AgentKind::makeKeep(), held on the
+ * agent's NavAgentState and handed to its plans (PlanAsk::keep), read only
+ * by its kind. Two of an agent's plans may hold it at once, one cancelled
+ * and still finishing, so a kind guards its own.
+ */
+struct PlanKeep
+{
+  virtual ~PlanKeep() = default;
 };
 
 /**
@@ -58,7 +75,7 @@ struct World
 struct WorldAsk
 {
   /**
-   * The solids left out (Space::Hit::id): an agent's own id leaves its
+   * The solids left out (Hit::id): an agent's own id leaves its
    * footprint out, a collider's id that collider, such as a box about to be
    * carried off or a door about to open.
    */
@@ -121,7 +138,7 @@ struct StandAsk
    */
   std::optional<float> hitch;
   /**
-   * The solids left out (Space::Hit::id), such as what it's to hitch on to,
+   * The solids left out (Hit::id), such as what it's to hitch on to,
    * which it stands against.
    */
   std::vector<uint64_t> ignore;
@@ -230,6 +247,11 @@ struct PlanAsk
   std::vector<AgentGoal> goals;
   /** Its trailer's angle at the start, in radians. */
   float hitch = 0.0f;
+  /**
+   * What the agent's kind keeps between its plans (AgentKind::makeKeep()),
+   * for this plan to reuse and leave its own in; null for nothing kept.
+   */
+  std::shared_ptr<PlanKeep> keep;
   /** The mode it's driven in. */
   int mode = 0;
   /**
@@ -258,7 +280,7 @@ struct PlanAsk
    * it is held to them as deep as they were, so restarts never creep in.
    * Null for none.
    */
-  std::shared_ptr<const std::vector<Space::Overlap>> startIn;
+  std::shared_ptr<const std::vector<Overlap>> startIn;
   /**
    * The engine's step count it's asked at: a search left at its budget cap
    * is kept from then.
@@ -269,15 +291,29 @@ struct PlanAsk
 };
 
 /**
+ * The AgentPlan::why of a plan Blocked because its goal can only be reached
+ * by backing a towed body, which planning doesn't do yet: the fleet logs it
+ * once per agent.
+ */
+inline constexpr std::string_view NEEDS_TOWED_REVERSING =
+    "needs towed reversing";
+
+/**
  * What a plan answers. Its state has PlanState's meanings: Blocked only when
  * proven.
  */
 struct AgentPlan
 {
   /** What it found in the way, when blocked. */
-  std::vector<Space::Hit> blockers;
+  std::vector<Hit> blockers;
   /** The goal it reached, by index into the ask's goals; -1 for none. */
   int goal = -1;
+  /**
+   * The costmap it was planned over, as the fleet sets it on the plans it
+   * runs: its way needs checking again only where the costmap changed since
+   * (CostmapSnapshot::changedSince()). Null for none known.
+   */
+  std::shared_ptr<const CostmapSnapshot> map;
   /**
    * When short of its goal at its budget cap: whether the same ask again,
    * with its resume key, grows the search on (PlanAsk::resumeKey).
@@ -291,7 +327,7 @@ struct AgentPlan
    * The shapes, with their depths, its way out of a touch was held to where
    * it started, to hand on as PlanAsk::startIn; null when it started clear.
    */
-  std::shared_ptr<const std::vector<Space::Overlap>> startIn;
+  std::shared_ptr<const std::vector<Overlap>> startIn;
   /** How the plan stands. */
   PlanState state = PlanState::Pending;
   /** What the plan cost. */
@@ -468,18 +504,18 @@ public:
                              float hitch,
                              std::vector<Footprint>& out) const = 0;
   /**
-   * Metres its planner keeps from exact boxes: traffic passes one of its
-   * agents standing or still at this gap, as planners plan past it.
-   * @return the gap
-   */
-  virtual float gap() const = 0;
-  /**
    * A new motion that drives an agent of this kind along its paths.
    * @param agent the agent's spec
    * @return the motion
    */
   virtual std::unique_ptr<AgentMotion>
   makeFollower(const AgentSpec& agent) const = 0;
+  /**
+   * What an agent of the kind keeps between its plans for the next to
+   * reuse, made once when it joins and held on its NavAgentState.
+   * @return the keep; null, the default, for a kind that keeps nothing
+   */
+  virtual std::shared_ptr<PlanKeep> makeKeep() const;
   /**
    * What an agent of the kind plans by besides its boxes, read from its
    * entity's components: called on the main thread for every agent each
@@ -510,18 +546,18 @@ public:
        const std::function<void(const AgentPlan&)>& onPartial) const = 0;
   /**
    * THE stand-here check, safe on worker threads: what an agent of the kind
-   * touches standing at a pose in a world, its boxes and the gap round them
-   * (its planner's own check).
+   * touches standing at a pose in a world, its exact boxes (its planner's own
+   * check), the world's ignored solids and the ask's let off.
    * @param agent the agent's spec
    * @param world what's solid
    * @param pose where it would stand
    * @param ask its trailer's angle, mode and what's left out
    * @return what it touches; nothing when it stands clear
    */
-  virtual std::optional<Space::Hit> standHit(const AgentSpec& agent,
-                                             const World& world,
-                                             Pose2 pose,
-                                             const StandAsk& ask) const = 0;
+  virtual std::optional<Hit> standHit(const AgentSpec& agent,
+                                      const World& world,
+                                      Pose2 pose,
+                                      const StandAsk& ask) const = 0;
 
   /**
    * Where its towed thing's axle is.

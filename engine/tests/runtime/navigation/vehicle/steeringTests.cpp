@@ -1,4 +1,5 @@
 #include "../../../testHarness.h"
+#include "engine/core/math/angles.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
@@ -331,7 +332,7 @@ int main()
     p.start = {{0, 0}, 0};
     p.startHitch = 0.1f;
     p.segments = w;
-    sample(p, HITCH_STEP, &t);
+    sample(p, hitchGrid(t), &t);
     float hitch = 0.1f;
 
     for (const Segment& seg : w)
@@ -341,6 +342,147 @@ int main()
     // A walk stopped where its trailer would pass a limit stops there.
     TrailerAlong limited(&t, w.back(), 0.5f);
     CHECK(!limited.to(1, 1, [](float, float now) { return now < 0.55f; }));
+  }
+
+  TEST("the Dubins and Reeds-Shepp lengths should be the known closed forms "
+       "where they're known")
+  {
+    const float r = 2.0f;
+    const Pose2 origin{{0.0f, 0.0f}, 0.0f};
+    // Straight ahead: the straight, in either gear.
+    CHECK(std::abs(dubinsLength(origin, {{10.0f, 0.0f}, 0.0f}, r) - 10.0f) <
+          1e-4f);
+    CHECK(std::abs(reedsSheppLength(origin, {{10.0f, 0.0f}, 0.0f}, r) - 10.0f) <
+          1e-4f);
+    // Straight behind: backed straight with cusps free; forward only, a full
+    // turn round besides, the goal too far behind for a CCC word.
+    const Pose2 behind{{-10.0f, 0.0f}, 0.0f};
+    CHECK(std::abs(reedsSheppLength(origin, behind, r) - 10.0f) < 1e-4f);
+    CHECK(std::abs(dubinsLength(origin, behind, r) - (10.0f + TWO_PI * r)) <
+          1e-3f);
+    // A quarter turn and a half turn on full lock: the arc alone.
+    const Pose2 quarter{{r, r}, 0.5f * PI};
+    CHECK(std::abs(dubinsLength(origin, quarter, r) - 0.5f * PI * r) < 1e-4f);
+    CHECK(std::abs(reedsSheppLength(origin, quarter, r) - 0.5f * PI * r) <
+          1e-4f);
+    const Pose2 half{{0.0f, 2.0f * r}, PI};
+    CHECK(std::abs(dubinsLength(origin, half, r) - PI * r) < 1e-4f);
+    CHECK(reedsSheppLength(origin, half, r) <= PI * r + 1e-4f);
+    CHECK(reedsSheppLength(origin, half, r) >= 2.0f * r - 1e-4f);
+    // Standing still: nothing.
+    CHECK(dubinsLength(origin, origin, r) < 1e-4f);
+    CHECK(reedsSheppLength(origin, origin, r) < 1e-4f);
+  }
+
+  TEST("the Dubins and Reeds-Shepp lengths should keep their symmetries: "
+       "moved, turned, mirrored and scaled alike, Reeds-Shepp the same either "
+       "way round, and never longer than Dubins")
+  {
+    std::mt19937 rng(23);
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    const float r = 4.6f;
+    int moved = 0;
+    int mirrored = 0;
+    int scaled = 0;
+    int swapped = 0;
+    int longer = 0;
+
+    for (int i = 0; i < 400; ++i)
+    {
+      const Pose2 a{{20.0f * u(rng), 20.0f * u(rng)}, u(rng) * PI};
+      const Pose2 b{{20.0f * u(rng), 20.0f * u(rng)}, u(rng) * PI};
+      const float dubins = dubinsLength(a, b, r);
+      const float rs = reedsSheppLength(a, b, r);
+      const float tolerance = 1e-3f * std::max(1.0f, dubins);
+
+      // Both poses moved and turned about the origin alike.
+      const float turn = u(rng) * PI;
+      const glm::vec2 shift{30.0f * u(rng), 30.0f * u(rng)};
+      const auto place = [&](Pose2 p)
+      {
+        const glm::vec2 d = sfs::math::directionOf(turn);
+        return Pose2{{d.x * p.position.x - d.y * p.position.y + shift.x,
+                      d.y * p.position.x + d.x * p.position.y + shift.y},
+                     p.heading + turn};
+      };
+      moved +=
+          std::abs(dubinsLength(place(a), place(b), r) - dubins) > tolerance ||
+          std::abs(reedsSheppLength(place(a), place(b), r) - rs) > tolerance;
+
+      // Mirrored across the x axis.
+      const auto mirror = [](Pose2 p) {
+        return Pose2{{p.position.x, -p.position.y}, -p.heading};
+      };
+      mirrored +=
+          std::abs(dubinsLength(mirror(a), mirror(b), r) - dubins) >
+              tolerance ||
+          std::abs(reedsSheppLength(mirror(a), mirror(b), r) - rs) > tolerance;
+
+      // Positions and radius scaled alike.
+      const auto grow = [](Pose2 p) {
+        return Pose2{2.5f * p.position, p.heading};
+      };
+      scaled +=
+          std::abs(dubinsLength(grow(a), grow(b), 2.5f * r) - 2.5f * dubins) >
+              2.5f * tolerance ||
+          std::abs(reedsSheppLength(grow(a), grow(b), 2.5f * r) - 2.5f * rs) >
+              2.5f * tolerance;
+
+      // A Reeds-Shepp path driven backwards is one from its end to its start.
+      swapped += std::abs(reedsSheppLength(b, a, r) - rs) > tolerance;
+      longer += rs > dubins + tolerance;
+    }
+
+    std::printf("  (moved %d, mirrored %d, scaled %d, swapped %d, longer "
+                "%d)\n",
+                moved,
+                mirrored,
+                scaled,
+                swapped,
+                longer);
+    CHECK(moved == 0);
+    CHECK(mirrored == 0);
+    CHECK(scaled == 0);
+    CHECK(swapped == 0);
+    CHECK(longer == 0);
+  }
+
+  TEST("the Dubins and Reeds-Shepp lengths should bound every CC word below: "
+       "the forward words by Dubins, every word by Reeds-Shepp")
+  {
+    std::mt19937 rng(31);
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    const float r = 1.0f / steer.kappa();
+    int words = 0;
+    int belowDubins = 0;
+    int belowRs = 0;
+
+    for (int i = 0; i < 300; ++i)
+    {
+      const Pose2 a{{0.0f, 0.0f}, u(rng) * PI};
+      const Pose2 b{{25.0f * u(rng), 25.0f * u(rng)}, u(rng) * PI};
+      const float dubins = dubinsLength(a, b, r);
+      const float rs = reedsSheppLength(a, b, r);
+
+      for (const auto& w : steer.paths(a, b, {}))
+      {
+        ++words;
+        belowRs += lengthOf(w) < rs - 1e-3f * std::max(1.0f, rs);
+      }
+
+      for (const auto& w : steer.paths(
+               a, b, {.cusps = false, .forward = true, .reverse = false}))
+        belowDubins += lengthOf(w) < dubins - 1e-3f * std::max(1.0f, dubins);
+    }
+
+    std::printf("  (%d words: %d below Reeds-Shepp, %d forward below "
+                "Dubins)\n",
+                words,
+                belowRs,
+                belowDubins);
+    CHECK(words > 0);
+    CHECK(belowRs == 0);
+    CHECK(belowDubins == 0);
   }
 
   return testing::report("steeringTests");

@@ -12,46 +12,48 @@ enum class PlanState
   Partial, // out of budget: `path` is the clear way so far; asked again, it
            // plans with a bigger budget
   Found,
-  Blocked, // no way: none on the coarse routes tried, each window round a
-           // failing stretch grown once and searched through
+  Blocked, // no way: the start or a goal can't be stood at, the 2D
+           // relaxation finds none, or the search is exhausted
 };
 
 /** What a plan cost to make, for diagnostics. */
 struct PlanStats
 {
-  uint32_t nodes = 0; // poses the window searches grew
-  uint32_t shots = 0; // analytic shots tried
-  int windows = 0;    // window searches run, growths included
-  int reroutes = 0;   // times the coarse route was planned again
-  int stretches = 0;  // drivable curves laid along the route
-  bool plain = false; // drivable curves alone, no window searched
-  double ms = 0.0;    // wall clock (diagnostics only, never a limit), less
-                      // tableMs
-  // (Getting the free-space tables: read from the cache, or made once for
-  // every plan after it; off `ms` and heuristicMs.)
-  double tableMs = 0.0;
-  // (Where the time went, diagnostics only: the windows' heuristics built,
-  // analytic shots, the coarse graph's routes, the final check and profile,
-  // setup, and the drivable curves laid along the route.)
-  double heuristicMs = 0.0, shotMs = 0.0, graphMs = 0.0, finishMs = 0.0,
-         setupMs = 0.0, curvesMs = 0.0;
-  // (finishMs's parts: the smoother, the final check, the speed profile.)
-  double smoothMs = 0.0, exactMs = 0.0, profileMs = 0.0;
-  // (The window searches' own work: growing primitives from nodes, their
-  // checks and prices among it, and reading nodes' heuristics. Sampled one
-  // call in 8.)
-  double growMs = 0.0, lookupMs = 0.0;
-  // (Its collision queries (nav::checkStats()): answered exactly, settled by
-  // the broad phase, and the milliseconds in them all.)
-  uint64_t checks = 0, broadChecks = 0;
-  double checkMs = 0.0;
-  // (The cost layer's prices: asked, and their milliseconds.)
-  double costMs = 0.0;
+  /** Nodes the search grew. */
+  uint32_t nodes = 0;
+  /** Analytic shots tried. */
+  uint32_t shots = 0;
+  /** Whether the shot from the start reached the goal, with no search. */
+  bool plain = false;
+  /**
+   * Bounded searches the two-tier planner ran along its route, each area
+   * searched again when grown counted again.
+   */
+  uint32_t areas = 0;
+  /** Whether the plan fell back to one search over the whole trip. */
+  bool wholeTrip = false;
+  /** Cells the obstacle heuristic settled. */
+  uint32_t heuristicCells = 0;
+  /** Checks the broad phase settled, and exact tests run (checkStats()). */
+  uint64_t broadChecks = 0, checks = 0;
+  /** The cost layer's prices asked. */
   uint64_t costCalls = 0;
-  // (The clearances read pricing the room it keeps, and the milliseconds in
-  // that pricing.)
-  uint64_t roomReads = 0;
-  double roomMs = 0.0;
+  /**
+   * Wall clock milliseconds, diagnostics only, never a limit: the whole plan
+   * less tableMs, then its parts. tableMs is getting the distance table
+   * (read from the cache, or made once for every plan after it).
+   */
+  double ms = 0.0, tableMs = 0.0;
+  /**
+   * The plan's set-up, the obstacle heuristic, the search's growing and its
+   * shots, and laying the coarse route and its corners.
+   */
+  double setupMs = 0.0, heuristicMs = 0.0, growMs = 0.0, shotMs = 0.0,
+         routeMs = 0.0;
+  /** After the search: the smoother, the final check and the speed profile. */
+  double smoothMs = 0.0, exactMs = 0.0, profileMs = 0.0;
+  /** Milliseconds in the collision checks and in the cost layer's prices. */
+  double checkMs = 0.0, costMs = 0.0;
 };
 
 } // namespace sfs::nav

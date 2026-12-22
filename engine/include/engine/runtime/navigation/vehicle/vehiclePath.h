@@ -1,7 +1,11 @@
 #pragma once
 
+#include "engine/core/math/angles.h"
 #include "engine/runtime/navigation/geometry.h"
 
+#include <glm/glm/geometric.hpp>
+
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -55,5 +59,25 @@ struct VehiclePath
   std::vector<Segment> segments;
   std::vector<PathPoint> points;
 };
+
+/** Metres a way may end off where it was aimed and still arrive. */
+constexpr float ARRIVES_METRES = 0.01f;
+
+/** Radians a way may end off the heading it was aimed at and still arrive. */
+constexpr float ARRIVES_RADIANS = 0.005f;
+
+/**
+ * Whether a way really got where it was aimed: a degenerate steering word may
+ * not, and is dropped.
+ * @param end where the way ends
+ * @param target where it was aimed
+ * @return true within ARRIVES_METRES and ARRIVES_RADIANS
+ */
+inline bool arrives(Pose2 end, Pose2 target)
+{
+  return glm::length(end.position - target.position) < ARRIVES_METRES &&
+         std::abs(math::wrapAngle(end.heading - target.heading)) <
+             ARRIVES_RADIANS;
+}
 
 } // namespace sfs::nav::vehicle

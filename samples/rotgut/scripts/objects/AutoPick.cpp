@@ -14,10 +14,9 @@ namespace rotgut
 
 void AutoPick::onUpdate(double deltaTime)
 {
-  const RunState* run = scene().sceneData<const RunState>();
-  const Picks* picks = scene().sceneData<const Picks>();
-  const bool choosing =
-      run && picks && run->phase == RunPhase::Choosing && picks->due > 0;
+  const RunState& run = scene().requireSceneData<const RunState>();
+  const Picks& picks = scene().requireSceneData<const Picks>();
+  const bool choosing = run.phase == RunPhase::Choosing && picks.due > 0;
 
   if (delay <= 0.0f || !choosing)
   {
@@ -34,18 +33,18 @@ void AutoPick::onUpdate(double deltaTime)
   const auto isRecruit = [](const Offer& offer)
   { return offer.upgrade == Upgrade::Recruit; };
   const auto joining =
-      std::find_if(picks->choices.begin(), picks->choices.end(), isRecruit);
+      std::find_if(picks.choices.begin(), picks.choices.end(), isRecruit);
   const auto preferred = [this](const Offer& offer)
   {
     return std::find(prefer.begin(), prefer.end(), offer.upgrade) !=
            prefer.end();
   };
   const auto liked =
-      std::find_if(picks->choices.begin(), picks->choices.end(), preferred);
+      std::find_if(picks.choices.begin(), picks.choices.end(), preferred);
   const Offer& wanted =
-      liked != picks->choices.end() ? *liked : picks->choices[0];
+      liked != picks.choices.end() ? *liked : picks.choices[0];
   const Offer& taken =
-      recruit && joining != picks->choices.end() ? *joining : wanted;
+      recruit && joining != picks.choices.end() ? *joining : wanted;
   scene().events().send(UpgradeChosenEvent{taken});
 }
 

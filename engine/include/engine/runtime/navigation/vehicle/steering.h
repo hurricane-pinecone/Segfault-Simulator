@@ -398,14 +398,24 @@ private:
 };
 
 /**
- * Metres at most between the points a trailer's angle is followed at: the RK4
- * steps of hitchStep(), and the grid TrailerAlong lays along a segment.
+ * The share of its drawbar a trailer's angle is followed over at most
+ * (hitchGrid()): RK4 over a step that short of the hitch's own length errs
+ * by less than a float's rounding.
  */
-constexpr float HITCH_STEP = 0.05f;
+constexpr float HITCH_SHARE = 0.1f;
+
+/**
+ * Metres at most between the points any trailer's angle is followed at
+ * (hitchGrid()).
+ */
+constexpr float HITCH_STEP = 0.25f;
+
+/** Metres: a trailer's least drawbar, as THE hitch model takes it. */
+constexpr float LEAST_DRAWBAR = 0.1f;
 
 /**
  * THE motion model's trailer along one segment: its angle on the hitch
- * followed over the segment's own grid, ceil(length / HITCH_STEP) equal
+ * followed over the segment's own grid, ceil(length / hitchGrid()) equal
  * steps, each at the step's mean curvature (hitchStep()). The angle at a grid
  * point, the segment's end among them, doesn't depend on how a walk steps
  * along the segment, so the search's motions and shots, every check and
@@ -525,6 +535,19 @@ std::vector<Segment> drivenSteps(std::span<const Pose2> poses,
 std::vector<Segment> drivenSteps(const VehiclePath& path);
 
 /**
+ * The length of the shortest Dubins path between two poses (Dubins 1957):
+ * forward only, arcs at radius `r` and straights, the curvature jumping
+ * between them. A lower bound on every way forward at that radius or wider,
+ * the continuous-curvature ones included. Closed form, over its six words
+ * (Shkel and Lumelsky 2001).
+ * @param from where it starts
+ * @param to where it ends
+ * @param r the turning radius, above 0
+ * @return metres
+ */
+float dubinsLength(Pose2 from, Pose2 to, float r);
+
+/**
  * Where segments from a pose end.
  * @param from where they start
  * @param segments the segments
@@ -533,9 +556,19 @@ std::vector<Segment> drivenSteps(const VehiclePath& path);
 Pose2 endOf(Pose2 from, std::span<const Segment> segments);
 
 /**
+ * Metres at most between the points THE hitch model follows a trailer's
+ * angle at: the RK4 steps of hitchStep(), and the grid TrailerAlong lays
+ * along a segment. A tenth of its drawbar (HITCH_SHARE), the hitch's own
+ * length its angle settles over, and at most HITCH_STEP.
+ * @param trailer the trailer
+ * @return metres
+ */
+float hitchGrid(const Towed& trailer);
+
+/**
  * A trailer's new angle on the hitch after its towing vehicle's reference
  * point has gone some way on a curvature: the off-axle hitch's kinematics,
- * integrated by RK4 in steps of at most HITCH_STEP. Along a segment, THE
+ * integrated by RK4 in steps of at most hitchGrid(). Along a segment, THE
  * motion model follows it by TrailerAlong.
  * @param trailer the trailer
  * @param hitch its angle on the hitch before, radians
@@ -553,6 +586,18 @@ float hitchStep(const Towed& trailer, float hitch, float ds, float k);
 float lengthOf(std::span<const Segment> segments);
 
 /**
+ * The length of the shortest Reeds-Shepp path between two poses (Reeds and
+ * Shepp 1990): either gear, arcs at radius `r` and straights, cusps free. A
+ * lower bound on every way at that radius or wider in both gears. Closed
+ * form, over the 48 words of its five families.
+ * @param from where it starts
+ * @param to where it ends
+ * @param r the turning radius, above 0
+ * @return metres
+ */
+float reedsSheppLength(Pose2 from, Pose2 to, float r);
+
+/**
  * The same way driven the other way round, from its end to its start.
  * @param segments the way
  * @return the way reversed
@@ -565,7 +610,7 @@ std::vector<Segment> reversed(std::span<const Segment> segments);
  * at every segment's end too. Speeds are left for SpeedProfile. The trailer's
  * angle is THE motion model's (TrailerAlong), followed from the path's
  * startHitch, so the points hold the state the search had: bit for bit at
- * `step` HITCH_STEP, where every point is one of the model's grid points.
+ * the grid's points (hitchGrid()) and every segment's end.
  * @param path the path, its points laid
  * @param step the most metres between points
  * @param trailer the trailer, whose angle is followed; null for none

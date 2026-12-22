@@ -100,9 +100,6 @@ struct Harness
 
   explicit Harness(bool lockstep = false) : lockstep(lockstep)
   {
-    // Lit as a new scene is: a sun and the light all round.
-    scene.addSceneData<DirectionalLighting>();
-    scene.addSceneData<AmbientLighting>();
     system.withModule<MeshModule>();
     system.camera().target = {0.0f, 0.0f, 0.0f};
     system.camera().yaw = 0.0f;
@@ -124,20 +121,22 @@ struct Harness
     scene.render();
   }
 
-  // The scene's light, sky and rain, each added the first time it's asked
-  // for.
-  DirectionalLighting& light() { return own<DirectionalLighting>(); }
-  AmbientLighting& ambient() { return own<AmbientLighting>(); }
-  CelestialBodies& bodies() { return own<CelestialBodies>(); }
-  Clouds& clouds() { return own<Clouds>(); }
-  Rain& rain() { return own<Rain>(); }
-
-  template <typename T>
-  T& own()
+  // The scene's light, sky and rain (every scene has them, at their
+  // defaults: a sun and the light all round, a clear and dry sky).
+  DirectionalLighting& light()
   {
-    T* data = scene.sceneData<T>();
-    return data ? *data : scene.addSceneData<T>();
+    return scene.requireSceneData<DirectionalLighting>();
   }
+  AmbientLighting& ambient()
+  {
+    return scene.requireSceneData<AmbientLighting>();
+  }
+  CelestialBodies& bodies()
+  {
+    return scene.requireSceneData<CelestialBodies>();
+  }
+  Clouds& clouds() { return scene.requireSceneData<Clouds>(); }
+  Rain& rain() { return scene.requireSceneData<Rain>(); }
 };
 
 // A material from a graph, as the asset store makes one.
@@ -1020,7 +1019,7 @@ int main()
       SkySettings physical;
       physical.model = SkyModel::Physical;
       h.system.setSkySettings(physical);
-      h.light().direction = toSun;
+      h.bodies().sunDirection = toSun;
 
       // A dim lamp (x = 0) and a strong one (x = 3).
       for (int i = 0; i < 2; ++i)
@@ -1709,17 +1708,18 @@ int main()
     CHECK(testing::approx(h.renderer.frame.time, 0.75f)); // on from there
   }
 
-  TEST("the scene's wind should reach the renderer as it is each frame, and "
-       "a scene without one have still air")
+  TEST("the scene's wind should reach the renderer as it is each frame, still "
+       "air by default")
   {
     Harness h;
     h.frame();
-    CHECK(h.renderer.frame.sway == 0.0f);
     CHECK(h.renderer.frame.wind.speed == 0.0f);
+    // A light stir even in calm air.
+    CHECK(testing::approx(h.renderer.frame.sway, kSwayAtBreeze * kLeastSway));
 
     // Things sway as hard as its speed makes them: twice a breeze's at 8 m/s.
-    Wind& wind = h.scene.addSceneData<Wind>(
-        Wind{.direction = 90.0f, .speed = 8.0f, .gustiness = 0.2f});
+    Wind& wind = h.scene.requireSceneData<Wind>();
+    wind = Wind{.direction = 90.0f, .speed = 8.0f, .gustiness = 0.2f};
     h.frame();
     CHECK(testing::approx(h.renderer.frame.wind.direction, 90.0f));
     CHECK(testing::approx(h.renderer.frame.sway, 0.7f));
@@ -2049,7 +2049,7 @@ int main()
     Harness h;
     h.rain().intensity = 1.5f; // clamped
     h.clouds().darkness = 0.25f;
-    ShaderGlobals& globals = h.scene.addSceneData<ShaderGlobals>();
+    ShaderGlobals& globals = h.scene.requireSceneData<ShaderGlobals>();
     setShaderGlobal(globals, "wetness", 0.5f);
     setShaderGlobal(globals, "puddles", 2.0f); // clamped
     setShaderGlobal(globals, "pulse", glm::vec4(1.0f, 2.0f, 3.0f, 4.0f));
@@ -2057,7 +2057,7 @@ int main()
     // A shader reads the pulse (as a graph's Global Parameter node would).
     const int pulse = shaderGlobalSlot("pulse");
     CHECK(pulse > static_cast<int>(kShaderGlobalPuddles));
-    h.scene.addSceneData<Wind>(Wind{.direction = 0.0f, .speed = 10.0f});
+    h.scene.requireSceneData<Wind>() = Wind{.direction = 0.0f, .speed = 10.0f};
     h.frame();
     CHECK(h.renderer.frame.rainfall == 1.0f);
     CHECK(h.renderer.frame.globals[kShaderGlobalWetness].x == 0.5f);
@@ -2111,8 +2111,8 @@ int main()
        "a gust")
   {
     Harness h;
-    Wind& wind =
-        h.scene.addSceneData<Wind>(Wind{.direction = 0.0f, .speed = 5.0f});
+    Wind& wind = h.scene.requireSceneData<Wind>();
+    wind = Wind{.direction = 0.0f, .speed = 5.0f};
     h.scene.update(10.0);
     h.scene.render();
     // 10 s at 0.8 x 5 m/s.
@@ -2227,19 +2227,10 @@ int main()
     CHECK(nowhere.getComponent<LightningComponent>()->finished);
   }
 
-  TEST("a scene without a directional light should have none, nor its "
-       "shadows; one without ambient light none, and a black sky; a flat sky "
-       "its directional light as it is, whatever its celestial bodies")
+  TEST("a flat sky should light from its directional light as it is, "
+       "whatever its celestial bodies")
   {
     Harness h;
-    h.scene.removeSceneData<DirectionalLighting>();
-    h.scene.removeSceneData<AmbientLighting>();
-    h.frame();
-    CHECK(h.renderer.frame.lighting.sun.diffuseStrength == 0.0f);
-    CHECK(!h.renderer.frame.shadows.enabled);
-    CHECK(h.renderer.frame.lighting.ambient == 0.0f);
-    CHECK(h.renderer.frame.lighting.skyColor == glm::vec3(0.0f));
-
     DirectionalLighting& light = h.light();
     light.direction = {0.3f, 0.2f, 0.9f};
     CelestialBodies& bodies = h.bodies();

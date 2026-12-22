@@ -9,15 +9,15 @@
 #include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/agentState.h"
-#include "engine/runtime/navigation/coarseGraph.h"
 #include "engine/runtime/navigation/costLayer.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/ground.h"
 #include "engine/runtime/navigation/laneGraph.h"
 #include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/planScheduler.h"
-#include "engine/runtime/navigation/space.h"
+#include "engine/runtime/navigation/shape.h"
 #include "engine/runtime/navigation/trafficState.h"
 #include "engine/runtime/navigation/vehicle/vehicleKind.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
@@ -51,7 +51,7 @@ namespace facility
  *
  * A value handle over the scene's NavigationSystem, valid for the step that
  * got it: get it where it's used, keep it in no member, and hand workers
- * what it gives out to share: scheduler(), coarseGraph() and laneGraph().
+ * what it gives out to share: scheduler(), world() and laneGraph().
  * Answers that point into the engine, path() and spec(), are valid for this
  * step only. In a scene without navigation its commands do nothing and its
  * queries give empty answers, with one warning a run; available() tells.
@@ -82,20 +82,6 @@ public:
    * @param agent the agent's entity
    */
   void cancel(const Entity& agent) const;
-
-  /**
-   * The game's own edges on the coarse graph, as setCoarseEdges() gave them.
-   * @return the edges; empty without navigation
-   */
-  const std::vector<nav::CoarseGraph::Edge>& coarseEdges() const;
-
-  /**
-   * The coarse graph long trips take their corridor from, as built from the
-   * scene's solids and the game's edges. It outlives the navigation: hand it
-   * to workers.
-   * @return the graph; null before the first is built, or without navigation
-   */
-  std::shared_ptr<const nav::CoarseGraph> coarseGraph() const;
 
   /**
    * Has a pair keep their own spacing, as a follower beside its leader does,
@@ -259,18 +245,11 @@ public:
 
   /**
    * THE planning scheduler: every path job of the scene, the agents', the
-   * coarse graph's and a game's own, runs on its one pool. Shared, so a game's
+   * costmap's and a game's own, runs on its one pool. Shared, so a game's
    * job handles may outlive the navigation.
    * @return the scheduler; null without navigation
    */
   std::shared_ptr<nav::PlanScheduler> scheduler() const;
-
-  /**
-   * Gives the coarse graph the game's own edges, such as its dirt paths,
-   * replacing the last ones.
-   * @param edges the edges
-   */
-  void setCoarseEdges(std::vector<nav::CoarseGraph::Edge> edges) const;
 
   /**
    * Steers an agent driven by hand since takeWheel().
@@ -289,9 +268,9 @@ public:
 
   /**
    * Sets the ground the colliders' heights are measured from; level at 0
-   * until it's set. Plans and checks started after it go by the new ground at
-   * once, with the same frozen colliders and the same coarse graph; each one
-   * already under way keeps the ground it started with.
+   * until it's set. The costmap is built again over it from the next update,
+   * the plans and checks till then going by the one there is; each one
+   * already under way keeps the costmap, and its ground, it started with.
    * @param ground the ground, read from planning threads and never changed
    *   once given; null for level at 0
    */
@@ -333,14 +312,17 @@ public:
   void
   setRigProvider(std::function<nav::vehicle::Rig(const Entity&)> rig) const;
 
-  /**
-   * Has the agents plan in this space instead of the physics' colliders.
-   * @param space the space; null for the colliders again
-   */
-  void setSpace(std::shared_ptr<const nav::Space> space) const;
-
   /** @return the navigation's settings; the defaults without navigation */
   const nav::Fleet::Settings& settings() const;
+
+  /**
+   * The obstacle shapes the agents plan round whose footprints meet an area,
+   * with their height bands: what's solid there, as the costmap holds it.
+   * @param area the area
+   * @return the shapes, by entity and part; none without navigation or
+   *   before its first update
+   */
+  std::vector<nav::Shape> shapes(const nav::Rect& area) const;
 
   /**
    * Whether an agent is a static obstacle in others' plans now, by the speed
@@ -369,9 +351,8 @@ public:
   /**
    * THE stand-here check of an agent over the world as it stands now, to ask
    * on any thread: the scene's solids and, with StandAsk::others, every other
-   * agent that won't move, by its planner's own check, its boxes and the gap
-   * round them. Made once and kept by a job, as a field planner checks every
-   * stand it lays.
+   * agent that won't move, by its planner's own check, its exact boxes. Made
+   * once and kept by a job, as a field planner checks every stand it lays.
    * @param agent the agent's entity
    * @param ask its trailer's angle, mode, spec and what's left out
    * @return the check; one finding every pose clear for no agent
@@ -388,9 +369,9 @@ public:
    * @return what it touches; nothing when it stands clear, or there's no
    *   agent or navigation
    */
-  std::optional<nav::Space::Hit> standHit(const Entity& agent,
-                                          nav::Pose2 pose,
-                                          const nav::StandAsk& ask = {}) const;
+  std::optional<nav::Hit> standHit(const Entity& agent,
+                                   nav::Pose2 pose,
+                                   const nav::StandAsk& ask = {}) const;
 
   /**
    * Whether an agent can stand at a pose now: standHit() finds nothing.
@@ -421,9 +402,9 @@ public:
 
   /**
    * THE check of a way a game laid itself for a vehicle agent, as its look
-   * ahead checks the way it's driving each frame: its boxes and the gap at
-   * the planner's check step over the scene's solids, the trailer swung on
-   * its hitch, either gear allowed (nav::vehicle::touchesAlong()).
+   * ahead checks the way it's driving each frame: its exact boxes over the
+   * scene's solids, the trailer swung on its hitch, either gear allowed
+   * (nav::vehicle::touchesAlong()).
    * @param agent the agent's entity
    * @param from where the way starts, its reference point's pose
    * @param hitch its trailer's angle there
@@ -445,10 +426,10 @@ public:
                const nav::AgentSpec* spec = nullptr) const;
 
   /**
-   * What the agents plan in: the scene's colliders that aren't agents' parts
-   * (or the space setSpace() gave), what ground costs, the coarse graph and
-   * the planning state, with no agent in it. Frozen: safe to read on any
-   * thread, and made again only when the colliders change.
+   * What the agents plan in: the costmap of the scene's colliders that aren't
+   * agents' parts, what ground costs and the planning state, with no agent
+   * in it. Immutable: safe to read on any thread, and made again only when
+   * the colliders or costs change.
    * @return the world; an empty one without navigation or before its first
    *   update
    */
@@ -456,11 +437,12 @@ public:
 
   /**
    * The world an agent's own plans see, frozen for a plan a game asks on any
-   * thread: world() with the other agents that stand in its way as solids
-   * (the ones standing still, parked, stuck, or standing while their game
-   * plans their way), unless `ask` leaves the others out, and with the
+   * thread: world() with the other agents that stand in its way in its
+   * overlay (the ones standing still, parked, stuck, or standing while their
+   * game plans their way), unless `ask` leaves the others out, and with the
    * agents and colliders `ask` names left out, such as a box about to be
-   * carried off.
+   * carried off: a costmap without those colliders is made for it on this
+   * thread.
    * @param agent the agent's entity
    * @param ask whether the others count and what's left out
    * @return the world; an empty one without navigation

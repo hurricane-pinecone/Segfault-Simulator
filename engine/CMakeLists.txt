@@ -221,6 +221,7 @@ if(SFS_CODEGEN_AVAILABLE)
             "${ENGINE_COMPONENT_DIR}/cameraCollisionComponent.h"
             "${ENGINE_COMPONENT_DIR}/lightningComponent.h"
             "${ENGINE_SCENE_DATA_DIR}/wind.h"
+            "${ENGINE_SCENE_DATA_DIR}/gravity.h"
             "${ENGINE_SCENE_DATA_DIR}/physicsLayers3D.h"
             "${ENGINE_SCENE_DATA_DIR}/directionalLighting.h"
             "${ENGINE_SCENE_DATA_DIR}/ambientLighting.h"

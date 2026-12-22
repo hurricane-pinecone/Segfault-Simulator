@@ -2,6 +2,7 @@
 
 #include "engine/runtime/navigation/geometry.h"
 
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -37,6 +38,8 @@ AgentKind::footprint(const AgentSpec& agent, Pose2 pose, float hitch) const
   footprintInto(agent, pose, hitch, out);
   return out;
 }
+
+std::shared_ptr<PlanKeep> AgentKind::makeKeep() const { return nullptr; }
 
 std::optional<Pose2>
 AgentKind::towedPose(const AgentSpec& agent, Pose2 pose, float hitch) const

@@ -3,10 +3,10 @@
 #include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
-#include "heuristic2d.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,11 +31,6 @@ void PlanMemory::forget(uint64_t step, uint64_t keptSteps)
                   { return step > kept.q.step + keptSteps; });
     it = it->second.empty() ? m_grown.erase(it) : std::next(it);
   }
-
-  std::erase_if(
-      m_heuristics,
-      [](const Heuristics& h)
-      { return h.spaceAlive.expired() || (h.cost && h.costAlive.expired()); });
 }
 
 std::shared_ptr<const std::vector<float>>
@@ -58,35 +53,6 @@ PlanMemory::elementaryTurns(float kappa, float sigma)
     m_tables.clear();
 
   return m_tables.try_emplace({kappa, sigma}, std::move(made)).first->second;
-}
-
-std::shared_ptr<HeuristicCache> PlanMemory::heuristicsFor(const PlanRequest& q)
-{
-  const std::lock_guard lock(m_mutex);
-  std::erase_if(
-      m_heuristics,
-      [](const Heuristics& h)
-      { return h.spaceAlive.expired() || (h.cost && h.costAlive.expired()); });
-
-  for (const Heuristics& h : m_heuristics)
-    if (h.space == q.space.get() && h.cost == q.cost.get() &&
-        h.mode == q.mode && h.speedCap == q.speedCap &&
-        h.tunables == q.tunables && h.vehicle == q.vehicle)
-      return h.cache;
-
-  if (m_heuristics.size() >= HEURISTICS_MOST)
-    m_heuristics.erase(m_heuristics.begin());
-
-  m_heuristics.push_back({.cache = std::make_shared<HeuristicCache>(),
-                          .cost = q.cost.get(),
-                          .costAlive = q.cost,
-                          .mode = q.mode,
-                          .space = q.space.get(),
-                          .spaceAlive = q.space,
-                          .speedCap = q.speedCap,
-                          .tunables = q.tunables,
-                          .vehicle = q.vehicle});
-  return m_heuristics.back().cache;
 }
 
 void PlanMemory::keep(Grown grown)

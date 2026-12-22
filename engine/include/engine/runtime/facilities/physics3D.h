@@ -7,7 +7,7 @@
 #include "engine/core/ecs/service.h"
 #include "engine/core/ecs/system.h"
 #include "engine/core/rendering/camera.h"
-#include "engine/core/util/functionRef.h"
+#include "engine/core/sceneData/gravity.h"
 #include "engine/runtime/game/gameObject.h"
 #include "engine/runtime/sceneManager/scene.h"
 #include "engine/runtime/systems/collisionWorld3D.h"
@@ -19,7 +19,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <span>
 
@@ -33,12 +32,11 @@ namespace facility
 
 /**
  * The scene's 3D physics, as game code uses it (`physics()` on a System,
- * Service, GameObject or Scene): raycasts, overlap queries and frozen
- * snapshots of the solids, a body's motion, and pushes. A value handle over the
- * scene's PhysicsSystem3D, valid for the step that got it: get it where it's
- * used, keep it in no member, and hand workers its snapshot() instead. In a
- * scene without physics its commands do nothing and its queries give empty
- * answers, with one warning a run (available() tells).
+ * Service, GameObject or Scene): raycasts and overlap queries, a body's
+ * motion, and pushes. A value handle over the scene's PhysicsSystem3D, valid
+ * for the step that got it: get it where it's used and keep it in no member.
+ * In a scene without physics its commands do nothing and its queries give
+ * empty answers, with one warning a run (available() tells).
  */
 class Physics3D
 {
@@ -195,24 +193,18 @@ public:
 
   /**
    * Goes up whenever a body is added, removed or rebuilt, or a static one is
-   * moved: a snapshot() is current while it hasn't changed.
+   * moved.
    * @return the revision; 0 without physics
    */
   uint64_t revision() const;
 
   /**
-   * Sets the scene's gravity (default (0, 0, -STANDARD_GRAVITY)).
+   * Sets the scene's gravity, its Gravity scene data (default (0, 0,
+   * -STANDARD_GRAVITY)).
    * @param gravity world units a second squared
    */
   void setGravity(const glm::vec3& gravity) const;
 
-  /**
-   * A frozen copy, as snapshot(), of the bodies of the entities `include`
-   * accepts.
-   * @param include which entities' bodies to copy, each read-only, asked once
-   *   a body
-   * @return the copy; null without physics
-   */
   /**
    * Whether a dynamic body is asleep (Unity's IsSleeping): it's been still
    * for a moment, so physics stopped moving it until something touches or
@@ -225,38 +217,14 @@ public:
   bool sleeping(const EntityView& entity) const;
 
   /**
-   * A frozen copy of the solid bodies that aren't dynamic, as of the last
-   * update, for queries on any thread (a planner trying shapes at many
-   * poses). It outlives the physics: hand it to workers.
-   * @return the copy; null without physics
-   */
-  std::shared_ptr<const CollisionWorld3D> snapshot() const;
-
-  std::shared_ptr<const CollisionWorld3D>
-  snapshot(FunctionRef<bool(const EntityView&)> include) const;
-
-  /**
-   * Goes up whenever a body a snapshot() holds, a solid one that isn't
-   * dynamic, is added, removed or rebuilt, or a static one moves: never for a
-   * dynamic body or a trigger. A snapshot is current while it hasn't changed,
-   * as with revision(), but what's built from snapshots alone isn't built
-   * again for the bodies they leave out.
-   * @return the revision; 0 without physics
-   */
-  uint64_t staticRevision() const;
-
-  /**
    * A dynamic body's motion.
    * @param entity the body's entity
    * @return world units a second; zero for no dynamic body
    */
   glm::vec3 velocity(const EntityView& entity) const;
 
-  /**
-   * Earth's standard gravity, m/s^2: what a scene's gravity pulls with, down
-   * -Z, until it's set.
-   */
-  static constexpr float STANDARD_GRAVITY = 9.81f;
+  /** Earth's standard gravity, m/s^2: sfs::STANDARD_GRAVITY (gravity.h). */
+  static constexpr float STANDARD_GRAVITY = sfs::STANDARD_GRAVITY;
 
 private:
   inline explicit Physics3D(PhysicsSystem3D* physics) : m_physics(physics) {}

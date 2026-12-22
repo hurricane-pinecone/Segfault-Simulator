@@ -150,11 +150,9 @@ the scene's Wind and gathers the zones once; each emitter's wind is worked out
 where it is. A game's weather writes the Wind:
 
 ```cpp
-if (sfs::Wind* wind = registry->sceneData<sfs::Wind>())
-{
-  wind->direction = glm::degrees(std::atan2(gust.y, gust.x));
-  wind->speed = glm::length(gust);
-}
+sfs::Wind& wind = registry->requireSceneData<sfs::Wind>();
+wind.direction = glm::degrees(std::atan2(gust.y, gust.x));
+wind.speed = glm::length(gust);
 ```
 
 A `ParticleEngine` with no registry (a tool, a test) has no wind.

@@ -21,6 +21,7 @@
 #include "engine/runtime/input/input.h"
 #include "engine/runtime/input/keyboardInput.h"
 #include "engine/runtime/rendering/iRenderer.h"
+#include "engine/runtime/serialization/unresolvedComponents.h"
 #include "engine/runtime/systems/collision2D.h"
 #include "engine/runtime/systems/contactEvents3D.h"
 #include "engine/runtime/systems/transformSystem.h"
@@ -48,7 +49,8 @@ Scene::Scene(SceneId id, const SceneBackends& backends)
 
 Scene::Scene(SceneId id, const SceneBackends& backends, const std::string& name)
     : m_assetStore(backends.assetStore), m_id(id), m_jobs(backends.workers),
-      m_name(name), m_renderer(backends.renderer)
+      m_name(name), m_renderer(backends.renderer),
+      m_unresolvedSceneData(std::make_unique<UnresolvedSceneData>())
 {
   m_registry.m_assetStore = &m_assetStore;
   m_registry.m_jobs = &m_jobs;
@@ -71,11 +73,6 @@ Scene::~Scene()
   // No job is left running when what it may read (the registry's systems and
   // render modules) goes.
   m_jobs.stop();
-}
-
-void* Scene::addSceneData(const reflect::TypeInfo& type)
-{
-  return type.sceneData.add ? type.sceneData.add(m_registry) : nullptr;
 }
 
 GameObject& Scene::adoptObject(std::unique_ptr<GameObject> object,
@@ -345,12 +342,6 @@ void Scene::processInput(const Input& input)
   deleteDestroyedObjects();
 }
 
-void Scene::removeSceneData(const reflect::TypeInfo& type)
-{
-  if (type.sceneData.remove)
-    type.sceneData.remove(m_registry);
-}
-
 void Scene::render()
 {
   m_registry.forEachSystem(
@@ -366,9 +357,20 @@ void Scene::render()
   onRender();
 }
 
+void Scene::resetSceneData()
+{
+  m_registry.resetSceneData();
+  *m_unresolvedSceneData = {};
+}
+
 void* Scene::sceneDataOf(const reflect::TypeInfo& type)
 {
   return type.sceneData.get ? type.sceneData.get(m_registry) : nullptr;
+}
+
+UnresolvedSceneData& Scene::unresolvedSceneData()
+{
+  return *m_unresolvedSceneData;
 }
 
 void Scene::update(double deltaTime)

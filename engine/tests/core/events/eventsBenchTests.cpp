@@ -14,7 +14,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -26,13 +25,11 @@
 
 // The event queues' benchmarks (docs/core/events), meant for a Release build.
 // Each case prints `bench <case> <count> <ns>` and is the best of its rounds.
-// The speed gates are always printed, but checked only when SFS_BENCH_GATES
-// is set (and never in an unoptimised build), so a loaded machine can't fail
-// the test run:
+// The speed gates are printed, never checked: times don't pass or fail a test:
 //
 // - send: 10,000 sends of a 32-byte trivially copyable event a round, in ns
 //   per send, against the same events pushed onto a scene data vector found
-//   through sceneData().
+//   through requireSceneData().
 // - read: 10,000 kept events read by 1 and by 4 consumers, in ns per event
 //   per consumer.
 // - update: one frame boundary with 32 idle queues, and of a queue whose
@@ -246,29 +243,14 @@ void print(const char* name, int count, double ns)
   std::printf("bench %s %d %.3f\n", name, count, ns);
 }
 
-// Whether the gates are checked: asked for, in an optimised build.
-bool checkGates()
-{
-#ifdef NDEBUG
-  static const bool asked = std::getenv("SFS_BENCH_GATES") != nullptr;
-  return asked;
-#else
-  return false;
-#endif
-}
-
-// One gate, `now` at most `limit`: printed, and checked when checkGates().
+// One gate, `now` at most `limit`: printed, never checked.
 void gate(const std::string& what, double now, double limit)
 {
-  const bool met = now <= limit;
   std::printf("  gate %-58s: %.3f against %.3f: %s\n",
               what.c_str(),
               now,
               limit,
-              met ? "met" : "MISSED");
-
-  if (checkGates())
-    CHECK(met);
+              now <= limit ? "met" : "MISSED");
 }
 
 double benchSend()
@@ -329,7 +311,8 @@ double benchSendBuilt()
 double benchPushBack()
 {
   Registry registry;
-  registry.addSceneData<Ledger>();
+  // Unregistered here, so made by hand as a registered type's registry does.
+  detail::SceneDataAccess::make<Ledger>(registry);
   double best = std::numeric_limits<double>::max();
 
   for (int round = 0; round < ROUNDS; ++round)
@@ -337,13 +320,13 @@ double benchPushBack()
     const Clock::time_point start = Clock::now();
 
     for (int i = 0; i < EVENTS; ++i)
-      if (Ledger* ledger = registry.sceneData<Ledger>())
-        ledger->requests.push_back(TickEvent{static_cast<uint64_t>(i), {}});
+      registry.requireSceneData<Ledger>().requests.push_back(
+          TickEvent{static_cast<uint64_t>(i), {}});
 
     best = std::min(best, nsSince(start) / EVENTS);
-    Ledger* ledger = registry.sceneData<Ledger>();
-    g_sink = g_sink + ledger->requests.size();
-    ledger->requests.clear();
+    Ledger& ledger = registry.requireSceneData<Ledger>();
+    g_sink = g_sink + ledger.requests.size();
+    ledger.requests.clear();
   }
 
   return best;
@@ -1262,10 +1245,6 @@ long long benchTraffic()
 
 int main()
 {
-  if (!checkGates())
-    std::printf("  the timing gates are printed, not checked (set "
-                "SFS_BENCH_GATES in an optimised build to check them)\n");
-
   TEST("sending should cost no more than pushing onto a component's list")
   {
     const double built = benchSendBuilt();

@@ -398,11 +398,12 @@ AgentId Traffic::waitsOn(AgentId id) const
 }
 
 // One standing still, or a static obstacle, is passed as close as its exact
-// boxes allow: planners keep clear of it already. One not moving too: a
-// wait spot planned past it at the planners' gap is never stood short of.
+// boxes allow: planners keep clear of it already. One not moving too: a wait
+// spot planned right past it is never stood short of.
 float Traffic::bodyMargin(const TrafficClaim& c) const
 {
-  return c.standing || c.solid || c.still ? c.gap : m_settings.margin;
+  return c.standing || c.solid || c.still ? CONTACT_TOLERANCE
+                                          : m_settings.margin;
 }
 
 float Traffic::clearIn(AgentId id,
@@ -509,8 +510,8 @@ bool Traffic::cooperating(AgentId a, AgentId b) const
 bool Traffic::escaping(const TrafficClaim& c, const TrafficClaim& o) const
 {
   return c.still && (o.standing || o.solid || o.still) &&
-         footprintsMeet(c.body, o.body, c.gap) &&
-         footprintsMeet(c.start, o.body, c.gap);
+         footprintsMeet(c.body, o.body, CONTACT_TOLERANCE) &&
+         footprintsMeet(c.start, o.body, CONTACT_TOLERANCE);
 }
 
 Traffic::Meeting Traffic::firstMeeting(AgentId id,

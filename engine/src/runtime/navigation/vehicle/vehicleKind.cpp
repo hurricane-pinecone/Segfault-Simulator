@@ -4,6 +4,7 @@
 #include "engine/core/components/vehicleComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/runtime/navigation/agentKind.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/vehicle/follower.h"
@@ -13,6 +14,7 @@
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
 #include "engine/runtime/navigation/vehicle/vehicleSpec.h"
 #include "engine/runtime/navigation/vehicleParams.h"
+#include "obstacleHeuristic.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
@@ -34,6 +36,16 @@ namespace sfs::nav::vehicle
 
 namespace
 {
+
+/**
+ * What a vehicle agent keeps between its plans: its last plan's obstacle
+ * heuristic, for the next to the same goals over the same costmap to reuse.
+ */
+struct VehicleKeep : PlanKeep
+{
+  /** The heuristic, filled by its plans. */
+  std::shared_ptr<HeuristicKeep> heuristic = std::make_shared<HeuristicKeep>();
+};
 
 /**
  * A vehicle's AgentMotion: the Follower driving its path, or the HandDrive
@@ -221,12 +233,15 @@ void VehicleKind::footprintInto(const AgentSpec& agent,
         agent.trailer->box, trailerPose(*agent.trailer, pose, hitch)));
 }
 
-float VehicleKind::gap() const { return Tunables{}.gap; }
-
 std::unique_ptr<AgentMotion>
 VehicleKind::makeFollower(const AgentSpec& agent) const
 {
   return std::make_unique<VehicleMotion>(agent);
+}
+
+std::shared_ptr<PlanKeep> VehicleKind::makeKeep() const
+{
+  return std::make_shared<VehicleKeep>();
 }
 
 std::string VehicleKind::paramsOf(const Entity& agent,
@@ -278,10 +293,10 @@ VehicleKind::plan(const AgentSpec& agent,
   return toPlan(planNow(q, partial));
 }
 
-std::optional<Space::Hit> VehicleKind::standHit(const AgentSpec& agent,
-                                                const World& world,
-                                                Pose2 pose,
-                                                const StandAsk& ask) const
+std::optional<Hit> VehicleKind::standHit(const AgentSpec& agent,
+                                         const World& world,
+                                         Pose2 pose,
+                                         const StandAsk& ask) const
 {
   const PlanRequest q =
       requestOf(ask.spec ? *ask.spec : agent,
@@ -347,10 +362,15 @@ PlanRequest requestOf(const AgentSpec& a, const PlanAsk& ask)
   q.vehicle = modelOf(a);
   q.search = a.search.empty() ? std::string(DEFAULT_SEARCH) : a.search;
   q.mode = ask.mode;
-  q.space = ask.world.space;
+  q.map = ask.world.map;
+  q.overlay = ask.world.overlay;
   q.cost = ask.world.cost;
-  q.graph = ask.world.graph;
   q.state = ask.world.state;
+
+  // Only a vehicle's own keep is read: another kind's is no use to it.
+  if (const auto* keep = dynamic_cast<const VehicleKeep*>(ask.keep.get()))
+    q.heuristicKeep = keep->heuristic;
+
   q.from = ask.from;
   q.hitch = ask.hitch;
 

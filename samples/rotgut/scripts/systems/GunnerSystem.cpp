@@ -108,8 +108,8 @@ glm::vec2 rotated(const glm::vec2& v, float radians)
 
 Boosts boostsOf(sfs::Registry& registry)
 {
-  return partyBoosts(
-      registry.sceneData<const Party>(), registry.sceneData<const Progress>());
+  return partyBoosts(registry.requireSceneData<const Party>(),
+                     registry.requireSceneData<const Progress>());
 }
 
 // Whether the body holding the gun has turned to its aim: the gun's in their
@@ -164,8 +164,8 @@ void GunnerSystem::create()
 void GunnerSystem::update(double deltaTime)
 {
   const float dt = static_cast<float>(deltaTime);
-  const RunState* run = registry->sceneData<const RunState>();
-  const bool choosing = run && run->phase == RunPhase::Choosing;
+  const RunState& run = registry->requireSceneData<const RunState>();
+  const bool choosing = run.phase == RunPhase::Choosing;
   const Boosts boosts = boostsOf(*registry);
 
   for (auto [entity, gunner, survivor, transform] :

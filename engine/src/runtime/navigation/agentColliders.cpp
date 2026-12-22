@@ -1,11 +1,9 @@
 #include "engine/runtime/navigation/agentColliders.h"
 
-#include "engine/core/components/boxCollider3DComponent.h"
-#include "engine/core/components/capsuleCollider3DComponent.h"
 #include "engine/core/components/navAgentComponent.h"
-#include "engine/core/components/sphereCollider3DComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/hierarchy/hierarchy.h"
+#include "engine/runtime/collision/colliderShapes.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/vehicleParams.h"
@@ -29,30 +27,41 @@ namespace
 
 /**
  * Calls fn(lo, hi) with the corners bounding each solid collider on an
- * entity, in its own frame: a box's, a sphere's and an upright capsule's.
+ * entity, in its own frame and unscaled, as collision::forEachColliderShape()
+ * reads them: a box's, a sphere's and an upright capsule's.
  * @param e the entity
  * @param fn what to call
  */
 template <typename TFn>
 void forEachSolid(const Entity& e, TFn&& fn)
 {
-  if (const auto* box = e.getComponent<const BoxCollider3DComponent>();
-      box && !box->trigger)
-    fn(box->offset - 0.5f * box->size, box->offset + 0.5f * box->size);
+  collision::forEachColliderShape(
+      collision::Colliders::of(e),
+      glm::vec3(1.0f),
+      [&](const collision::ColliderShape& shape)
+      {
+        if (shape.trigger)
+          return;
 
-  if (const auto* sphere = e.getComponent<const SphereCollider3DComponent>();
-      sphere && !sphere->trigger)
-    fn(sphere->offset - glm::vec3(sphere->radius),
-       sphere->offset + glm::vec3(sphere->radius));
+        glm::vec3 half(0.0f);
 
-  if (const auto* capsule = e.getComponent<const CapsuleCollider3DComponent>();
-      capsule && !capsule->trigger)
-  {
-    const glm::vec3 half(capsule->radius,
-                         capsule->radius,
-                         std::max(0.5f * capsule->height, capsule->radius));
-    fn(capsule->offset - half, capsule->offset + half);
-  }
+        switch (shape.kind)
+        {
+        case collision::ColliderKind::Box:
+          half = 0.5f * shape.size;
+          break;
+        case collision::ColliderKind::Sphere:
+          half = glm::vec3(shape.size.x);
+          break;
+        case collision::ColliderKind::Capsule:
+          half = glm::vec3(shape.size.x,
+                           shape.size.x,
+                           std::max(0.5f * shape.size.y, shape.size.x));
+          break;
+        }
+
+        fn(shape.offset - half, shape.offset + half);
+      });
 }
 
 /**

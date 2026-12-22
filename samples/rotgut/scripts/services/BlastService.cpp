@@ -29,12 +29,9 @@ void BlastService::onExplosion(const ExplosionEvent& explosion)
     return;
 
   audio().playAt(BANG, explosion.position, 0.8f);
-  const Settings* settings = sceneData<const Settings>();
+  const Settings& settings = requireSceneData<const Settings>();
 
-  if (!settings)
-    return;
-
-  const EffectsSpec& effects = settings->effects.getOrDefault();
+  const EffectsSpec& effects = settings.effects.getOrDefault();
   sfs::ParticleSpawnParams everyWay;
   everyWay.aimAlongVelocity = false;
   particles().burst(effects.blast, explosion.position, everyWay);

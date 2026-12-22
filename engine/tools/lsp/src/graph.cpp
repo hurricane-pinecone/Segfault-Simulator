@@ -189,9 +189,8 @@ struct FileWalk : lint::LintFile
 };
 
 // The SFS API calls the export reads, which are a site's "via".
-constexpr std::array<std::string_view, 41> API_NAMES = {"addComponent",
+constexpr std::array<std::string_view, 39> API_NAMES = {"addComponent",
                                                         "addRelation",
-                                                        "addSceneData",
                                                         "addTag",
                                                         "broadcast",
                                                         "childrenOf",
@@ -220,11 +219,10 @@ constexpr std::array<std::string_view, 41> API_NAMES = {"addComponent",
                                                         "relations",
                                                         "removeComponent",
                                                         "removeRelation",
-                                                        "removeSceneData",
                                                         "request",
                                                         "requester",
+                                                        "requireSceneData",
                                                         "respond",
-                                                        "sceneData",
                                                         "send",
                                                         "source",
                                                         "target",
@@ -1034,7 +1032,7 @@ void GraphBuilder::readCall(FileWalk& walk, TSNode call)
   if (name == "getComponent" || name == "tryGetComponent" || name == "finder" ||
       (name == "find" && walk.isRegistryCall(call)))
     addAccessEdge(walk, call, first, NodeKind::Component, name);
-  else if (name == "sceneData")
+  else if (name == "requireSceneData")
     addAccessEdge(walk, call, first, NodeKind::SceneData, name);
   else if (name == "hasComponent")
     addTypeEdge(
@@ -1054,11 +1052,6 @@ void GraphBuilder::readCall(FileWalk& walk, TSNode call)
   else if (name == "removeComponent")
     addTypeEdge(
         walk, call, first, NodeKind::Component, EdgeKind::Removes, name);
-  else if (name == "addSceneData")
-    addTypeEdge(walk, call, first, NodeKind::SceneData, EdgeKind::Adds, name);
-  else if (name == "removeSceneData")
-    addTypeEdge(
-        walk, call, first, NodeKind::SceneData, EdgeKind::Removes, name);
   else if (name == "consumer" ||
            (std::find(HANDLER_REGISTRATIONS.begin(),
                       HANDLER_REGISTRATIONS.end(),

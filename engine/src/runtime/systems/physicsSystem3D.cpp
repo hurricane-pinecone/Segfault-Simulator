@@ -14,9 +14,10 @@
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/rendering/camera.h"
+#include "engine/core/sceneData/gravity.h"
 #include "engine/core/sceneData/physicsLayers3D.h"
-#include "engine/core/util/functionRef.h"
 #include "engine/core/util/profiling.h"
+#include "engine/runtime/collision/colliderShapes.h"
 #include "engine/runtime/facilities/physics3D.h"
 #include "engine/runtime/facilities/time.h"
 #include "engine/runtime/sceneManager/scene.h"
@@ -229,29 +230,11 @@ glm::quat toGlm(JPH::QuatArg q)
 // --- what a body is made of
 // -----------------------------------------------------
 
-struct ColliderDesc
-{
-  enum class Kind
-  {
-    Box,
-    Sphere,
-    Capsule,
-  };
-  Kind kind = Kind::Box;
-  glm::vec3 size{0.0f}; // box: full size; sphere: x = radius; capsule: x =
-                        // radius, y = height
-  glm::vec3 offset{0.0f};
-  bool trigger = false;
-  int layer = 0;
-
-  bool operator==(const ColliderDesc&) const = default;
-};
-
 // Everything a body is built from. A change means rebuilding the body; a move
 // (position, rotation) doesn't.
 struct BodyDesc
 {
-  std::vector<ColliderDesc>
+  std::vector<collision::ColliderShape>
       colliders; // already scaled by the entity's world scale
   glm::vec3 scale{1.0f};
   JPH::EMotionType motion = JPH::EMotionType::Static;
@@ -281,108 +264,55 @@ int lowestLayer(const BodyDesc& desc)
 {
   int lowest = 31;
 
-  for (const ColliderDesc& collider : desc.colliders)
+  for (const collision::ColliderShape& collider : desc.colliders)
     lowest = std::min(lowest, std::clamp(collider.layer, 0, 31));
 
   return desc.colliders.empty() ? 0 : lowest;
-}
-
-glm::vec3 worldScale(const glm::mat4& world)
-{
-  return {glm::length(glm::vec3(world[0])),
-          glm::length(glm::vec3(world[1])),
-          glm::length(glm::vec3(world[2]))};
 }
 
 // The components an entity's body is made from (null: it hasn't that one).
 // Kept with the body: a component stays where it is until it's removed.
 struct Parts
 {
-  const BoxCollider3DComponent* box = nullptr;
-  const SphereCollider3DComponent* sphere = nullptr;
-  const CapsuleCollider3DComponent* capsule = nullptr;
+  collision::Colliders colliders;
   const RigidBody3DComponent* rigid = nullptr;
   const CharacterController3DComponent* controller = nullptr;
 
   static Parts of(const Entity& entity)
   {
     Parts parts;
-    parts.box = entity.getComponent<BoxCollider3DComponent>();
-    parts.sphere = entity.getComponent<SphereCollider3DComponent>();
-    parts.capsule = entity.getComponent<CapsuleCollider3DComponent>();
+    parts.colliders = collision::Colliders::of(entity);
     parts.rigid = entity.getComponent<RigidBody3DComponent>();
     parts.controller = entity.getComponent<CharacterController3DComponent>();
     return parts;
   }
 
-  bool anyCollider() const { return box || sphere || capsule; }
+  bool anyCollider() const { return colliders.any(); }
   // A character: a controller, and the capsule it moves as.
-  bool character() const { return controller && capsule; }
+  bool character() const { return controller && colliders.capsule; }
   bool operator==(const Parts&) const = default;
 };
-
-// Calls `fn` with each collider, scaled by `s`, in a fixed order (box,
-// sphere, capsule).
-template <typename Fn>
-void forEachCollider(const Parts& parts, const glm::vec3& s, Fn&& fn)
-{
-  if (const BoxCollider3DComponent* box = parts.box)
-    fn(ColliderDesc{.kind = ColliderDesc::Kind::Box,
-                    .size = box->size * s,
-                    .offset = box->offset * s,
-                    .trigger = box->trigger,
-                    .layer = box->layer});
-
-  if (const SphereCollider3DComponent* sphere = parts.sphere)
-    fn(ColliderDesc{
-        .kind = ColliderDesc::Kind::Sphere,
-        .size = glm::vec3(sphere->radius * std::max({s.x, s.y, s.z}), 0, 0),
-        .offset = sphere->offset * s,
-        .trigger = sphere->trigger,
-        .layer = sphere->layer});
-
-  if (const CapsuleCollider3DComponent* capsule = parts.capsule)
-    fn(ColliderDesc{
-        .kind = ColliderDesc::Kind::Capsule,
-        .size = glm::vec3(
-            capsule->radius * std::max(s.x, s.y), capsule->height * s.z, 0),
-        .offset = capsule->offset * s,
-        .trigger = capsule->trigger,
-        .layer = capsule->layer});
-}
-
-// Whether a snapshot holds a body: a solid one that isn't dynamic, which
-// staticRevision() follows.
-bool inSnapshots(const BodyDesc& desc)
-{
-  return desc.motion != JPH::EMotionType::Dynamic && !desc.sensor;
-}
-
-bool sameScale(const glm::vec3& a, const glm::vec3& b)
-{
-  const glm::vec3 tolerance = 1e-4f * glm::max(glm::abs(b), glm::vec3(1.0f));
-  return glm::all(glm::lessThanEqual(glm::abs(a - b), tolerance));
-}
 
 std::optional<BodyDesc> describe(const Parts& parts, const glm::mat4& world)
 {
   BodyDesc desc;
-  desc.scale = worldScale(world);
-  forEachCollider(parts,
-                  desc.scale,
-                  [&](const ColliderDesc& collider)
-                  { desc.colliders.push_back(collider); });
+  desc.scale = collision::worldScale(world);
+  collision::forEachColliderShape(parts.colliders,
+                                  desc.scale,
+                                  [&](const collision::ColliderShape& collider)
+                                  { desc.colliders.push_back(collider); });
 
   if (desc.colliders.empty())
     return std::nullopt;
 
   // A trigger body detects rather than blocks; a mix of triggers and solid
   // colliders on one entity stays solid.
-  desc.sensor = std::all_of(desc.colliders.begin(),
-                            desc.colliders.end(),
-                            [](const ColliderDesc& c) { return c.trigger; });
+  desc.sensor =
+      std::all_of(desc.colliders.begin(),
+                  desc.colliders.end(),
+                  [](const collision::ColliderShape& c) { return c.trigger; });
 
-  if (parts.controller && !parts.capsule)
+  if (parts.controller && !parts.colliders.capsule)
   {
     static bool warned = false;
 
@@ -430,14 +360,15 @@ bool matches(const Parts& parts, const BodyDesc& desc)
 {
   std::size_t count = 0;
   bool same = true;
-  forEachCollider(parts,
-                  desc.scale,
-                  [&](const ColliderDesc& collider)
-                  {
-                    same = same && count < desc.colliders.size() &&
-                           desc.colliders[count] == collider;
-                    ++count;
-                  });
+  collision::forEachColliderShape(parts.colliders,
+                                  desc.scale,
+                                  [&](const collision::ColliderShape& collider)
+                                  {
+                                    same = same &&
+                                           count < desc.colliders.size() &&
+                                           desc.colliders[count] == collider;
+                                    ++count;
+                                  });
 
   if (!same || count != desc.colliders.size())
     return false;
@@ -458,6 +389,13 @@ bool matches(const Parts& parts, const BodyDesc& desc)
          a.angularDamping == b.angularDamping &&
          a.gravityScale == b.gravityScale && a.maxSpeed == b.maxSpeed &&
          a.lockRotation == b.lockRotation && a.touchStatic == b.touchStatic;
+}
+
+// Whether two scales are the same, within rounding.
+bool sameScale(const glm::vec3& a, const glm::vec3& b)
+{
+  const glm::vec3 tolerance = 1e-4f * glm::max(glm::abs(b), glm::vec3(1.0f));
+  return glm::all(glm::lessThanEqual(glm::abs(a - b), tolerance));
 }
 
 bool sameTransform(const TransformComponent& a, const TransformComponent& b)
@@ -570,7 +508,7 @@ struct Chain
   }
 };
 
-JPH::RefConst<JPH::Shape> createShape(const ColliderDesc& collider)
+JPH::RefConst<JPH::Shape> createShape(const collision::ColliderShape& collider)
 {
   JPH::ShapeSettings::ShapeResult result;
   JPH::Quat rotation = JPH::Quat::sIdentity();
@@ -578,7 +516,7 @@ JPH::RefConst<JPH::Shape> createShape(const ColliderDesc& collider)
 
   switch (collider.kind)
   {
-  case ColliderDesc::Kind::Box:
+  case collision::ColliderKind::Box:
   {
     const glm::vec3 half = glm::max(collider.size * 0.5f, glm::vec3(MIN));
     const float convexRadius = std::min(
@@ -586,10 +524,10 @@ JPH::RefConst<JPH::Shape> createShape(const ColliderDesc& collider)
     result = JPH::BoxShapeSettings(toJolt(half), convexRadius).Create();
     break;
   }
-  case ColliderDesc::Kind::Sphere:
+  case collision::ColliderKind::Sphere:
     result = JPH::SphereShapeSettings(std::max(collider.size.x, MIN)).Create();
     break;
-  case ColliderDesc::Kind::Capsule:
+  case collision::ColliderKind::Capsule:
   {
     const float radius = std::max(collider.size.x, MIN);
     const float halfCylinder = std::max(collider.size.y * 0.5f - radius, MIN);
@@ -632,7 +570,7 @@ JPH::RefConst<JPH::Shape> createShape(const BodyDesc& desc)
 
   JPH::StaticCompoundShapeSettings compound;
 
-  for (const ColliderDesc& collider : desc.colliders)
+  for (const collision::ColliderShape& collider : desc.colliders)
     if (JPH::RefConst<JPH::Shape> shape = createShape(collider))
       compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), shape);
 
@@ -907,8 +845,6 @@ struct PhysicsSystem3D::Impl
   double accumulator = 0.0;
   bool optimised = false;
   uint64_t revision = 1; // (bodies added, removed or rebuilt, statics moved)
-  // Static bodies added, removed, rebuilt or moved.
-  uint64_t staticRevision = 1;
 
   // The registry's component and hierarchy link changes as of the last
   // update, and whether any collider was on an entity without a transform
@@ -975,8 +911,7 @@ struct PhysicsSystem3D::Impl
                  broadPhaseLayers,
                  layerVsBroadPhase,
                  layerPairs);
-    physics.SetGravity(
-        JPH::Vec3(0.0f, 0.0f, -facility::Physics3D::STANDARD_GRAVITY));
+    physics.SetGravity(JPH::Vec3(0.0f, 0.0f, -STANDARD_GRAVITY));
     physics.SetContactListener(&contacts);
   }
 
@@ -1050,8 +985,8 @@ struct PhysicsSystem3D::Impl
     {
       BodyDesc grown = desc;
 
-      for (ColliderDesc& collider : grown.colliders)
-        collider.size += collider.kind == ColliderDesc::Kind::Capsule
+      for (collision::ColliderShape& collider : grown.colliders)
+        collider.size += collider.kind == collision::ColliderKind::Capsule
                              ? glm::vec3(PROXY_MARGIN, 2.0f * PROXY_MARGIN, 0)
                              : glm::vec3(2.0f * PROXY_MARGIN);
 
@@ -1143,7 +1078,7 @@ struct PhysicsSystem3D::Impl
     record.reach = glm::length(
         glm::max(toGlm(bounds.mMin.Abs()), toGlm(bounds.mMax.Abs())));
 
-    for (const ColliderDesc& collider : record.desc.colliders)
+    for (const collision::ColliderShape& collider : record.desc.colliders)
       record.layers |= 1u << std::clamp(collider.layer, 0, 31);
 
     if (record.desc.character)
@@ -1173,7 +1108,6 @@ struct PhysicsSystem3D::Impl
     watchesStale = true;
     entityByBody[id.GetIndexAndSequenceNumber()] = entity;
     ++revision;
-    staticRevision += inSnapshots(records.back().desc) ? 1 : 0;
     changed = true;
     return true;
   }
@@ -1230,8 +1164,8 @@ struct PhysicsSystem3D::Impl
 
     // Only what touches the bottom of its capsule holds it up: a wall it
     // brushes doesn't. (In the shape's frame: its lower sphere's middle.)
-    for (const ColliderDesc& collider : record.desc.colliders)
-      if (collider.kind == ColliderDesc::Kind::Capsule)
+    for (const collision::ColliderShape& collider : record.desc.colliders)
+      if (collider.kind == collision::ColliderKind::Capsule)
       {
         const float bottom = collider.offset.z - 0.5f * collider.size.y;
         settings->mSupportingVolume =
@@ -1608,7 +1542,6 @@ struct PhysicsSystem3D::Impl
     if (record.pendingMove)
       --pendingCount;
 
-    staticRevision += inSnapshots(record.desc) ? 1 : 0;
     slots[record.entity.getId()] = -1;
 
     if (slot + 1 != static_cast<int>(records.size()))
@@ -1621,62 +1554,6 @@ struct PhysicsSystem3D::Impl
     ++revision;
     changed = true;
     watchesStale = true;
-  }
-
-  // A frozen copy of the bodies snapshots hold, of the entities `include`
-  // accepts.
-  std::shared_ptr<const CollisionWorld3D>
-  snapshot(FunctionRef<bool(const Entity&)> include) const
-  {
-    std::vector<CollisionWorld3D::Body> bodies;
-    bodies.reserve(records.size());
-
-    for (const Impl::Record& record : records)
-    {
-      if (!inSnapshots(record.desc) || !include(record.entity))
-        continue;
-
-      CollisionWorld3D::Body body;
-      body.id = record.entity.getId();
-      body.layer = 31;
-      const TransformComponent pose =
-          TransformComponent::fromMatrix(record.lastWorld);
-      body.position = pose.position;
-      body.rotation = pose.rotation;
-
-      for (const ColliderDesc& collider : record.desc.colliders)
-      {
-        if (collider.trigger)
-          continue;
-
-        body.layer =
-            std::min(body.layer,
-                     static_cast<uint32_t>(std::clamp(collider.layer, 0, 31)));
-        CollisionShape3D shape;
-        shape.offset = collider.offset;
-        shape.size = collider.size;
-
-        switch (collider.kind)
-        {
-        case ColliderDesc::Kind::Box:
-          shape.kind = CollisionShape3D::Kind::Box;
-          break;
-        case ColliderDesc::Kind::Sphere:
-          shape.kind = CollisionShape3D::Kind::Sphere;
-          break;
-        case ColliderDesc::Kind::Capsule:
-          shape.kind = CollisionShape3D::Kind::Capsule;
-          break;
-        }
-
-        body.shapes.push_back(shape);
-      }
-
-      if (!body.shapes.empty())
-        bodies.push_back(std::move(body));
-    }
-
-    return std::make_shared<const CollisionWorld3D>(bodies);
   }
 
   Entity entityOf(JPH::uint32 body) const
@@ -1794,9 +1671,13 @@ struct PhysicsSystem3D::Impl
       for (const Chain::Link& link : record.chain.links)
         watch(link.transform, sizeof(TransformComponent), slot);
 
-      watch(record.parts.box, sizeof(BoxCollider3DComponent), slot);
-      watch(record.parts.sphere, sizeof(SphereCollider3DComponent), slot);
-      watch(record.parts.capsule, sizeof(CapsuleCollider3DComponent), slot);
+      watch(record.parts.colliders.box, sizeof(BoxCollider3DComponent), slot);
+      watch(record.parts.colliders.sphere,
+            sizeof(SphereCollider3DComponent),
+            slot);
+      watch(record.parts.colliders.capsule,
+            sizeof(CapsuleCollider3DComponent),
+            slot);
       watch(record.parts.rigid, sizeof(RigidBody3DComponent), slot);
     }
 
@@ -1896,7 +1777,7 @@ struct PhysicsSystem3D::Impl
     // (A turned matrix's scale comes out a little different each time: only
     // a real change of scale rebuilds the body.)
     if (!matches(record.parts, record.desc) ||
-        (moved && !sameScale(worldScale(world), record.desc.scale)))
+        (moved && !sameScale(collision::worldScale(world), record.desc.scale)))
     {
       std::optional<BodyDesc> desc = describe(record.parts, world);
 
@@ -1969,7 +1850,6 @@ struct PhysicsSystem3D::Impl
                                       toJolt(pose.rotation),
                                       JPH::EActivation::DontActivate);
       ++revision;
-      staticRevision += record.desc.sensor ? 0 : 1;
       changed = true;
       break;
     case JPH::EMotionType::Kinematic:
@@ -2426,6 +2306,11 @@ PhysicsSystem3D::~PhysicsSystem3D() = default;
 void PhysicsSystem3D::setGravity(const glm::vec3& gravity)
 {
   m->physics.SetGravity(toJolt(gravity));
+
+  if (!registry)
+    return;
+
+  registry->requireSceneData<Gravity>().acceleration = gravity;
 }
 
 glm::vec3 PhysicsSystem3D::gravity() const
@@ -2445,11 +2330,16 @@ void PhysicsSystem3D::update(double deltaTime)
 
   {
     SFS_PROFILE_SCOPE("physics3D/sync");
-    // (The scene's layer matrix, as of this update: none, every layer meets.)
-    const PhysicsLayers3D* layers =
-        registry->sceneData<const PhysicsLayers3D>();
+    // The scene's layer matrix and gravity, as of this update (a game or the
+    // editor may have set its gravity without physics).
     m->layerPairs.ignores =
-        layers ? layers->ignores : std::array<uint32_t, 32>{};
+        registry->requireSceneData<const PhysicsLayers3D>().ignores;
+    const glm::vec3 pull =
+        registry->requireSceneData<const Gravity>().acceleration;
+
+    if (toGlm(m->physics.GetGravity()) != pull)
+      m->physics.SetGravity(toJolt(pull));
+
     m->syncRagdolls(*registry);
     m->sync(*registry, static_cast<float>(deltaTime));
     m->syncJoints(*registry);
@@ -2718,19 +2608,6 @@ bool PhysicsSystem3D::hasBody(const Entity& entity) const
 }
 
 uint64_t PhysicsSystem3D::revision() const { return m->revision; }
-
-std::shared_ptr<const CollisionWorld3D> PhysicsSystem3D::snapshot() const
-{
-  return m->snapshot([](const Entity&) { return true; });
-}
-
-std::shared_ptr<const CollisionWorld3D>
-PhysicsSystem3D::snapshot(FunctionRef<bool(const Entity&)> include) const
-{
-  return m->snapshot(include);
-}
-
-uint64_t PhysicsSystem3D::staticRevision() const { return m->staticRevision; }
 
 const std::vector<Contact3D>& PhysicsSystem3D::contactsBegun() const
 {

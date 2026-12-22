@@ -52,8 +52,8 @@ Each accessor returns a small handle in `sfs::facility::`, declared in
 
 | Accessor | Behind it | Queries | Commands |
 | --- | --- | --- | --- |
-| `physics()` | `PhysicsSystem3D` | `raycast(ray, max)`, `raycastAll(ray, out, max)` (every body along it, nearest first: a shot that goes through), `overlap(shape, position, rotation, out, filter)`, `overlaps(shape, position, rotation, filter)`, `snapshot()`, `snapshot(include)`, `revision()`, `staticRevision()`, `hasBody(e)`, `velocity(e)`, `angularVelocity(e)`, `sleeping(e)`, `gravity()` | `addForce`, `addImpulse`, `addImpulseAt`, `addExplosionImpulse`, `launch` (a character's jump or throw), `setGravity` |
-| `navigation()` | `NavigationSystem` | per agent: `isAgent`, `state`, `solid`, `handDriven`, `pose`, `speed`, `along`, `curvature`, `hitchAngle`, `path`, `spec`, `counters`, `footprint`, `schedule`, `ranksAbove(a, b)`, `ahead`, `standHit(agent, pose, ask)`, `standsClear(agent, pose, ask)`, `standCheck(agent, ask)` (worker-safe), `touchesAlong(agent, from, hitch, segments)`, `worldFor(agent, ask)` (worker-safe); the world: `world()` (worker-safe), `settings()`, `coarseGraph()`, `coarseEdges()`, `laneGraph(name)`, `scheduler()` | per agent: `requestGoal(s)`, `setPath`, `cancel`, `setControls`, `takeWheel`, `handBack`, `setPlanning`, `cooperate`, `refresh`, `planAhead`, `planNow`; the world: `setLaneGraph`, `setCoarseEdges`, `setCostLayer`, `setGround`, `setPriorityProvider`, `setRigProvider`, `setSpace` |
+| `physics()` | `PhysicsSystem3D` | `raycast(ray, max)`, `raycastAll(ray, out, max)` (every body along it, nearest first: a shot that goes through), `overlap(shape, position, rotation, out, filter)`, `overlaps(shape, position, rotation, filter)`, `revision()`, `hasBody(e)`, `velocity(e)`, `angularVelocity(e)`, `sleeping(e)`, `gravity()` | `addForce`, `addImpulse`, `addImpulseAt`, `addExplosionImpulse`, `launch` (a character's jump or throw), `setGravity` (writes the scene's `Gravity` scene data, which anything deriving motion from weight reads with `requireSceneData<const sfs::Gravity>()`, physics or not) |
+| `navigation()` | `NavigationSystem` | per agent: `isAgent`, `state`, `solid`, `handDriven`, `pose`, `speed`, `along`, `curvature`, `hitchAngle`, `path`, `spec`, `counters`, `footprint`, `schedule`, `ranksAbove(a, b)`, `ahead`, `standHit(agent, pose, ask)`, `standsClear(agent, pose, ask)`, `standCheck(agent, ask)` (worker-safe), `touchesAlong(agent, from, hitch, segments)`, `worldFor(agent, ask)` (worker-safe); the world: `world()` (worker-safe: the costmap, the overlay, the cost layers and the planning state), `shapes(rect)` (the obstacle shapes meeting an area, from the costmap), `settings()`, `laneGraph(name)`, `scheduler()`, `planningState()` | per agent: `requestGoal(s)`, `setPath`, `cancel`, `setControls`, `takeWheel`, `handBack`, `setPlanning`, `cooperate`, `refresh`, `planAhead`, `planNow`; the world: `setLaneGraph`, `setCostLayer`, `setGround`, `setRigProvider` |
 | `graphics()` | `RenderSystem` | `module<T>()` (the engine's render modules: grass, puddles, particles, UI...; or a game's own), `stats()`, `visualStyle()`, `temporalAntiAliasing()`, `renderScale()`, `headless()` (nothing drawn is seen: a [headless run](../headless/index.md), or a scene that doesn't render) | `addModule<T>(args...)` (a game's own module), `updateTexture(texture, from, to)`, `setVisualStyle(name)`, `setTemporalAntiAliasing(on)` (over the scene's and its style's; empty: theirs), `setRenderScale(scale)` (the 3D scene's share of the window's resolution, each way: [render scale](../rendering/backends/index.md#render-scale)) |
 | `decals()` | the scene's `DecalModule` | `available()` | `add(mark)` (a `DecalSpawn`, flat or [projected](../../core/particles/decals/index.md#projected-marks)), `setAtlasSize(texels)`, `setStainLayer(settings)` ([laying marks](../../core/particles/decals/index.md#laying-marks-directly)) |
 | `particles()` | the scene's `ParticleModule` | `available()` | `burst(effect, at, spawn, ground)` (`effect`: an `AssetRef<ParticleEffectAsset>`, a registered name or `"asset:<id>"`: [particles](../particles/index.md#effect-assets)) |
@@ -140,8 +140,8 @@ into real time.
 An answer about an entity the code reached is read-only, an `sfs::EntityView`
 ([relationships](../../core/relationships/index.md#what-a-lookup-gives-entityview)):
 a raycast's hit (`RaycastHit3D::entity`), a mesh pick's (`PickHit::entity`
-and `part`), the active camera (`cameras().active()`), the entity a
-snapshot's filter is shown (`snapshot([](const sfs::EntityView& e) { ... })`),
+and `part`), the active camera (`cameras().active()`), the entities an
+overlap finds (`physics().overlap(shape, at, rotation, out)`),
 and a navigation event's other agent (`nav::AgentEvent::other`). The facilities' questions
 about an entity (`velocity(e)`, `hasBody(e)`, `pose(agent)`, `speed(agent)`,
 `state(agent)`, `clips(animator)`, ...) take a view, so they answer for a
@@ -170,13 +170,13 @@ the cost of one lookup in a fixed table: get it where it's used.
   holding facilities for one call, is fine.
 - **The scene's thread only**: system updates, service handlers, object
   callbacks. A worker gets what a facility hands out to share, which is
-  immutable and ref-counted: `physics().snapshot()` (a `CollisionWorld3D`),
-  `navigation().scheduler()`, `navigation().laneGraph(name)`,
-  `navigation().coarseGraph()`. A job copies those, never the facility.
+  immutable and ref-counted: `navigation().world()` (its costmap snapshot,
+  `nav::CostmapSnapshot`), `navigation().scheduler()`,
+  `navigation().laneGraph(name)`. A job copies those, never the facility.
   Debug drawing is scene-thread only.
 - **Some answers point into the engine and are valid for this step only**:
   `navigation().path(agent)`, `navigation().spec(agent)`,
-  `navigation().settings()`, `navigation().coarseEdges()`,
+  `navigation().settings()`,
   `graphics().module<T>()`, `graphics().stats()`, `meshes().bounds(mesh)`,
   `meshes().positions(mesh)`, `cameras().rendered()`. Compare or read them
   now, never keep them. Anything that may outlive the step is a `shared_ptr`.
@@ -187,13 +187,13 @@ the cost of one lookup in a fixed table: get it where it's used.
 ```cpp
 void update(double) override
 {
-  // A job gets the snapshot and the scheduler, never the facilities.
-  std::shared_ptr<const sfs::CollisionWorld3D> solids = physics().snapshot();
+  // A job gets the costmap and the scheduler, never the facilities.
+  std::shared_ptr<const sfs::nav::CostmapSnapshot> map = navigation().world().map;
   std::shared_ptr<sfs::nav::PlanScheduler> scheduler = navigation().scheduler();
 
-  if (scheduler)
+  if (scheduler && map)
     m_job = scheduler->submitOne(owner, "fit check", deadline,
-        [solids](const std::atomic<bool>&) { return std::any(fits(*solids)); });
+        [map](const std::atomic<bool>&) { return std::any(fits(*map)); });
 }
 ```
 

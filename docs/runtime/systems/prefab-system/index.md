@@ -64,9 +64,9 @@ loads (`SceneSerializer::instantiate`; see [Scene files](../../serialization/ind
   included, with the same `PrefabInstanceComponent` / `PrefabLinkComponent`
   markers;
 - **colliders**: `PhysicsSystem3D` gives them bodies on its next update (a
-  collider without a `RigidBody3DComponent` is static), and so they're in its
-  `snapshot()`, which [navigation](../../navigation/index.md) plans against.
-  Nothing else needs telling;
+  collider without a `RigidBody3DComponent` is static), and
+  [navigation](../../navigation/index.md) reads them into its costmap at its
+  next update. Nothing else needs telling;
 - its **game object scripts** (`ScriptComponent`) are made and their
   `onCreate` run, as when a scene starts playing.
 

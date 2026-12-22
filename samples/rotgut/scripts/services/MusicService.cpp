@@ -18,8 +18,8 @@ void MusicService::create()
 
 void MusicService::onHordeSurge(const HordeSurgeEvent&)
 {
-  const Settings* settings = sceneData<const Settings>();
-  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
+  const Settings& settings = requireSceneData<const Settings>();
+  const ArenaSpec* arena = settings.arena.get();
 
   if (arena && !arena->surgeSound.empty())
     audio().play(arena->surgeSound, 0.8f);
@@ -36,8 +36,8 @@ void MusicService::onRunEnded(const RunEndedEvent&)
 
 void MusicService::onRunStarted(const RunStartedEvent&)
 {
-  const Settings* settings = sceneData<const Settings>();
-  const ArenaSpec* arena = settings ? settings->arena.get() : nullptr;
+  const Settings& settings = requireSceneData<const Settings>();
+  const ArenaSpec* arena = settings.arena.get();
 
   if (m_playing || !arena || arena->music.empty())
     return;

@@ -3,17 +3,23 @@
 #include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
 #include "engine/runtime/navigation/agentState.h"
+#include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/fleet.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/traffic.h"
 #include "engine/runtime/navigation/trafficState.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
+#include <vector>
 
 namespace sfs::nav
 {
@@ -62,7 +68,9 @@ void Fleet::drive(AgentId id, NavAgentState& a, float dt)
 
   const bool mayMoveOff = noteHolds(id, a, sched, dt);
 
-  if (sched.why == TrafficSchedule::Why::Solid)
+  if (a.wayTouched)
+    meetChange(id, a, sched, dt);
+  else if (sched.why == TrafficSchedule::Why::Solid)
     meetSolid(id, a, sched, dt);
   else if (sched.inTheWay && !a.toWaitSpot && mayMoveOff)
     moveOff(id, a, sched, dt);
@@ -112,6 +120,32 @@ void Fleet::follow(NavAgentState& a,
   ++a.pathId;
   a.stopAt = FOREVER;
   a.done = !a.hasPath();
+  a.wayTouched = false;
+}
+
+void Fleet::meetChange(AgentId id,
+                       NavAgentState& a,
+                       const TrafficSchedule& sched,
+                       float dt)
+{
+  if (std::abs(a.speed()) >= STILL)
+  {
+    brake(a, dt, sched.stopAt);
+    return;
+  }
+
+  ++a.counters.roundSolid;
+  a.wayTouched = false;
+  stand(a);
+
+  if (!a.gameLed())
+  {
+    ask(id, a, AgentWant::Trip);
+    return;
+  }
+
+  a.replanning = true;
+  event(AgentEvent::Kind::NeedsPlan, id, a.request);
 }
 
 void Fleet::meetSolid(AgentId id,
@@ -186,6 +220,7 @@ void Fleet::moveOff(AgentId id,
     event(AgentEvent::Kind::Yielding, id, a.request, sched.by);
 
   a.waitingFor = sched.by;
+  a.holdGoneFor = 0.0f;
   a.forTraffic = true;
   a.toWaitSpot = true;
   avoidNone(a);
@@ -204,14 +239,32 @@ bool Fleet::noteHolds(AgentId id,
   // the one it already waits for: it waits for that one.
   const bool waits = sched.why == Why::Reserved || sched.why == Why::Zone ||
                      (sched.why == Why::Body && sched.by == a.waitingFor);
-  const AgentId waitingFor = waits ? sched.by : 0;
+  const AgentId holder = waits ? sched.by : 0;
 
-  if (waitingFor && waitingFor != a.waitingFor)
-    event(AgentEvent::Kind::Yielding, id, a.request, waitingFor);
-  else if (!waitingFor && a.waitingFor)
-    event(AgentEvent::Kind::Resumed, id, a.request, a.waitingFor);
+  // A hold that's gone ends its wait only once it has stayed gone for
+  // resumeAfter: a reservation flickering at its edge as the one it waits
+  // for leaves is one wait, not many.
+  if (holder)
+  {
+    a.holdGoneFor = 0.0f;
 
-  a.waitingFor = waitingFor;
+    if (holder != a.waitingFor)
+      event(AgentEvent::Kind::Yielding, id, a.request, holder);
+
+    a.waitingFor = holder;
+  }
+  else if (a.waitingFor)
+  {
+    a.holdGoneFor += dt;
+
+    if (a.holdGoneFor >= m_settings.resumeAfter)
+    {
+      event(AgentEvent::Kind::Resumed, id, a.request, a.waitingFor);
+      a.waitingFor = 0;
+      a.holdGoneFor = 0.0f;
+    }
+  }
+
   // Whether it can move off as its claim told traffic this frame. The resets
   // below count from its next claim: otherwise one held by it, sent to a wait
   // spot as it couldn't, would be sent off at the same time as it.
@@ -295,6 +348,72 @@ void Fleet::reachEnd(AgentId id, NavAgentState& a)
   event(AgentEvent::Kind::Arrived, id, a.request);
 }
 
+void Fleet::recheck(NavAgentState& a)
+{
+  const std::shared_ptr<const CostmapSnapshot>& map = m_world.map;
+
+  if (!map || a.pathMap == map)
+    return;
+
+  const AgentPath* path = a.motion->path();
+
+  // With no way of its own left to drive, or about to be planned anew over
+  // this costmap, there's nothing to check.
+  if (!path || path->samples.empty() || a.done || a.wayTouched ||
+      a.motion->handDriven() || a.want != AgentWant::None)
+  {
+    a.pathMap = map;
+    return;
+  }
+
+  // A pose counts as touching only by what it didn't touch over the costmap
+  // the way was known clear over: what it was meant to meet, such as what it
+  // backs onto, or stood in at its start, isn't news.
+  const World now{.map = map, .state = m_state};
+  World before = now;
+  before.map = a.pathMap;
+  const uint64_t since = a.pathMap ? a.pathMap->revision() : 0;
+  const int mode = a.goals.empty() ? 0 : a.goals.front().mode;
+  const std::vector<AgentPath::Sample>& p = path->samples;
+  float next = 0.0f;
+
+  for (std::size_t k = std::min(a.motion->index(), p.size() - 1); k < p.size();
+       ++k)
+  {
+    if (p[k].s < next && k + 1 < p.size())
+      continue;
+
+    next = p[k].s + m_settings.recheckEvery;
+    m_recheckFeet.clear();
+    a.kind->footprintInto(a.spec, p[k].pose, p[k].hitch, m_recheckFeet);
+    Rect area = boundsOf(m_recheckFeet);
+    area.lo -= glm::vec2(CONTACT_TOLERANCE);
+    area.hi += glm::vec2(CONTACT_TOLERANCE);
+
+    if (a.pathMap && !map->changedSince(since, area))
+      continue;
+
+    const StandAsk ask{.hitch = p[k].hitch, .mode = mode, .others = false};
+    const std::optional<Hit> hit =
+        a.kind->standHit(a.spec, now, p[k].pose, ask);
+
+    if (!hit)
+      continue;
+
+    const std::optional<Hit> was =
+        before.map ? a.kind->standHit(a.spec, before, p[k].pose, ask)
+                   : std::nullopt;
+
+    if (was && was->id == hit->id && was->part == hit->part)
+      continue;
+
+    a.wayTouched = true;
+    break;
+  }
+
+  a.pathMap = map;
+}
+
 void Fleet::stand(NavAgentState& a)
 {
   a.pose = a.where();
@@ -318,7 +437,7 @@ void Fleet::standToPlan(AgentId id,
     return;
   }
 
-  if (m_world.space)
+  if (m_world.map)
     submit(id, a);
 }
 

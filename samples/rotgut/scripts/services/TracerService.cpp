@@ -30,13 +30,10 @@ void TracerService::create()
 
 void TracerService::onPelletFired(const PelletFiredEvent& fired)
 {
-  const Settings* settings = sceneData<const Settings>();
-
-  if (!settings)
-    return;
+  const Settings& settings = requireSceneData<const Settings>();
 
   const sfs::AssetRef<sfs::ParticleEffectAsset>& tracer =
-      settings->effects.getOrDefault().tracer;
+      settings.effects.getOrDefault().tracer;
   const sfs::ParticleEffectAsset* effect = tracer.get();
 
   if (!effect)
