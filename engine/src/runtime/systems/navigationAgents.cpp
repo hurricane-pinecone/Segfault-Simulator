@@ -17,6 +17,7 @@
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/geometric.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -54,6 +55,7 @@ bool sameParams(const nav::AgentSpec& a, const nav::AgentSpec& b)
                     c.lateralAccel,
                     c.shuttleSeconds,
                     c.mayReverse,
+                    c.reversePenalty,
                     c.modes,
                     c.room);
   };
@@ -121,6 +123,9 @@ std::optional<nav::AgentParams> NavigationSystem::paramsOf(Tracked& t)
   if (const std::string why = kind->paramsOf(agent, *c, *m_planning, p);
       !why.empty())
     return complain(why);
+
+  if (c->reversePenalty)
+    p.spec.reversePenalty = std::max(*c->reversePenalty, 1.0f);
 
   t.complaint.clear();
   return p;

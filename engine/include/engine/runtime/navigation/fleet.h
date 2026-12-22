@@ -96,7 +96,7 @@ public:
     int avoidTries = 2;
     /** The most search nodes a plan is ever given, however often it's searched
      * again. */
-    uint32_t budgetCap = 1u << 20;
+    uint32_t budgetCap = 1u << 18;
     /** Metres between the samples of an agent's claim. */
     float claimEvery = 1.0f;
     /** Seconds ahead an agent claims its way, and at least through its stopping
@@ -119,8 +119,9 @@ public:
     /**
      * Times a trip's search, out of its budget cap short of its goal, is grown
      * by asking again, its cap doubling each time (PlanAsk::mostDoublings).
+     * Then it gives up (AgentEvent::Kind::GaveUp).
      */
-    uint32_t mostDoublings = 3;
+    uint32_t mostDoublings = 0;
     /** Search nodes a plan is first given. */
     uint32_t nodeBudget = 20000;
     /** Seconds an agent stands still, not for traffic but for a stop its game

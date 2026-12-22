@@ -7,6 +7,7 @@
 #include "engine/runtime/navigation/vehicle/rig.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
 
+#include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_int2.hpp>
 #include <glm/glm/geometric.hpp>
@@ -17,6 +18,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -43,15 +45,16 @@ float ObstacleHeuristic::at(glm::vec2 p)
 
   const auto c = static_cast<uint32_t>(cell);
   settle(c);
+  const Cell& there = cellAt(c);
 
-  if (m_stamps[c] != m_stamp + 1)
+  if (there.state != CellState::Settled)
     return NEVER;
 
   // Kept on the low side of any way of the rig: an 8-connected way
   // overstates the line it stands for, and the pose and the goal may each be
   // anywhere in their cells.
   const float ends = OCTILE_END_CELLS * m_grid.cell * m_made.floor;
-  return std::max(m_g[c] / OCTILE_OVER - ends, 0.0f);
+  return std::max(there.g / OCTILE_OVER - ends, 0.0f);
 }
 
 void ObstacleHeuristic::blockersInto(std::vector<Hit>& out) const
@@ -86,11 +89,9 @@ void ObstacleHeuristic::blockersInto(std::vector<Hit>& out) const
         continue;
 
       const auto ni = static_cast<uint32_t>(m_grid.index(n.x, n.y));
-      const std::size_t block = static_cast<std::size_t>(n.y / BLOCK) *
-                                    static_cast<std::size_t>(m_blocksW) +
-                                static_cast<std::size_t>(n.x / BLOCK);
+      const Cell* cell = laidAt(n.x, n.y);
 
-      if (m_blockStamp[block] != m_stamp || std::isfinite(m_price[ni]))
+      if (!cell || std::isfinite(cell->price))
         continue;
 
       const glm::vec2 d = m_grid.centreOf(n.x, n.y) - m_startAt;
@@ -142,13 +143,12 @@ void ObstacleHeuristic::blockersInto(std::vector<Hit>& out) const
 
 std::size_t ObstacleHeuristic::bytes() const
 {
-  return m_blockStamp.capacity() * sizeof(uint32_t) +
+  return m_blockPage.capacity() * sizeof(uint32_t) +
+         m_blockStamp.capacity() * sizeof(uint32_t) +
          m_closed.capacity() * sizeof(uint32_t) +
-         m_g.capacity() * sizeof(float) + m_ground.capacity() * sizeof(float) +
-         m_open.capacity() * sizeof(Open) +
-         m_path.capacity() * sizeof(uint32_t) +
-         m_price.capacity() * sizeof(float) +
-         m_stamps.capacity() * sizeof(uint32_t);
+         m_ground.capacity() * sizeof(float) +
+         m_open.capacity() * sizeof(Open) + m_pages.size() * sizeof(Page) +
+         m_path.capacity() * sizeof(uint32_t);
 }
 
 void ObstacleHeuristic::reset(const RigCheck& rig,
@@ -228,38 +228,33 @@ void ObstacleHeuristic::reset(const RigCheck& rig,
   m_blocksW = (m_grid.w + BLOCK - 1) / BLOCK;
   const int blocksH = (m_grid.h + BLOCK - 1) / BLOCK;
 
-  // A new generation makes every stamp stale; at the counter's end they're
-  // all cleared once.
-  if (m_stamp >= std::numeric_limits<uint32_t>::max() - 4)
-  {
-    std::ranges::fill(m_stamps, 0u);
-    std::ranges::fill(m_blockStamp, 0u);
-    m_stamp = 0;
-  }
-
-  m_stamp += 2;
-  const std::size_t cells = m_grid.cells();
-
-  if (m_stamps.size() < cells)
-  {
-    m_stamps.resize(cells, 0);
-    m_g.resize(cells, 0.0f);
-    m_price.resize(cells, 0.0f);
-  }
-
   const std::size_t blocks =
       static_cast<std::size_t>(m_blocksW) * static_cast<std::size_t>(blocksH);
 
   if (m_blockStamp.size() < blocks)
+  {
+    m_blockPage.resize(blocks, 0);
     m_blockStamp.resize(blocks, 0);
+  }
 
+  // A new generation makes every stamp stale; at the counter's end they're
+  // all cleared once.
+  if (m_stamp == std::numeric_limits<uint32_t>::max())
+  {
+    std::ranges::fill(m_blockStamp, 0u);
+    m_stamp = 0;
+  }
+
+  ++m_stamp;
+  m_pagesUsed = 0;
   m_closed.clear();
   m_open.clear();
 
   for (const uint32_t g : m_goals)
   {
-    m_g[g] = 0.0f;
-    m_stamps[g] = m_stamp;
+    Cell& cell = cellAt(g);
+    cell.g = 0.0f;
+    cell.state = CellState::Open;
     m_open.push_back({.cell = g, .f = toStart(g), .g = 0.0f});
   }
 
@@ -280,7 +275,7 @@ int ObstacleHeuristic::routeInto(Pose2 start,
   auto cell = static_cast<uint32_t>(first);
   settle(cell);
 
-  if (m_stamps[cell] != m_stamp + 1)
+  if (cellAt(cell).state != CellState::Settled)
     return -1;
 
   // Down the field to a goal's cell, each step to the neighbour the cell's
@@ -295,7 +290,7 @@ int ObstacleHeuristic::routeInto(Pose2 start,
   {
     const int x = static_cast<int>(cell % w);
     const int y = static_cast<int>(cell / w);
-    const float here = priceOf(cell);
+    const Cell& at = cellAt(x, y);
     uint32_t next = cell;
     float least = NEVER;
 
@@ -307,20 +302,20 @@ int ObstacleHeuristic::routeInto(Pose2 start,
         continue;
 
       const auto ni = static_cast<uint32_t>(m_grid.index(n.x, n.y));
-      const float there = priceOf(ni);
+      const Cell& there = cellAt(n.x, n.y);
       const bool goalCell = std::ranges::find(m_goals, ni) != m_goals.end();
 
       // A goal's cell is open whatever it holds.
-      if (!std::isfinite(there) && !goalCell)
+      if (!std::isfinite(there.price) && !goalCell)
         continue;
 
       settle(ni);
 
-      if (m_stamps[ni] != m_stamp + 1 || m_g[ni] >= m_g[cell])
+      if (there.state != CellState::Settled || there.g >= at.g)
         continue;
 
       const float length = (k < 4 ? 1.0f : SQRT2) * m_grid.cell;
-      const float through = m_g[ni] + length * std::min(here, there);
+      const float through = there.g + length * std::min(at.price, there.price);
 
       if (through < least)
       {
@@ -377,9 +372,10 @@ int ObstacleHeuristic::routeInto(Pose2 start,
   {
     std::size_t to = from + 1;
 
-    while (to < last && sight(pointOf(from),
-                              pointOf(to + 1),
-                              m_g[m_path[from]] - m_g[m_path[to + 1]] + slack))
+    while (to < last &&
+           sight(pointOf(from),
+                 pointOf(to + 1),
+                 cellAt(m_path[from]).g - cellAt(m_path[to + 1]).g + slack))
       ++to;
 
     const glm::vec2 p = pointOf(to);
@@ -398,6 +394,14 @@ int ObstacleHeuristic::routeInto(Pose2 start,
 
   out.back().pose = end;
   return goal;
+}
+
+float ObstacleHeuristic::widestCell(const RigCheck& rig)
+{
+  // The band of centres a thin solid shuts must be as wide as a diagonal step
+  // from one to the next.
+  const float out = (rig.map ? 2.0f * rig.map->slack() : 0.0f) + DISTANCE_STEP;
+  return glm::max(rig.inscribed - out, 0.0f) / (2.0f * HALF_DIAGONAL);
 }
 
 float ObstacleHeuristic::cellPrice(int x, int y, float ground) const
@@ -462,6 +466,11 @@ void ObstacleHeuristic::layBlock(std::size_t block)
       static_cast<int>(block / static_cast<std::size_t>(m_blocksW)) * BLOCK;
   const int w = std::min(BLOCK, m_grid.w - x0);
   const int h = std::min(BLOCK, m_grid.h - y0);
+
+  if (m_pagesUsed == m_pages.size())
+    m_pages.push_back(std::make_unique<Page>());
+
+  Page& page = *m_pages[m_pagesUsed];
   const glm::vec2 origin =
       m_grid.origin +
       glm::vec2(static_cast<float>(x0), static_cast<float>(y0)) * m_grid.cell;
@@ -473,9 +482,10 @@ void ObstacleHeuristic::layBlock(std::size_t block)
       const float ground =
           m_ground[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
                    static_cast<std::size_t>(x)];
-      m_price[m_grid.index(x0 + x, y0 + y)] = cellPrice(x0 + x, y0 + y, ground);
+      page[inPage(x, y)] = {.price = cellPrice(x0 + x, y0 + y, ground)};
     }
 
+  m_blockPage[block] = m_pagesUsed++;
   m_blockStamp[block] = m_stamp;
 }
 
@@ -500,12 +510,9 @@ bool ObstacleHeuristic::opensNearStart(glm::vec2 start)
     {
       const int cx = r.lo.x + x;
       const int cy = r.lo.y + y;
-      const std::size_t i = m_grid.index(cx, cy);
-      const std::size_t block = static_cast<std::size_t>(cy / BLOCK) *
-                                    static_cast<std::size_t>(m_blocksW) +
-                                static_cast<std::size_t>(cx / BLOCK);
+      const Cell* cell = laidAt(cx, cy);
 
-      if (m_blockStamp[block] != m_stamp || std::isfinite(m_price[i]))
+      if (!cell || std::isfinite(cell->price))
         continue;
 
       const float ground =
@@ -519,40 +526,30 @@ bool ObstacleHeuristic::opensNearStart(glm::vec2 start)
   return false;
 }
 
-float ObstacleHeuristic::priceOf(uint32_t cell)
-{
-  const auto w = static_cast<uint32_t>(m_grid.w);
-  const std::size_t block = static_cast<std::size_t>((cell / w) / BLOCK) *
-                                static_cast<std::size_t>(m_blocksW) +
-                            static_cast<std::size_t>((cell % w) / BLOCK);
-
-  if (m_blockStamp[block] != m_stamp)
-    layBlock(block);
-
-  return m_price[cell];
-}
-
 void ObstacleHeuristic::settle(uint32_t target)
 {
   const auto w = static_cast<uint32_t>(m_grid.w);
 
-  while (m_stamps[target] != m_stamp + 1 && !m_open.empty())
+  const Cell& wanted = cellAt(target);
+
+  while (wanted.state != CellState::Settled && !m_open.empty())
   {
     std::ranges::pop_heap(m_open, std::greater<>());
     const Open o = m_open.back();
     m_open.pop_back();
 
-    // A cell settled already, or reached more cheaply since: lazy deletion.
-    if (m_stamps[o.cell] != m_stamp || o.g != m_g[o.cell])
-      continue;
-
-    m_stamps[o.cell] = m_stamp + 1;
-    m_closed.push_back(o.cell);
     const int x = static_cast<int>(o.cell % w);
     const int y = static_cast<int>(o.cell / w);
+    Cell& cell = cellAt(x, y);
+
+    // A cell settled already, or reached more cheaply since: lazy deletion.
+    if (cell.state != CellState::Open || o.g != cell.g)
+      continue;
+
+    cell.state = CellState::Settled;
+    m_closed.push_back(o.cell);
     // A goal's cell is open whatever it holds, so a step from it pays its
     // neighbour's price.
-    const float here = priceOf(o.cell);
 
     for (int k = 0; k < 8; ++k)
     {
@@ -561,26 +558,22 @@ void ObstacleHeuristic::settle(uint32_t target)
       if (!m_grid.contains(n))
         continue;
 
-      const auto ni = static_cast<uint32_t>(m_grid.index(n.x, n.y));
+      Cell& there = cellAt(n.x, n.y);
 
-      if (m_stamps[ni] == m_stamp + 1)
-        continue;
-
-      const float there = priceOf(ni);
-
-      if (!std::isfinite(there))
+      if (there.state == CellState::Settled || !std::isfinite(there.price))
         continue;
 
       // The step's price is the cheaper end's: the way between them may
       // cross either cell's ground.
       const float length = (k < 4 ? 1.0f : SQRT2) * m_grid.cell;
-      const float g = o.g + length * std::min(here, there);
+      const float g = o.g + length * std::min(cell.price, there.price);
 
-      if (m_stamps[ni] == m_stamp && m_g[ni] <= g)
+      if (there.state == CellState::Open && there.g <= g)
         continue;
 
-      m_g[ni] = g;
-      m_stamps[ni] = m_stamp;
+      const auto ni = static_cast<uint32_t>(m_grid.index(n.x, n.y));
+      there.g = g;
+      there.state = CellState::Open;
       m_open.push_back({.cell = ni, .f = g + toStart(ni), .g = g});
       std::ranges::push_heap(m_open, std::greater<>());
     }
@@ -619,7 +612,7 @@ bool ObstacleHeuristic::sight(glm::vec2 a, glm::vec2 b, float most)
 
   const auto ia = static_cast<uint32_t>(m_grid.index(c.x, c.y));
   const auto ib = static_cast<uint32_t>(m_grid.index(cb.x, cb.y));
-  float before = priceOf(ia);
+  float before = cellAt(c.x, c.y).price;
   float cost = 0.0f;
   float t = 0.0f;
   const int mostCells = std::abs(cb.x - c.x) + std::abs(cb.y - c.y) + 1;
@@ -630,7 +623,7 @@ bool ObstacleHeuristic::sight(glm::vec2 a, glm::vec2 b, float most)
       return false;
 
     const auto i = static_cast<uint32_t>(m_grid.index(c.x, c.y));
-    const float price = priceOf(i);
+    const float price = cellAt(c.x, c.y).price;
 
     // Only the line's own ends may stand in a shut cell: a goal's cell is
     // open whatever it holds.

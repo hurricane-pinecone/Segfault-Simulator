@@ -647,6 +647,36 @@ int main()
     CHECK(f.counters(1).plans == 1);
   }
 
+  TEST("an agent whose search runs out of its budget should say so once, "
+       "never that it's blocked, and stand")
+  {
+    Fleet::Settings settings = deterministic();
+    settings.nodeBudget = 1;
+    settings.budgetCap = 1;
+    settings.mostDoublings = 0;
+    TestFleet f(settings);
+    // A deep dead end it stands nose in, too narrow to turn round in, so no
+    // single curve gets it out.
+    f.setWorld({.map = Costmap::build(std::vector<Shape>{
+                    wall({5.0f, -3.0f}, {6.0f, 3.0f}, 7),
+                    wall({-25.0f, 2.0f}, {6.0f, 3.0f}, 8),
+                    wall({-25.0f, -3.0f}, {6.0f, -2.0f}, 9)})});
+    f.add(1, car(), {{0.0f, 0.0f}, 0.0f});
+    f.requestGoal(1, {.pose = {{22.0f, 0.0f}, 0.0f}});
+    std::vector<Fleet::Event> events;
+    run(f, 10.0f, &events);
+    const auto heard = [&events](AgentEvent::Kind kind)
+    {
+      return std::count_if(events.begin(),
+                           events.end(),
+                           [kind](const Fleet::Event& e)
+                           { return e.kind == kind; });
+    };
+    CHECK(heard(AgentEvent::Kind::GaveUp) == 1);
+    CHECK(heard(AgentEvent::Kind::Blocked) == 0);
+    CHECK(glm::length(f.pose(1).position) < 0.05f);
+  }
+
   TEST("an agent shut in a pen should be reported blocked, with blockers")
   {
     TestFleet f(deterministic());

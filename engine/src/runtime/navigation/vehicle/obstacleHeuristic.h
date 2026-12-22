@@ -8,6 +8,7 @@
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_int2.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -77,9 +78,10 @@ void faceCorner(std::vector<RouteCorner>& route, std::size_t k);
  * rig can reach is in a cell it reaches: a start it can't reach is out of
  * reach of every way of the rig too, the 2D relaxation's proof of Blocked.
  *
- * Memory: flat arrays over the plan's area (each cell's price, cost and
- * stamp, each block's stamp), a binary heap and the list of settled cells,
- * all reused and generation-stamped, so a new search allocates nothing once
+ * Memory: a page of cells (each one's price, cost and state) for each block
+ * the search comes to, so it's what a trip passes that's stored, never the
+ * whole of a wide map; each block's stamp and page; a binary heap and the list
+ * of settled cells. All are reused, so a new search allocates nothing once
  * they've grown. One serves one plan at a time.
  */
 class ObstacleHeuristic
@@ -166,10 +168,41 @@ public:
     return static_cast<uint32_t>(m_closed.size());
   }
 
+  /**
+   * The widest a rig's cells may be with a thin solid, a fence's rail, still
+   * shutting the cells along it: a cell is shut only where the rig touches
+   * from anywhere in it, so past this a way steps over the fence.
+   * @param rig the rig
+   * @return metres across a cell
+   */
+  static float widestCell(const RigCheck& rig);
+
   /** The most blockers blockersInto() hands back. */
   static constexpr std::size_t BLOCKER_MOST = 8;
 
 private:
+  /** What the search has made of a cell. */
+  enum class CellState : uint8_t
+  {
+    /** Not reached. */
+    Fresh,
+    /** Reached, its cost not yet known to be the least. */
+    Open,
+    /** Its cost is the least. */
+    Settled,
+  };
+
+  /** A cell the search has come to. */
+  struct Cell
+  {
+    /** Its cost so far, once it's reached. */
+    float g = 0.0f;
+    /** Its price per metre; infinite where shut. */
+    float price = 0.0f;
+    /** What the search has made of it. */
+    CellState state = CellState::Fresh;
+  };
+
   /** What a field was set up for, to know one that may be kept. */
   struct Made
   {
@@ -231,6 +264,78 @@ private:
     float g = 0.0f;
   };
 
+  /** Cells across a block, whose prices are laid at once. */
+  static constexpr int BLOCK = 32;
+
+  /** A block's cells, row by row. */
+  using Page = std::array<Cell, static_cast<std::size_t>(BLOCK) * BLOCK>;
+
+  /**
+   * The block a cell is in.
+   * @param x its column
+   * @param y its row
+   * @return the block's index
+   */
+  inline std::size_t blockOf(int x, int y) const
+  {
+    return static_cast<std::size_t>(y / BLOCK) *
+               static_cast<std::size_t>(m_blocksW) +
+           static_cast<std::size_t>(x / BLOCK);
+  }
+
+  /**
+   * A cell, its block laid if it isn't yet.
+   * @param index its index
+   * @return the cell; it stays where it is until the next reset()
+   */
+  inline Cell& cellAt(uint32_t index)
+  {
+    const auto w = static_cast<uint32_t>(m_grid.w);
+    return cellAt(static_cast<int>(index % w), static_cast<int>(index / w));
+  }
+
+  /**
+   * A cell, its block laid if it isn't yet.
+   * @param x its column
+   * @param y its row
+   * @return the cell; it stays where it is until the next reset()
+   */
+  inline Cell& cellAt(int x, int y)
+  {
+    const std::size_t block = blockOf(x, y);
+
+    if (m_blockStamp[block] != m_stamp)
+      layBlock(block);
+
+    return (*m_pages[m_blockPage[block]])[inPage(x, y)];
+  }
+
+  /**
+   * Where a cell is in its block's page.
+   * @param x its column
+   * @param y its row
+   * @return the index there
+   */
+  static inline std::size_t inPage(int x, int y)
+  {
+    return static_cast<std::size_t>(y % BLOCK) * BLOCK +
+           static_cast<std::size_t>(x % BLOCK);
+  }
+
+  /**
+   * A cell whose block may not be laid.
+   * @param x its column
+   * @param y its row
+   * @return the cell; null where its block isn't laid
+   */
+  inline const Cell* laidAt(int x, int y) const
+  {
+    const std::size_t block = blockOf(x, y);
+    return m_blockStamp[block] == m_stamp
+               ? &(*m_pages[m_blockPage[block]])[inPage(x, y)]
+               : nullptr;
+  }
+
   /**
    * A cell's price per metre: the least the ground costs anywhere in it
    * times one and the cost penalty times the least the inflation is there,
@@ -245,7 +350,7 @@ private:
   float cellPrice(int x, int y, float ground) const;
 
   /**
-   * Lays the prices of a block of cells.
+   * Gives a block of cells a page, their prices laid and none of them reached.
    * @param block its index
    */
   void layBlock(std::size_t block);
@@ -257,13 +362,6 @@ private:
    * @return true when the kept field can't serve it
    */
   bool opensNearStart(glm::vec2 start);
-
-  /**
-   * A cell's price per metre, its block laid if it isn't yet.
-   * @param cell its index
-   * @return the price; infinite where shut
-   */
-  float priceOf(uint32_t cell);
 
   /**
    * Resumes the search until a cell is settled or nothing is left to settle.
@@ -289,19 +387,20 @@ private:
    */
   float toStart(uint32_t cell) const;
 
-  /** Cells across a block whose prices are laid at once. */
-  static constexpr int BLOCK = 32;
-  /** The most cells its area holds: past it the cells are made coarser. */
-  static constexpr std::size_t MOST_CELLS = std::size_t{1} << 20;
+  /**
+   * The most cells its area may span: past it the cells are made coarser. Only
+   * the blocks a search comes to are stored.
+   */
+  static constexpr std::size_t MOST_CELLS = std::size_t{1} << 28;
 
-  /** Each block's stamp: the current one once its prices are laid. */
+  /** Each block's page, valid where its stamp is current. */
+  std::vector<uint32_t> m_blockPage;
+  /** Each block's stamp: the current one once its cells are laid. */
   std::vector<uint32_t> m_blockStamp;
   /** Blocks across. */
   int m_blocksW = 0;
   /** The cells settled, in the order they were. */
   std::vector<uint32_t> m_closed;
-  /** Each cell's cost so far, valid where its stamp is current. */
-  std::vector<float> m_g;
   /** The goals' cells. */
   std::vector<uint32_t> m_goals;
   /** The cells' grid over its area. */
@@ -321,16 +420,16 @@ private:
   std::weak_ptr<const void> m_madeOverlay;
   /** The open heap's storage. */
   std::vector<Open> m_open;
+  /** The pages laid, and those of earlier searches to be used again. */
+  std::vector<std::unique_ptr<Page>> m_pages;
+  /** How many of the pages this search has laid. */
+  uint32_t m_pagesUsed = 0;
   /** routeInto()'s scratch: the descent's cells, the start's first. */
   std::vector<uint32_t> m_path;
-  /** Each cell's price per metre, valid where its block's stamp is current. */
-  std::vector<float> m_price;
   /** The rig of the plan it serves. */
   const RigCheck* m_rig = nullptr;
-  /** The search's generation: a cell's stamp below it is stale. */
+  /** The search's generation: a block's stamp below it is stale. */
   uint32_t m_stamp = 0;
-  /** Each cell's stamp: the generation while open, one more once settled. */
-  std::vector<uint32_t> m_stamps;
   /** The start's cell, the search's aim. */
   glm::ivec2 m_start{0};
   /** Where the start is. */

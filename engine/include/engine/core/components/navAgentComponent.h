@@ -83,6 +83,13 @@ struct [[sfs::component]] NavAgentComponent
    */
   [[sfs::hide]] std::optional<float> room;
   /**
+   * How many times dearer than a second forward its plans count a second
+   * backing up, the game's live setting for what it's doing now: high keeps
+   * it going forward but where a turn needs a reverse. Nothing: its
+   * vehicle's own (VehicleSpec::reversePenalty); never under 1.
+   */
+  [[sfs::hide]] std::optional<float> reversePenalty;
+  /**
    * Whether it's an agent now. False: carried by something else, switched
    * off; not planned, moved or claimed, and not solid to the others.
    */

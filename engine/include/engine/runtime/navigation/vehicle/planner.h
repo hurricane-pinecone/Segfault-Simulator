@@ -201,6 +201,13 @@ struct PlanRequest
   Tunables tunables;
   /** The vehicle planned for. */
   VehicleModel vehicle;
+  /**
+   * The area its search keeps the vehicle's position to, such as one yard of a
+   * big map, so a goal out of reach is known to be without searching the
+   * rest. The start and the goals are always in it. A curve straight to a goal
+   * may still swing past its edge. None, the default, for the whole map.
+   */
+  std::optional<Rect> within;
 };
 
 /** What a plan came to. */

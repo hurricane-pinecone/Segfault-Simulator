@@ -395,6 +395,46 @@ int main()
       }
   }
 
+  TEST("a pen's fence should be planned round however wide the map is")
+  {
+    // From in the pen's near end to just outside it, by the gate at its far
+    // end.
+    const Pose2 from{{0.0f, 0.0f}, 0.0f};
+    const Pose2 to{{0.0f, 18.0f}, 0.0f};
+    const PlanResult near = planNow(request(pen(), from, to));
+    timed("near", near);
+    std::vector<Shape> shapes = pen();
+    shapes.push_back(box({-900.0f, -900.0f}, {1.0f, 1.0f}, 90, 2.0f));
+    shapes.push_back(box({900.0f, 900.0f}, {1.0f, 1.0f}, 91, 2.0f));
+    const PlanRequest q = request(std::move(shapes), from, to);
+    const PlanResult wide = planNow(q);
+    timed("wide", wide);
+    CHECK(near.state == PlanState::Found);
+    CHECK(wide.state == PlanState::Found);
+    CHECK(clearAll(q, wide.path));
+    CHECK(wide.stats.nodes <= 2 * near.stats.nodes + 100);
+  }
+
+  TEST("a plan kept to an area should stay in it, and be blocked where the "
+       "only way round is outside it")
+  {
+    PlanRequest q = request(pen(), {{0, 0}, 0.0f}, {{0, 22}, 0.0f});
+    const PlanResult whole = planNow(q);
+    timed("whole", whole);
+    CHECK(whole.state == PlanState::Found);
+
+    // The gate's at 45 to 55 m.
+    q.within = Rect{{-10.0f, -10.0f}, {30.0f, 30.0f}};
+    const PlanResult kept = planNow(q);
+    timed("kept", kept);
+    CHECK(kept.state == PlanState::Blocked);
+
+    q.within = Rect{{-10.0f, -10.0f}, {70.0f, 30.0f}};
+    const PlanResult roomy = planNow(q);
+    timed("roomy", roomy);
+    CHECK(roomy.state == PlanState::Found);
+  }
+
   TEST("a gate narrower than the truck should be blocked")
   {
     // A pen 16 x 16 round the start, its one gap 2.5 m, narrower than the

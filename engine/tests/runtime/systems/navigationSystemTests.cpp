@@ -1066,6 +1066,26 @@ int main()
     CHECK(world.navigation.fleet().has(id));
   }
 
+  TEST("an agent's plans should count backing up at its own live price where "
+       "it has one, never under 1, and at its vehicle's again without")
+  {
+    Specs specs;
+    World world;
+    Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
+    world.scene.update(FRAME);
+    const auto id = static_cast<nav::AgentId>(car.getId());
+    const float own = specOf(world, id)->reversePenalty;
+    car.getComponent<NavAgentComponent>()->reversePenalty = own + 3.0f;
+    world.scene.update(FRAME);
+    CHECK(specOf(world, id)->reversePenalty == own + 3.0f);
+    car.getComponent<NavAgentComponent>()->reversePenalty = 0.5f;
+    world.scene.update(FRAME);
+    CHECK(specOf(world, id)->reversePenalty == 1.0f);
+    car.getComponent<NavAgentComponent>()->reversePenalty.reset();
+    world.scene.update(FRAME);
+    CHECK(specOf(world, id)->reversePenalty == own);
+  }
+
   TEST("a destroyed agent's hitch, speed cap and leave-out should go with it: "
        "a new agent on its reused id starts clean, in the fleet")
   {

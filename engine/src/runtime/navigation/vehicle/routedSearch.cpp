@@ -207,13 +207,22 @@ bool RoutedSearch::backInto(std::size_t k)
 Rect RoutedSearch::boundsOf(const RigCheck& rig)
 {
   const PlanRequest& q = rig.request;
-  const float reach = std::max({rig.length, rig.reachX, rig.reachY, 1.0f});
+  // Kept to an area, it reaches no further than its start and goals.
+  const float reach =
+      q.within ? 0.0f : std::max({rig.length, rig.reachX, rig.reachY, 1.0f});
   Rect area{q.from.position - reach, q.from.position + reach};
 
   for (const Goal& g : q.goals)
   {
     area.lo = glm::min(area.lo, g.pose.position - reach);
     area.hi = glm::max(area.hi, g.pose.position + reach);
+  }
+
+  if (q.within)
+  {
+    area.lo = glm::min(area.lo, q.within->lo);
+    area.hi = glm::max(area.hi, q.within->hi);
+    return area;
   }
 
   if (rig.map && rig.map->shapeCount() > 0)
@@ -246,7 +255,9 @@ void RoutedSearch::cellsOf(const RigCheck& rig,
     return;
 
   cell *= 2.0f;
-  heuristicCell *= 2.0f;
+  heuristicCell = std::max(
+      heuristicCell,
+      std::min(2.0f * heuristicCell, ObstacleHeuristic::widestCell(rig)));
 }
 
 float RoutedSearch::clearanceAt(glm::vec2 p, float most) const

@@ -961,7 +961,10 @@ nlohmann::json routeJson(const PlanRequest& request,
                 {"startIn", std::move(startIn)},
                 {"startSpeed", q.startSpeed},
                 {"tunables", tunables(q.tunables)},
-                {"vehicle", vehicle(q.vehicle)}}},
+                {"vehicle", vehicle(q.vehicle)},
+                {"within",
+                 q.within ? json::array({vec(q.within->lo), vec(q.within->hi)})
+                          : json()}}},
               {"world", world(q, reads)}};
 
   // A goal region's answers, each [x, y, heading, accepted].
@@ -1055,6 +1058,9 @@ std::optional<PlanRequest> routeRequest(const nlohmann::json& dump)
     q.search = r.at("search");
     q.smooth = r.at("smooth");
     q.speedCap = numberOf(r.at("speedCap"));
+
+    if (r.contains("within") && !r.at("within").is_null())
+      q.within = Rect{vecOf(r.at("within").at(0)), vecOf(r.at("within").at(1))};
 
     if (r.contains("startIn") && !r.at("startIn").empty())
     {

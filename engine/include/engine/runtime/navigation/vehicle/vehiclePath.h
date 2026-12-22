@@ -3,6 +3,7 @@
 #include "engine/core/math/angles.h"
 #include "engine/runtime/navigation/geometry.h"
 
+#include <glm/glm/common.hpp>
 #include <glm/glm/geometric.hpp>
 
 #include <cmath>
@@ -36,6 +37,28 @@ struct PathPoint
   float time = 0.0f;  // s from the start, by the profile
   int leg = 0;        // a caller's tag (which leg of its trip)
 };
+
+/**
+ * A path's point part way between two of its samples.
+ * @param a the sample before
+ * @param b the sample after
+ * @param s metres along the path, from a's to b's
+ * @return the point there, in a's gear and leg
+ */
+inline PathPoint between(const PathPoint& a, const PathPoint& b, float s)
+{
+  const float t =
+      b.s > a.s ? glm::clamp((s - a.s) / (b.s - a.s), 0.0f, 1.0f) : 0.0f;
+  PathPoint out = a;
+  out.s = s;
+  out.pose.position = a.pose.position + t * (b.pose.position - a.pose.position);
+  out.pose.heading =
+      a.pose.heading + t * math::wrapAngle(b.pose.heading - a.pose.heading);
+  out.curvature = a.curvature + t * (b.curvature - a.curvature);
+  out.hitch = a.hitch + t * math::wrapAngle(b.hitch - a.hitch);
+  out.speed = a.speed + t * (b.speed - a.speed);
+  return out;
+}
 
 /** A path to follow: its segments from `start`, and their samples. */
 struct VehiclePath

@@ -40,6 +40,11 @@ struct [[sfs::event_entity_news]] AgentEvent
      * game plans it again from where it stands.
      */
     NeedsPlan,
+    /**
+     * Its search ran out of its budget short of its goal, with no way found and
+     * none proven not to be there: it stands till it's sent somewhere.
+     */
+    GaveUp,
   };
 
   /** For Blocked, what blocks it. */

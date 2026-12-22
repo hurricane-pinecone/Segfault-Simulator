@@ -146,19 +146,7 @@ PathPoint Follower::at(float s) const
   if (i + 1 >= p.size())
     return p.back();
 
-  const PathPoint& a = p[i];
-  const PathPoint& b = p[i + 1];
-  const float t =
-      b.s > a.s ? std::clamp((s - a.s) / (b.s - a.s), 0.0f, 1.0f) : 0.0f;
-  PathPoint out = a;
-  out.s = s;
-  out.pose.position = a.pose.position + t * (b.pose.position - a.pose.position);
-  out.pose.heading =
-      a.pose.heading + t * math::wrapAngle(b.pose.heading - a.pose.heading);
-  out.curvature = a.curvature + t * (b.curvature - a.curvature);
-  out.hitch = a.hitch + t * math::wrapAngle(b.hitch - a.hitch);
-  out.speed = a.speed + t * (b.speed - a.speed);
-  return out;
+  return between(p[i], p[i + 1], s);
 }
 
 const PathPoint& Follower::here() const

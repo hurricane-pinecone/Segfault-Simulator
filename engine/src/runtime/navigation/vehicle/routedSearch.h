@@ -166,7 +166,8 @@ private:
    * The search's and the field's cells for a plan (Tunables::cell's rules):
    * the request's, or a quarter of a tight-turning rig's radius, never below
    * 0.1 m; twice both on a long trip's downsampled field and first
-   * whole-trip search.
+   * whole-trip search, the field's never so wide that a thin solid no longer
+   * shuts it (ObstacleHeuristic::widestCell()).
    * @param rig the plan's rig
    * @param downsampled whether they're a long trip's downsampled ones
    * @param cell given the search's cell

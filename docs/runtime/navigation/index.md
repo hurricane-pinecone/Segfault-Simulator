@@ -259,6 +259,7 @@ with an error in the log.
 | `layers` | which collider layers it collides with |
 | `priority` | rank in traffic: higher reserves its way first (an ambulance over a delivery van); the game writes it as its agents' tasks change, and traffic reads it live |
 | `room` | metres it keeps off solids where there's room, in place of `Tunables::room` (nothing: the default; 0: none kept) |
+| `reversePenalty` | how many times dearer than a second forward its plans count a second backing up, in place of the vehicle's own (nothing: `VehicleSpec::reversePenalty`): raise it for a job that should back up only to turn |
 
 ### VehicleSpec: properties, never outcomes
 
@@ -427,6 +428,7 @@ one before it the next.
 | `Blocked` | proven: no way exists. `blockers` says what hems it in; the debug view marks them |
 | `Yielding`, `Resumed` | it began standing for `other`'s reservation or zone, or giving way to it, and went on once that hold had stayed gone for the fleet's `resumeAfter` (1 s), so a reservation flickering at its edge is one wait |
 | `NeedsPlan` | a game's path can't go on as it was (it went to a wait spot, a static obstacle is on it, or the costmap changed under it): plan it again from where it stands |
+| `GaveUp` | its search ran out of its budget (`Fleet::Settings::budgetCap`, grown `mostDoublings` times) with no way found, though none is proven not to be there: it stands till it is sent somewhere, so send it elsewhere or ask again once something has moved |
 
 `navigation().state(entity)` says what it's doing now (Idle, Planning,
 Moving, Yielding, Arrived, Blocked); `pose`, `speed`, `along`, `curvature`,
@@ -449,7 +451,10 @@ scheduler (`nav::vehicle::submitPlan()`).
    ([lane graphs](lanes.md)).
 3. **The tiers** (below): the direct curve; else the route, curves along it
    and hybrid A\* in bounded areas, within the plan's bounds (the costmap's
-   bounds and the start's and goals' boxes, grown by four turning radii).
+   bounds and the start's and goals' boxes, grown by four turning radii). A
+   request may keep its search to an area of its own (`PlanRequest::within`),
+   such as one yard of a big map, so a goal out of reach is known to be
+   without searching the rest; the start and goals are always in it.
 4. **After the search**: the smoother over what the search built, THE check
    once more along the way laid (a touch there is a bug, logged), and the speed
    profile.
@@ -633,8 +638,10 @@ clothoids, so such a word is a loop standing in for a short shunt, which the
 search lays instead.
 
 **Long trips.** Past `Tunables::longTrip` (150 m) between start and goal, the
-field's cells double (Smac's `downsample_costmap`); bounded areas are searched
-at the fine cells. The whole-trip fallback searches at doubled cells first,
+field's cells double (Smac's `downsample_costmap`), but never past the width at
+which a thin fence no longer shuts the cells along it; bounded areas are
+searched at the fine cells. The field stores only the parts of the map it comes
+to, so its cells are as fine on a map kilometres wide as on a small one. The whole-trip fallback searches at doubled cells first,
 and once more at the fine cells, field and search, if that is exhausted; only
 then is the plan `Blocked`.
 
@@ -890,7 +897,8 @@ on `a`, ended with `false` or when either goes.
 - **A standing obstacle appears ahead.** The look-ahead and traffic put it in
   the overlay and the way is planned round it.
 - **The goal or mode changed**: a new request.
-- **Partial**: grown, as above.
+- **Partial**: grown, as above, up to the fleet's `mostDoublings` (0: not at
+  all), then the agent stands and its game hears `GaveUp`.
 
 A replan is the whole remaining trip, from where the vehicle will be, to the
 goal: Nav2's practice. The kept obstacle heuristic makes a replan to the same

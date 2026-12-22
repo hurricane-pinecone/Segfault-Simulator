@@ -318,7 +318,10 @@ bool samePlan(const PlanRequest& a, const PlanRequest& b)
          a.resumeKey == b.resumeKey && a.search == b.search &&
          a.smooth == b.smooth && a.speedCap == b.speedCap &&
          sameShapes(a.startIn, b.startIn) && a.startSpeed == b.startSpeed &&
-         a.tunables == b.tunables && a.vehicle == b.vehicle;
+         a.tunables == b.tunables && a.vehicle == b.vehicle &&
+         a.within.has_value() == b.within.has_value() &&
+         (!a.within ||
+          (a.within->lo == b.within->lo && a.within->hi == b.within->hi));
 }
 
 /**

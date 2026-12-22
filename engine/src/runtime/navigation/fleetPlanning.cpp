@@ -663,6 +663,7 @@ void Fleet::take(AgentId id, NavAgentState& a, const AgentPlan& plan)
     LOG_WARN("Navigation: " + nameOf(id) +
              " found no way to its goal within its search budget (" + plan.why +
              "): standing");
+    event(AgentEvent::Kind::GaveUp, id, a.request);
     return;
   }
 
