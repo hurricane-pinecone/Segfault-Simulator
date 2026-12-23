@@ -16,7 +16,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace sfs
@@ -302,14 +301,6 @@ struct PlanAsk
 };
 
 /**
- * The AgentPlan::why of a plan Blocked because its goal can only be reached
- * by backing a towed body, which planning doesn't do yet: the fleet logs it
- * once per agent.
- */
-inline constexpr std::string_view NEEDS_TOWED_REVERSING =
-    "needs towed reversing";
-
-/**
  * What a plan answers. Its state has PlanState's meanings: Blocked only when
  * proven.
  */
@@ -555,6 +546,13 @@ public:
   plan(const AgentSpec& agent,
        const PlanAsk& ask,
        const std::function<void(const AgentPlan&)>& onPartial) const = 0;
+  /**
+   * What an agent of the kind plans by that follows from its shape, worked out
+   * each time its boxes are measured (specOf()): such as how far a trailer may
+   * fold. The default works out nothing.
+   * @param spec the agent's spec, its boxes and trailer measured, filled in
+   */
+  virtual void shaped(AgentSpec& spec) const;
   /**
    * THE stand-here check, safe on worker threads: what an agent of the kind
    * touches standing at a pose in a world, its exact boxes (its planner's own

@@ -505,7 +505,8 @@ AgentSpec rig()
   s.trailer = Towed{};
   s.trailer->hitchBehind = 1.1f;
   s.trailer->drawbar = 4.4f;
-  s.trailer->box = {.back = -2.7f, .front = 3.73f, .half = 1.24f, .top = 2.21f};
+  s.trailer->boxes = {
+      {.back = -2.7f, .front = 3.73f, .half = 1.24f, .top = 2.21f}};
   s.minRadius = 6.0f;
   s.wheelbase = 2.62f;
   s.topSpeed = 10.5f;

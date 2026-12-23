@@ -879,9 +879,9 @@ private:
   mutable bool m_startKnown = false;
   /** The trailer's ground samples, in its own axle's frame. */
   std::vector<glm::vec2> m_towSamples;
-  /** Metres along its trailer's box to its furthest end, from its axle. */
+  /** Metres along its trailer's boxes to their furthest end, from its axle. */
   float m_towX = 0.0f;
-  /** Metres sideways to its trailer's box's furthest side. */
+  /** Metres sideways to its trailer's boxes' furthest side. */
   float m_towY = 0.0f;
   /** The trailer's body; none with no trailer. */
   std::optional<CheckBody> m_trailer;

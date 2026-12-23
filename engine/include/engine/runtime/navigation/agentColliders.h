@@ -21,10 +21,11 @@ namespace sfs::nav
  * left out) of its entity and everything below it, each bounded in its
  * reference point's level frame by mountedBox(), heights from its entity's
  * origin: whatever is held on it is a child of it, measured where it's held
- * now. What it tows on its hitch is its trailer: one box bounding the towed
- * entity's colliders, and those below it, in its axle's frame, with the
- * hitch's numbers. It walks the agent's and the towed
- * entity's hierarchies only, never the scene.
+ * now. What it tows on its hitch is its trailer: the towed entity's colliders,
+ * and those below it, measured the same way in its axle's frame, with the
+ * hitch's numbers; how far it may fold is its kind's to work out
+ * (AgentKind::shaped()). It walks the agent's and the towed entity's
+ * hierarchies only, never the scene.
  * @param agent the agent's entity
  * @param params what it plans by besides its boxes
  * @param hitch what it tows, if anything

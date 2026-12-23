@@ -8,6 +8,7 @@
 #include "engine/runtime/navigation/planScheduler.h"
 #include "engine/runtime/navigation/planState.h"
 #include "engine/runtime/navigation/shape.h"
+#include "engine/runtime/navigation/vehicle/fold.h"
 #include "engine/runtime/navigation/vehicle/follower.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
 #include "engine/runtime/navigation/vehicle/rig.h"
@@ -200,10 +201,11 @@ VehicleModel truck()
 // A trailer for the truck to tow.
 Towed trailer()
 {
-  return {.box = {.back = -2.04f, .front = 4.39f, .half = 1.235f, .top = 3.0f},
-          .drawbar = 4.26f,
-          .forwardLimit = 1.43f,
-          .hitchBehind = 1.0f};
+  return {
+      .boxes = {{.back = -2.04f, .front = 4.39f, .half = 1.235f, .top = 3.0f}},
+      .drawbar = 4.26f,
+      .forwardLimit = 1.43f,
+      .hitchBehind = 1.0f};
 }
 
 // A fence across x = 20 with a gap `gap` wide round y = 0.
@@ -260,7 +262,7 @@ bool clearAll(const PlanRequest& q, const VehiclePath& p)
     if (oracleHit(q.vehicle.boxes, 0.0f, pt.pose, ground, shapes))
       return false;
 
-    if (towed && oracleHit(std::span(&towed->box, 1),
+    if (towed && oracleHit(towed->boxes,
                            0.0f,
                            trailerPose(*towed, pt.pose, pt.hitch),
                            ground,
@@ -269,6 +271,83 @@ bool clearAll(const PlanRequest& q, const VehiclePath& p)
   }
 
   return true;
+}
+
+// A trailer with a body and a narrow drawbar, its axle `drawbar` behind the
+// hitch, and as much of the drawbar bare as `bare`.
+Towed shapedTrailer(float drawbar, float bare)
+{
+  return {.boxes = {{.back = -2.0f,
+                     .bottom = 0.4f,
+                     .front = drawbar - bare,
+                     .half = 1.24f,
+                     .top = 2.2f},
+                    {.back = drawbar - bare,
+                     .bottom = 0.4f,
+                     .front = drawbar - 0.05f,
+                     .half = 0.2f,
+                     .top = 0.9f}},
+          .drawbar = drawbar,
+          .hitchBehind = 1.3f};
+}
+
+// A plan for the truck with a trailer, which may fold as far as its shape lets
+// it, its goal asked to be come to with the trailer straight.
+PlanRequest towingRequest(std::vector<Shape> shapes,
+                          Pose2 from,
+                          Pose2 to,
+                          const Towed& towed)
+{
+  PlanRequest q = request(std::move(shapes), from, to);
+  q.vehicle.trailer = towed;
+  const FoldLimits limits = foldLimits(q.vehicle);
+  q.vehicle.trailer->forwardLimit = limits.forward;
+  q.vehicle.trailer->reverseLimit = limits.reverse;
+  q.goals.front().hitch = 0.0f;
+  return q;
+}
+
+// Checks a way backs the trailer into the goal: found, clear, its last stretch
+// backing, where it was asked, the trailer never past its limits; and tells
+// what it came to.
+void checkBacksIn(const char* name, const PlanRequest& q)
+{
+  const PlanResult r = planNow(q);
+  float most = 0.0f;
+
+  for (const PathPoint& p : r.path.points)
+    if (p.gear < 0)
+      most = std::max(most, std::abs(p.hitch));
+
+  std::printf("    (%s: state %d, %u nodes, %.0f ms, %.1f m, %d cusps, folds "
+              "%.0f of %.0f deg backing)\n",
+              name,
+              static_cast<int>(r.state),
+              r.stats.nodes,
+              r.stats.ms,
+              r.path.length(),
+              r.path.cusps(),
+              most * 180.0f / PI,
+              q.vehicle.trailer->reverseLimit * 180.0f / PI);
+  CHECK(r.state == PlanState::Found);
+
+  if (r.state != PlanState::Found)
+    return;
+
+  CHECK(lastGear(r.path.segments) == -1);
+  CHECK(clearAll(q, r.path));
+  CHECK(arrives(r.path.points.back().pose, q.goals.front().pose));
+  CHECK(q.goals.front().hitchOk(r.path.points.back().hitch));
+  CHECK(most <= q.vehicle.trailer->reverseLimit + 1e-3f);
+}
+
+// A shed 5 m wide and 14 m deep, open to the west only, its back wall's inside
+// at x = 0.
+std::vector<Shape> oneDoorShed()
+{
+  return {box({-7.0f, 2.6f}, {7.0f, 0.1f}, 1, 4.0f),
+          box({-7.0f, -2.6f}, {7.0f, 0.1f}, 2, 4.0f),
+          box({0.1f, 0.0f}, {0.1f, 2.7f}, 3, 4.0f)};
 }
 
 // A truck with a tool 3.6 m wide mounted behind it.
@@ -1869,11 +1948,11 @@ int main()
     // A barred patch from x 10 to 14 across y -10 .. 10; the truck's body
     // reaches 3.87 m ahead of its reference point and 1.11 m behind.
     PlanRequest q = request({}, {{0, 0}, 0.0f}, {{40.0f, 0.0f}, 0.0f});
-    q.vehicle.trailer =
-        Towed{.box = {.back = -2.0f, .front = 3.0f, .half = 1.2f, .top = 3.0f},
-              .drawbar = 4.0f,
-              .forwardLimit = 1.4f,
-              .hitchBehind = 1.0f};
+    q.vehicle.trailer = Towed{
+        .boxes = {{.back = -2.0f, .front = 3.0f, .half = 1.2f, .top = 3.0f}},
+        .drawbar = 4.0f,
+        .forwardLimit = 1.4f,
+        .hitchBehind = 1.0f};
     q.cost = std::make_shared<PatchCells>(
         Rect{{10.0f, -10.0f}, {14.0f, 10.0f}}, 0.0f, 0.0f);
 
@@ -1908,11 +1987,11 @@ int main()
     const std::vector<Shape> posts = {post({-90.0f, -90.0f}, 0.5f, 1, 2.0f),
                                       post({90.0f, 100.0f}, 0.5f, 2, 2.0f)};
     PlanRequest q = request(posts, {{0.0f, 0.0f}, 0.0f}, {{0.0f, 12.0f}, PI});
-    q.vehicle.trailer =
-        Towed{.box = {.back = -2.0f, .front = 3.0f, .half = 1.2f, .top = 3.0f},
-              .drawbar = 4.0f,
-              .forwardLimit = 1.4f,
-              .hitchBehind = 1.0f};
+    q.vehicle.trailer = Towed{
+        .boxes = {{.back = -2.0f, .front = 3.0f, .half = 1.2f, .top = 3.0f}},
+        .drawbar = 4.0f,
+        .forwardLimit = 1.4f,
+        .hitchBehind = 1.0f};
     q.cost = std::make_shared<CheapStrip>(1.0f, 0.0f, 0.0f);
     const PlanResult plain = planNow(q);
     q.cost = std::make_shared<CheapStrip>(0.5f, 82.0f, 84.0f);
@@ -2128,6 +2207,182 @@ int main()
     const std::optional<Hit> beside =
         touches(both, stand, std::nullopt, hitched);
     CHECK(beside.has_value() && beside->id == 5u);
+  }
+
+  TEST("a trailer should fold till its body meets the vehicle, less for a "
+       "shorter drawbar, and pass over what it's higher than")
+  {
+    VehicleModel v = truck();
+    CHECK(touchingFold(v) == 0.0f);
+    v.trailer = shapedTrailer(4.26f, 1.2f);
+    const float close = touchingFold(v);
+    v.trailer = shapedTrailer(4.26f, 2.2f);
+    const float open = touchingFold(v);
+    std::printf("    (folds %.1f deg with 1.2 m of drawbar bare, %.1f with "
+                "2.2)\n",
+                close * 180.0f / PI,
+                open * 180.0f / PI);
+    // The body's front face comes to the vehicle's rear corner at about 68.
+    CHECK(std::abs(close - 1.185f) < 0.03f);
+    CHECK(open > close + 0.1f);
+    // Standing at the angle the two are apart, and a little past it they meet
+    // or come nearer than the room kept.
+    v.trailer = shapedTrailer(4.26f, 1.2f);
+    const Footprint own = footprintOf(v.boxes.front(), {});
+    const auto body = [&](float angle)
+    {
+      return footprintOf(
+          v.trailer->boxes.front(), trailerPose(*v.trailer, {}, angle));
+    };
+    CHECK(!footprintsMeet(own, body(close)));
+    CHECK(footprintsMeet(own, body(close + 0.12f)));
+    // A deck over the vehicle never meets it.
+    v.trailer->boxes = {{.back = -2.0f,
+                         .bottom = 3.2f,
+                         .front = 4.0f,
+                         .half = 1.24f,
+                         .top = 3.4f}};
+    CHECK(std::abs(touchingFold(v) - 0.5f * PI) < 1e-4f);
+  }
+
+  TEST("a trailer should back at no more than full lock can bring back, with "
+       "time for the wheel to get there")
+  {
+    VehicleModel v = truck();
+    v.minRadius = 8.0f;
+    v.trailer = Towed{.drawbar = 3.0f, .hitchBehind = 1.0f};
+    // sin(angle) = (3 + cos(angle)) / 8 at about 29 degrees.
+    const float slow = recoverableFold(v);
+    CHECK(slow > 0.1f && slow < 0.51f);
+    v.steerRate = 100.0f;
+    const float quick = recoverableFold(v);
+    CHECK(quick > slow);
+    CHECK(std::abs(quick - 0.505f) < 0.02f);
+    v.minRadius = 4.2f;
+    v.trailer->drawbar = 4.26f;
+    CHECK(recoverableFold(v) > 1.5f);
+  }
+
+  TEST("a turn held at the tightest a trailer's limit allows should bring it "
+       "to the limit and never past it")
+  {
+    VehicleModel v = truck();
+    v.trailer = shapedTrailer(4.26f, 1.2f);
+    v.trailer->forwardLimit = 0.8f;
+    const float k = 1.0f / heldRadius(v);
+    float fold = 0.0f;
+
+    for (int i = 0; i < 4000; ++i)
+      fold = hitchStep(*v.trailer, fold, 0.02f, k);
+
+    CHECK(std::abs(std::abs(fold) - 0.8f) < 5e-3f);
+    v.trailer.reset();
+    CHECK(heldRadius(v) == 0.0f);
+  }
+
+  TEST("a trailer should be backed into a shed with one door, rigs with short "
+       "and long drawbars alike")
+  {
+    for (const auto& [name, towed] :
+         {std::pair{"short drawbar", shapedTrailer(3.0f, 1.3f)},
+          std::pair{"middling", shapedTrailer(4.26f, 1.2f)},
+          std::pair{"long", shapedTrailer(6.0f, 1.6f)}})
+    {
+      // Facing out, its trailer's tail short of the back wall.
+      const float nose = -(towed.drawbar + towed.hitchBehind + 2.5f);
+      checkBacksIn(name,
+                   towingRequest(oneDoorShed(),
+                                 {{-30.0f, -20.0f}, 0.0f},
+                                 {{nose, 0.0f}, PI},
+                                 towed));
+    }
+  }
+
+  TEST("a trailer asked to be backed onto a spot should be, though it could "
+       "drive on")
+  {
+    PlanRequest q = towingRequest({},
+                                  {{-30.0f, -20.0f}, 0.0f},
+                                  {{0.0f, 0.0f}, 0.0f},
+                                  shapedTrailer(4.26f, 1.2f));
+    q.goals.front().arriveGear = -1;
+    checkBacksIn("asked to", q);
+    CHECK(lastRun(planNow(q).path.segments) >= RigCheck(q).length - 1e-2f);
+  }
+
+  TEST("a trailer should be backed round a corner into a bay off a lane, at "
+       "45 and 90 degrees from both sides")
+  {
+    // A bay's one door opens on a lane 13 m wide with a wall along its far
+    // side, too near for the rig to line up straight ahead of the bay. The
+    // lane runs across the door, or at 45 degrees to it.
+    for (const auto& [bar, towed] :
+         {std::pair{"short drawbar", shapedTrailer(3.0f, 1.3f)},
+          std::pair{"middling", shapedTrailer(4.26f, 1.2f)},
+          std::pair{"long", shapedTrailer(6.0f, 1.6f)}})
+      for (const float side : {1.0f, -1.0f})
+        for (const float degrees : {90.0f, 45.0f})
+        {
+          const float turn = side * degrees * PI / 180.0f;
+          const glm::vec2 lane = sfs::math::directionOf(PI - turn);
+          // Across the lane, away from the bay.
+          glm::vec2 across{-lane.y, lane.x};
+
+          if (across.x > 0.0f)
+            across = -across;
+
+          std::vector<Shape> shapes = oneDoorShed();
+          const glm::vec2 door{-14.0f, 0.0f};
+
+          // Posts closer than the rig is wide stand for the wall.
+          for (int i = -30; i <= 30; ++i)
+            shapes.push_back(
+                box(door + 13.0f * across + 2.0f * static_cast<float>(i) * lane,
+                    {0.2f, 0.2f},
+                    static_cast<uint64_t>(100 + i),
+                    2.0f));
+
+          const Pose2 from{door + 7.0f * across - 30.0f * lane, PI - turn};
+          const float nose = -(towed.drawbar + towed.hitchBehind + 2.5f);
+          checkBacksIn(
+              (std::string(bar) + (degrees > 60.0f ? ", 90 deg" : ", 45 deg"))
+                  .c_str(),
+              towingRequest(shapes, from, {{nose, 0.0f}, PI}, towed));
+        }
+  }
+
+  TEST("a trailer should be backed into a dead end round the end of a "
+       "building")
+  {
+    // The building stands along one side of the dead end, the rig on its
+    // other side.
+    std::vector<Shape> shapes = oneDoorShed();
+    shapes.push_back(box({-7.0f, -10.1f}, {7.0f, 7.4f}, 4, 6.0f));
+
+    for (const float heading : {0.0f, PI})
+      checkBacksIn("round a building",
+                   towingRequest(shapes,
+                                 {{-5.0f, -22.0f}, heading},
+                                 {{-8.1f, 0.0f}, PI},
+                                 shapedTrailer(4.26f, 1.2f)));
+  }
+
+  TEST("a goal a towing rig can drive onto should never be backed onto, nor "
+       "any by a rig that may not back")
+  {
+    const Towed towed = shapedTrailer(4.26f, 1.2f);
+    PlanRequest q = towingRequest(
+        {}, {{-30.0f, -20.0f}, 0.0f}, {{0.0f, 0.0f}, 0.0f}, towed);
+    PlanResult r = planNow(q);
+    CHECK(r.state == PlanState::Found);
+    CHECK(!backs(r.path.segments));
+
+    q = towingRequest(
+        oneDoorShed(), {{-30.0f, -20.0f}, 0.0f}, {{-8.1f, 0.0f}, PI}, towed);
+    q.vehicle.mayReverse = false;
+    r = planNow(q);
+    CHECK(r.state != PlanState::Found);
+    CHECK(!backs(r.path.segments));
   }
 
   return testing::report("plannerTests");

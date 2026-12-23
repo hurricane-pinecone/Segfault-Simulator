@@ -644,8 +644,11 @@ VehicleModel articulated()
   v.topSpeed = 14.0f;
   v.wheelbase = 3.8f;
   Towed t;
-  t.box = {
-      .back = -2.6f, .bottom = 0.4f, .front = 9.8f, .half = 1.25f, .top = 4.0f};
+  t.boxes = {{.back = -2.6f,
+              .bottom = 0.4f,
+              .front = 9.8f,
+              .half = 1.25f,
+              .top = 4.0f}};
   t.drawbar = 9.0f;
   t.hitchBehind = 0.3f;
   v.trailer = t;
@@ -710,7 +713,7 @@ gateScenarios(const std::string& rig, const VehicleModel& vehicle, float side)
   if (vehicle.trailer)
     tail = std::max(tail,
                     vehicle.trailer->hitchBehind + vehicle.trailer->drawbar -
-                        std::min(vehicle.trailer->box.back, 0.0f));
+                        std::min(boundsOf(vehicle.trailer->boxes).back, 0.0f));
 
   const float length = nose + tail;
   const float gap = 2.0f * (vehicle.halfWidth() + side);
@@ -833,8 +836,11 @@ VehicleModel towing()
 {
   VehicleModel v = truck();
   Towed t;
-  t.box = {
-      .back = -2.2f, .bottom = 0.3f, .front = 3.4f, .half = 1.24f, .top = 2.1f};
+  t.boxes = {{.back = -2.2f,
+              .bottom = 0.3f,
+              .front = 3.4f,
+              .half = 1.24f,
+              .top = 2.1f}};
   t.drawbar = 4.26f;
   t.hitchBehind = 1.0f;
   v.mayReverse = false;

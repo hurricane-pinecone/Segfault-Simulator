@@ -41,8 +41,8 @@ namespace sfs
  * held rigid on an agent is a child of it instead, its colliders the agent's
  * own. The game hitches and unhitches by writing
  * NavAgentComponent::hitch, and the navigation then plans and drives the rig
- * and writes the towed entity's transform. Angles are degrees its drawbar may
- * swing going forward / backing up.
+ * and writes the towed entity's transform. How far it may fold on the hitch is
+ * worked out from the two's colliders, nothing the game says.
  */
 struct NavHitch
 {
@@ -55,7 +55,6 @@ struct NavHitch
   // (negative: behind): its colliders are measured from there, and its
   // transform written at that much behind the axle's place.
   float axle = 0.0f;
-  float forwardLimit = 83.0f, reverseLimit = 35.0f;
 };
 
 struct [[sfs::component]] NavAgentComponent

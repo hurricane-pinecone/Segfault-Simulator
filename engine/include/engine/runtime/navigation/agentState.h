@@ -329,11 +329,6 @@ struct NavAgentState
   bool stuck = false;
   /** Driving to a wait spot, or planning it. */
   bool toWaitSpot = false;
-  /**
-   * A plan of its found its goal needs its towed body backed, which the
-   * planner doesn't do yet: logged once.
-   */
-  bool towedReversingLogged = false;
   /** Whose way it went to a wait spot off. */
   nav::AgentId waitFrom = 0;
   /**

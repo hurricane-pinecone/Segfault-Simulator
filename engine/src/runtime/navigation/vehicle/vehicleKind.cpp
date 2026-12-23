@@ -7,6 +7,7 @@
 #include "engine/runtime/navigation/costmap.h"
 #include "engine/runtime/navigation/geometry.h"
 #include "engine/runtime/navigation/planningState.h"
+#include "engine/runtime/navigation/vehicle/fold.h"
 #include "engine/runtime/navigation/vehicle/follower.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
@@ -228,9 +229,13 @@ void VehicleKind::footprintInto(const AgentSpec& agent,
   for (const Box3& b : agent.boxes)
     out.push_back(footprintOf(b, pose));
 
-  if (agent.trailer)
-    out.push_back(footprintOf(
-        agent.trailer->box, trailerPose(*agent.trailer, pose, hitch)));
+  if (!agent.trailer)
+    return;
+
+  const Pose2 towed = trailerPose(*agent.trailer, pose, hitch);
+
+  for (const Box3& b : agent.trailer->boxes)
+    out.push_back(footprintOf(b, towed));
 }
 
 std::unique_ptr<AgentMotion>
@@ -296,6 +301,16 @@ VehicleKind::plan(const AgentSpec& agent,
     partial = [&](const PlanResult& r) { onPartial(toPlan(PlanResult(r))); };
 
   return toPlan(planNow(q, partial));
+}
+
+void VehicleKind::shaped(AgentSpec& spec) const
+{
+  if (!spec.trailer)
+    return;
+
+  const FoldLimits limits = foldLimits(modelOf(spec));
+  spec.trailer->forwardLimit = limits.forward;
+  spec.trailer->reverseLimit = limits.reverse;
 }
 
 std::optional<Hit> VehicleKind::standHit(const AgentSpec& agent,

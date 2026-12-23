@@ -41,6 +41,8 @@ AgentKind::footprint(const AgentSpec& agent, Pose2 pose, float hitch) const
 
 std::shared_ptr<PlanKeep> AgentKind::makeKeep() const { return nullptr; }
 
+void AgentKind::shaped(AgentSpec& spec) const { (void)spec; }
+
 std::optional<Pose2>
 AgentKind::towedPose(const AgentSpec& agent, Pose2 pose, float hitch) const
 {

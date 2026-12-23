@@ -686,12 +686,11 @@ int main()
        "it, off-tracking past a post on the inside of a turn")
   {
     Towed trailer;
-    trailer.box = Box3{.back = -1.0f,
-                       .bottom = 0.3f,
-                       .front = 3.5f,
-                       .half = 1.0f,
-                       .shift = 0.0f,
-                       .top = 2.5f};
+    trailer.boxes = {{.back = -1.0f,
+                      .bottom = 0.3f,
+                      .front = 3.5f,
+                      .half = 1.0f,
+                      .top = 2.5f}};
     trailer.drawbar = 4.0f;
     trailer.hitchBehind = 1.0f;
     // A post the tractor passes clear of on a left turn, but that the trailer,

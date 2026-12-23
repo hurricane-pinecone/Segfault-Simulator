@@ -186,7 +186,7 @@ void NavigationSystem::refresh(const Entity& agent)
   if (state)
     m_fleet->setSpec(
         agent.getId(),
-        nav::specOf(agent, {.axle = t->axle, .spec = state->spec}, t->hitch));
+        measured(agent, {.axle = t->axle, .spec = state->spec}, t->hitch));
 }
 
 uint64_t NavigationSystem::requestGoal(const Entity& agent,
@@ -226,7 +226,7 @@ void NavigationSystem::setGround(std::shared_ptr<const nav::Ground> ground)
   m_ground = std::move(ground);
 
   // Shapes' heights are measured from the ground: every one is read again.
-  for (auto [entity, obstacle] : registry->query<NavObstacleState>())
+  for (NavObstacleState& obstacle : registry->query<NavObstacleState>())
     obstacle.stale = true;
 }
 

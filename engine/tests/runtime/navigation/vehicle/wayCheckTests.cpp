@@ -143,9 +143,10 @@ std::string rigName(const VehicleModel& v)
                           v.minRadius);
 
   if (v.trailer)
-    name += text(", trailer %.1f m on a %.1f m drawbar",
-                 v.trailer->box.front - v.trailer->box.back,
-                 v.trailer->drawbar);
+    name +=
+        text(", trailer %.1f m on a %.1f m drawbar",
+             boundsOf(v.trailer->boxes).front - boundsOf(v.trailer->boxes).back,
+             v.trailer->drawbar);
 
   return name;
 }

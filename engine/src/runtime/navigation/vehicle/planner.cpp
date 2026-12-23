@@ -1,5 +1,6 @@
 #include "engine/runtime/navigation/vehicle/planner.h"
 
+#include "backIn.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/util/profiling.h"
 #include "engine/core/util/stopwatch.h"
@@ -8,6 +9,7 @@
 #include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/planScheduler.h"
 #include "engine/runtime/navigation/planState.h"
+#include "engine/runtime/navigation/vehicle/fold.h"
 #include "engine/runtime/navigation/vehicle/rig.h"
 #include "engine/runtime/navigation/vehicle/routeDump.h"
 #include "engine/runtime/navigation/vehicle/smoother.h"
@@ -19,6 +21,8 @@
 #include "hybridAStar.h"
 #include "planMemory.h"
 #include "routedSearch.h"
+#include "searchScratch.h"
+#include "shots.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
@@ -44,6 +48,41 @@ namespace sfs::nav::vehicle
 
 namespace
 {
+
+/** What a search driving ahead came to (searchAhead()). */
+struct Ahead
+{
+  /** What hems it in, when Exhausted. */
+  std::vector<Hit> blockers;
+  /** How it ended. */
+  SearchEnd end = SearchEnd::Exhausted;
+  /** The goal it reaches, an index into its request's; -1 for none. */
+  int goal = -1;
+  /** The way, smoothed; the clear way so far out of budget. */
+  std::vector<Segment> segs;
+};
+
+/**
+ * The part of a plan's budget cap its first tries may take, one over this, as
+ * what follows them has the rest.
+ */
+constexpr uint32_t FIRST_SHARE = 8;
+
+/** Line-ups tried before a kind of way in is given up. */
+constexpr int LINE_UP_TRIES = 4;
+
+/** A way that backs a trailer in, and what it costs. */
+struct Backed
+{
+  /** Its search cost. */
+  float cost = std::numeric_limits<float>::infinity();
+  /** Whether a search for one ran out of budget. */
+  bool outOfBudget = false;
+  /** The goal it backs into, an index into the request's. */
+  int goal = -1;
+  /** The way; empty for none. */
+  std::vector<Segment> segs;
+};
 
 /**
  * Lays a way's speed profile, THE one every way is timed by: rolling the way
@@ -167,8 +206,259 @@ bool refused(const RigCheck& rig, const PlanRequest& q, PlanResult& r)
 }
 
 /**
- * One plan of planNow(): refused where it can't end, else searched in two
- * tiers (RoutedSearch), smoothed once over the whole way and laid.
+ * Searches a plan in two tiers (RoutedSearch) and smooths its way once.
+ * @param rig the plan's rig
+ * @param partial called with each clear way so far; may be empty
+ * @param stats the plan's stats, added to
+ * @return what it came to
+ */
+Ahead searchOnce(const RigCheck& rig,
+                 const std::function<void(const Way&)>& partial,
+                 PlanStats& stats)
+{
+  const PlanRequest& q = rig.request;
+  Ahead out;
+  Way found;
+
+  // The search's scratch and the agent's kept field are let go before the
+  // way is smoothed.
+  {
+    RoutedSearch search(rig, partial, stats);
+    out.end = search.run(found, out.blockers);
+  }
+
+  if (out.end == SearchEnd::NoSearch || out.end == SearchEnd::Exhausted)
+    return out;
+
+  const Stopwatch smoothStart;
+  out.goal = found.goal;
+  const Goal* goal = found.goal >= 0
+                         ? &q.goals[static_cast<std::size_t>(found.goal)]
+                         : nullptr;
+  out.segs = out.end == SearchEnd::Found && q.smooth ? smooth(rig, found, goal)
+                                                     : asSearched(found);
+  stats.smoothMs += smoothStart.milliseconds();
+  return out;
+}
+
+/**
+ * The nodes a plan's first tries are given before the whole of its budget: a
+ * yard manoeuvre's, or a share of its cap where that's more.
+ * @param q the plan
+ * @return the nodes
+ */
+uint32_t firstBudget(const PlanRequest& q)
+{
+  return std::max(
+      q.budgetCap / FIRST_SHARE, std::min(q.budgetCap, q.tunables.areaBudget));
+}
+
+/**
+ * Searches a plan as searchOnce() does. A towing rig that can turn tighter
+ * than its trailer's limit lets it hold is searched for turning only as tight
+ * as it can hold first, and at full lock when that finds nothing: at full
+ * lock it's for ever up against the limit, which is slow to search and leaves
+ * a way no room to be smoothed.
+ * @param rig the plan's rig
+ * @param partial called with each clear way so far; may be empty
+ * @param stats the plan's stats, added to
+ * @return what it came to
+ */
+Ahead searchAhead(const RigCheck& rig,
+                  const std::function<void(const Way&)>& partial,
+                  PlanStats& stats)
+{
+  const PlanRequest& q = rig.request;
+  const float held = heldRadius(q.vehicle);
+
+  if (held <= rig.minRadius)
+    return searchOnce(rig, partial, stats);
+
+  PlanRequest gentle = q;
+  gentle.vehicle.minRadius = std::max(gentle.vehicle.minRadius, held);
+
+  for (VehicleMode& mode : gentle.vehicle.modes)
+    mode.minRadius = std::max(mode.minRadius, held);
+
+  gentle.budgetCap = firstBudget(q);
+  gentle.nodeBudget = std::min(gentle.nodeBudget, gentle.budgetCap);
+  Ahead found = searchOnce(RigCheck(gentle), {}, stats);
+
+  if (found.end == SearchEnd::Found || found.end == SearchEnd::NoSearch ||
+      (q.cancel && q.cancel->load(std::memory_order_relaxed)))
+    return found;
+
+  return searchOnce(rig, partial, stats);
+}
+
+/**
+ * The cheapest way found that drives ahead to one of some ways' line-ups and
+ * backs in along it, kept when it's cheaper than the one there is.
+ * @param rig the plan's rig
+ * @param back backing in for it
+ * @param goals which of the request's goals each way backs into
+ * @param ways the ways in, cheapest first
+ * @param budget the most nodes the search to the line-ups grows
+ * @param stats the plan's stats, added to
+ * @param best the way kept
+ */
+void lineUpAndBack(const RigCheck& rig,
+                   const BackIn& back,
+                   std::span<const int> goals,
+                   std::span<const InWay> ways,
+                   uint32_t budget,
+                   PlanStats& stats,
+                   Backed& best)
+{
+  if (ways.empty())
+    return;
+
+  PlanRequest ahead = rig.request;
+  ahead.goals.clear();
+  ahead.heuristicKeep.reset();
+  ahead.budgetCap = std::min(ahead.budgetCap, budget);
+  ahead.nodeBudget = std::min(ahead.nodeBudget, budget);
+  ahead.vehicle.mayReverse = false;
+  // Which way each goal is the line-up of.
+  std::vector<std::size_t> left;
+
+  for (std::size_t i = 0; i < ways.size(); ++i)
+  {
+    ahead.goals.push_back(ways[i].lineUp());
+    left.push_back(i);
+  }
+
+  const Pose2 from = rig.request.from;
+  std::vector<Segment> in;
+
+  // A line-up it comes to a hair too far off to back in from is left out, and
+  // the rest searched again.
+  for (int tries = 0; tries < LINE_UP_TRIES && !left.empty(); ++tries)
+  {
+    Ahead found = searchAhead(RigCheck(ahead), {}, stats);
+
+    if (found.end != SearchEnd::Found)
+    {
+      best.outOfBudget |= found.end == SearchEnd::Budget;
+      return;
+    }
+
+    const std::size_t way = left[static_cast<std::size_t>(found.goal)];
+    RigCheck::Walk lined = rig.startWalk(from, rig.request.hitch);
+    RigCheck::Walk end;
+
+    if (rig.walk(from, found.segs, true, lined) &&
+        back.lay(ways[way], lined, in, end))
+    {
+      if (end.cost >= best.cost)
+        return;
+
+      found.segs.insert(found.segs.end(), in.begin(), in.end());
+      best.cost = end.cost;
+      best.goal = goals[way];
+      best.segs = std::move(found.segs);
+      return;
+    }
+
+    ahead.goals.erase(ahead.goals.begin() + found.goal);
+    left.erase(left.begin() + found.goal);
+  }
+}
+
+/**
+ * Backs a trailer into the cheapest of some goals it can: straight back from
+ * where it stands, or driving ahead to a pose it's lined up at and backing in
+ * from there, straight where there's a straight way in and round a corner
+ * where there isn't.
+ * @param rig the plan's rig, which may back
+ * @param goals the goals, indices into the request's
+ * @param stats the plan's stats, added to
+ * @return the way
+ */
+Backed
+backedInto(const RigCheck& rig, std::span<const int> goals, PlanStats& stats)
+{
+  const PlanRequest& q = rig.request;
+  const BackIn back(rig);
+  Backed best;
+  std::vector<InWay> ways;
+  std::vector<int> into;
+
+  for (const int g : goals)
+  {
+    const Goal& goal = q.goals[static_cast<std::size_t>(g)];
+    std::vector<Segment> segs;
+    RigCheck::Walk end;
+
+    if (const std::optional<InWay> way = back.straightFrom(goal, q.from);
+        way && back.lay(*way, rig.startWalk(q.from, q.hitch), segs, end) &&
+        end.cost < best.cost)
+    {
+      best.cost = end.cost;
+      best.goal = g;
+      best.segs = segs;
+    }
+
+    back.straights(goal, ways);
+    into.resize(ways.size(), g);
+  }
+
+  if (!best.segs.empty())
+    return best;
+
+  // Each kind of way in is given a yard manoeuvre's budget first, as a line-up
+  // there's no room to come to could take all of the plan's to find out.
+  const uint32_t yard = std::max(q.tunables.areaBudget, 1u);
+  lineUpAndBack(rig, back, into, ways, yard, stats, best);
+
+  if (!best.segs.empty())
+    return best;
+
+  const std::size_t straight = ways.size();
+
+  for (const int g : goals)
+  {
+    back.corners(q.goals[static_cast<std::size_t>(g)], ways);
+    into.resize(ways.size(), g);
+  }
+
+  lineUpAndBack(rig,
+                back,
+                std::span(into).subspan(straight),
+                std::span(ways).subspan(straight),
+                yard,
+                stats,
+                best);
+
+  if (!best.segs.empty() || !best.outOfBudget)
+    return best;
+
+  best.outOfBudget = false;
+  lineUpAndBack(rig, back, into, ways, firstBudget(q), stats, best);
+  return best;
+}
+
+/**
+ * Whether a towing rig's goal has a clear straight run in, driving forward.
+ * @param rig a forward-only check of the plan's rig
+ * @param goal the goal
+ * @return true when it has
+ */
+bool runsStraightIn(const RigCheck& rig, const Goal& goal)
+{
+  SearchScratch* scratch = SearchScratch::take();
+  std::array<int8_t, 2> linedIn{};
+  const bool runs =
+      Shots(rig, *scratch).approach(goal, linedIn.data()).has_value();
+  SearchScratch::give(scratch);
+  return runs;
+}
+
+/**
+ * One plan of planNow(): refused where it can't end, else searched and laid.
+ * A towing rig drives ahead and backs its trailer only as its last move into a
+ * goal: one it's asked to back into, at once where none of its goals has a
+ * clear straight run in, else where no way ahead is found.
  * @param asked the plan
  * @param onPartial called with each clear way so far; may be empty
  * @return the plan's result
@@ -186,43 +476,74 @@ PlanResult planSearched(const PlanRequest& asked,
     return r;
   }
 
-  // Towed reversing is out: a towing rig is planned forward only, and a goal
-  // it must back into isn't one it can reach.
-  std::optional<PlanRequest> forward;
-  std::vector<int> goalIndex;
-
-  if (asked.vehicle.trailer)
-  {
-    forward = asked;
-    forward->vehicle.mayReverse = false;
-    forward->goals.clear();
-
-    for (std::size_t i = 0; i < asked.goals.size(); ++i)
-    {
-      if (asked.goals[i].arriveGear < 0)
-        continue;
-
-      forward->goals.push_back(asked.goals[i]);
-      goalIndex.push_back(static_cast<int>(i));
-    }
-
-    if (forward->goals.empty() && !asked.goalTest)
-    {
-      r.state = PlanState::Blocked;
-      r.why = std::string(NEEDS_TOWED_REVERSING);
-      return r;
-    }
-  }
-
-  const PlanRequest& q = forward ? *forward : asked;
-  const RigCheck rig(q);
+  const RigCheck rig(asked);
   r.stats.setupMs = start.milliseconds();
 
-  if (refused(rig, q, r))
+  if (refused(rig, asked, r))
   {
     r.stats.ms = start.milliseconds();
     return r;
   }
+
+  // A towing rig's search drives ahead, to the goals it needn't back into.
+  std::optional<PlanRequest> forward;
+  std::optional<RigCheck> forwardRig;
+  std::vector<int> goalIndex;
+  std::vector<int> backable;
+  bool runsIn = false;
+  const bool towing = asked.vehicle.trailer.has_value();
+  const bool mayBack = towing && asked.vehicle.mayReverse && !asked.goalTest;
+
+  if (towing)
+  {
+    forward = asked;
+    forward->vehicle.mayReverse = false;
+    std::erase_if(
+        forward->goals, [](const Goal& g) { return g.arriveGear < 0; });
+    forwardRig.emplace(*forward);
+
+    for (std::size_t i = 0; i < asked.goals.size(); ++i)
+    {
+      const Goal& goal = asked.goals[i];
+      const int index = static_cast<int>(i);
+
+      if (goal.arriveGear >= 0)
+        goalIndex.push_back(index);
+
+      if (!mayBack || goal.arriveGear > 0)
+      {
+        runsIn |= goal.arriveGear > 0;
+        continue;
+      }
+
+      backable.push_back(index);
+      runsIn |= goal.arriveGear == 0 && runsStraightIn(*forwardRig, goal);
+    }
+  }
+
+  const RigCheck& ahead = forwardRig ? *forwardRig : rig;
+  bool outOfBudget = false;
+  const auto backed = [&](std::span<const int> goals)
+  {
+    if (goals.empty())
+      return false;
+
+    Backed way = backedInto(rig, goals, r.stats);
+    outOfBudget |= way.outOfBudget;
+
+    if (way.segs.empty())
+      return false;
+
+    r.state = PlanState::Found;
+    r.goal = way.goal;
+    finish(rig, asked, std::move(way.segs), r);
+    r.stats.ms = start.milliseconds();
+    return true;
+  };
+
+  // With no goal it could run straight into, it's backed in at once.
+  if (!runsIn && backed(backable))
+    return r;
 
   // Each clear way so far, laid as it would be driven, told as the budget
   // is doubled.
@@ -233,59 +554,49 @@ PlanResult planSearched(const PlanRequest& asked,
     {
       PlanResult told{
           .goal = -1, .state = PlanState::Partial, .stats = r.stats};
-      finish(rig, q, asSearched(soFar), told);
+      finish(rig, asked, asSearched(soFar), told);
       told.why = "out of budget: searching on";
       onPartial(told);
     };
 
-  Way found;
-  std::vector<Hit> blockers;
-  SearchEnd end = SearchEnd::Found;
+  Ahead found;
 
-  // The search's scratch and the agent's kept field are let go before the
-  // way is smoothed.
-  {
-    RoutedSearch search(rig, partial, r.stats);
-    end = search.run(found, blockers);
-  }
+  if (!towing || !goalIndex.empty() || asked.goalTest)
+    found = searchAhead(ahead, partial, r.stats);
 
-  if (end == SearchEnd::NoSearch || end == SearchEnd::Exhausted)
+  const bool cancelled =
+      asked.cancel && asked.cancel->load(std::memory_order_relaxed);
+
+  if (found.end != SearchEnd::Found && !cancelled && runsIn && backed(backable))
+    return r;
+
+  if (found.end == SearchEnd::NoSearch ||
+      (found.end == SearchEnd::Exhausted && !outOfBudget))
   {
-    r.state =
-        end == SearchEnd::NoSearch ? PlanState::Partial : PlanState::Blocked;
-    r.why = end == SearchEnd::NoSearch
-                ? "no search named '" + q.search + "'"
+    r.state = found.end == SearchEnd::NoSearch ? PlanState::Partial
+                                               : PlanState::Blocked;
+    r.why = found.end == SearchEnd::NoSearch
+                ? "no search named '" + asked.search + "'"
                 : "no way: every pose it can reach searched";
-    r.blockers = std::move(blockers);
+    r.blockers = std::move(found.blockers);
     r.stats.ms = start.milliseconds();
     return r;
   }
 
-  const Stopwatch smoothStart;
-  std::vector<Segment> segs;
-
-  if (end == SearchEnd::Budget)
+  if (found.end == SearchEnd::Found)
   {
-    const bool cancelled =
-        q.cancel && q.cancel->load(std::memory_order_relaxed);
-    r.state = PlanState::Partial;
-    r.why = cancelled ? "cancelled" : "out of budget";
-    segs = asSearched(found);
-  }
-  else
-  {
-    const Goal* goal = found.goal >= 0
-                           ? &q.goals[static_cast<std::size_t>(found.goal)]
-                           : nullptr;
-    const bool mapped = forward && found.goal >= 0;
+    const bool mapped = towing && found.goal >= 0;
     r.state = PlanState::Found;
     r.goal =
         mapped ? goalIndex[static_cast<std::size_t>(found.goal)] : found.goal;
-    segs = q.smooth ? smooth(rig, found, goal) : asSearched(found);
+  }
+  else
+  {
+    r.state = PlanState::Partial;
+    r.why = cancelled ? "cancelled" : "out of budget";
   }
 
-  r.stats.smoothMs = smoothStart.milliseconds();
-  finish(rig, q, std::move(segs), r);
+  finish(rig, asked, std::move(found.segs), r);
   r.stats.ms = start.milliseconds();
   return r;
 }

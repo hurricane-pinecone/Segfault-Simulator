@@ -386,11 +386,14 @@ std::optional<Touch> touchOf(std::span<const Shape> shapes,
   if (!vehicle.trailer)
     return std::nullopt;
 
-  return firstTouch(shapes,
-                    reaches,
-                    obbOf(vehicle.trailer->box,
-                          trailerPose(*vehicle.trailer, pose, hitch),
-                          keep));
+  const Pose2 towed = trailerPose(*vehicle.trailer, pose, hitch);
+
+  for (const Box3& box : vehicle.trailer->boxes)
+    if (const std::optional<Touch> t =
+            firstTouch(shapes, reaches, obbOf(box, towed, keep)))
+      return t;
+
+  return std::nullopt;
 }
 
 /**
@@ -613,10 +616,11 @@ Finding checkDetour(const Scenario& scenario,
 
   const float length = result.path.length();
   const float level = reverses ? reference.eitherLevel : reference.forwardLevel;
+  const std::string shortest = reverses ? "Reeds-Shepp" : "Dubins";
   const std::string line =
       level > 0.0f
           ? text("the gentlest clear line, at %.0f%% lock,", 100.0f * level)
-          : std::string(reverses ? "Reeds-Shepp" : "Dubins");
+          : shortest;
   const std::string detail =
       text("%.1f m against a reference of %.1f m (2D %.1f m, %s %.1f m)",
            length,
@@ -1059,8 +1063,9 @@ float spanOf(const VehicleModel& vehicle)
   if (vehicle.trailer)
   {
     const Towed& t = *vehicle.trailer;
-    tail =
-        std::max(tail, t.hitchBehind + t.drawbar - std::min(t.box.back, 0.0f));
+    tail = std::max(
+        tail,
+        t.hitchBehind + t.drawbar - std::min(boundsOf(t.boxes).back, 0.0f));
   }
 
   return vehicle.minRadius + std::max(0.0f, all.front) + tail;

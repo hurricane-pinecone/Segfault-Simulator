@@ -238,13 +238,8 @@ struct VehicleModel : VehicleParams
    */
   float halfWidth() const
   {
-    float half =
-        trailer ? trailer->box.half + std::abs(trailer->box.shift) : 0.0f;
-
-    for (const Box3& b : boxes)
-      half = std::max(half, b.half + std::abs(b.shift));
-
-    return half;
+    return std::max(nav::boundsOf(boxes).half,
+                    trailer ? nav::boundsOf(trailer->boxes).half : 0.0f);
   }
 
   /**

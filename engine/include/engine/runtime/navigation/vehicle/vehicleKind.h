@@ -94,6 +94,7 @@ public:
   plan(const AgentSpec& agent,
        const PlanAsk& ask,
        const std::function<void(const AgentPlan&)>& onPartial) const override;
+  void shaped(AgentSpec& spec) const override;
   std::optional<Hit> standHit(const AgentSpec& agent,
                               const World& world,
                               Pose2 pose,

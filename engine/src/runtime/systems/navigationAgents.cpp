@@ -85,6 +85,20 @@ void NavigationSystem::forEachTracked(
   m_walkingTracked = nested;
 }
 
+nav::AgentSpec
+NavigationSystem::measured(const Entity& agent,
+                           const nav::AgentParams& params,
+                           const std::optional<NavHitch>& hitch) const
+{
+  nav::AgentSpec spec = nav::specOf(agent, params, hitch);
+
+  if (const std::shared_ptr<const nav::AgentKind> kind =
+          m_planning->kinds().find(spec.kind))
+    kind->shaped(spec);
+
+  return spec;
+}
+
 std::optional<nav::AgentParams> NavigationSystem::paramsOf(Tracked& t)
 {
   const Entity& agent = t.entity;
@@ -201,7 +215,7 @@ void NavigationSystem::syncAgent(Entity::EntityId id, Tracked& t)
     t.layers = c->layers;
     t.axle = axle;
     t.hitch = hitch;
-    m_fleet->add(id, nav::specOf(e, *params, hitch), {at, yaw});
+    m_fleet->add(id, measured(e, *params, hitch), {at, yaw});
     t.inFleet = true;
     // Its parts leave the costmap.
     m_agentsChanged = true;
@@ -220,7 +234,7 @@ void NavigationSystem::syncAgent(Entity::EntityId id, Tracked& t)
       t.layers = c->layers;
       t.axle = axle;
       t.hitch = hitch;
-      m_fleet->setSpec(id, nav::specOf(e, *params, hitch));
+      m_fleet->setSpec(id, measured(e, *params, hitch));
       m_agentsChanged = m_agentsChanged || reshaped;
     }
   }

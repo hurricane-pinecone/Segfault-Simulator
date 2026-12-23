@@ -135,11 +135,12 @@ RigCheck::RigCheck(const PlanRequest& request)
   if (v.trailer)
   {
     const Towed& t = *v.trailer;
-    m_trailer = checkBodyOf(std::span(&t.box, 1), CONTACT_TOLERANCE);
-    m_towX = std::max(-t.box.back, t.box.front);
-    m_towY = t.box.half + std::abs(t.box.shift);
+    const BoxBounds towed = boundsOf(t.boxes);
+    m_trailer = checkBodyOf(t.boxes, CONTACT_TOLERANCE);
+    m_towX = std::max(-towed.back, towed.front);
+    m_towY = towed.half;
     tail =
-        std::max(tail, t.hitchBehind + t.drawbar - std::min(t.box.back, 0.0f));
+        std::max(tail, t.hitchBehind + t.drawbar - std::min(towed.back, 0.0f));
     top = std::max(top, m_trailer->top);
   }
 
@@ -204,11 +205,11 @@ RigCheck::RigCheck(const PlanRequest& request)
   }
 
   if (v.trailer)
-  {
-    const std::array<glm::vec2, GROUND_SAMPLES> samples =
-        groundSamples(v.trailer->box);
-    m_towSamples.assign(samples.begin(), samples.end());
-  }
+    for (const Box3& box : v.trailer->boxes)
+    {
+      const std::array<glm::vec2, GROUND_SAMPLES> samples = groundSamples(box);
+      m_towSamples.insert(m_towSamples.end(), samples.begin(), samples.end());
+    }
 }
 
 RigCheck::~RigCheck()
@@ -485,8 +486,11 @@ float RigCheck::sweptWidth(float k) const
     if (t)
     {
       const float hitch = std::hypot(radius, t->hitchBehind);
-      sweep(t->box,
-            std::sqrt(std::max(hitch * hitch - t->drawbar * t->drawbar, 0.0f)));
+      const float axle =
+          std::sqrt(std::max(hitch * hitch - t->drawbar * t->drawbar, 0.0f));
+
+      for (const Box3& box : t->boxes)
+        sweep(box, axle);
     }
 
     widest = std::max(widest, furthest - nearest);
@@ -1096,12 +1100,13 @@ bool RigCheck::sweptBarred(Pose2 a,
     over = barredIn(f);
   }
 
-  if (!over && trailer)
-  {
-    Footprint f = footprintOf(towed()->box, look.trailer);
-    f.half += look.trailerSwell;
-    over = barredIn(f);
-  }
+  if (trailer)
+    for (std::size_t i = 0; i < towed()->boxes.size() && !over; ++i)
+    {
+      Footprint f = footprintOf(towed()->boxes[i], look.trailer);
+      f.half += look.trailerSwell;
+      over = barredIn(f);
+    }
 
   if (!over || depth >= MOST_HALVINGS || look.ds < FINEST)
     return over;

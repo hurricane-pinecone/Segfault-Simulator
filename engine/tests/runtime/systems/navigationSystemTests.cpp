@@ -1242,8 +1242,8 @@ int main()
     if (spec && spec->trailer)
     {
       CHECK(std::abs(spec->trailer->drawbar - 4.0f) < 1.0e-4f);
-      CHECK(std::abs(spec->trailer->box.back - -1.5f) < 1.0e-3f);
-      CHECK(std::abs(spec->trailer->box.front - 2.5f) < 1.0e-3f);
+      CHECK(std::abs(spec->trailer->boxes.front().back - -1.5f) < 1.0e-3f);
+      CHECK(std::abs(spec->trailer->boxes.front().front - 2.5f) < 1.0e-3f);
     }
 
     CHECK(std::abs(agentState(car)->hitchNow() - -0.2f) < 1.0e-3f);

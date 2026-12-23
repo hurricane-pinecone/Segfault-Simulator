@@ -219,8 +219,9 @@ HeightBand Fleet::heightsOf(const NavAgentState& a)
 
   if (a.spec.trailer)
   {
-    band.bottom = std::min(band.bottom, a.spec.trailer->box.bottom);
-    band.top = std::max(band.top, a.spec.trailer->box.top);
+    const HeightBand towed = bandOf(a.spec.trailer->boxes);
+    band.bottom = std::min(band.bottom, towed.bottom);
+    band.top = std::max(band.top, towed.top);
   }
 
   return band;
@@ -629,14 +630,6 @@ void Fleet::take(AgentId id, NavAgentState& a, const AgentPlan& plan)
   {
     a.blockers = plan.blockers;
     a.onTrip = false;
-
-    if (plan.why == NEEDS_TOWED_REVERSING && !a.towedReversingLogged)
-    {
-      a.towedReversingLogged = true;
-      LOG_WARN("Navigation: " + nameOf(id) +
-               "'s goal needs its towed body backed in, which planning "
-               "doesn't do yet: it's blocked");
-    }
 
     if (a.standing())
     {

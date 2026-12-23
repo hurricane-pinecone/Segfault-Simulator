@@ -535,6 +535,18 @@ private:
   mapWithout(std::span<const uint64_t> ignore) const;
 
   /**
+   * An agent's spec, its boxes and trailer measured from its colliders now
+   * and what its kind works out from them.
+   * @param agent the agent
+   * @param params what it plans by besides its boxes
+   * @param hitch what it tows
+   * @return its spec
+   */
+  nav::AgentSpec measured(const Entity& agent,
+                          const nav::AgentParams& params,
+                          const std::optional<NavHitch>& hitch) const;
+
+  /**
    * An entity left the obstacles, its colliders gone or it destroyed: its
    * shapes leave the costmap.
    * @param entity the entity

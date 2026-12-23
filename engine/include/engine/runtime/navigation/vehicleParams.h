@@ -11,17 +11,19 @@ namespace sfs::nav
 
 /**
  * A towed body on a hitch `hitchBehind` behind the reference point, its own
- * axle `drawbar` behind the hitch; its box is in the frame of its axle. Its
+ * axle `drawbar` behind the hitch; its boxes are in the frame of its axle. Its
  * angle on the hitch, positive with the towing vehicle turned left of it,
- * never passes forwardLimit going forward nor reverseLimit backing up, so
- * backing it stays tight and the rig never jack-knifes.
+ * never passes forwardLimit going forward nor reverseLimit backing up. An
+ * agent's limits are worked out from its shape as it's hitched
+ * (vehicle::foldLimits()): the angle at which the two would touch and,
+ * backing, the most that full lock can still bring back.
  */
 struct Towed
 {
   bool operator==(const Towed&) const = default;
 
-  /** Its box, in the frame of its axle. */
-  Box3 box;
+  /** Its collider boxes, in the frame of its axle. */
+  std::vector<Box3> boxes;
   /** Metres from the hitch back to its axle. */
   float drawbar = 4.0f;
   /** The most radians it may stand on its hitch going forward. */

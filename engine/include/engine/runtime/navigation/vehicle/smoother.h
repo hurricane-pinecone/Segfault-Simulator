@@ -41,8 +41,11 @@ std::vector<Segment> asSearched(const Way& way);
  * stretch's as searched with a stand at each of its curvature jumps. Where it
  * isn't, the stretch's joints get clothoid transitions at the wheel's rate at
  * turnSpeed (Fraichard and Scheuer), settled onto its end and checked the
- * same way; where those touch too, the stretch is kept as searched and the
- * speed profile stands the vehicle to turn its wheel at the joints. A way
+ * same way; where those touch too, the stretch is split in the middle of a
+ * straight and each part smoothed on its own, so one tight place doesn't
+ * leave a long way unsmoothed. A part with no straight to split on is kept as
+ * searched and the speed profile stands the vehicle to turn its wheel at the
+ * joints. A way
  * whose merged stretch
  * touches where the search's own steps were clear, that is still getting out
  * of a touch, or that then fails to come to the goal as it asks is handed

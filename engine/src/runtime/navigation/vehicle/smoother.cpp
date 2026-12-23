@@ -46,6 +46,8 @@ constexpr int END_STEPS = 6;
  * the closing has knots enough to bring it onto its end.
  */
 constexpr std::size_t LEAST_KNOTS = 8;
+/** The shortest straight a stretch is split on, in knot spaces. */
+constexpr float SPLIT_SPACES = 4.0f;
 /**
  * Rounds of closing a run onto its end and easing its steering back within
  * the wheel's rate that a fit or a transition settles in.
@@ -544,6 +546,53 @@ void pruned(const Way& way,
   }
 }
 
+/**
+ * Splits a stretch in the middle of the straight nearest its own middle, so
+ * each part can be smoothed on its own. On a straight the wheel is straight
+ * ahead, so the two parts still meet in curvature.
+ * @param raw the way's segments, the straight made two when it's split
+ * @param searched whether the search built each segment, split with it
+ * @param first the stretch's first segment
+ * @param end one past its last, given the first part's when it's split
+ * @return false when it has no straight long enough
+ */
+bool split(std::vector<Segment>& raw,
+           std::vector<uint8_t>& searched,
+           std::size_t first,
+           std::size_t& end)
+{
+  const float half =
+      0.5f * lengthOf(std::span(raw.data() + first, end - first));
+  float along = 0.0f;
+  float nearest = half;
+  std::size_t at = end;
+
+  for (std::size_t i = first; i < end; ++i)
+  {
+    const Segment& seg = raw[i];
+    const float off = std::abs(along + 0.5f * seg.length - half);
+    along += seg.length;
+
+    if (seg.k0 == 0.0f && seg.k1 == 0.0f &&
+        seg.length >= SPLIT_SPACES * KNOT_SPACING && off < nearest)
+    {
+      nearest = off;
+      at = i;
+    }
+  }
+
+  // A stretch that is one straight has nothing to smooth.
+  if (at == end || end - first == 1)
+    return false;
+
+  raw[at].length *= 0.5f;
+  const auto next = static_cast<std::ptrdiff_t>(at);
+  raw.insert(raw.begin() + next, Segment(raw[at]));
+  searched.insert(searched.begin() + next, uint8_t(searched[at]));
+  end = at + 1;
+  return true;
+}
+
 } // namespace
 
 std::vector<Segment> asSearched(const Way& way)
@@ -599,13 +648,22 @@ smooth(const RigCheck& rig, const Way& way, const Goal* goal)
   Pose2 at = from;
   Pose2 rawAt = from;
   std::size_t first = 0;
+  // Where the stretch ends, and before it the ends of those it was split off.
+  std::vector<std::size_t> ends;
 
   while (first < raw.size())
   {
-    std::size_t end = first + 1;
+    if (ends.empty())
+    {
+      std::size_t next = first + 1;
 
-    while (end < raw.size() && raw[end].gear == raw[first].gear)
-      ++end;
+      while (next < raw.size() && raw[next].gear == raw[first].gear)
+        ++next;
+
+      ends.push_back(next);
+    }
+
+    std::size_t end = ends.back();
 
     const std::span<const Segment> laid(raw.data() + first, end - first);
     const Pose2 to = endOf(rawAt, laid);
@@ -616,10 +674,11 @@ smooth(const RigCheck& rig, const Way& way, const Goal* goal)
                      searched.begin() + static_cast<std::ptrdiff_t>(end),
                      [](uint8_t built) { return built != 0; });
     const bool rawSteerable = curves || steerable(laid, sigma);
-    // Between cusps it stands at both ends, and the wheel may be turned
-    // there; the way's own end is kept as it comes in.
-    const bool freeFrom = first > 0 || standsAtStart;
-    const bool freeTo = end < raw.size();
+    // At a cusp it stands and the wheel may be turned there; the way's own end
+    // is kept as it comes in, and so is a straight it's split on.
+    const bool freeFrom =
+        first > 0 ? raw[first - 1].gear != raw[first].gear : standsAtStart;
+    const bool freeTo = end < raw.size() && raw[end].gear != raw[first].gear;
     bool taken = false;
 
     // The fit, when the search built some of the stretch and it's long
@@ -688,6 +747,17 @@ smooth(const RigCheck& rig, const Way& way, const Goal* goal)
       }
     }
 
+    // Else in two parts, so one tight place doesn't leave a long stretch as
+    // searched.
+    if (!taken && !rawSteerable && split(raw, searched, first, end))
+    {
+      for (std::size_t& later : ends)
+        ++later;
+
+      ends.push_back(end);
+      continue;
+    }
+
     // Else as searched: the speed profile stands the vehicle to turn its
     // wheel where it jumps.
     // A merged stretch walks in other steps than the search's, and THE
@@ -705,6 +775,7 @@ smooth(const RigCheck& rig, const Way& way, const Goal* goal)
     at = w.end;
     rawAt = to;
     first = end;
+    ends.pop_back();
   }
 
   if (goal &&

@@ -13,10 +13,10 @@
 #include <glm/glm/ext/matrix_transform.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/matrix.hpp>
-#include <glm/glm/trigonometric.hpp>
 
 #include <algorithm>
 #include <optional>
+#include <utility>
 
 namespace sfs::nav
 {
@@ -141,10 +141,9 @@ AgentSpec specOf(const Entity& agent,
   if (!towed.isValid())
     return s;
 
-  // The trailer: one box bounding its colliders, from its axle, as it swings
-  // on it.
+  // The trailer: its colliders where they are on it, from its axle.
   const glm::mat4 trailerFrame = glm::inverse(hierarchy::worldMatrix(towed));
-  std::optional<Box3> box;
+  Towed trailer{.drawbar = hitch->drawbar, .hitchBehind = hitch->hitchBehind};
   forEachPart(towed,
               Entity{},
               [&](const Entity& e)
@@ -160,34 +159,13 @@ AgentSpec specOf(const Entity& agent,
 
                                b.back -= hitch->axle;
                                b.front -= hitch->axle;
-
-                               if (!box)
-                               {
-                                 box = b;
-                                 return;
-                               }
-
-                               const float right = std::min(
-                                   box->shift - box->half, b.shift - b.half);
-                               const float left = std::max(
-                                   box->shift + box->half, b.shift + b.half);
-                               box->back = std::min(box->back, b.back);
-                               box->front = std::max(box->front, b.front);
-                               box->half = 0.5f * (left - right);
-                               box->shift = 0.5f * (left + right);
-                               box->bottom = std::min(box->bottom, b.bottom);
-                               box->top = std::max(box->top, b.top);
+                               trailer.boxes.push_back(b);
                              });
               });
 
-  if (!box)
-    return s;
+  if (!trailer.boxes.empty())
+    s.trailer = std::move(trailer);
 
-  s.trailer = Towed{.box = *box,
-                    .drawbar = hitch->drawbar,
-                    .forwardLimit = glm::radians(hitch->forwardLimit),
-                    .hitchBehind = hitch->hitchBehind,
-                    .reverseLimit = glm::radians(hitch->reverseLimit)};
   return s;
 }
 

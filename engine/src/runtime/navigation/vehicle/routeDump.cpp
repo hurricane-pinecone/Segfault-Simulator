@@ -640,7 +640,7 @@ json vehicle(const VehicleModel& v)
                      {"half", v.wheels->half}};
 
   if (v.trailer)
-    out["trailer"] = {{"box", box(v.trailer->box)},
+    out["trailer"] = {{"boxes", boxes(v.trailer->boxes)},
                       {"drawbar", v.trailer->drawbar},
                       {"forwardLimit", v.trailer->forwardLimit},
                       {"hitchBehind", v.trailer->hitchBehind},
@@ -688,7 +688,9 @@ VehicleModel vehicleOf(const json& j)
   if (j.contains("trailer"))
   {
     const json& t = j.at("trailer");
-    v.trailer = Towed{.box = boxOf(t.at("box")),
+    v.trailer = Towed{.boxes = t.contains("boxes")
+                                   ? boxesOf(t.at("boxes"))
+                                   : std::vector<Box3>{boxOf(t.at("box"))},
                       .drawbar = t.at("drawbar").get<float>(),
                       .forwardLimit = t.at("forwardLimit").get<float>(),
                       .hitchBehind = t.at("hitchBehind").get<float>(),

@@ -346,8 +346,9 @@ float lastRun(std::span<const Segment> segments);
  * goes on with twice the budget, up to budgetCap, where the plan ends
  * Partial. Blocked when the start or a goal can't be stood at,
  * when the obstacle heuristic finds no 2D way, or when the whole-trip search
- * is exhausted; never from a budget. A towing rig plans forward only: a goal
- * it must back into is Blocked, "needs towed reversing".
+ * is exhausted; never from a budget. A towing rig drives ahead, and backs its
+ * trailer only as its last move into a goal: one it's asked to back into, one
+ * with no clear straight run in, or one no way ahead is found to.
  * @param request the plan
  * @param onPartial called with each clear way so far; may be empty
  * @return the plan's result

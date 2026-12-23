@@ -175,7 +175,7 @@ way. It reads the request's costmap and overlay only.
   as the clearance there allows, divided by how fast the vehicle's furthest
   point moves per metre, so a motion in the open is one check and one past a
   fence is stepped finely. A trailer's angle on its hitch is integrated at
-  every step by THE hitch model (`hitchStep()`), its box checked at its pose
+  every step by THE hitch model (`hitchStep()`), its boxes checked at its pose
   and its angle kept within its limits.
 
 The broad phase never claims "clear" wrongly, and precision comes from the
@@ -247,7 +247,7 @@ What an agent plans by comes from its kind (`nav::AgentKind::paramsOf()`, the
 vehicle kind's reading its `VehicleComponent`), and its boxes from its
 colliders, measured the same way for every kind (`nav::specOf()`): the
 colliders of its entity and everything below it, what it tows rigidly among
-them, and one box bounding a towed trailer's. A vehicle agent with no
+them, and a towed trailer's from its axle. A vehicle agent with no
 `VehicleComponent`, or one whose spec is unset or can't be read, is left out
 with an error in the log.
 
@@ -331,7 +331,7 @@ Live state, not authored data, is written on the agent's `NavAgentComponent`
 
 | Field | Written to |
 | --- | --- |
-| `hitch` | hitch a trailer (`NavHitch{towed, hitchBehind, drawbar, axle, forwardLimit, reverseLimit}`) or unhitch (`reset()`) |
+| `hitch` | hitch a trailer (`NavHitch{towed, hitchBehind, drawbar, axle}`) or unhitch (`reset()`) |
 | `speedCap` | drive no faster than this (m/s; 0 stands it, braking; infinity: no cap) |
 | `active` | leave it out (`false`: carried by something else, switched off; not planned, moved or claimed, and not solid to the others) or take it back |
 
@@ -348,12 +348,21 @@ navigation().requestGoal(van, {.pose = {{40.0f, 12.0f}, 1.57f}});
 
 `drawbar` runs from the hitch to the towed thing's axle (where it pivots) and
 `axle` says how far that axle is ahead of the towed entity's origin
-(negative: behind); its colliders are its box, measured from the axle. The
+(negative: behind); its colliders are its boxes, measured from the axle. The
 system plans the rig and writes the towed entity's transform. Its live
 trailer is the one its paths were planned with: along a path, the path's own
 angle on the hitch at the point it's at; by hand, `hitchStep()` from where it
 was. A game that draws the towed thing reads that angle
 (`navigation().hitchAngle(agent)`) rather than swinging its own copy.
+
+How far it may fold on the hitch is worked out from the two when it's hitched
+(`nav::vehicle::foldLimits()`), never said. Either way it stops short of the
+angle at which their colliders would meet, so give a trailer a body and a
+narrow drawbar rather than one box over both: the bare drawbar is what lets it
+turn. Heights count, so a deck passes over a low chassis and meets only the
+cab. Backing, it also keeps to what full lock can still bring back, with time
+for the wheel to turn from one lock to the other: a short drawbar behind a
+vehicle that turns wide backs at a small angle only.
 
 Only a trailer goes on `hitch`: something that swings. Anything held rigid on
 an agent (a forklift's mast, a snowplough's blade) is part of it: make it a
@@ -391,13 +400,15 @@ bay.arriveGear = -1; // reversed in
 navigation().requestGoal(car, bay);
 ```
 
-**Towed rigs drive forward.** A vehicle towing a trailer plans forward only,
-whatever `mayReverse` says: backing a trailer is a design of its own, still
-to come. A goal that asks a towed rig to back in is `Blocked` with the reason
-`nav::NEEDS_TOWED_REVERSING` ("needs towed reversing"), logged once per agent.
-A towed rig still reverses nothing, but its trailer's angle is carried
-exactly: it swings wide past a post on the inside of a turn, and a gate it
-fits through towing is found.
+**Towed rigs back in last.** A vehicle towing a trailer drives forward, its
+trailer's angle carried exactly: it swings wide past a post on the inside of a
+turn, and a gate it fits through towing is found. It backs only as its last
+move into a goal, and only when `mayReverse` is on: a goal that asks for it
+(`arriveGear` -1), a garage with one door that faces the wrong way to drive
+into, or a spot no way forward leads to. It drives past, pulls up in line and
+backs in, steering the opposite way first to turn the trailer and then round
+after it, straight or round a corner (see [Backing a trailer
+in](#backing-a-trailer-in)).
 
 The system tells how its agents are getting on with
 `sfs::nav::AgentEvent` (`engine/runtime/navigation/agentEvent.h`), an
@@ -537,9 +548,41 @@ The pieces meet on exact poses; a change of gear at a join is priced as a
 cusp, and a rejoin heads along the route, so a join adds neither. A goal test
 (a region, no goal poses) has no route: it's that whole-trip search. A towing
 rig goes through the same tiers forward only, its trailer's angle carried
-exactly. Every search of a plan grows into one scratch, reads one field and
+exactly, and backs in at the end where it must (below). Every search of a plan grows into one scratch, reads one field and
 counts its nodes against the plan's budget (`PlanStats::areas` counts the
 areas).
+
+### Backing a trailer in
+
+Backing, a trailer runs away from any angle it's at; pulled forward, it
+follows. So a way in is a way driven *forward* out of the goal, taken in
+reverse, which keeps every way in one the rig can drive:
+
+1. **Ways in.** Straight ones from half a rig's length to three ahead of the
+   goal, as far as the straight is clear. Where none can be used, ways round a
+   corner: a search forward out of the goal over the ground, its trailer
+   carried, keeping some lock and some fold spare, each ending where the rig is
+   in line again with a straight run up to it as long as itself.
+2. **Lining up.** The start of each is a goal of the ordinary forward plan,
+   its trailer's angle allowed to be off by as much as backing in from there
+   is found to put right.
+3. **Backing in.** From where the rig comes to stand, the steering answers
+   what it's off by, the side, the heading and the trailer's angle, by a
+   time-varying linear quadratic regulator within the lock and the wheel's
+   rate. The way it lays is checked by THE walk like any other and must end on
+   the goal within its tolerances.
+
+A goal with a clear straight run in is searched for driving forward first; one
+without is backed into at once when that can be done. A rig already standing
+ahead of the goal backs straight in. The search out of a goal has its own small
+cap of poses, apart from the plan's budget. Lining up is tried with
+`Tunables::areaBudget` for each kind of way in, then with an eighth of the
+plan's budget cap for them all. A rig pulls forward once, to a line-up, and
+backs once: it doesn't shunt to and fro.
+
+Driving ahead, a towing rig is searched for turning only as tight as its
+trailer's limit lets it hold (`heldRadius()`), then at full lock where that
+finds nothing.
 
 ### The search
 
@@ -690,8 +733,7 @@ state, the latest two of each `PlanRequest::requester`, for
 - the whole-trip search, the fallback once a bounded area would be the plan's
   bounds, tried every reachable state within them and any keep-in zone, a
   long trip at the fine cells too; its blockers are what the nodes nearest a
-  goal touch;
-- a towed rig is asked to back in (`nav::NEEDS_TOWED_REVERSING`).
+  goal touch.
 
 `PlanResult::why` tells them apart, `blockers` names what hems it in, `cost`
 is the way's search cost and `seconds` its profiled time.
@@ -721,8 +763,10 @@ is the way's search cost and `seconds` its profiled time.
    is no higher than driving the stretch as searched, a stand priced at each
    of its curvature jumps. Otherwise the joints get Fraichard-Scheuer clothoid
    transitions at the steer rate for `turnSpeed`, settled and checked the same
-   way; failing that the stretch stays as searched and the speed profile
-   stands the vehicle to turn its wheel there.
+   way; failing that the stretch is split in the middle of a straight and each
+   part smoothed on its own, so one tight place doesn't leave a long way
+   unsmoothed. A part with no straight to split on stays as searched and the
+   speed profile stands the vehicle to turn its wheel there.
 2. **The speed profile** (`speedProfile.h`): forward and backward passes under
    lateral acceleration, curvature rate, accel and brake, stopping at each
    change of direction. `PlanResult::seconds` and `path.duration()` come from
