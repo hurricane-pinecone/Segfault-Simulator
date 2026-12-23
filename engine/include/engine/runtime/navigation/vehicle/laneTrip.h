@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -78,6 +79,12 @@ struct LaneTripRequest
   std::function<PlanResult(const PlanRequest&, Window)> search;
   /** Metres between a lane stretch's poses. */
   float step = 0.5f;
+  /**
+   * What the windows' ground costs, such as the plan's own with the lanes
+   * priced in (LaneCost); null for the plan's own, which the way off the lanes
+   * is always priced by.
+   */
+  std::shared_ptr<const CostLayer> windowCost;
 };
 
 /** A trip along lanes: its parts in order, and what planning it took. */
@@ -148,5 +155,23 @@ struct LaneTrip
  */
 std::optional<LaneTrip> planLaneTrip(const LaneGraph& graph,
                                      const LaneTripRequest& request);
+
+/**
+ * Plans a way to a request's goals along lanes where they're quicker, as one
+ * way to drive: planLaneTrip()'s parts joined end to end under one speed
+ * profile, so it rolls on from each to the next. Along a lane, and wherever a
+ * window runs on one, it goes at most the lane's speed and `laneSpeed`; off
+ * them, at most the vehicle's own top speed. Its windows are priced with the
+ * lanes' costs (LaneCost) on top of the request's.
+ * @param graph the lanes
+ * @param request the way: its vehicle, world, start and goals
+ * @param laneSpeed m/s: the most the vehicle goes along a lane
+ * @return the way, Found; Pending when there's none by the lanes, to plan it
+ * as any other way: they aren't quicker, or a window wasn't found
+ * (PlanStats::lanesFailed)
+ */
+PlanResult planByLanes(const std::shared_ptr<const LaneGraph>& graph,
+                       const PlanRequest& request,
+                       float laneSpeed);
 
 } // namespace sfs::nav::vehicle

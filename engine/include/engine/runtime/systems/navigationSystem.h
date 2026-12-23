@@ -138,14 +138,6 @@ public:
   void handBack(const Entity& agent);
 
   /**
-   * A lane graph the game gave by setLaneGraph().
-   * @param name its name
-   * @return the graph; null for none by that name
-   */
-  std::shared_ptr<const nav::LaneGraph>
-  laneGraph(const std::string& name) const;
-
-  /**
    * Plans an agent's next way ahead; nav::Fleet::planAhead().
    * @param agent the agent's entity
    * @param ask what to plan
@@ -234,15 +226,12 @@ public:
   void setGround(std::shared_ptr<const nav::Ground> ground);
 
   /**
-   * Sets a lane graph by name, the game's own, such as its roads or aisles:
-   * long trips along it plan with vehicle::planLaneTrip(). It's replaced
-   * whole when the game's lanes change; plans holding the old one finish on
-   * it.
-   * @param name its name
-   * @param graph the graph; null to remove it
+   * Sets the scene's lanes, the game's own, such as its roads or aisles: every
+   * vehicle's trips go by them where that's quicker. They're replaced whole
+   * when the game's lanes change; plans holding the old ones finish on them.
+   * @param graph the lanes; null for none
    */
-  void setLaneGraph(const std::string& name,
-                    std::shared_ptr<const nav::LaneGraph> graph);
+  void setLaneGraph(std::shared_ptr<const nav::LaneGraph> graph);
 
   /**
    * Has an agent drive a path the game made, such as a patrol route, claimed
@@ -679,7 +668,8 @@ private:
   nav::PlanScheduler::JobId m_job = 0;
   /** The ground the costmap being built is built over. */
   std::shared_ptr<const nav::Ground> m_jobGround;
-  std::map<std::string, std::shared_ptr<const nav::LaneGraph>> m_laneGraphs;
+  /** The game's lanes; null for none. */
+  std::shared_ptr<const nav::LaneGraph> m_laneGraph;
   /** The collider layers the agents use, the obstacles' shapes read with. */
   uint32_t m_layers = ~0u;
   /**

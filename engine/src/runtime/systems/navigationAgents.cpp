@@ -45,6 +45,7 @@ bool sameParams(const nav::AgentSpec& a, const nav::AgentSpec& b)
   {
     return std::tie(c.kind,
                     c.search,
+                    c.laneSpeed,
                     c.minRadius,
                     c.wheelbase,
                     c.steerRate,

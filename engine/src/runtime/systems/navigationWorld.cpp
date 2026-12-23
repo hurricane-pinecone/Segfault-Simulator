@@ -289,7 +289,7 @@ bool NavigationSystem::syncMap()
       LOG_WARN("NavigationSystem: a costmap update failed: the costmap is "
                "built again whole");
 
-      for (auto [entity, obstacle] : registry->query<NavObstacleState>())
+      for (NavObstacleState& obstacle : registry->query<NavObstacleState>())
       {
         obstacle.shapes.clear();
         obstacle.stale = true;
@@ -351,7 +351,7 @@ void NavigationSystem::syncObstacles()
     listAgentParts();
     m_layers = layersOfAgents();
 
-    for (auto [entity, obstacle] : registry->query<NavObstacleState>())
+    for (NavObstacleState& obstacle : registry->query<NavObstacleState>())
       obstacle.stale = true;
   }
 
@@ -426,7 +426,8 @@ void NavigationSystem::syncWorld()
 
   if (m_worldDirty && m_map)
   {
-    m_fleet->setWorld({.cost = combinedCost(), .map = m_map});
+    m_fleet->setWorld(
+        {.cost = combinedCost(), .lanes = m_laneGraph, .map = m_map});
     m_worldDirty = false;
   }
 

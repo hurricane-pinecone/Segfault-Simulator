@@ -668,6 +668,15 @@ void Fleet::take(AgentId id, NavAgentState& a, const AgentPlan& plan)
     return;
   }
 
+  if (plan.stats.laneMetres > 0.0f)
+    LOG_INFO("Navigation: " + nameOf(id) + " goes by the lanes for " +
+             std::to_string(std::lround(plan.stats.laneMetres)) + " of its " +
+             std::to_string(std::lround(plan.path->length())) + " m");
+  else if (plan.stats.lanesFailed)
+    LOG_INFO("Navigation: " + nameOf(id) +
+             " goes off the lanes, though they're quicker: no way found onto, "
+             "between or off them");
+
   follow(a, plan.path, std::abs(a.speed()));
   a.pathMap = plan.map;
   a.onTrip = true;

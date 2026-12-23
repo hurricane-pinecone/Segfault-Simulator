@@ -231,7 +231,7 @@ LaneGraph::route(glm::vec2 from,
   const float straight =
       glm::distance(from, to) / std::max(options.offSpeed, LEAST_SPEED);
 
-  if (seconds >= straight && seconds >= freeSeconds())
+  if (seconds >= straight && seconds >= freeSeconds(seconds))
     return std::nullopt;
 
   std::erase_if(path, [](const Piece& p) { return p.a1 - p.a0 < 1.0e-3f; });

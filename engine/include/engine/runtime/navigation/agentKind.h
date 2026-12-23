@@ -27,6 +27,7 @@ struct NavAgentComponent;
 namespace sfs::nav
 {
 
+class LaneGraph;
 class PlanningState;
 
 /**
@@ -38,6 +39,11 @@ struct World
 {
   /** What ground costs; null for ordinary ground everywhere. */
   std::shared_ptr<const CostLayer> cost;
+  /**
+   * The game's lanes, such as its roads, which trips go by where that's
+   * quicker; null for none.
+   */
+  std::shared_ptr<const LaneGraph> lanes;
   /**
    * What's solid: the costmap navigation builds from the scene's colliders
    * that aren't agents' parts; null before the first is built.
@@ -119,6 +125,8 @@ struct AgentSpec : VehicleParams
 {
   /** Its agent kind, by name. */
   std::string kind = "vehicle";
+  /** m/s: the most it goes along a lane; topSpeed is the most off them. */
+  float laneSpeed = 7.0f;
   /**
    * Metres it keeps off solids where there's room, in every plan made for it,
    * in place of its kind's, such as a vehicle's vehicle::Tunables::room.

@@ -57,7 +57,8 @@ Nothing comes back (plan the trip as any other way) when either end is
 further than `Options::reach` from every lane, when there's no way through
 (one-way lanes the wrong way), or when the way along the lanes takes
 `freeSeconds()` or more: the lanes against going there off them, compared in
-seconds. `freeSeconds` is asked only when the lanes are no quicker than
+seconds. `freeSeconds(seconds)`, handed the lanes'
+seconds, is asked only when the lanes are no quicker than
 straight there at `Options::offSpeed`, the least any way off them takes, so
 a long trip the lanes clearly win never pays for working it out.
 
@@ -68,13 +69,36 @@ auto graph = std::make_shared<sfs::nav::LaneGraph>();
 const int a = graph->addNode({0, 0}), b = graph->addNode({400, 0});
 graph->addLane({a, b, eastLine, 11.0f, 1.0f, roadId}); // keeping left
 graph->addLane({b, a, westLine, 11.0f, 1.0f, roadId});
-navigation().setLaneGraph("roads", graph); // replaced whole when the lanes change
+navigation().setLaneGraph(graph); // replaced whole when the lanes change
 ```
 
-`navigation().setLaneGraph(name, graph)` registers (or with null removes) a
-graph by name; `navigation().laneGraph(name)` hands it back. A graph is
+A scene has one lane graph, part of the `World` its agents plan in as its cost
+layers are, so there's nothing to set on a vehicle: every order that plans a
+trip (`requestGoal()`, `planNow()`, a replan round something) goes by the lanes
+where they're quicker. A lane's `cost` says how much a driver
+prefers it, or keeps off it, beyond the time it takes. `setLaneGraph(nullptr)` takes the lanes away. A graph is
 immutable once handed over: plans hold a `shared_ptr` to the one they started
 with, so replacing it never disturbs a plan in progress.
+
+## A trip by the lanes: `vehicle::planByLanes()`
+
+What a vehicle agent's trips call: it plans a lane trip (below) from the
+agent's own request and joins its parts into one way, laid under one speed
+profile, so the vehicle rolls on from a window onto a lane and off it again
+without stopping. The most it goes at each point is
+
+- on a lane, driven along or crossed by a window: the lane's speed and the
+  agent's own lane speed, `VehicleSpec::roadSpeed` held to what its rig may
+  travel at (`Rig::roadSpeed`, such as what its tyres are good for);
+- off them: its `topSpeed`.
+
+Lanes may be joined from anywhere: a far one just takes longer to get to. It
+gets on and off them with room for its turning circle and, towing, the length
+of what it tows, which needs that to swing in line behind it. A
+trip is planned as any other way when the lanes aren't quicker, or when one of
+its windows finds no way (`PlanStats::lanesFailed`, logged): each window has
+only a small budget, as it's short. A found way says how much of it is lanes
+(`PlanStats::laneMetres`, logged as the agent sets off).
 
 ## The trip: `vehicle::planLaneTrip()`
 
@@ -104,7 +128,9 @@ The trip prices the graph search from its own vehicle, the one model:
   turning circle.
 - **Against going off the lanes**: the obstacle heuristic's 2D way from start
   to goal over the costmap (the search's own guide, at the vehicle's inscribed
-  half width), at `lanes.offSpeed`. When it knows no way at all, the lanes are
+  half width), at `lanes.offSpeed`, priced by the plan's own costs, never the
+  lanes'. It's looked for near the straight line first and further out only
+  while a way out there could still be shorter and quicker than the lanes. When it knows no way at all, the lanes are
   taken if they go there.
 
 Each stretch is driven **fitted with clothoids** (G1 Hermite interpolation,
@@ -153,8 +179,8 @@ the rest is planned again from there when it's reached. `graphMs` and
 `windowMs` say where the time went.
 
 The windows price the lanes with `nav::LaneCost(graph, offSpeed, topSpeed,
-prices)`, a cost layer over the same lanes, passed in `plan.cost` with the
-rest of the ground's costs (`CombinedCost`). A lane is a strip `width` wide
+prices)`, a cost layer over the same lanes, passed in `trip.windowCost` with
+the rest of the ground's costs (`CombinedCost`). A lane is a strip `width` wide
 down its line (`Lane::width`: half a two-way road each, the whole road for a
 lane driven both ways). On a strip, the lane going the agent's way costs
 `offSpeed` over the lane's speed (held between `ownLeast` and `ownMost`), the

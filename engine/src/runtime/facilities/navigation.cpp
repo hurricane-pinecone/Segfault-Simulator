@@ -121,13 +121,6 @@ bool Navigation::isAgent(const EntityView& agent) const
   return agent.getComponent<const NavAgentState>() != nullptr;
 }
 
-std::shared_ptr<const nav::LaneGraph>
-Navigation::laneGraph(const std::string& name) const
-{
-  const NavigationSystem* navigation = backend();
-  return navigation ? navigation->laneGraph(name) : nullptr;
-}
-
 const nav::AgentPath* Navigation::path(const EntityView& agent) const
 {
   const NavAgentState* state = agent.getComponent<const NavAgentState>();
@@ -222,11 +215,10 @@ void Navigation::setGround(std::shared_ptr<const nav::Ground> ground) const
     navigation->setGround(std::move(ground));
 }
 
-void Navigation::setLaneGraph(const std::string& name,
-                              std::shared_ptr<const nav::LaneGraph> graph) const
+void Navigation::setLaneGraph(std::shared_ptr<const nav::LaneGraph> graph) const
 {
   if (NavigationSystem* navigation = backend())
-    navigation->setLaneGraph(name, std::move(graph));
+    navigation->setLaneGraph(std::move(graph));
 }
 
 void Navigation::setPath(const Entity& agent,

@@ -3,16 +3,20 @@
 #include "engine/core/util/stopwatch.h"
 #include "engine/runtime/navigation/costLayer.h"
 #include "engine/runtime/navigation/geometry.h"
+#include "engine/runtime/navigation/laneCost.h"
 #include "engine/runtime/navigation/laneGraph.h"
 #include "engine/runtime/navigation/planState.h"
+#include "engine/runtime/navigation/vehicle/fold.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
 #include "engine/runtime/navigation/vehicle/rig.h"
+#include "engine/runtime/navigation/vehicle/speedProfile.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
 #include "obstacleHeuristic.h"
 
 #include <glm/glm/common.hpp>
+#include <glm/glm/exponential.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
 
@@ -20,6 +24,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <optional>
@@ -44,8 +49,8 @@ constexpr float LEAST_SPEED = 0.1f;
  */
 constexpr float ROUND_RADII = 2.0f;
 /**
- * Turning radii the off-lane 2D way a trip's lanes are weighed against may
- * reach past its ends and the costmap.
+ * Turning radii longer than the straight line that the off-lane 2D way a
+ * trip's lanes are weighed against is first looked for.
  */
 constexpr float FREE_PAD_RADII = 4.0f;
 /** The eight neighbours of a cell, in cells. */
@@ -68,6 +73,18 @@ constexpr int FIT_STEPS = 20;
  * length, and still be taken.
  */
 constexpr float FIT_TOLERANCE = 1.0e-5f;
+
+/**
+ * How many times its first budget a window's search may grow to: a window is
+ * short, so one that needs more has no way worth finding.
+ */
+constexpr uint32_t WINDOW_BUDGETS = 8;
+
+/** Turning radii a way onto or off a lane takes along it, besides LEAD_ROOM. */
+constexpr float LEAD_RADII = 1.6f;
+
+/** Metres a way onto or off a lane takes along it, besides LEAD_RADII. */
+constexpr float LEAD_ROOM = 4.0f;
 
 /** A clothoid fit's integrals over its unit length (fresnel()). */
 struct Fresnel
@@ -225,13 +242,21 @@ public:
     r.hitch = m_hitch;
     r.startSpeed = m_rolling;
     r.goals = std::move(goals);
+
+    if (m_request.windowCost)
+      r.cost = m_request.windowCost;
+
     r.vehicle.mayReverse = q.vehicle.mayReverse && reverse;
+
+    // Only the first window starts where the trip's way out was held to.
+    if (!m_trip.parts.empty())
+      r.startIn = nullptr;
 
     // Round what's too near the lane, it keeps to a zone round the stretch it
     // leaves the lane for, as a driver pulls out round a parked car and back
     // in, never off across the country.
     if (kind == Window::Round)
-      r.cost = keptRound(q, m_at, r.goals.front().pose.position);
+      r.cost = keptRound(r, m_at, r.goals.front().pose.position);
 
     LaneTrip::Part part;
     part.window = kind;
@@ -259,7 +284,7 @@ private:
    * The keep-in zone of a Round window (WindowCost): the stretch from where
    * it leaves the lane to where it's back on, ROUND_RADII turning radii past
    * both ends and to either side, the trip's own ground inside.
-   * @param q the trip's request
+   * @param q the window's request
    * @param from where it leaves the lane
    * @param to where it's back on
    * @return the cost layer
@@ -355,6 +380,92 @@ private:
   /** What it has so far. */
   LaneTrip m_trip;
 };
+
+/**
+ * Adds what a window's plan cost to make to a trip's.
+ * @param to the trip's
+ * @param from the window's
+ */
+void add(PlanStats& to, const PlanStats& from)
+{
+  to.areas += from.areas;
+  to.broadChecks += from.broadChecks;
+  to.checkMs += from.checkMs;
+  to.checks += from.checks;
+  to.costCalls += from.costCalls;
+  to.costMs += from.costMs;
+  to.exactMs += from.exactMs;
+  to.growMs += from.growMs;
+  to.heuristicCells += from.heuristicCells;
+  to.heuristicMs += from.heuristicMs;
+  to.ms += from.ms;
+  to.nodes += from.nodes;
+  to.profileMs += from.profileMs;
+  to.routeMs += from.routeMs;
+  to.setupMs += from.setupMs;
+  to.shotMs += from.shotMs;
+  to.shots += from.shots;
+  to.smoothMs += from.smoothMs;
+  to.tableMs += from.tableMs;
+}
+
+/**
+ * Joins a sampled way onto the end of another.
+ * @param whole the way so far
+ * @param next the way that goes on from its end
+ */
+void join(VehiclePath& whole, const VehiclePath& next)
+{
+  if (next.empty())
+    return;
+
+  const float before = whole.length();
+  // Where they meet is one point, or two at a change of gear.
+  const bool rollsOn = !whole.points.empty() &&
+                       whole.points.back().gear == next.points.front().gear;
+  whole.segments.insert(
+      whole.segments.end(), next.segments.begin(), next.segments.end());
+  whole.points.reserve(whole.points.size() + next.points.size());
+
+  for (std::size_t k = rollsOn ? 1 : 0; k < next.points.size(); ++k)
+  {
+    whole.points.push_back(next.points[k]);
+    whole.points.back().s += before;
+  }
+}
+
+/**
+ * A lane stretch as a sampled way, along the steps it was checked by, its
+ * curvature the fitted line's.
+ * @param s the stretch
+ * @param hitch the trailer's angle where it starts
+ * @param request the vehicle and how finely ways are sampled
+ * @return the way
+ */
+VehiclePath
+sampled(const LaneTrip::Stretch& s, float hitch, const PlanRequest& request)
+{
+  const std::optional<Towed>& trailer = request.vehicle.trailer;
+  VehiclePath out;
+  out.start = s.poses.front();
+  out.startHitch = hitch;
+  out.segments = stepsOf(s);
+  sample(out, request.tunables.sampleStep, trailer ? &*trailer : nullptr);
+  std::size_t k = 0;
+
+  for (PathPoint& p : out.points)
+  {
+    while (k + 2 < s.along.size() && s.along[k + 1] < p.s)
+      ++k;
+
+    const float run = s.along[k + 1] - s.along[k];
+    const float t =
+        run > 0.0f ? glm::clamp((p.s - s.along[k]) / run, 0.0f, 1.0f) : 0.0f;
+    p.curvature = glm::mix(s.curvature[k], s.curvature[k + 1], t);
+  }
+
+  return out;
+}
 
 /**
  * The integrals a G1 clothoid fit solves (Bertolazzi and Frego 2015): over
@@ -564,37 +675,51 @@ LaneTrip::Stretch fitted(const LaneGraph::Stretch& s, float step)
 }
 
 /**
- * The seconds a trip takes off the lanes, its lanes are weighed against: the
- * length of the 2D way there over the trip's costmap, the obstacle
- * heuristic's (Silver's), read off its cost field by steepest descent from
- * the start, at LaneGraph::Options::offSpeed.
- * @param request the trip
- * @return seconds; infinite when no 2D way gets there
+ * The box round the ellipse every way between two points no longer than some
+ * metres keeps within.
+ * @param from one point
+ * @param to the other
+ * @param metres the longest way, at least the straight one
+ * @return the box
  */
-float freeSecondsOf(const LaneTripRequest& request)
+Rect withinReach(glm::vec2 from, glm::vec2 to, float metres)
 {
-  const PlanRequest& q = request.plan;
-  const RigCheck rig(q);
-  const glm::vec2 from = q.from.position;
-  const glm::vec2 to = q.goals.front().pose.position;
-  const float cell = std::max(q.tunables.heuristicCell, 0.1f);
-  const float pad = FREE_PAD_RADII * std::max(rig.minRadius, 1.0f);
-  Rect area{glm::min(from, to) - pad, glm::max(from, to) + pad};
+  const float apart = glm::distance(from, to);
+  const glm::vec2 way =
+      apart > 0.0f ? (to - from) / apart : glm::vec2(1.0f, 0.0f);
+  const glm::vec2 squared = way * way;
+  // Along the line between them it's half the metres long, and narrower
+  // across it.
+  const float along = 0.25f * metres * metres;
+  const float across = glm::max(along - 0.25f * apart * apart, 0.0f);
+  const glm::vec2 half =
+      glm::sqrt(along * squared + across * (glm::vec2(1.0f) - squared));
+  const glm::vec2 middle = 0.5f * (from + to);
+  return {middle - half, middle + half};
+}
 
-  if (rig.map && rig.map->shapeCount() > 0)
-  {
-    area.lo = glm::min(area.lo, rig.map->bounds().lo - pad);
-    area.hi = glm::max(area.hi, rig.map->bounds().hi + pad);
-  }
-
+/**
+ * How long the 2D way to a request's first goal is over its costmap, the
+ * obstacle heuristic's (Silver's), read off its cost field by steepest descent
+ * from the start.
+ * @param rig the request's rig
+ * @param q the request
+ * @param touching whether it starts touching something
+ * @param area the ground looked at
+ * @return metres; infinite when none gets there within the area
+ */
+float freeMetres(const RigCheck& rig,
+                 const PlanRequest& q,
+                 bool touching,
+                 const Rect& area)
+{
   const Pose2 goal = q.goals.front().pose;
+  const glm::vec2 from = q.from.position;
+  const glm::vec2 to = goal.position;
+  const float cell = std::max(q.tunables.heuristicCell, 0.1f);
   ObstacleHeuristic field;
-  field.reset(rig,
-              area,
-              cell,
-              std::span<const Pose2>(&goal, 1),
-              from,
-              rig.touches(q.from, q.hitch).has_value());
+  field.reset(
+      rig, area, cell, std::span<const Pose2>(&goal, 1), from, touching);
   float here = field.at(from);
 
   if (!std::isfinite(here))
@@ -633,8 +758,43 @@ float freeSecondsOf(const LaneTripRequest& request)
     here = lowest;
   }
 
-  metres += glm::distance(at, to);
-  return metres / std::max(request.lanes.offSpeed, LEAST_SPEED);
+  return metres + glm::distance(at, to);
+}
+
+/**
+ * The seconds a trip takes off the lanes, its lanes are weighed against: the
+ * length of the 2D way there, at LaneGraph::Options::offSpeed. It's looked for
+ * near the straight line first, then over wider ground till one is found that
+ * none outside could be shorter than, or till any further out would take as
+ * long as the lanes.
+ * @param request the trip
+ * @param byLanes the seconds it takes by the lanes
+ * @return seconds; infinite when no 2D way as quick as the lanes gets there
+ */
+float freeSecondsOf(const LaneTripRequest& request, float byLanes)
+{
+  const PlanRequest& q = request.plan;
+  const RigCheck rig(q);
+  const bool touching = rig.touches(q.from, q.hitch).has_value();
+  const glm::vec2 from = q.from.position;
+  const glm::vec2 to = q.goals.front().pose.position;
+  const float speed = std::max(request.lanes.offSpeed, LEAST_SPEED);
+  const float pad = FREE_PAD_RADII * std::max(rig.minRadius, 1.0f);
+  const float longest = byLanes * speed;
+  // Room for its body, and for the cells its two ends are in.
+  const float edge = rig.inscribed + 2.0f * q.tunables.heuristicCell;
+
+  for (float reach = glm::distance(from, to) + pad;; reach *= 1.5f)
+  {
+    reach = std::min(reach, longest);
+    Rect area = withinReach(from, to, reach);
+    area.lo -= edge;
+    area.hi += edge;
+    const float metres = freeMetres(rig, q, touching, area);
+
+    if (metres <= reach || reach >= longest)
+      return metres / speed;
+  }
 }
 
 } // namespace
@@ -677,7 +837,7 @@ std::optional<LaneTrip> planLaneTrip(const LaneGraph& graph,
       q.from.position,
       q.goals.front().pose.position,
       lanes,
-      [&] { return freeSecondsOf(request); },
+      [&](float byLanes) { return freeSecondsOf(request, byLanes); },
       turnSeconds);
   TripPlanner planner(request);
   planner.trip().graphMs = start.milliseconds();
@@ -702,6 +862,110 @@ std::optional<LaneTrip> planLaneTrip(const LaneGraph& graph,
 
   planner.window(q.goals, request.reverseOff, Window::Off);
   return std::move(planner.trip());
+}
+
+PlanResult planByLanes(const std::shared_ptr<const LaneGraph>& graph,
+                       const PlanRequest& request,
+                       float laneSpeed)
+{
+  PlanResult out;
+
+  // A region has no one place to weigh the lanes for.
+  if (!graph || request.goals.empty() || request.goalTest)
+    return out;
+
+  const VehicleModel& vehicle = request.vehicle;
+  LaneTripRequest trip;
+  trip.plan = request;
+  trip.reverseOff = true;
+  trip.reverseOn = true;
+  trip.lanes.offSpeed = glm::min(vehicle.topSpeed, request.speedCap);
+  trip.lanes.radius = glm::max(vehicle.minRadius, heldRadius(vehicle));
+  trip.lanes.lead = LEAD_RADII * trip.lanes.radius + LEAD_ROOM;
+
+  // What it tows needs its own length to swing in line behind it.
+  if (vehicle.trailer)
+    trip.lanes.lead += vehicle.trailer->hitchBehind + vehicle.trailer->drawbar;
+
+  // Joined from anywhere: whether they're worth it is weighed by the time.
+  trip.lanes.reach = FOREVER;
+  trip.lanes.topSpeed = glm::min(laneSpeed, request.speedCap);
+
+  const auto lanes = std::make_shared<const LaneCost>(
+      graph, trip.lanes.offSpeed, trip.lanes.topSpeed, LaneCost::Prices{});
+  trip.windowCost = lanes;
+
+  if (request.cost)
+    trip.windowCost = std::make_shared<const CombinedCost>(
+        std::vector<std::shared_ptr<const CostLayer>>{request.cost, lanes});
+
+  // What's kept between plans is the whole way's, never a window's.
+  trip.plan.budgetCap = static_cast<uint32_t>(glm::min<uint64_t>(
+      uint64_t{WINDOW_BUDGETS} * request.nodeBudget, request.budgetCap));
+  trip.plan.heuristicKeep = nullptr;
+  trip.plan.resumeKey = 0;
+
+  const std::optional<LaneTrip> planned = planLaneTrip(*graph, trip);
+
+  if (!planned || planned->stretches == 0)
+    return out;
+
+  if (planned->state != PlanState::Found)
+  {
+    out.stats.lanesFailed = true;
+    return out;
+  }
+
+  out.path.start = request.from;
+  out.path.startHitch = request.hitch;
+  float hitch = request.hitch;
+  // The most it goes at each point.
+  std::vector<float> limits;
+
+  for (const LaneTrip::Part& part : planned->parts)
+  {
+    if (part.window)
+    {
+      join(out.path, part.found.path);
+      out.cost += part.found.cost;
+      out.goal = part.found.goal;
+      add(out.stats, part.found.stats);
+
+      for (std::size_t k = limits.size(); k < out.path.points.size(); ++k)
+      {
+        const int lane = graph->laneUnder(out.path.points[k].pose.position);
+        const float along =
+            lane < 0
+                ? 0.0f
+                : glm::min(graph->lanes()[static_cast<std::size_t>(lane)].speed,
+                           laneSpeed);
+        limits.push_back(glm::max(along, vehicle.topSpeed));
+      }
+    }
+    else
+    {
+      join(out.path, sampled(part.stretch, hitch, request));
+      limits.resize(
+          out.path.points.size(), glm::min(part.stretch.speed, laneSpeed));
+    }
+
+    hitch = part.hitch;
+  }
+
+  // The first window's way out is the trip's.
+  out.startIn = planned->parts.front().found.startIn;
+  VehicleModel onLanes = vehicle;
+  onLanes.topSpeed = glm::max(laneSpeed, vehicle.topSpeed);
+  profile(out.path,
+          onLanes,
+          request.speedCap,
+          glm::max(request.startSpeed, 0.0f),
+          &limits);
+  out.seconds = out.path.duration();
+  out.state = PlanState::Found;
+  out.stats.laneMetres = planned->laneMetres;
+  out.stats.routeMs += planned->graphMs;
+  return out;
 }
 
 } // namespace sfs::nav::vehicle

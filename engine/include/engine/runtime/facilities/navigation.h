@@ -51,7 +51,7 @@ namespace facility
  *
  * A value handle over the scene's NavigationSystem, valid for the step that
  * got it: get it where it's used, keep it in no member, and hand workers
- * what it gives out to share: scheduler(), world() and laneGraph().
+ * what it gives out to share: scheduler() and world().
  * Answers that point into the engine, path() and spec(), are valid for this
  * step only. In a scene without navigation its commands do nothing and its
  * queries give empty answers, with one warning a run; available() tells.
@@ -149,15 +149,6 @@ public:
    * @return true if it is
    */
   bool isAgent(const EntityView& agent) const;
-
-  /**
-   * A lane graph the game gave by setLaneGraph(). It outlives the
-   * navigation: hand it to workers.
-   * @param name its name
-   * @return the graph; null for none by that name
-   */
-  std::shared_ptr<const nav::LaneGraph>
-  laneGraph(const std::string& name) const;
 
   /**
    * The path an agent drives, valid for this step only: compare or read it
@@ -277,13 +268,12 @@ public:
   void setGround(std::shared_ptr<const nav::Ground> ground) const;
 
   /**
-   * Sets a lane graph by name, the game's own, such as its roads: long trips
-   * along it plan by its lanes. Plans holding the old one finish on it.
-   * @param name its name
-   * @param graph the graph; null to remove it
+   * Sets the scene's lanes, the game's own, such as its roads: every vehicle's
+   * trips go by them where that's quicker. Plans holding the old ones finish
+   * on them.
+   * @param graph the lanes; null for none
    */
-  void setLaneGraph(const std::string& name,
-                    std::shared_ptr<const nav::LaneGraph> graph) const;
+  void setLaneGraph(std::shared_ptr<const nav::LaneGraph> graph) const;
 
   /**
    * Has an agent drive a path the game made, such as a patrol route, claimed

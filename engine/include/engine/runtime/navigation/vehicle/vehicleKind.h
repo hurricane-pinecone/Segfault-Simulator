@@ -9,6 +9,7 @@
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -42,6 +43,11 @@ struct Rig
   float extraMass = 0.0f;
   /** The friction coefficient under it, its tyres on the surface. */
   float grip = 0.6f;
+  /**
+   * m/s: the most it may travel at besides its spec's own road speed, such as
+   * what its tyres or its trailer's are good for.
+   */
+  float roadSpeed = std::numeric_limits<float>::infinity();
 };
 
 /**
@@ -69,9 +75,10 @@ public:
 };
 
 /**
- * The "vehicle" agent kind: planNow() with the request's search, hybrid A*
- * by default, the smoother and the speed profile, and the Follower that
- * drives the path exactly. An agent of it needs a VehicleComponent: its
+ * The "vehicle" agent kind: a trip by its lanes where they're quicker
+ * (planByLanes()), else planNow() with the request's search, hybrid A* by
+ * default, the smoother and the speed profile, and the Follower that drives
+ * the path exactly. An agent of it needs a VehicleComponent: its
  * motion is applySpec() of that component's VehicleSpec and its rig, from
  * setRigProvider().
  */

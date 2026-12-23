@@ -160,13 +160,6 @@ void NavigationSystem::handBack(const Entity& agent)
   m_fleet->handBack(agent.getId());
 }
 
-std::shared_ptr<const nav::LaneGraph>
-NavigationSystem::laneGraph(const std::string& name) const
-{
-  const auto it = m_laneGraphs.find(name);
-  return it == m_laneGraphs.end() ? nullptr : it->second;
-}
-
 bool NavigationSystem::planAhead(const Entity& agent, nav::PlanAsk ask)
 {
   return m_fleet->planAhead(agent.getId(), std::move(ask));
@@ -230,13 +223,10 @@ void NavigationSystem::setGround(std::shared_ptr<const nav::Ground> ground)
     obstacle.stale = true;
 }
 
-void NavigationSystem::setLaneGraph(const std::string& name,
-                                    std::shared_ptr<const nav::LaneGraph> graph)
+void NavigationSystem::setLaneGraph(std::shared_ptr<const nav::LaneGraph> graph)
 {
-  if (graph)
-    m_laneGraphs[name] = std::move(graph);
-  else
-    m_laneGraphs.erase(name);
+  m_laneGraph = std::move(graph);
+  m_worldDirty = true;
 }
 
 void NavigationSystem::setPath(const Entity& agent,

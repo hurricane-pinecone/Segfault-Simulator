@@ -29,8 +29,9 @@ namespace sfs
  * @param float wheelbase - m, fixed (rear) axle to the steered axle
  * @param float maxSteerAngle - degrees the steered wheels turn at most
  * @param float steerRate - degrees a second the steered wheels turn
- * @param float topSpeed - m/s, the most its gearing gives
- * @param float roadSpeed - m/s it travels at between jobs (at most topSpeed)
+ * @param float topSpeed - m/s, the most it goes on open ground
+ * @param float roadSpeed - m/s it travels at between jobs: the most it goes
+ *        along a lane graph's lanes, and off them too where topSpeed is more
  * @param float reverseSpeed - m/s, the most backing up
  * @param float power - kW at the wheels
  * @param float mass - kg, the vehicle alone (empty, nothing towed)

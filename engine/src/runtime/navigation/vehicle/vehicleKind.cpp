@@ -9,6 +9,7 @@
 #include "engine/runtime/navigation/planningState.h"
 #include "engine/runtime/navigation/vehicle/fold.h"
 #include "engine/runtime/navigation/vehicle/follower.h"
+#include "engine/runtime/navigation/vehicle/laneTrip.h"
 #include "engine/runtime/navigation/vehicle/planner.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
 #include "engine/runtime/navigation/vehicle/vehicleModel.h"
@@ -17,6 +18,7 @@
 #include "engine/runtime/navigation/vehicleParams.h"
 #include "obstacleHeuristic.h"
 
+#include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float3.hpp>
 #include <glm/glm/trigonometric.hpp>
@@ -295,12 +297,27 @@ VehicleKind::plan(const AgentSpec& agent,
                   const std::function<void(const AgentPlan&)>& onPartial) const
 {
   const PlanRequest q = requestOf(agent, ask);
+  bool lanesFailed = false;
+
+  // Travel only: a working mode's ways are the game's own ground to cover.
+  if (ask.world.lanes && ask.mode == 0)
+  {
+    PlanResult byLanes = planByLanes(ask.world.lanes, q, agent.laneSpeed);
+
+    if (byLanes.state == PlanState::Found)
+      return toPlan(std::move(byLanes));
+
+    lanesFailed = byLanes.stats.lanesFailed;
+  }
+
   std::function<void(const PlanResult&)> partial;
 
   if (onPartial)
     partial = [&](const PlanResult& r) { onPartial(toPlan(PlanResult(r))); };
 
-  return toPlan(planNow(q, partial));
+  AgentPlan out = toPlan(planNow(q, partial));
+  out.stats.lanesFailed = lanesFailed;
+  return out;
 }
 
 void VehicleKind::shaped(AgentSpec& spec) const
@@ -354,8 +371,8 @@ void applySpec(AgentSpec& agent,
   agent.wheels = vehicle.wheels;
   agent.minRadius = radiusOf(steer, agent.wheelbase);
   agent.steerRate = glm::radians(std::max(spec.steerRate, 0.1f));
-  agent.topSpeed =
-      std::clamp(spec.roadSpeed, 0.1f, std::max(spec.topSpeed, 0.1f));
+  agent.laneSpeed = glm::max(glm::min(spec.roadSpeed, rig.roadSpeed), 0.1f);
+  agent.topSpeed = glm::min(agent.laneSpeed, glm::max(spec.topSpeed, 0.1f));
   agent.reverseSpeed = std::max(spec.reverseSpeed, 0.05f);
   agent.mayReverse = spec.mayReverse;
   agent.shuttleSeconds = std::max(spec.shuttleSeconds, 0.0f);

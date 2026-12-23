@@ -35,7 +35,7 @@ namespace
 float freeTurns(float, float, float) { return 0.0f; }
 
 // No way there off the lanes.
-float noFreeWay() { return FOREVER; }
+float noFreeWay(float) { return FOREVER; }
 
 // A straight line of points `step` apart from a to b.
 std::vector<glm::vec2> line(glm::vec2 a, glm::vec2 b, float step = 1.0f)
@@ -213,7 +213,7 @@ int main()
     LaneGraph::Options o;
     // Straight there is quicker: 30 m off the lanes against getting on and
     // off over 23.5 m each way.
-    const auto straightThere = [&] { return 30.0f / o.offSpeed; };
+    const auto straightThere = [&](float) { return 30.0f / o.offSpeed; };
     CHECK(!g.route({100, -25}, {130, -25}, o, straightThere, freeTurns)
                .has_value());
     // The same trip with nothing quicker off the lanes takes them.
@@ -269,12 +269,12 @@ int main()
     // road's 21 s and more: none.
     LaneGraph::Options fast = o;
     fast.offSpeed = 20.0f;
-    const auto quicker = [] { return 20.0f; };
+    const auto quicker = [](float) { return 20.0f; };
     CHECK(!g.route({-5, -2}, {305, -2}, fast, quicker, freeTurns).has_value());
     // Never asked when the lanes beat straight there off them: 310 m at
     // offSpeed is 62 s.
     int asked = 0;
-    const auto counted = [&]
+    const auto counted = [&](float)
     {
       ++asked;
       return 0.0f;
@@ -499,6 +499,89 @@ int main()
     LaneTripRequest near = q;
     near.plan.goals = {{.pose = {{20, -6}, 0.0f}}};
     CHECK(!planLaneTrip(g, near).has_value());
+  }
+
+  TEST("a way by the lanes should be one way that never stops at its joins, "
+       "at the lanes' speed on them and the vehicle's own off them")
+  {
+    auto g = std::make_shared<LaneGraph>();
+    const int a = g->addNode({0, 0});
+    const int b = g->addNode({200, 0});
+    const int c = g->addNode({200, 200});
+    // Preferred, as straight across is about as quick.
+    road(*g, a, b, 1.5f, 20.0f, 0, 0.5f);
+    road(*g, b, c, 1.5f, 20.0f, 0, 0.5f);
+    PlanRequest q;
+    q.vehicle = truck();
+    q.vehicle.trailer = Towed{.boxes = {{.back = -2.0f,
+                                         .bottom = 0.5f,
+                                         .front = 2.0f,
+                                         .half = 1.2f,
+                                         .top = 2.0f}},
+                              .drawbar = 4.0f,
+                              .hitchBehind = 1.0f};
+    q.from = {{10, -20}, 0.0f};
+    q.goals = {{.pose = {{220, 180}, 1.5708f}}};
+    const PlanResult r = planByLanes(g, q, 12.0f);
+    CHECK(r.state == PlanState::Found);
+    CHECK(r.stats.laneMetres > 250.0f);
+    CHECK(r.goal == 0);
+
+    const std::vector<PathPoint>& p = r.path.points;
+    float gap = 0.0f;
+    float fold = 0.0f;
+    float slowest = FOREVER;
+    float offLanes = 0.0f;
+    float fastest = 0.0f;
+
+    for (std::size_t k = 1; k < p.size(); ++k)
+    {
+      // How far its poses are from as far apart as it says it drives.
+      gap = std::max(
+          gap,
+          std::abs(glm::distance(p[k].pose.position, p[k - 1].pose.position) -
+                   (p[k].s - p[k - 1].s)));
+      fold = std::max(fold, std::abs(p[k].hitch - p[k - 1].hitch));
+      fastest = std::max(fastest, p[k].speed);
+
+      if (g->laneUnder(p[k].pose.position) < 0)
+        offLanes = std::max(offLanes, p[k].speed);
+
+      if (p[k].s > 10.0f && p[k].s < r.path.length() - 10.0f)
+        slowest = std::min(slowest, p[k].speed);
+    }
+
+    std::printf("  by lanes: %.0f of %.0f m, %.1f s, gap %.4f m, fold %.4f, "
+                "%.2f to %.2f m/s, %.2f off\n",
+                r.stats.laneMetres,
+                r.path.length(),
+                r.seconds,
+                gap,
+                fold,
+                slowest,
+                fastest,
+                offLanes);
+    CHECK(gap < 0.02f);
+    CHECK(fold < 0.05f);
+    CHECK(slowest > 1.0f);
+    CHECK(fastest > 11.5f && fastest <= 12.0f);
+    CHECK(offLanes <= q.vehicle.topSpeed + 0.01f);
+    CHECK(glm::distance(r.path.end().position, {220, 180}) < 0.02f);
+    CHECK(std::abs(r.seconds - r.path.duration()) < 1.0e-3f);
+
+    // Lanes no quicker than its own way there, or a goal it can't stand at,
+    // leave it to be planned as any other way.
+    PlanRequest near = q;
+    near.goals = {{.pose = {{40, -20}, 0.0f}}};
+    CHECK(planByLanes(g, near, 12.0f).state == PlanState::Pending);
+    PlanRequest blocked = q;
+    blocked.map = Costmap::build({{.centre = {220.0f, 180.0f, 1.0f},
+                                   .entity = 7,
+                                   .half = {3.0f, 3.0f, 1.0f},
+                                   .top = 2.0f}});
+    const PlanResult none = planByLanes(g, blocked, 12.0f);
+    CHECK(none.state == PlanState::Pending);
+    CHECK(none.stats.lanesFailed);
   }
 
   TEST("a lane passing too near a collider: the trip leaves the lane round "

@@ -150,11 +150,13 @@ public:
   };
 
   /**
-   * Seconds the trip takes going there off the lanes. It's asked only when
-   * the way along the lanes is no quicker than straight there at
-   * Options::offSpeed, the least a way off them could take.
+   * Seconds the trip takes going there off the lanes, given the seconds it
+   * takes by them: any answer that long or longer means the same, so only a
+   * quicker way need be looked for. It's asked only when the way along the
+   * lanes is no quicker than straight there at Options::offSpeed, the least a
+   * way off them could take.
    */
-  using FreeSeconds = FunctionRef<float()>;
+  using FreeSeconds = FunctionRef<float(float byLanes)>;
   /**
    * Seconds a corner costs over driving on along the lanes, given the
    * radians it turns (more than Options::corner) and the m/s the rig drives

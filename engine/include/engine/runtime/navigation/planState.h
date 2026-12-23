@@ -34,6 +34,13 @@ struct PlanStats
   bool wholeTrip = false;
   /** Cells the obstacle heuristic settled. */
   uint32_t heuristicCells = 0;
+  /** Metres of the way driven along lanes; 0 off them. */
+  float laneMetres = 0.0f;
+  /**
+   * Whether the lanes were the quicker way but a window onto, between or off
+   * them wasn't found, so the way goes off them.
+   */
+  bool lanesFailed = false;
   /** Checks the broad phase settled, and exact tests run (checkStats()). */
   uint64_t broadChecks = 0, checks = 0;
   /** The cost layer's prices asked. */

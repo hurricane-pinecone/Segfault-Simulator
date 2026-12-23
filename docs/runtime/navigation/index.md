@@ -270,7 +270,7 @@ with an error in the log.
 | Field | Meaning |
 | --- | --- |
 | `wheelbase`, `maxSteerAngle`, `steerRate` | m; degrees the steered wheels turn at most; degrees a second they turn |
-| `topSpeed`, `roadSpeed`, `reverseSpeed` | m/s: what its gearing gives, what it travels at between jobs, backing up |
+| `topSpeed`, `roadSpeed`, `reverseSpeed` | m/s: the most it goes on open ground; what it travels at between jobs, the most it goes along a lane (and off the lanes too, where `topSpeed` is more); backing up |
 | `power`, `mass`, `brakeForce` | kW at the wheels, kg empty, kN its brakes hold back |
 | `shuttleSeconds` | driving: how long it stands at a change between forward and reverse (default 0.5 s) |
 | `reversePenalty` | driving: how much dearer backing up is than going forward, besides its being slower (default 1.15, as Nav2 Smac's `reverse_penalty`) |
@@ -462,9 +462,10 @@ scheduler (`nav::vehicle::submitPlan()`).
    touching something gets out by the escape rule) and every goal too: a
    goal something stands on, or whose ground the cost layer bars, is
    `Blocked` at once, with what stands there as its blockers.
-2. **Lanes or not.** A trip with a lane graph compares the lanes' profiled
-   time with the time of the off-lane 2D way and takes the quicker
-   ([lane graphs](lanes.md)).
+2. **Lanes or not.** In a scene with a lane graph (`setLaneGraph()`), a trip
+   weighs the time by the lanes against the time of the off-lane 2D way and
+   takes the quicker ([lane graphs](lanes.md)). A trip in a working mode, or to a goal test,
+   never goes by them.
 3. **The tiers** (below): the direct curve; else the route, curves along it
    and hybrid A\* in bounded areas, within the plan's bounds (the costmap's
    bounds and the start's and goals' boxes, grown by four turning radii). A
