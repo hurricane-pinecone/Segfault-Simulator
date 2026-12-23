@@ -79,9 +79,6 @@ protected:
   /** The scene's marks on its surfaces (facility::Decals). */
   inline facility::Decals decals() const;
 
-  /** Deformable ground (facility::Deformation). */
-  inline facility::Deformation deformation() const;
-
   /**
    * Destroys an entity at the registry's next flush
    * (Registry::destroyEntity()); a handle that isn't valid is ignored.
@@ -91,6 +88,8 @@ protected:
 
   /** The scene's rendering (facility::Graphics). */
   inline facility::Graphics graphics() const;
+  /** Ground that gives: its state, and pressing it (facility::Ground). */
+  inline facility::Ground ground() const;
   /** The scene's background jobs (facility::Jobs). */
   inline facility::Jobs jobs() const;
   /** The scene's meshes (facility::Meshes). */

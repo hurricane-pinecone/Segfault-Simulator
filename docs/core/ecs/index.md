@@ -52,6 +52,42 @@ hierarchy view). Up to 256 distinct component types can be registered across the
 engine and your game (`MAX_COMPONENTS`). A development build logs a warning as
 the ids come within 8 of that, so there's time to raise it.
 
+### Component inheritance
+
+A component may derive from another when it's a kind of it, such as a game's
+own wheel from the engine's:
+
+```cpp
+struct [[sfs::component]] LauncherComponent { float speed = 10.0f; };
+struct [[sfs::component]] HomingLauncherComponent : LauncherComponent
+{
+  float turnRate = 2.0f;
+};
+```
+
+An entity with a `HomingLauncherComponent` has a `LauncherComponent` too:
+
+| On an entity holding the derived type | Gives |
+| --- | --- |
+| `getComponent<LauncherComponent>()` | its base part, to read or change |
+| `hasComponent<LauncherComponent>()`, `query<LauncherComponent>()`, `registerComponent`, `observe` | it counts, in one join and one leave |
+| `removeComponent<LauncherComponent>()` | takes the derived component away |
+| `addComponent<LauncherComponent>()` | refused and logged |
+
+- **One of a family:** an entity holds one component of a base and all that
+  derive from it. Adding a second is refused and logged. Adding the same type
+  again replaces it.
+- **Only the base itself:** exclude the derived type,
+  `query<Launcher, Excluding<HomingLauncher>>()`.
+- **Limits:** one public, non-virtual base that's a component; no virtual
+  functions; four types in a chain at most.
+- **Saved and edited** as its own type, with the base's fields first.
+- **Cost:** a component nothing derives from is read as before. One that others
+  derive from takes one more load.
+
+Give an entity a second component instead when the data is another concern:
+derive only for a kind of the same thing.
+
 ## Entities
 
 Spawn through the scene, then attach components via the returned `Entity`

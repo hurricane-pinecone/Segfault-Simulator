@@ -572,7 +572,7 @@ int main()
     Entity gate = world.named("Gate");
     world.scene.flushEntities();
 
-    const reflect::TypeInfo* name = reflect::types().find("NameComponent");
+    const reflect::TypeInfo* name = reflect::types().find("sfs::NameComponent");
     CHECK(name != nullptr);
 
     if (name)
@@ -582,7 +582,7 @@ int main()
     }
 
     const reflect::TypeInfo notComponent{
-        .name = "Settings", .kind = reflect::TypeKind::ScriptableObject};
+        .key = "Settings", .kind = reflect::TypeKind::ScriptableObject};
     CHECK(world.scene.holdersOf(notComponent).empty());
   }
 
@@ -651,8 +651,8 @@ int main()
     const std::filesystem::path file =
         std::filesystem::temp_directory_path() / "sfs_scene3d_play.scene";
     std::ofstream(file) << R"({"formatVersion": 2, "systems": [],
-      "entities": [{"NameComponent": {"name": "New"},
-                    "children": [{"NameComponent": {"name": "Child"}}]}]})";
+      "entities": [{"sfs::NameComponent": {"name": "New"},
+                    "children": [{"sfs::NameComponent": {"name": "Child"}}]}]})";
 
     CHECK(scene.play(file));
     CHECK(!scene.findEntity("Old").isValid());

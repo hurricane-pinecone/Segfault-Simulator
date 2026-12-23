@@ -108,7 +108,7 @@ StateTrace::Hashes StateTrace::hash(Scene& scene)
         }
 
         into = fnv1a64(":", into);
-        into = fnv1a64(type.name, into);
+        into = fnv1a64(type.key, into);
         buffer.state = fnv1a64("=", into);
         fieldsOut << fields;
         into = buffer.state;
@@ -150,14 +150,14 @@ nlohmann::json StateTrace::state(Scene& scene)
       {
         if (!entity.isValid())
         {
-          sceneData[type.name] = fields;
+          sceneData[type.key] = fields;
           return;
         }
 
         if (entities.empty() || entities.back()["id"] != entity.getId())
           entities.push_back({{"id", entity.getId()}});
 
-        entities.back()[type.name] = fields;
+        entities.back()[type.key] = fields;
       });
   return {
       {"entities", std::move(entities)}, {"sceneData", std::move(sceneData)}};

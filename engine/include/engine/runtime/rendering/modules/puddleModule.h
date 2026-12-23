@@ -44,7 +44,9 @@ struct TextureData;
  * (DeformationModule). This module places the window, lays the mesh's
  * surface under it in the background each time it moves (the puddles show a
  * moment after the scene loads), and has them found again when the ground's
- * pressed in (reshaped()) or the terrain's puddle settings change.
+ * pressed in (reshaped()) or the terrain's puddle settings change. On ground
+ * that gives (GroundComponent) water rises as its cells pond: loose soil soaks
+ * rain up, packed tracks pond at once.
  */
 class PuddleModule : public IRenderModule<RenderContext>
 {
@@ -72,24 +74,12 @@ public:
   const TerrainPuddles* puddles(const Entity& ground) const;
   /** `ground` was pressed in (DeformationModule): find its puddles again. */
   void reshaped(const Entity& ground);
-  /**
-   * How fast water rises in `ground`'s puddles, over its mesh's UVs (see
-   * TerrainPuddles::fillRate: red 0 none stands .. 1 as fast as the
-   * `puddles` parameter), e.g. a game's ground: loose sand soaks rain up,
-   * packed tracks pond at once. Null: 1 everywhere (as it starts). Its puddles
-   * are found again with it, so set it when it's changed, not every frame.
-   */
-  void setFillRate(const Entity& ground,
-                   std::shared_ptr<const TextureData> fillRate);
+  void update(double deltaTime) override;
 
 private:
-  // setFillRate()'s, by entity (kept for terrains not drawn yet; dropped
-  // once the entity's gone).
-  struct FillRate
-  {
-    Entity ground;
-    std::shared_ptr<const TextureData> rate;
-  };
+  // How often the ground's cells are looked at for how fast water rises
+  // (seconds): it changes slowly.
+  static constexpr double FILL_INTERVAL = 1.0;
 
   // A puddled terrain's state: what its ground was laid from, and what the
   // renderer has of its puddles.
@@ -104,9 +94,17 @@ private:
     glm::vec2 origin{0.0f}; // the window being laid (or last laid)
     std::future<std::shared_ptr<const std::vector<glm::vec4>>> next;
     bool stale = true; // its ground wants laying again
+    // How fast water rises on its cells (TerrainPuddles::fillRate), changed in
+    // place, and each of its cells' tiles' revisions when it was last read.
+    std::shared_ptr<TextureData> fill;
+    std::vector<uint32_t> fillRead;
+    double sinceFill = FILL_INTERVAL;
     bool seen = false; // this frame
   };
 
+  // How fast water rises on a terrain's ground, by its cells that have changed
+  // since it was last looked at.
+  void readFill(const Entity& entity, Puddled& puddled);
   // A puddled terrain this frame (`mesh` its renderer's): its ground laid,
   // its puddles found.
   void refresh(const Entity& entity, MeshHandle mesh, Puddled& puddled);
@@ -116,8 +114,7 @@ private:
   void use(Puddled& puddled,
            std::shared_ptr<const std::vector<glm::vec4>> ground);
 
-  std::optional<glm::vec3> m_eye; // the last frame's camera
-  std::unordered_map<uint64_t, FillRate> m_fillRates;
+  std::optional<glm::vec3> m_eye;  // the last frame's camera
   MeshLibrary* m_meshes = nullptr; // the last frame's
   // Each puddled terrain's, by its entity's key (Entity::getKey()).
   std::unordered_map<uint64_t, Puddled> m_puddled;

@@ -2,6 +2,7 @@
 
 #include "engine/core/rendering/deformation.h"
 #include "engine/core/rendering/grass.h"
+#include "engine/core/rendering/groundMarks.h"
 #include "engine/core/rendering/lightClusters.h"
 #include "engine/core/rendering/lighting.h"
 #include "engine/core/rendering/mesh.h"
@@ -257,11 +258,11 @@ struct GrassUniforms
   glm::vec4 farMeadow{0.0f};
   // The ground's deformation (its terrain's, DeformationModule), which blades
   // stand on, pressed in, over its patch: 1 if it's deformed, a texel (m),
-  // the window's size (texels), 0; the window's valid part (its corner and
-  // size, world); the patch's centre, half its size and the band it hands
-  // over in (see meshTerrainSurface.wgsl).
+  // the windows' size (texels), 0; each window's valid part, the finest
+  // first (its corner and size, world); the patch's centre, half its size and
+  // the band it hands over in (see meshTerrainSurface.wgsl).
   glm::vec4 deform{0.0f};
-  glm::vec4 deformWindow{0.0f};
+  std::array<glm::vec4, GroundMarks::LEVELS> deformWindows{};
   glm::vec4 deformPatch{0.0f};
   // Its vigour (GrassVigourSettings, see grassVigourUniforms()).
   glm::vec4 vigour{0.0f, 1.0f, 1.0f, 1.0f};
@@ -412,16 +413,17 @@ struct TerrainUniforms
   glm::vec4 puddleParams{0.0f};
   std::array<glm::vec4, 2> puddleLayers{};
   // Its deformation (setTerrainDeformation()): x 0 none, 1 the ground, 2
-  // its patch; y the map's texel, z 1 / the window's size (m), w the map's
-  // deepest. Then the window's valid corner (xy, world) and size (zw); the
+  // its patch; y the finest window's texel, z 0, w the marks' deepest. Then
+  // each window's valid corner (xy, world) and size (zw), the finest first; the
   // patch's centre (xy), half size and band; the ground under it: its
   // corner (xy) and texel (z).
   glm::vec4 deformMap{0.0f};
-  glm::vec4 deformWindow{0.0f};
+  std::array<glm::vec4, GroundMarks::LEVELS> deformWindows{};
   glm::vec4 deformPatch{0.0f};
   glm::vec4 deformGround{0.0f};
 };
-static_assert(sizeof(TerrainUniforms) == 16 * (2 * kMaxTerrainLayers + 9),
+static_assert(sizeof(TerrainUniforms) ==
+                  16 * (2 * kMaxTerrainLayers + 8 + GroundMarks::LEVELS),
               "TerrainUniforms must match meshTerrainSurface.wgsl");
 
 /**
@@ -434,6 +436,14 @@ terrainMaterialUniforms(const TerrainMaterial& terrain,
                         const TerrainPuddles* puddles = nullptr,
                         const TerrainDeformation* deformation = nullptr,
                         bool patch = false);
+
+/**
+ * How grass stands on its ground's deformation (setTerrainDeformation()).
+ * @param draw the grass's uniforms, set
+ * @param deformation its ground's deformation
+ */
+void grassDeformation(GrassUniforms& draw,
+                      const TerrainDeformation& deformation);
 
 /**
  * A material graph's parameters, in its shader's order (at least one; missing

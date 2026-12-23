@@ -58,23 +58,23 @@ which sets the scene data back to its defaults.
 {
   "entities": [
     {
-      "MeshRendererComponent": {
+      "sfs::MeshRendererComponent": {
         "castsShadow": true,
         "mesh": "builtin:cube",
         "tint": [0.9, 0.25, 0.2, 1.0]
       },
-      "NameComponent": {
+      "sfs::NameComponent": {
         "name": "Red Box"
       },
-      "TransformComponent": {
+      "sfs::TransformComponent": {
         "position": [-2.0, 1.0, 0.0],
         "rotation": [1.0, 0.0, 0.0, 0.0],
         "scale": [1.0, 1.0, 2.0]
       },
       "children": [
         {
-          "NameComponent": { "name": "Lid" },
-          "TransformComponent": { "position": [0.0, 0.0, 1.0], ... }
+          "sfs::NameComponent": { "name": "Lid" },
+          "sfs::TransformComponent": { "position": [0.0, 0.0, 1.0], ... }
         }
       ]
     }
@@ -193,7 +193,7 @@ none: their references are scene-absolute. For example:
 // Crane.prefab, the root's components: its model instance is $id 1
 "Boom": { "pivot": "1/2318043377", "arms": ["1/3051889210", "1/2694101533"] }
 // a scene: one entry's door is another entry
-{ "Lever": { "door": "/7" } }    { "$sceneId": 7, "NameComponent": { "name": "Door" } }
+{ "Lever": { "door": "/7" } }    { "$sceneId": 7, "sfs::NameComponent": { "name": "Door" } }
 ```
 
 - Paths use the engine's own ids, never names: renaming or moving an entity in
@@ -248,9 +248,9 @@ its target in the reference forms above, in the same context as the source's
 
 ```json
 // a scene: a guard in a team, and a rider on a horse
-{ "NameComponent": { "name": "Guard" },
+{ "sfs::NameComponent": { "name": "Guard" },
   "MemberOf": { "$target": "/7", "rank": 2 } }
-{ "NameComponent": { "name": "Rider" },
+{ "sfs::NameComponent": { "name": "Rider" },
   "MountedOn": { "$target": "1/2318043377" } }
 ```
 
@@ -285,18 +285,18 @@ entity below the root (unique in the file):
 
 ```json
 { "formatVersion": 2,
-  "root": { "NameComponent": { "name": "Fence" }, "TransformComponent": { ... },
-            "children": [ { "$id": 1, "MeshRendererComponent": { ... }, ... } ] } }
+  "root": { "sfs::NameComponent": { "name": "Fence" }, "sfs::TransformComponent": { ... },
+            "children": [ { "$id": 1, "sfs::MeshRendererComponent": { ... }, ... } ] } }
 ```
 
 A copy (an *instance*) is saved as the prefab and how it differs from it:
 
 ```json
 { "$prefab": "asset:99f82e199edf433a8766a309dc98d973",
-  "$overrides": { "": { "TransformComponent": { "position": [3, 1, 0] } },
-                  "1": { "MeshRendererComponent": { "tint": [1, 0, 0, 1] } } },
+  "$overrides": { "": { "sfs::TransformComponent": { "position": [3, 1, 0] } },
+                  "1": { "sfs::MeshRendererComponent": { "tint": [1, 0, 0, 1] } } },
   "$removed": [ "2" ],
-  "$added": [ { "$parent": "", "NameComponent": { "name": "Lamp" }, ... } ] }
+  "$added": [ { "$parent": "", "sfs::NameComponent": { "name": "Lamp" }, ... } ] }
 ```
 
 - **Paths** name an instance's entities by their `$id`: `""` is its root, and
@@ -427,8 +427,6 @@ A scene still loads after the code it was saved with has changed:
 | Field removed or renamed | Ignored |
 | Field's type changed | Keeps its default; an error is logged |
 | Enum value renamed or removed (no alias kept) | Keeps the field's default (a set leaves it out); a warning is logged once per type, field and name |
-| Component saved under a retired engine name (`Transform3DComponent`, `Camera3DComponent`, `PointLight3DComponent`) | Loads as the current one (`TransformComponent`, `CameraComponent`, `PointLightComponent`) |
-| A retired sprite component (`SpriteTint`, `ShadowCasterComponent`) | Folded into the entity's `SpriteComponent` (its `tint`, `castsShadow`); dropped if it has none |
 | Component type not registered (renamed, removed, or its module not built yet) | Its data is kept on the entity and written back unchanged on save; it loads as a real component once the type exists |
 | Mesh name not found | A stand-in that keeps the name and draws nothing (an error is logged); saving writes the name back, and it loads as the real mesh once one has that name |
 | Model nodes named by their old ids (place in the model file) | Read as the nodes in those places; saved back with their stable ids |

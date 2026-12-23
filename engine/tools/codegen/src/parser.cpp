@@ -1243,14 +1243,16 @@ private:
 
     if (marks.sceneData)
       model.kind = TypeKind::SceneData;
+    else if (marked && model.kind == TypeKind::Derived)
+      model.component = true;
     else if (marked && model.kind != TypeKind::Component)
     {
-      report(RuleId::ComponentBase,
-             node,
-             "A component can't derive from another type, but " + model.name +
-                 " derives from " + baseOf(node) + ". Give " + model.name +
-                 " the fields itself, or put the shared data in a component "
-                 "of its own.");
+      report(
+          RuleId::ComponentBase,
+          node,
+          "A component derives from another component or from nothing, but " +
+              model.name + " derives from " + baseOf(node) + ". Take the " +
+              "marker off, or the base.");
       return;
     }
 
@@ -2187,9 +2189,7 @@ private:
           // Another reflected type (sfs::VehicleSpec, game::ItemDef): its
           // fields come first; the compiler checks what it is.
           kind = TypeKind::Derived;
-          const std::size_t colons = name.rfind("::");
-          model.base =
-              colons == std::string::npos ? name : name.substr(colons + 2);
+          model.base = name;
         }
         else
           report(RuleId::ScriptBase,
@@ -2982,7 +2982,7 @@ std::vector<Diagnostic> checkNames(const std::vector<TypeModel>& types,
   names.reserve(types.size());
 
   for (const TypeModel& type : types)
-    names.push_back(registeredName(type));
+    names.push_back(type.qualifiedName);
 
   for (std::size_t i = 0; i < types.size(); ++i)
   {

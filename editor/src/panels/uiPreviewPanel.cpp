@@ -83,7 +83,7 @@ std::vector<std::string> layerNames()
 
   for (const sfs::ScriptType& type : sfs::scripts().types())
     if (type.kind == sfs::ScriptType::Kind::GameObject && type.uiLayer)
-      names.push_back(type.name);
+      names.push_back(type.key);
 
   return names;
 }

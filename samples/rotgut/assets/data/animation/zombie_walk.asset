@@ -1,6 +1,6 @@
 {
  "formatVersion": 1,
- "type": "AnimatorController",
+ "type": "sfs::AnimatorController",
  "fields": {
   "parameters": [
    {

@@ -7,6 +7,7 @@
 #include "assets/scriptableObjectFiles.h"
 #include "build/fillParts.h"
 #include "editorContext.h"
+#include "engine/core/animation/animatorController.h"
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/logger/logger.h"
 #include "engine/core/reflection/reflection.h"
@@ -1481,8 +1482,8 @@ void AssetBrowserPanel::drawFolderMenu(EditorContext& context,
                           "(double-click it to edit them)");
 
     // A state machine for animators, opened on its graph.
-    if (const sfs::reflect::TypeInfo* controller =
-            sfs::reflect::types().find("AnimatorController");
+    if (const sfs::reflect::TypeInfo* controller = sfs::reflect::types().find(
+            sfs::reflect::keyOf<sfs::AnimatorController>());
         controller && ImGui::MenuItem("New Animator Controller"))
     {
       const std::optional<sfs::AssetId> id = scriptableObjectFiles::create(
@@ -2040,7 +2041,7 @@ void AssetBrowserPanel::activate(EditorContext& context, const fs::path& file)
                                  : "";
 
     // An animator controller opens on its state graph.
-    if (type == "AnimatorController")
+    if (type == sfs::reflect::keyOf<sfs::AnimatorController>())
     {
       if (const sfs::AssetRecord* record =
               context.assets ? context.assets->findByPath(assetRelative(file))

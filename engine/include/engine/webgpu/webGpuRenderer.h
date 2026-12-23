@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/core/rendering/groundMarks.h"
 #include "engine/core/util/profiling.h"
 #include "engine/runtime/rendering/framePlan.h"
 #include "engine/runtime/rendering/grassTiles.h"
@@ -141,6 +142,7 @@ public:
   void setTerrainDeformation(MaterialHandle material,
                              const TerrainDeformation& deformation) override;
   void writeTerrainDeformation(MaterialHandle material,
+                               int level,
                                glm::ivec2 from,
                                std::span<const uint16_t> halves) override;
   void updateTexture(const std::shared_ptr<const TextureData>& texture,
@@ -366,8 +368,9 @@ private:
     bool clear = false;
   };
 
-  // A terrain material's deformation on the GPU: as set, its window of the
-  // map (half floats, wrapping) and the ground under its patch (as given).
+  // A terrain material's deformation on the GPU: as set, its windows of the
+  // marks (half floats, a layer each, wrapping) and the ground under its patch
+  // (as given).
   struct GpuDeformation
   {
     TerrainDeformation settings;
@@ -385,8 +388,8 @@ private:
     std::shared_ptr<GpuTexture> map;
     std::shared_ptr<GpuTexture> fillRate; // its settings' (null: none)
     wgpu::Buffer uniforms;
-    glm::ivec2 deformFrom{0}; // its deformation's window, when last found
-    bool stale = true;        // to be found again this frame
+    GroundMarks::Windows deformFrom{}; // its deformation's, when last found
+    bool stale = true;                 // to be found again this frame
   };
 
   struct GpuSection
@@ -470,6 +473,8 @@ private:
   // A 1x1 texture of one value (read as data), kept for reuse: what a graph's
   // texture reads without an image.
   std::shared_ptr<GpuTexture> solidTexture(const glm::vec4& value);
+  // What reads as a deformation's windows where the ground has none: flat.
+  std::shared_ptr<GpuTexture> unmarked();
   // Build a surface's pipelines from its WGSL (see meshSurface.wgsl), named
   // `name` (Surface::name); null (logged) if they don't build.
   std::shared_ptr<Surface> buildSurface(std::string name,
@@ -557,14 +562,17 @@ private:
   // they are now, where they're cut, their data, its vigour field).
   void growImages(const GpuGrass& grass,
                   std::span<WGPUBindGroupEntry> entries) const;
-  // An RGBA texture to sample (and fill from the CPU); pixels into a
-  // rectangle of one, from `origin`, `size` of them.
-  static GpuImage
-  makeImage(WGPUDevice device,
-            glm::ivec2 size,
-            WGPUTextureFormat format,
-            WGPUTextureUsage usage = WGPUTextureUsage_TextureBinding |
-                                     WGPUTextureUsage_CopyDst);
+  // How a texture that's sampled, and filled from the CPU, is used.
+  static constexpr WGPUTextureUsage TEXEL_IMAGE =
+      WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+  // An RGBA texture to sample (and fill from the CPU), an array of `layers`
+  // unless that's 0; pixels into a rectangle of one, from `origin`, `size` of
+  // them.
+  static GpuImage makeImage(WGPUDevice device,
+                            glm::ivec2 size,
+                            WGPUTextureFormat format,
+                            WGPUTextureUsage usage = TEXEL_IMAGE,
+                            int layers = 0);
   static void writeImage(WGPUQueue queue,
                          const GpuImage& image,
                          glm::ivec2 origin,
@@ -576,7 +584,8 @@ private:
                            glm::ivec2 origin,
                            glm::ivec2 size,
                            const void* pixels,
-                           uint32_t bytesPerPixel);
+                           uint32_t bytesPerPixel,
+                           uint32_t layer = 0);
   // What a grass pipeline draws: the ground under it, its nearest list of
   // blades (which find the air at their vertices, see meshGrass.wgsl), or
   // the others; the blades' depth alone (their pre-pass), and the two lists
@@ -1258,7 +1267,8 @@ private:
   wgpu::Sampler m_nearestSampler;
   std::shared_ptr<GpuTexture> m_white; // for missing textures
   std::unordered_map<uint32_t, std::shared_ptr<GpuTexture>>
-      m_solidTextures; // by RGBA8 value
+      m_solidTextures;                    // by RGBA8 value
+  std::shared_ptr<GpuTexture> m_unmarked; // unmarked()'s, once asked for
   std::unordered_map<const TextureData*, CachedTexture> m_textures;
   wgpu::BindGroup m_shadowBindings;
   wgpu::BindGroup m_litBindings;

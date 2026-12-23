@@ -155,8 +155,9 @@ struct TypeModel
   /** "struct" or "class", as declared. */
   std::string classKey = "struct";
   TypeKind kind = TypeKind::Component;
-  bool uiLayer = false; // a GameObject that's an sfs::ui::Layer
-  std::string base;     // Derived: the base's name, unqualified ("VehicleSpec")
+  bool uiLayer = false;   // a GameObject that's an sfs::ui::Layer
+  bool component = false; // Derived: marked [[sfs::component]]
+  std::string base; // Derived: the base's name, unqualified ("VehicleSpec")
   /** A component marked [[sfs::relationship]]: its options. */
   RelationModel relation;
   std::vector<FieldModel> fields;

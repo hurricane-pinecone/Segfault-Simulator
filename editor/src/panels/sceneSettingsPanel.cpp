@@ -100,7 +100,7 @@ void sceneScriptList(const char* title,
 
     for (const sfs::ScriptType& type : sfs::scripts().types())
       if (type.kind == kind &&
-          std::find(names.begin(), names.end(), type.name) == names.end())
+          std::find(names.begin(), names.end(), type.key) == names.end())
         candidates.push_back(&type);
 
     std::stable_sort(candidates.begin(),
@@ -120,8 +120,8 @@ void sceneScriptList(const char* title,
                                                   : section->c_str());
       }
 
-      if (ImGui::Selectable(type->name.c_str()))
-        history.change([&] { names.push_back(type->name); });
+      if (ImGui::Selectable(type->key.c_str()))
+        history.change([&] { names.push_back(type->key); });
     }
 
     if (candidates.empty())
@@ -175,7 +175,7 @@ void sceneData(const EditorContext& context, EditorHistory& history)
 
   for (const sfs::reflect::TypeInfo* type : types)
   {
-    ImGui::PushID(type->name.c_str());
+    ImGui::PushID(type->key.c_str());
     ImGui::SeparatorText(type->displayName.c_str());
 
     if (void* object = scene.sceneDataOf(*type))

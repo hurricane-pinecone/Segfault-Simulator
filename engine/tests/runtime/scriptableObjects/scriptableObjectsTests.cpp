@@ -184,8 +184,10 @@ fieldOf(const char* name, reflect::FieldKind kind, void* (*address)(void*))
 void registerDerived()
 {
   using namespace reflect;
-  TypeInfo magic = derivedType<MagicItemDef>(
-      "MagicItemDef", "Magic Item Def", "derived", "ItemDef");
+  TypeInfo magic = scriptableObjectType<MagicItemDef>(
+      "MagicItemDef", "Magic Item Def", "derived");
+  // Registered under short keys here, as its base is.
+  magic.base = "ItemDef";
   magic.fields.push_back(fieldOf(
       "charge",
       FieldKind::Float,
@@ -917,7 +919,8 @@ int main()
   {
     using namespace reflect;
     TypeInfo orphan =
-        derivedType<Orphan>("Orphan", "Orphan", "orphans", "LaterBase");
+        scriptableObjectType<Orphan>("Orphan", "Orphan", "orphans");
+    orphan.base = "LaterBase";
     orphan.fields.push_back(fieldOf("own",
                                     FieldKind::Int,
                                     [](void* o) -> void*

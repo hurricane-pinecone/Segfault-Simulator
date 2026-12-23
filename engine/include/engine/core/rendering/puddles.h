@@ -100,11 +100,12 @@ std::vector<glm::vec4> puddleGround(const GroundSurface& surface,
  * (puddleGround()), its puddle settings, how fast they fill, and a count the
  * module bumps to have them found again (the ground's been pressed in).
  *
- * `fillRate` (PuddleModule::setFillRate()) is over the mesh's UVs, read as
- * data: its red how fast water rises in the puddles there, 0 (none stands:
- * loose soil soaks it all up) to 1 (as fast as the `puddles` parameter; the
- * default). It scales how far up its hollow the water line has risen, so
- * where it's low, water only stands in the deepest part of a hollow, if at
+ * `fillRate` covers `fillSize` of the world from `fillFrom`, its first row the
+ * lowest y, read as data: its red how fast water rises in the puddles there, 0
+ * (none stands: loose soil soaks it all up) to 1 (as fast as the `puddles`
+ * parameter; the default). PuddleModule makes it from the ground's own state
+ * (GroundComponent). It scales how far up its hollow the water line has risen,
+ * so where it's low, water only stands in the deepest part of a hollow, if at
  * all, until the `puddles` parameter is nearly full. The puddle map keeps it
  * in its blue for the terrain.
  */
@@ -127,6 +128,8 @@ struct TerrainPuddles
   float microReliefSize = 3.0f;
   float radius = kPuddleRadius;
   std::shared_ptr<const TextureData> fillRate; // null: 1 everywhere
+  glm::vec2 fillFrom{0.0f};
+  glm::vec2 fillSize{0.0f};
   uint32_t version = 0;
 };
 

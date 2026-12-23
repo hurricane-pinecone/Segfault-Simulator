@@ -231,7 +231,7 @@ draws through, for flat, isometric and 3D games alike:
 | `createSkinnedMesh` / `setSkinPose` | A skinned mesh's copy that deforms by its own pose, one per character; optional, a backend without skinning draws the original undeformed |
 | `createMaterial` / `updateMaterial` / `destroyMaterial` | Upload, change or free a material and its textures (`MaterialHandle`) |
 | `updateTexture` | Show a texture's changed pixels (a splat map being painted) on every material using it; optional |
-| `setTerrainDeformation` / `writeTerrainDeformation` | A terrain material's deformation window and its tiles (`DeformationModule`); optional |
+| `setTerrainDeformation` / `writeTerrainDeformation` | A terrain material's deformation windows and a block of one's texels (`DeformationModule`); optional |
 | `setTerrainPuddles` | Where water stands on a terrain material's ground (`PuddleModule`); optional |
 | `createGrass`, `updateGrassGround`, `updateGrassMaps`, `updateGrassTrample`, `updateGrassVigour`, `destroyGrass` | A grass field's ground and maps (a backend may keep the blades it grows from them, and grow them again only where `GrassMapsImage::regrow` says they changed); `updateGrassVigour` is optional, a backend without it grows grass as its maps say |
 | `beginFrame(FrameParams)` | Start a frame: camera, lighting, shadows, wind, time |

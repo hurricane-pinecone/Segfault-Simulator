@@ -5,6 +5,7 @@
 #include "assets/scriptableObjectFiles.h"
 #include "editorContext.h"
 #include "engine/core/animation/animation.h"
+#include "engine/core/animation/animatorController.h"
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/assets/prefabRef.h"
 #include "engine/core/components/animatorComponent.h"
@@ -94,7 +95,6 @@ using sfs::reflect::FieldInfo;
 using sfs::reflect::FieldKind;
 using sfs::reflect::TypeInfo;
 
-constexpr const char* NAME_TYPE = "NameComponent";
 // What a list item's handle carries while it's dragged (ListDrag).
 constexpr const char* LIST_ITEM_PAYLOAD = "SFS_LIST_ITEM";
 
@@ -413,8 +413,8 @@ void scriptField(const FieldInfo& field,
 
   for (const sfs::ScriptType& type : sfs::scripts().types())
     if (type.kind == sfs::ScriptType::Kind::GameObject &&
-        ImGui::Selectable(type.name.c_str(), type.name == script))
-      choose(type.name);
+        ImGui::Selectable(type.key.c_str(), type.key == script))
+      choose(type.key);
 
   ImGui::EndCombo();
   iconsAfter();
@@ -1129,7 +1129,7 @@ std::optional<sfs::Entity> eyedropper(const RefSlot& slot)
         context.eyedropper.holders.insert(context.eyedropper.holders.end(),
                                           slot.others.begin(),
                                           slot.others.end());
-        context.eyedropper.relation = slot.type.name;
+        context.eyedropper.relation = slot.type.key;
       }
     }
   }
@@ -2277,7 +2277,7 @@ void scriptFields(sfs::ScriptComponent& component,
   ImGui::SeparatorText(type->displayName.c_str());
   // A derived type's fields come level by level, its bases' first, each
   // level under its type's name.
-  std::string level = type->name;
+  std::string level = type->key;
 
   for (const FieldInfo& field : type->fields)
   {
@@ -2742,10 +2742,10 @@ sfs::Aabb meshBounds(const sfs::Entity& entity,
 
 bool isCollider(const TypeInfo& type)
 {
-  return type.name == "BoxCollider2D" ||
-         type.name == "BoxCollider3DComponent" ||
-         type.name == "SphereCollider3DComponent" ||
-         type.name == "CapsuleCollider3DComponent";
+  return type.key == sfs::reflect::keyOf<sfs::BoxCollider2D>() ||
+         type.key == sfs::reflect::keyOf<sfs::BoxCollider3DComponent>() ||
+         type.key == sfs::reflect::keyOf<sfs::SphereCollider3DComponent>() ||
+         type.key == sfs::reflect::keyOf<sfs::CapsuleCollider3DComponent>();
 }
 
 // Size a collider to the entity's meshes (sfs::fitColliderToMesh) or, a 2D
@@ -2756,7 +2756,7 @@ void fitCollider(const TypeInfo& type,
                  const MeshScene& scene,
                  bool includeChildren = false)
 {
-  if (type.name == "BoxCollider2D")
+  if (type.key == sfs::reflect::keyOf<sfs::BoxCollider2D>())
   {
     if (const auto box = spriteBox(entity, scene))
     {
@@ -2772,13 +2772,13 @@ void fitCollider(const TypeInfo& type,
   if (!scene.meshes)
     return;
 
-  if (type.name == "BoxCollider3DComponent")
+  if (type.key == sfs::reflect::keyOf<sfs::BoxCollider3DComponent>())
     sfs::fitColliderToMesh<sfs::BoxCollider3DComponent>(
         entity, *scene.meshes, includeChildren);
-  else if (type.name == "SphereCollider3DComponent")
+  else if (type.key == sfs::reflect::keyOf<sfs::SphereCollider3DComponent>())
     sfs::fitColliderToMesh<sfs::SphereCollider3DComponent>(
         entity, *scene.meshes, includeChildren);
-  else if (type.name == "CapsuleCollider3DComponent")
+  else if (type.key == sfs::reflect::keyOf<sfs::CapsuleCollider3DComponent>())
     sfs::fitColliderToMesh<sfs::CapsuleCollider3DComponent>(
         entity, *scene.meshes, includeChildren);
 }
@@ -3021,9 +3021,11 @@ void fieldRows(const TypeInfo& type,
 
     ImGui::BeginGroup();
 
-    if (type.name == "AnimatorComponent" && field.name == "clip")
+    if (type.key == sfs::reflect::keyOf<sfs::AnimatorComponent>() &&
+        field.name == "clip")
       animatorClipField(field, object, entity, scene, history);
-    else if (type.name == "AnimatorComponent" && field.name == "source")
+    else if (type.key == sfs::reflect::keyOf<sfs::AnimatorComponent>() &&
+             field.name == "source")
       animatorSourceField(field, object, scene, history);
     else if (field.attributes.materials && sfs::reflect::isStringList(field))
       materialsField(
@@ -3081,7 +3083,7 @@ void componentSection(
     EditorContext* context = nullptr,
     EntityPickerSearch* pickSearch = nullptr)
 {
-  ImGui::PushID(type.name.c_str());
+  ImGui::PushID(type.key.c_str());
   const bool expanded = ImGui::CollapsingHeader(
       type.displayName.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
 
@@ -3130,7 +3132,7 @@ void componentSection(
 
     const bool prefabContent = context && context->editingPrefab;
 
-    if (type.name == "TransformComponent")
+    if (type.key == sfs::reflect::keyOf<sfs::TransformComponent>())
       if (const sfs::Entity parent = sfs::hierarchy::parentOf(entity);
           parent.isValid())
       {
@@ -3139,8 +3141,9 @@ void componentSection(
       }
 
     // A 2D game's transform is edited as it's used: on the plane.
-    const bool planar = type.name == "TransformComponent" && scene.render &&
-                        scene.render->space2D();
+    const bool planar =
+        type.key == sfs::reflect::keyOf<sfs::TransformComponent>() &&
+        scene.render && scene.render->space2D();
 
     if (planar)
       planarTransform(entity,
@@ -3167,10 +3170,11 @@ void componentSection(
     if (type.fields.empty())
       ImGui::TextDisabled("No editable fields");
 
-    if (type.name == "AnimatorComponent")
+    if (type.key == sfs::reflect::keyOf<sfs::AnimatorComponent>())
       animatorPreview(entity, object, scene);
 
-    if (type.name == "BoxCollider2D" && spriteBox(entity, scene))
+    if (type.key == sfs::reflect::keyOf<sfs::BoxCollider2D>() &&
+        spriteBox(entity, scene))
     {
       widgets::propertyLabel("Sprite Bounds");
 
@@ -3184,11 +3188,12 @@ void componentSection(
                 fitCollider(type, other, scene);
             });
     }
-    else if (isCollider(type) && type.name != "BoxCollider2D" &&
+    else if (isCollider(type) &&
+             type.key != sfs::reflect::keyOf<sfs::BoxCollider2D>() &&
              !meshBounds(entity, scene).empty())
       colliderFitRows(type, entity, others, scene, history);
 
-    if (type.name == "ScriptComponent")
+    if (type.key == sfs::reflect::keyOf<sfs::ScriptComponent>())
     {
       // Several selected: their fields too, if they all run the same script.
       auto& script = *static_cast<sfs::ScriptComponent*>(object);
@@ -3211,6 +3216,17 @@ void componentSection(
   }
 
   ImGui::PopID();
+}
+
+/**
+ * Whether an entity may be given a component type: it has none of its family.
+ *
+ * @param entity The entity.
+ * @param type The component type.
+ */
+bool addable(const sfs::Entity& entity, const TypeInfo& type)
+{
+  return !sfs::reflect::holdsFamily(entity, type, sfs::reflect::types());
 }
 
 /**
@@ -3262,7 +3278,7 @@ void addTypeButton(const char* label,
   const auto listed = [&](const TypeInfo& type)
   {
     if (type.kind != sfs::reflect::TypeKind::Component ||
-        type.name == NAME_TYPE ||
+        type.key == sfs::reflect::keyOf<sfs::NameComponent>() ||
         toLower(type.displayName).find(search) == std::string::npos)
       return false;
 
@@ -3272,11 +3288,11 @@ void addTypeButton(const char* label,
       return type.relation && !type.relationOps.hidden;
 
     return !type.relation && type.tag == (kind == AddKind::Tag) &&
-           (!type.component.has(entity) ||
-            std::any_of(others.begin(),
-                        others.end(),
-                        [&](const sfs::Entity& other)
-                        { return !type.component.has(other); }));
+           (addable(entity, type) || std::any_of(others.begin(),
+                                                 others.end(),
+                                                 [&](const sfs::Entity& other) {
+                                                   return addable(other, type);
+                                                 }));
   };
 
   for (const TypeInfo& type : sfs::reflect::types().types())
@@ -3323,7 +3339,7 @@ void addTypeButton(const char* label,
     history->change(
         [&]
         {
-          if (!type->component.has(entity))
+          if (addable(entity, *type))
           {
             type->component.add(entity);
             fitCollider(*type, entity, scene);
@@ -3332,7 +3348,7 @@ void addTypeButton(const char* label,
 
           // To every selected object that hasn't one.
           for (const sfs::Entity& other : others)
-            if (!type->component.has(other))
+            if (addable(other, *type))
             {
               type->component.add(other);
               fitCollider(*type, other, scene);
@@ -3402,8 +3418,8 @@ void tagsSection(const sfs::Entity& entity,
                      { return type.component.has(other); }))
       continue;
 
-    ImGui::PushID(type.name.c_str());
-    const bool overridden = overrides.contains(type.name);
+    ImGui::PushID(type.key.c_str());
+    const bool overridden = overrides.contains(type.key);
     const float width = ImGui::CalcTextSize(type.displayName.c_str()).x +
                         ImGui::CalcTextSize("x").x +
                         style.FramePadding.x * 4.0f;
@@ -3493,7 +3509,7 @@ bool relationRow(const TypeInfo& type,
                  const std::function<void(const std::string& type,
                                           const std::string& field)>& revert)
 {
-  ImGui::PushID(type.name.c_str());
+  ImGui::PushID(type.key.c_str());
   EditorHistory* history = context.history;
   const bool prefabContent = context.editingPrefab;
   const sfs::reflect::RelationOps& ops = type.relationOps;
@@ -3526,7 +3542,7 @@ bool relationRow(const TypeInfo& type,
     missing = saved.is_string() ? saved.get<std::string>() : saved.dump();
   }
 
-  const auto overridden = overrides.find(type.name);
+  const auto overridden = overrides.find(type.key);
   const bool changed =
       overridden != overrides.end() &&
       (overridden->second.empty() || overridden->second.contains("$target"));
@@ -3554,7 +3570,7 @@ bool relationRow(const TypeInfo& type,
   SlotLook look;
   look.mixed = mixed;
   look.readOnly = readOnly;
-  look.openPicker = openPicker == type.name;
+  look.openPicker = openPicker == type.key;
   look.pending = kind == RowKind::Fresh;
   look.missing = kept ? &missing : nullptr;
 
@@ -3569,7 +3585,7 @@ bool relationRow(const TypeInfo& type,
       overrideMark("Added or changed on this copy of the prefab (right-click "
                    "to revert)") &&
       revert)
-    revert(type.name, "");
+    revert(type.key, "");
 
   if (choice && choice->cleared && kind == RowKind::Fresh)
   {
@@ -3581,7 +3597,7 @@ bool relationRow(const TypeInfo& type,
   const auto forget = [&]
   {
     if (auto* unresolved = entity.getComponent<sfs::UnresolvedComponents>())
-      unresolved->components.erase(type.name);
+      unresolved->components.erase(type.key);
   };
 
   if (choice && choice->cleared && kind == RowKind::Kept)
@@ -3633,7 +3649,7 @@ bool relationRow(const TypeInfo& type,
         scene,
         history,
         fields,
-        [&](const std::string& field) { revert(type.name, field); },
+        [&](const std::string& field) { revert(type.key, field); },
         nullptr,
         nullptr,
         others,
@@ -3700,7 +3716,7 @@ void relationshipsSection(
     if (!unresolved || type.component.has(entity))
       return nullptr;
 
-    const auto it = unresolved->components.find(type.name);
+    const auto it = unresolved->components.find(type.key);
     return it != unresolved->components.end() ? &*it : nullptr;
   };
 
@@ -3781,9 +3797,9 @@ void relationshipsSection(
                 [&](const TypeInfo& type)
                 {
                   if (!allHave(type) && !keptOf(type))
-                    adding = type.name;
+                    adding = type.key;
 
-                  openPicker = type.name;
+                  openPicker = type.key;
                 });
 }
 
@@ -3820,7 +3836,7 @@ void linkedFromSection(EditorContext& context,
     {
       const sfs::Entity source = context.scene->getEntity(view);
       ImGui::PushID(static_cast<int>(source.getId()));
-      ImGui::PushID(type.name.c_str());
+      ImGui::PushID(type.key.c_str());
       const std::string name = entityLabel(source);
       ImGui::Indent();
 
@@ -4399,14 +4415,15 @@ void InspectorPanel::drawContents(EditorContext& context)
 
   for (const TypeInfo& type : sfs::reflect::types().types())
     if (type.kind == sfs::reflect::TypeKind::Component && !type.tag &&
-        !type.relation && type.name != NAME_TYPE &&
+        !type.relation &&
+        type.key != sfs::reflect::keyOf<sfs::NameComponent>() &&
         type.component.has(entity) &&
         std::all_of(others.begin(),
                     others.end(),
                     [&](const sfs::Entity& other)
                     { return type.component.has(other); }))
     {
-      const auto it = overrides.find(type.name);
+      const auto it = overrides.find(type.key);
       componentSection(
           type,
           entity,
@@ -4415,7 +4432,7 @@ void InspectorPanel::drawContents(EditorContext& context)
           history,
           it != overrides.end() ? &it->second : nullptr,
           [&](const std::string& field) {
-            m_pendingRevert = {type.name, field};
+            m_pendingRevert = {type.key, field};
           },
           &scriptActions,
           &materialActions,
@@ -4797,7 +4814,7 @@ void InspectorPanel::drawScriptableObject(EditorContext& context,
   ImGui::SeparatorText(type->displayName.c_str());
 
   // A state machine is laid out on its own board.
-  if (typeName == "AnimatorController")
+  if (typeName == sfs::reflect::keyOf<sfs::AnimatorController>())
   {
     if (ImGui::Button("Open State Graph", ImVec2(-FLT_MIN, 0.0f)))
       context.openAnimatorGraph = record.id;
@@ -4808,7 +4825,7 @@ void InspectorPanel::drawScriptableObject(EditorContext& context,
 
   // A derived type's fields come level by level, its bases' first, each
   // level under its type's name.
-  std::string level = type->name;
+  std::string level = type->key;
 
   for (const FieldInfo& field : type->fields)
   {
@@ -5394,10 +5411,7 @@ bool drawReflectedFields(EditorContext& context,
                          void* object,
                          std::initializer_list<std::string_view> skip)
 {
-  const TypeInfo* type = sfs::reflect::types().find(std::string(typeName));
-
-  if (!type)
-    type = sfs::reflect::types().find("sfs::" + std::string(typeName));
+  const TypeInfo* type = sfs::reflect::types().find(typeName);
 
   if (!type || !object)
     return false;

@@ -1,8 +1,13 @@
 #include "engine/runtime/rendering/modules/puddleModule.h"
 
+#include "engine/core/assets/scriptableObject.h"
+#include "engine/core/components/groundComponent.h"
 #include "engine/core/components/meshRendererComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/ecs/ecs.h"
+#include "engine/core/ground/groundGrid.h"
+#include "engine/core/ground/groundLaws.h"
+#include "engine/core/ground/groundMaterial.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/jobs/workerPool.h"
 #include "engine/core/rendering/aabb.h"
@@ -10,6 +15,7 @@
 #include "engine/core/rendering/mesh.h"
 #include "engine/core/rendering/puddles.h"
 #include "engine/core/rendering/terrain.h"
+#include "engine/core/util/profiling.h"
 #include "engine/runtime/rendering/commands.h"
 #include "engine/runtime/rendering/drawnTerrain.h"
 #include "engine/runtime/rendering/iRenderer.h"
@@ -19,9 +25,11 @@
 #include <glm/glm/ext/matrix_float4x4.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/ext/vector_float4.hpp>
+#include <glm/glm/ext/vector_int2.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <future>
@@ -40,6 +48,12 @@ PuddleModule::~PuddleModule()
   // Let any ground being laid finish before its terrains' state goes (the pool
   // waits for it).
   m_worker.reset();
+}
+
+void PuddleModule::update(double deltaTime)
+{
+  for (auto& [key, puddled] : m_puddled)
+    puddled.sinceFill += deltaTime;
 }
 
 void PuddleModule::emit(const RenderContext& context,
@@ -73,11 +87,6 @@ void PuddleModule::emit(const RenderContext& context,
     Puddled& puddled = m_puddled[key];
     puddled.seen = true;
 
-    // A fill rate set before its puddles were first found goes with them.
-    if (const auto rate = m_fillRates.find(key);
-        rate != m_fillRates.end() && puddled.sent.empty())
-      puddled.sent.fillRate = rate->second.rate;
-
     // Drawn with another material now (a style's variant): its puddles go
     // over to it.
     if (puddled.material != material)
@@ -97,11 +106,8 @@ void PuddleModule::emit(const RenderContext& context,
 
     puddled.terrain = drawn->look->terrain;
     refresh(entity, renderer.mesh, puddled);
+    readFill(entity, puddled);
   }
-
-  std::erase_if(m_fillRates,
-                [&](const auto& entry)
-                { return !m_registry->isValid(entry.second.ground); });
 
   // Terrains gone, or without puddles now.
   for (auto it = m_puddled.begin(); it != m_puddled.end();)
@@ -142,19 +148,85 @@ void PuddleModule::reshaped(const Entity& ground)
     send(it->second);
 }
 
-void PuddleModule::setFillRate(const Entity& ground,
-                               std::shared_ptr<const TextureData> fillRate)
+void PuddleModule::readFill(const Entity& entity, Puddled& puddled)
 {
-  const uint64_t key = ground.getKey();
-  m_fillRates[key] = {ground, fillRate};
+  const GroundComponent* component =
+      entity.getComponent<const GroundComponent>();
 
-  if (const auto it = m_puddled.find(key); it != m_puddled.end() &&
-                                           !it->second.sent.empty() &&
-                                           it->second.sent.fillRate != fillRate)
+  if (puddled.sent.empty() || puddled.sinceFill < FILL_INTERVAL || !component ||
+      component->grid.empty())
+    return;
+
+  SFS_PROFILE_SCOPE("puddles/fill");
+  puddled.sinceFill = 0.0;
+  const GroundGrid& grid = component->grid;
+  const glm::ivec2 size = grid.size();
+  const glm::ivec2 tiles = grid.tiles();
+  const bool anew =
+      !puddled.fill ||
+      glm::ivec2(puddled.fill->width, puddled.fill->height) != size ||
+      puddled.sent.fillFrom != grid.origin();
+
+  if (anew)
   {
-    it->second.sent.fillRate = std::move(fillRate);
-    send(it->second);
+    puddled.fill = std::make_shared<TextureData>();
+    puddled.fill->width = static_cast<uint32_t>(size.x);
+    puddled.fill->height = static_cast<uint32_t>(size.y);
+    puddled.fill->linear = true;
+    puddled.fill->rgba.assign(std::size_t(size.x) * size.y * 4, 255);
+    puddled.fillRead.assign(std::size_t(tiles.x) * tiles.y, 0);
   }
+
+  const GroundMaterial plain;
+  std::vector<const GroundMaterial*> materials;
+  materials.reserve(component->materials.size());
+
+  for (std::size_t i = 0; i < component->materials.size(); ++i)
+    materials.push_back(component->materials.get(i));
+
+  bool changed = anew;
+
+  for (int ty = 0; ty < tiles.y; ++ty)
+    for (int tx = 0; tx < tiles.x; ++tx)
+    {
+      uint32_t& read = puddled.fillRead[std::size_t(ty) * tiles.x + tx];
+      const uint32_t revision = grid.revision({tx, ty});
+
+      if (!anew && read == revision)
+        continue;
+
+      read = revision;
+      const glm::ivec2 from = glm::ivec2(tx, ty) * GroundGrid::TILE;
+      const glm::ivec2 to = glm::min(from + GroundGrid::TILE, size);
+      bool differs = false;
+
+      for (int y = from.y; y < to.y; ++y)
+        for (int x = from.x; x < to.x; ++x)
+        {
+          const std::size_t i = grid.indexOf({x, y});
+          const std::size_t named = grid.materialAt(i);
+          const GroundMaterial* material =
+              named < materials.size() ? materials[named] : nullptr;
+          const float rate =
+              ground::ponding(material ? *material : plain, grid.stateAt(i));
+          const auto red = static_cast<uint8_t>(std::lround(rate * 255.0f));
+          differs = differs || puddled.fill->rgba[i * 4] != red;
+          puddled.fill->rgba[i * 4] = red;
+        }
+
+      if (differs && !anew)
+        m_renderer.updateTexture(puddled.fill, from, to);
+
+      changed = changed || differs;
+    }
+
+  if (!changed)
+    return;
+
+  puddled.sent.fillRate = puddled.fill;
+  puddled.sent.fillFrom = grid.origin();
+  puddled.sent.fillSize = glm::vec2(size) * grid.cellSize();
+  send(puddled);
 }
 
 void PuddleModule::refresh(const Entity& entity,

@@ -402,7 +402,7 @@ int main()
     rig.getComponent<sfs::NameComponent>()->name = "Renamed";
     editor.scene->flushEntities();
 
-    prefabs::revertField(editor.context, rig, "NameComponent", "name");
+    prefabs::revertField(editor.context, rig, "sfs::NameComponent", "name");
     const Entity again = editor.find("Rig");
     CHECK(again.isValid() && again != rig);
     CHECK(shell.isValid());
@@ -451,7 +451,7 @@ int main()
     rig.getComponent<sfs::NameComponent>()->name = "Renamed";
     editor.scene->flushEntities();
 
-    prefabs::revertField(editor.context, rig, "NameComponent", "name");
+    prefabs::revertField(editor.context, rig, "sfs::NameComponent", "name");
     const Entity again = editor.find("Rig");
     const auto* kept = guard.getComponent<const GuardOf>();
     CHECK(again.isValid() && again != rig);

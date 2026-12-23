@@ -41,7 +41,7 @@ vehicle's boxes, stood at the ground's tilt, against the shapes near it.
 
 List `NavigationSystem` among the scene's systems (Scene Settings → Systems →
 **Add System** → *Engine:* NavigationSystem, or
-`"systems": ["NavigationSystem", ...]` in the scene file). A scene with
+`"systems": ["sfs::NavigationSystem", ...]` in the scene file). A scene with
 physics lists it after `PhysicsSystem3D`; a scene without physics plans round
 its colliders just the same, because collider components are core data. Like
 physics it only exists while the scene plays.
@@ -290,13 +290,16 @@ what it depends on changes:
 The rig (`nav::vehicle::Rig`) comes from the game's
 `navigation().setRigProvider(fn(entity) -> Rig)`, asked every update: the mass
 it moves besides its own (a van towing a loaded trailer speeds up and stops
-more slowly), the grip under it (friction coefficient: tyres x surface), and
-its wheelbase and fixed axle as measured from its model, each used only where
-the spec's (`wheelbase`, `axle`) is 0. The axle (`Rig::axle`, metres ahead of
-the entity's origin along +X) is the agent's reference point: the fleet's
+more slowly) and the grip under it (friction coefficient: tyres x surface).
+Without a provider: no load, grip 0.6 (firm, dry ground).
+
+Its `wheelbase` and `fixedAxle` are its `VehicleComponent`'s, which `WheelSystem`
+works out from the spec or, where the spec's (`wheelbase`, `axle`) is 0, from
+the [wheels](../ground/index.md#wheels) below it. The fixed axle (metres ahead
+of the entity's origin along +X) is the agent's reference point: the fleet's
 poses, paths, boxes and a trailer's `hitchBehind` are all of it, the same
 point a game's own planners plan, so a game hands its paths over as they are.
-Without a provider: no load, grip 0.6 (firm, dry ground).
+A vehicle with no wheelbase isn't planned, and says so once.
 
 **One spec.** A game's own planners derive their spec with the same
 `applySpec(spec, rig, gravity)` and the same provider function, so a plan is

@@ -92,7 +92,9 @@ it. The standard engine approach is the baseline; do better where the data allow
   `[[sfs::reflect]]` structs, data only; what can exist apart from it, or that an entity gains or loses on its own, is
   its own component. Nest only where the container always holds it. Shared per-model data goes in a ScriptableObject
   asset, not a component.
-- Components are never extended by inheritance (ECS lookups are by exact type).
+- A component derives from another only when it is a kind of it (a game's wheel from the engine's): plain data, one
+  public base, one component of a family per entity (docs/core/ecs, Component inheritance). Another concern's data is
+  its own component.
 - A link between two entities that code reads from either side, or that must end with its target, is a relationship
   (`[[sfs::relationship]]`, docs/core/relationships): the engine keeps both sides and cleans up when the target goes.
   Don't store it as an entity field and scan for the reverse. A plain entity field stays for a model's own parts, a

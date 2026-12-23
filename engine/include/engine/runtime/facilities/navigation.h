@@ -306,7 +306,7 @@ public:
 
   /**
    * Sets a vehicle agent's rig, asked each update: the mass it moves besides
-   * its own, the grip under it and its measured wheelbase.
+   * its own and the grip under it.
    * @param rig an agent's rig
    */
   void

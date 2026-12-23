@@ -2,6 +2,7 @@
 
 #include "assets/thumbnails.h"
 #include "build/gameExporter.h"
+#include "engine/core/animation/animatorController.h"
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/components/cameraComponent.h"
 #include "engine/core/components/nameComponent.h"
@@ -853,7 +854,8 @@ void EditorApp::drawMenuBar()
     if (ImGui::BeginMenu("Animator Graph", m_assets.has_value()))
     {
       const std::vector<sfs::ScriptableObjects::Entry> controllers =
-          scriptableObjects().list("AnimatorController");
+          scriptableObjects().list(
+              sfs::reflect::keyOf<sfs::AnimatorController>());
 
       for (const sfs::ScriptableObjects::Entry& controller : controllers)
         if (ImGui::MenuItem(controller.name.c_str()))

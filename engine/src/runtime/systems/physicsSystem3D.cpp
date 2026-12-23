@@ -2525,6 +2525,22 @@ glm::vec3 PhysicsSystem3D::velocity(const Entity& entity) const
   return body ? toGlm(m->bodies().GetLinearVelocity(*body)) : glm::vec3(0.0f);
 }
 
+glm::vec3 PhysicsSystem3D::velocityAt(const Entity& entity,
+                                      const glm::vec3& point) const
+{
+  const auto body = m->dynamicBody(entity);
+
+  if (!body)
+    return glm::vec3(0.0f);
+
+  const JPH::RVec3 centre = m->bodies().GetCenterOfMassPosition(*body);
+  const glm::vec3 arm = point - glm::vec3(static_cast<float>(centre.GetX()),
+                                          static_cast<float>(centre.GetY()),
+                                          static_cast<float>(centre.GetZ()));
+  return toGlm(m->bodies().GetLinearVelocity(*body)) +
+         glm::cross(toGlm(m->bodies().GetAngularVelocity(*body)), arm);
+}
+
 glm::vec3 PhysicsSystem3D::angularVelocity(const Entity& entity) const
 {
   const auto body = m->dynamicBody(entity);

@@ -167,7 +167,8 @@ std::array<glm::vec2, GROUND_SAMPLES> groundSamples(const Box3& box, Pose2 pose)
 
 Box3 mountedBox(const glm::mat4& inAgent,
                 const glm::vec3& lo,
-                const glm::vec3& hi)
+                const glm::vec3& hi,
+                float sink)
 {
   glm::vec3 a(std::numeric_limits<float>::infinity());
   glm::vec3 b(-std::numeric_limits<float>::infinity());
@@ -187,7 +188,7 @@ Box3 mountedBox(const glm::mat4& inAgent,
   box.front = b.x;
   box.half = 0.5f * (b.y - a.y);
   box.shift = 0.5f * (b.y + a.y);
-  box.bottom = std::max(a.z, 0.0f);
+  box.bottom = glm::max(a.z - sink, 0.0f);
   box.top = b.z;
   return box;
 }

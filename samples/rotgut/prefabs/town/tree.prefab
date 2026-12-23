@@ -1,10 +1,10 @@
 {
  "formatVersion": 2,
  "root": {
-  "NameComponent": {
+  "sfs::NameComponent": {
    "name": "Tree"
   },
-  "TransformComponent": {
+  "sfs::TransformComponent": {
    "position": [
     0,
     0,
@@ -22,7 +22,7 @@
     1
    ]
   },
-  "BoxCollider3DComponent": {
+  "sfs::BoxCollider3DComponent": {
    "size": [
     0.35,
     0.35,

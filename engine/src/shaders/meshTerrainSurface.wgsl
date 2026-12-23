@@ -20,9 +20,10 @@ struct Terrain {
   puddleMap: vec4f,         // xy the world XY of its corner, zw 1 / the size it covers
   puddleParams: vec4f,      // x has puddles (0/1), y the deepest water its map holds (m)
   puddleLayers: array<vec4f, 2>, // each layer's puddles: layers 1-4, then 5
-  deformMap: vec4f,         // x 0 not deformed, 1 the ground, 2 its patch; y a texel (m), z 1 / the
-                            // window's size (m), w the deepest it's pressed (m, <= 0)
-  deformWindow: vec4f,      // the window's valid part: xy its corner (world), zw its size
+  deformMap: vec4f,         // x 0 not deformed, 1 the ground, 2 its patch; y the finest window's
+                            // texel (m), z 0, w the deepest it's pressed (m, <= 0)
+  deformWindows: array<vec4f, 4>, // each window's valid part, the finest first: xy its corner
+                            // (world), zw its size
   deformPatch: vec4f,       // the patch: xy its centre, z half its size, w the band it hands over in
   deformGround: vec4f,      // the ground under the patch: xy its corner (world), z its texel
 }
@@ -35,7 +36,7 @@ struct Terrain {
 @group(1) @binding(5) var layerSampler: sampler;        // repeating, mipmapped
 @group(1) @binding(6) var tintMap: texture_2d<f32>;     // sRGB: x the colour, over the mesh's UVs
 @group(1) @binding(7) var puddleMap: texture_2d<f32>;   // data: r level, g depth, b fill rate (see puddleImage)
-@group(1) @binding(8) var deformMap: texture_2d<f32>;   // data: r the ground's offset (m), wrapping
+@group(1) @binding(8) var deformMap: texture_2d_array<f32>; // data: r the ground's offset (m), a window a layer, wrapping
 @group(1) @binding(9) var deformGround: texture_2d<f32>; // data: height, uv, 1 on the mesh (loaded)
 @group(1) @binding(10) var paintMap: texture_2d<f32>;   // data: rgba layers 2-5's weights a game paints
 
@@ -262,26 +263,59 @@ fn terrainPuddles(texel: vec4f, pooling: f32) -> vec3f {
 
 // --- Deformation (see deformation.h and DeformationModule) ---------------
 //
-// A window of the deformation map around the camera (texel t of the world at
-// t mod its size: it wraps, so moving it only writes what comes into it)
-// says how far the ground is pressed in or pushed up. Near the camera a fine
+// Nested windows of the ground's marks around the camera, each coarser and
+// wider than the last (texel t of the world at t mod its size: they
+// wrap, so moving one only writes what comes into it), say how far the ground
+// is pressed in or pushed up: the finest that reaches a point is read there. Near the camera a fine
 // patch mesh drawn with this surface (deformMap.x 2) is displaced by it, and
-// the ground's own mesh is cut away under it; out to the window's edge the
+// the ground's own mesh is cut away under it; out to the widest one's edge the
 // ground is parallax-mapped. Over a band inside the patch's edge its
 // displacement fades out as parallax takes over, so there's no line.
 
-// How much of the map shows at a world point: all of it inside its window,
-// fading out over its last 3 m.
-fn deformFade(p: vec2f) -> f32 {
-  let local = p - terrain.deformWindow.xy;
-  let size = terrain.deformWindow.zw;
-  let edge = min(min(local.x, local.y), min(size.x - local.x, size.y - local.y));
-  return clamp(edge / 3.0, 0.0, 1.0);
+const DEFORM_LEVELS = 4;
+
+// How much of a window shows at a world point: all of it inside, handing over
+// to the next (the widest to none) over its last fifth.
+fn deformFade(p: vec2f, level: i32) -> f32 {
+  let window = terrain.deformWindows[level];
+  let local = p - window.xy;
+  let edge = min(min(local.x, local.y), min(window.z - local.x, window.w - local.y));
+  return clamp(edge / (0.2 * window.z), 0.0, 1.0);
 }
 
 // The ground's offset at a world point (m; negative where it's pressed in).
 fn deformAt(p: vec2f) -> f32 {
-  return textureSampleLevel(deformMap, layerSampler, p * terrain.deformMap.z, 0.0).r * deformFade(p);
+  var offset = 0.0;
+  var left = 1.0;
+  for (var level = 0; level < DEFORM_LEVELS; level++) {
+    let shown = left * deformFade(p, level);
+    if (shown > 0.0) {
+      let uv = p / terrain.deformWindows[level].z;
+      offset += shown * textureSampleLevel(deformMap, layerSampler, uv, level, 0.0).r;
+      left -= shown;
+    }
+    if (left <= 0.0) {
+      break;
+    }
+  }
+  return offset;
+}
+
+// How far apart the texels read at a world point are (m), changing over a
+// window's edge as its marks do, so their slopes show no line there.
+fn deformTexelAt(p: vec2f) -> f32 {
+  let across = f32(textureDimensions(deformMap).x);
+  var texel = 0.0;
+  var left = 1.0;
+  for (var level = 0; level < DEFORM_LEVELS - 1; level++) {
+    let shown = left * deformFade(p, level);
+    texel += shown * terrain.deformWindows[level].z / across;
+    left -= shown;
+    if (left <= 0.0) {
+      return texel;
+    }
+  }
+  return texel + left * terrain.deformWindows[DEFORM_LEVELS - 1].z / across;
 }
 
 // The offset smoothed over about `spacing` (m): what a patch vertex that far
@@ -416,7 +450,7 @@ fn terrainDeformed(in: SurfaceIn) -> Deformed {
     out.position = hit;
     // Its slope, across a texel (or a pixel, further off, so it doesn't
     // shimmer).
-    let e = max(terrain.deformMap.y, pixel);
+    let e = max(deformTexelAt(hit.xy), pixel);
     let slope = vec2f(deformAt(hit.xy + vec2f(e, 0.0)) - deformAt(hit.xy - vec2f(e, 0.0)),
                       deformAt(hit.xy + vec2f(0.0, e)) - deformAt(hit.xy - vec2f(0.0, e)));
     out.tilt = vec3f(-slope / (2.0 * e), 0.0);

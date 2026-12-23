@@ -2,9 +2,12 @@
 
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/components/boxCollider3DComponent.h"
+#include "engine/core/components/meshRendererComponent.h"
+#include "engine/core/components/nameComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/jobs/workerPool.h"
 #include "engine/core/logger/logger.h"
+#include "engine/core/reflection/reflection.h"
 #include "engine/core/rendering/material.h"
 #include "engine/core/rendering/materialGraphCompiler.h"
 #include "engine/core/rendering/mesh.h"
@@ -13,7 +16,6 @@
 #include "engine/runtime/assetStore/modelData.h"
 #include "engine/runtime/assetStore/modelImporter.h"
 #include "engine/runtime/assetStore/textureImporter.h"
-#include "engine/runtime/serialization/legacyComponentNames.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
 #include "engine/runtime/systems/colliderFit.h"
 
@@ -393,7 +395,6 @@ std::optional<nlohmann::json> AssetStore::prefab(const AssetId& id)
   {
     std::ifstream in(m_database->absolutePath(*record));
     nlohmann::json json = nlohmann::json::parse(in, nullptr, false);
-    upgradeComponentNames(json);
 
     if (json.is_object() && json.contains("root"))
       loaded = std::move(json);
@@ -766,12 +767,13 @@ nlohmann::json AssetStore::modelPrefab(const std::vector<ModelNode>& nodes,
                                        const std::string& name)
 {
   nlohmann::json root = {
-      {"NameComponent", {{"name", name}}},
-      {"TransformComponent", transformJson(glm::mat4(1.0f))}};
+      {reflect::keyOf<NameComponent>(), {{"name", name}}},
+      {reflect::keyOf<TransformComponent>(), transformJson(glm::mat4(1.0f))}};
 
   if (nodes.empty())
   {
-    root["MeshRendererComponent"] = {{"mesh", assetMeshName(id)}};
+    root[reflect::keyOf<MeshRendererComponent>()] = {
+        {"mesh", assetMeshName(id)}};
     return {{"formatVersion", SceneSerializer::PREFAB_FORMAT_VERSION},
             {"model", true},
             {"root", std::move(root)}};
@@ -789,12 +791,13 @@ nlohmann::json AssetStore::modelPrefab(const std::vector<ModelNode>& nodes,
   for (std::size_t i = 0; i < nodes.size(); ++i)
   {
     const ModelNode& node = nodes[i];
-    entries[i] = {{"$id", node.id},
-                  {"NameComponent", {{"name", node.name}}},
-                  {"TransformComponent", transformJson(node.local)}};
+    entries[i] = {
+        {"$id", node.id},
+        {reflect::keyOf<NameComponent>(), {{"name", node.name}}},
+        {reflect::keyOf<TransformComponent>(), transformJson(node.local)}};
 
     if (!node.part.empty())
-      entries[i]["MeshRendererComponent"] = {
+      entries[i][reflect::keyOf<MeshRendererComponent>()] = {
           {"mesh", assetMeshName(id, node.part)}};
 
     // A collider node: a box around its mesh, in its own space (turned and
@@ -804,7 +807,7 @@ nlohmann::json AssetStore::modelPrefab(const std::vector<ModelNode>& nodes,
     {
       BoxCollider3DComponent box;
       fitCollider(box, node.bounds);
-      entries[i]["BoxCollider3DComponent"] = {
+      entries[i][reflect::keyOf<BoxCollider3DComponent>()] = {
           {"size", {box.size.x, box.size.y, box.size.z}},
           {"offset", {box.offset.x, box.offset.y, box.offset.z}}};
     }

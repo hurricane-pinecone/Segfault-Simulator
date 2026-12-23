@@ -1,10 +1,10 @@
 {
  "formatVersion": 2,
  "root": {
-  "NameComponent": {
+  "sfs::NameComponent": {
    "name": "StreetLight"
   },
-  "TransformComponent": {
+  "sfs::TransformComponent": {
    "position": [
     0,
     0,
@@ -22,7 +22,7 @@
     1
    ]
   },
-  "BoxCollider3DComponent": {
+  "sfs::BoxCollider3DComponent": {
    "size": [
     0.25,
     0.25,
@@ -41,10 +41,10 @@
     "$id": "model"
    },
    {
-    "NameComponent": {
+    "sfs::NameComponent": {
      "name": "Lamp"
     },
-    "TransformComponent": {
+    "sfs::TransformComponent": {
      "position": [
       1.6,
       0,
@@ -62,7 +62,7 @@
       1
      ]
     },
-    "PointLightComponent": {
+    "sfs::PointLightComponent": {
      "color": [
       1.0,
       0.62,

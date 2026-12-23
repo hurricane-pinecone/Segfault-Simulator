@@ -113,14 +113,8 @@ public:
   glm::vec2 centerOf(glm::ivec2 texel) const;
   /** Whether anything's changed since takeChanged(). */
   inline bool changed() const { return !m_changed.empty(); }
-  /** Flatten a world XY rectangle (e.g. where the ground's been levelled). */
-  void clear(glm::vec2 low, glm::vec2 high);
-  /** Flatten inside a world XY polygon (its corners in order). */
-  void clear(std::span<const glm::vec2> polygon);
-  /** Flatten everywhere. */
-  void clearAll();
   /** The lowest offset in it (0 or below; kept as it's pressed, so after
-   * relax() or clear() it may be lower than what's left). */
+   * relax() it may be lower than what's left). */
   inline float deepest() const { return m_deepest; }
   /** Whether it has no tiles (flat everywhere). */
   inline bool empty() const { return m_tiles.empty(); }
@@ -135,14 +129,6 @@ public:
    * @return false, leaving it empty, if they aren't a map's
    */
   bool load(std::span<const uint8_t> bytes);
-  /**
-   * The lowest offset over each texel of a coarser grid (`origin` its
-   * corner, `texel` across, `size` texels; row-major, 0 where untouched):
-   * as the puddles take it (on the GPU), so a rut narrower than their texels
-   * still holds water.
-   */
-  std::vector<float>
-  lowestOver(glm::vec2 origin, float texel, glm::ivec2 size) const;
   /**
    * Press texels down to their targets (those above them; deeper than
    * DEEPEST_DEFORMATION is kept to it), pushing a share of the soil up
@@ -202,12 +188,6 @@ public:
    * @param out set to the tiles (tile indices), its storage reused
    */
   void takeChanged(std::vector<glm::ivec2>& out);
-  /**
-   * The tiles changed since the last call to this (as takeChanged(), but
-   * kept apart from it: for a game to follow what changes, while its module
-   * uploads it), and forget them.
-   */
-  std::vector<glm::ivec2> takeRevised();
   /** World units across a texel. */
   inline float texel() const { return m_texel; }
   /** The texel a world XY point is in. */
@@ -249,6 +229,8 @@ private:
               glm::ivec2 last,
               float pressedOut,
               const PressSettings& settings);
+  // The offsets of a run of texels along x, `count` from `from`, into `out`.
+  void readRow(glm::ivec2 from, int count, float* out, Cursor& cursor);
   void set(glm::ivec2 texel, float offset, Cursor& cursor);
   void slump(const Footprint& footprint,
              const std::vector<uint8_t>& under,
@@ -262,7 +244,6 @@ private:
   float m_deepest = 0.0f;
   std::unordered_map<int64_t, Tile> m_tiles;
   std::unordered_set<int64_t> m_changed;
-  std::unordered_set<int64_t> m_revised; // takeRevised()'s
 };
 
 /**

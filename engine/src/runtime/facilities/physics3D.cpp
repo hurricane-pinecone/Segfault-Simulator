@@ -148,6 +148,15 @@ glm::vec3 Physics3D::velocity(const EntityView& entity) const
                  : glm::vec3(0.0f);
 }
 
+glm::vec3 Physics3D::velocityAt(const EntityView& entity,
+                                const glm::vec3& point) const
+{
+  const PhysicsSystem3D* physics = backend();
+  return physics
+             ? physics->velocityAt(detail::EntityAccess::entity(entity), point)
+             : glm::vec3(0.0f);
+}
+
 PhysicsSystem3D* Physics3D::backend() const
 {
   if (!m_physics)

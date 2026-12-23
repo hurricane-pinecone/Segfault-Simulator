@@ -364,16 +364,16 @@ int main()
         std::filesystem::temp_directory_path() / "sfs_headless_play.scene";
     std::ofstream(file) << R"({"formatVersion": 2, "systems": [],
       "entities": [
-        {"NameComponent": {"name": "Crate"},
-         "TransformComponent": {"position": [0, 0, 0.5]},
-         "MeshRendererComponent": {"mesh": "builtin:cube"}},
-        {"NameComponent": {"name": "Lawn"},
-         "TransformComponent": {"position": [0, 0, 0]},
-         "MeshRendererComponent": {"mesh": "builtin:plane"},
-         "GrassComponent": {"density": 20.0}},
-        {"NameComponent": {"name": "Eye"},
-         "TransformComponent": {"position": [0, -8, 4]},
-         "CameraComponent": {}}]})";
+        {"sfs::NameComponent": {"name": "Crate"},
+         "sfs::TransformComponent": {"position": [0, 0, 0.5]},
+         "sfs::MeshRendererComponent": {"mesh": "builtin:cube"}},
+        {"sfs::NameComponent": {"name": "Lawn"},
+         "sfs::TransformComponent": {"position": [0, 0, 0]},
+         "sfs::MeshRendererComponent": {"mesh": "builtin:plane"},
+         "sfs::GrassComponent": {"density": 20.0}},
+        {"sfs::NameComponent": {"name": "Eye"},
+         "sfs::TransformComponent": {"position": [0, -8, 4]},
+         "sfs::CameraComponent": {}}]})";
 
     HeadlessGame game(file, 30);
     CHECK(game.init("test", 320, 180));

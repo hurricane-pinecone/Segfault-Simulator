@@ -1051,6 +1051,41 @@ FoliageUniforms foliageMaterialUniforms(const MeshMaterial& material)
                     foliage.flutter)};
 }
 
+namespace
+{
+
+// Each of a deformation's windows' valid part, the finest first: its corner and
+// its size (world).
+std::array<glm::vec4, GroundMarks::LEVELS>
+windowsOf(const TerrainDeformation& deformation)
+{
+  std::array<glm::vec4, GroundMarks::LEVELS> windows;
+
+  for (std::size_t level = 0; level < windows.size(); ++level)
+  {
+    const float texel =
+        deformation.texel * static_cast<float>(GroundMarks::SCALES[level]);
+    windows[level] =
+        glm::vec4(glm::vec2(deformation.windows[level]) * texel,
+                  glm::vec2(texel * static_cast<float>(deformation.size)));
+  }
+
+  return windows;
+}
+
+} // namespace
+
+void grassDeformation(GrassUniforms& draw,
+                      const TerrainDeformation& deformation)
+{
+  draw.deform = glm::vec4(
+      1.0f, deformation.texel, static_cast<float>(deformation.size), 0.0f);
+  draw.deformWindows = windowsOf(deformation);
+  draw.deformPatch = glm::vec4(deformation.patchCenter,
+                               deformation.patchHalf,
+                               glm::max(deformation.patchBand, 1e-3f));
+}
+
 TerrainUniforms terrainMaterialUniforms(const TerrainMaterial& terrain,
                                         const TerrainPuddles* puddles,
                                         const TerrainDeformation* deformation,
@@ -1101,14 +1136,11 @@ TerrainUniforms terrainMaterialUniforms(const TerrainMaterial& terrain,
 
   if (terrain.deformable && deformation && !deformation->empty())
   {
-    const float window =
-        deformation->texel * static_cast<float>(deformation->size);
     out.deformMap = glm::vec4(patch ? 2.0f : 1.0f,
                               deformation->texel,
-                              1.0f / window,
-                              std::min(deformation->deepest, 0.0f));
-    out.deformWindow = glm::vec4(
-        glm::vec2(deformation->from) * deformation->texel, window, window);
+                              0.0f,
+                              glm::min(deformation->deepest, 0.0f));
+    out.deformWindows = windowsOf(*deformation);
     out.deformPatch = glm::vec4(deformation->patchCenter,
                                 deformation->patchHalf,
                                 std::max(deformation->patchBand, 1e-3f));

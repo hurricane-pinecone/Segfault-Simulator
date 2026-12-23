@@ -19,18 +19,20 @@ struct Puddles {
   window: vec4f,     // xy its corner (world), z a texel (m), w texels across
   ground: vec4f,     // the mesh under it: xy its corner, z a texel, w texels across
   shape: vec4f,      // x the most a hollow holds (m), y the radius (texels), z micro relief (m), w its size (m)
-  deform: vec4f,     // x 1 pressed in (0 not), y its texel (m), z its window's texels across,
+  deform: vec4f,     // x 1 pressed in (0 not), y its texel (m), z its windows' texels across,
                      // w the deepest water the map holds (m)
-  deformFrom: vec4i, // xy its window's first texel (world texels)
+  deformFrom: array<vec4i, 4>, // each of its windows: xy its first texel (its own over the world), z how
+                     // many times coarser than the finest it is
+  rate: vec4f,       // what the fill rate covers: xy its corner (world), zw 1 / its size
 }
 
 @group(0) @binding(0) var<uniform> puddles: Puddles;
 @group(0) @binding(1) var ground: texture_2d<f32>;    // height, u, v, pooling (-1 off the mesh)
-@group(0) @binding(2) var deformMap: texture_2d<f32>; // r the offset (m), wrapping
+@group(0) @binding(2) var deformMap: texture_2d_array<f32>; // r the offset (m), a window a layer, wrapping
 @group(0) @binding(3) var source: texture_2d<f32>;    // the last pass's
 @group(0) @binding(4) var work: texture_storage_2d<rg32float, write>;
 @group(0) @binding(5) var puddleMap: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(6) var fillRate: texture_2d<f32>;  // r how fast water rises, over the mesh's UVs
+@group(0) @binding(6) var fillRate: texture_2d<f32>;  // r how fast water rises, its first row the lowest y
 
 // Off the mesh: so low water drains toward it.
 const kOff = -1.0e4;
@@ -94,37 +96,32 @@ fn groundAt(p: vec2f) -> vec4f {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-// How far the ground's pressed in under a texel: the lowest of its
-// deformation's texels there (so a rut narrower than it counts), fading
-// out over the last 3 m of the deformation's window.
+// How far the ground's pressed in under a texel: the lowest of its marks'
+// texels there (so a rut narrower than it counts), from the finest window that
+// reaches it whole.
 fn pressedAt(p: vec2f) -> f32 {
   if (puddles.deform.x < 0.5) {
     return 0.0;
   }
-  let texel = puddles.deform.y;
   let size = i32(puddles.deform.z);
-  let first = puddles.deformFrom.xy;
   let half = 0.5 * puddles.window.z;
-  let low = vec2i(floor((p - half) / texel));
-  let high = min(vec2i(floor((p + half) / texel)), low + vec2i(7));
-  var lowest = 1.0e9;
-  for (var y = low.y; y <= high.y; y++) {
-    for (var x = low.x; x <= high.x; x++) {
-      let t = vec2i(x, y);
-      if (any(t < first) || any(t >= first + vec2i(size))) {
-        continue;
+  for (var level = 0; level < 4; level++) {
+    let first = puddles.deformFrom[level].xy;
+    let texel = puddles.deform.y * f32(puddles.deformFrom[level].z);
+    let low = vec2i(floor((p - half) / texel));
+    let high = min(vec2i(floor((p + half) / texel)), low + vec2i(7));
+    if (all(low >= first) && all(high < first + vec2i(size))) {
+      var lowest = 1.0e9;
+      for (var y = low.y; y <= high.y; y++) {
+        for (var x = low.x; x <= high.x; x++) {
+          let at = ((vec2i(x, y) % size) + size) % size;
+          lowest = min(lowest, textureLoad(deformMap, at, level, 0).r);
+        }
       }
-      let at = ((t % size) + size) % size;
-      lowest = min(lowest, textureLoad(deformMap, at, 0).r);
+      return lowest;
     }
   }
-  if (lowest > 1.0e8) {
-    return 0.0;
-  }
-  let local = p - vec2f(first) * texel;
-  let extent = f32(size) * texel;
-  let edge = min(min(local.x, local.y), min(extent - local.x, extent - local.y));
-  return lowest * clamp(edge / 3.0, 0.0, 1.0);
+  return 0.0;
 }
 
 // The ground's height at a texel, as water stands on it (kOff off the
@@ -223,14 +220,11 @@ fn cs_puddles(@builtin(global_invocation_id) id: vec3u) {
                            load(t + vec2i(0, 1)).x - load(t - vec2i(0, 1)).x)) / across;
   let runoff = 1.0 - smoothstep(0.03, 0.08, slope);
   let full = (min(brim, bottom + puddles.shape.x) - bottom) * runoff;
-  // How fast water rises here (blue, for the terrain), at the mesh's UV: on
-  // every texel, dry ones too, so it doesn't blend down at a puddle's edge.
-  let g = groundAt(texelCenter(t));
-  var rate = 1.0;
-  if (g.w >= 0.0) {
-    let size = vec2i(textureDimensions(fillRate));
-    rate = textureLoad(fillRate, clamp(vec2i(g.yz * vec2f(size)), vec2i(0), size - 1), 0).r;
-  }
+  // How fast water rises here (blue, for the terrain): on every texel, dry
+  // ones too, so it doesn't blend down at a puddle's edge.
+  let rated = vec2i(textureDimensions(fillRate));
+  let cell = vec2i((texelCenter(t) - puddles.rate.xy) * puddles.rate.zw * vec2f(rated));
+  let rate = textureLoad(fillRate, clamp(cell, vec2i(0), rated - 1), 0).r;
   var texel = vec4f(1.0, 0.0, rate, 1.0); // dry
   if (h > kOff * 0.5 && bottom > kOff * 0.5 && full >= kShallowest && h < bottom + full) {
     let level = clamp((h - bottom) / full, 0.0, 1.0);

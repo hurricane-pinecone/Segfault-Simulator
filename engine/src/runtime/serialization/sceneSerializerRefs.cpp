@@ -217,7 +217,7 @@ json* SceneSerializer::keptReferences(const Entity& entity,
   if (!refs.is_object())
     return nullptr;
 
-  const auto component = refs.find(type.name);
+  const auto component = refs.find(type.key);
 
   if (component == refs.end() || !component->is_object())
     return nullptr;
@@ -258,8 +258,8 @@ void checkPart(const SceneSerializer::PendingRef& ref,
   if (fit.fits())
     return;
 
-  if (!firstTime("part " + std::string(ref.source) + " " + ref.type->name +
-                 "." + ref.field->name))
+  if (!firstTime("part " + std::string(ref.source) + " " + ref.type->key + "." +
+                 ref.field->name))
     return;
 
   const NameComponent* named = target.getComponent<const NameComponent>();
@@ -267,14 +267,14 @@ void checkPart(const SceneSerializer::PendingRef& ref,
 
   if (!fit.name)
   {
-    LOG_WARN(std::string(ref.source) + ": " + ref.type->name + "." +
+    LOG_WARN(std::string(ref.source) + ": " + ref.type->key + "." +
              ref.field->name + " names '" + name +
              "', which isn't its part \"" + pattern +
              "\" (stale part reference: model re-imported?)");
     return;
   }
 
-  LOG_WARN(std::string(ref.source) + ": " + ref.type->name + "." +
+  LOG_WARN(std::string(ref.source) + ": " + ref.type->key + "." +
            ref.field->name + " names '" + name + "', which has no " +
            component + ", so code reading its " + component +
            " gets none (fill its parts again)");
@@ -299,7 +299,7 @@ void keepComponent(const SceneSerializer::PendingRef& ref, json kept)
   if (!entity.hasComponent<UnresolvedComponents>())
     entity.addComponent<UnresolvedComponents>();
 
-  entity.getComponent<UnresolvedComponents>()->components[ref.type->name] =
+  entity.getComponent<UnresolvedComponents>()->components[ref.type->key] =
       std::move(kept);
 }
 
@@ -327,7 +327,7 @@ void setRef(const SceneSerializer::PendingRef& ref,
 void failRef(const SceneSerializer::PendingRef& ref, const std::string* kept)
 {
   const std::string what =
-      ref.field ? ref.type->name + "." + ref.field->name : ref.type->name;
+      ref.field ? ref.type->key + "." + ref.field->name : ref.type->key;
 
   if (firstTime("missing " + std::string(ref.source) + " " + what + " " +
                 ref.value))
@@ -344,7 +344,7 @@ void failRef(const SceneSerializer::PendingRef& ref, const std::string* kept)
     entity.addComponent<UnresolvedComponents>();
 
   json& slot = entity.getComponent<UnresolvedComponents>()
-                   ->refs[ref.type->name][ref.field->name];
+                   ->refs[ref.type->key][ref.field->name];
 
   if (ref.item == SceneSerializer::NO_ITEM)
   {
@@ -467,11 +467,11 @@ void SceneSerializer::forgetSetRefs(const Entity& entity,
   // Tidy up what's left empty, down to the component itself.
   Entity holder = entity;
   auto* unresolved = holder.getComponent<UnresolvedComponents>();
-  json& component = unresolved->refs[type.name];
+  json& component = unresolved->refs[type.key];
   component.erase(field.name);
 
   if (component.empty())
-    unresolved->refs.erase(type.name);
+    unresolved->refs.erase(type.key);
 
   if (unresolved->refs.empty())
     unresolved->refs = nullptr;
@@ -671,16 +671,16 @@ void SceneSerializer::resolveRefs(
     // file's is kept, as it was saved.
     if (entries)
     {
-      LOG_WARN("Copying " + describe(ref.entity) + ": its " + ref.type->name +
+      LOG_WARN("Copying " + describe(ref.entity) + ": its " + ref.type->key +
                " -> " + describe(target) +
                " was refused, so the copy has none");
       return;
     }
 
-    if (firstTime("refused " + std::string(ref.source) + " " + ref.type->name +
+    if (firstTime("refused " + std::string(ref.source) + " " + ref.type->key +
                   " " + ref.value))
       LOG_WARN(std::string(ref.source) + ": " + describe(ref.entity) + " " +
-               ref.type->name + " -> " + describe(target) +
+               ref.type->key + " -> " + describe(target) +
                " was refused; not added, kept as it was saved");
 
     keep(ref, keptOf(ref));
@@ -776,7 +776,7 @@ json SceneSerializer::saveRef(const Entity& target,
   if (!field && refs.op)
     if (UnresolvedComponents* unresolved =
             entity.getComponent<UnresolvedComponents>();
-        unresolved && unresolved->components.erase(type.name) > 0)
+        unresolved && unresolved->components.erase(type.key) > 0)
       dropIfEmpty(entity, *unresolved);
 
   if (target == Entity{})
@@ -802,7 +802,7 @@ json SceneSerializer::saveRef(const Entity& target,
 
   const auto where = [&]
   {
-    return describe(entity) + " " + type.name +
+    return describe(entity) + " " + type.key +
            (field ? "." + field->name : std::string()) + " -> " +
            describe(target);
   };

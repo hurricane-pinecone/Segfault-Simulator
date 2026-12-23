@@ -126,7 +126,7 @@ bool SceneOverride::applyToObject(const reflect::TypeInfo& type,
       fields.push_back(name);
   else
   {
-    LOG_ERROR("Scene override '" + target + "': a whole " + type.name +
+    LOG_ERROR("Scene override '" + target + "': a whole " + type.key +
               " is set from an object of its fields");
     return false;
   }
@@ -140,7 +140,7 @@ bool SceneOverride::applyToObject(const reflect::TypeInfo& type,
 
     if (field == type.fields.end())
     {
-      LOG_ERROR("Scene override '" + target + "': " + type.name +
+      LOG_ERROR("Scene override '" + target + "': " + type.key +
                 " has no field '" + name + "'");
       return false;
     }
@@ -148,7 +148,7 @@ bool SceneOverride::applyToObject(const reflect::TypeInfo& type,
     // An entity reference is resolved by a load, from a path in the file.
     if (reflect::isEntityField(*field))
     {
-      LOG_ERROR("Scene override '" + target + "': " + type.name + "." + name +
+      LOG_ERROR("Scene override '" + target + "': " + type.key + "." + name +
                 " names an entity, which an override can't set");
       return false;
     }

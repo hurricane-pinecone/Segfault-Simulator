@@ -221,12 +221,13 @@ it, or the scene's data:
 ```
 --set "Player:Health.max=250"
 --set "Spawner:WaveScript.interval=0.5"
---set "Gate/Door:TransformComponent.position=[0, 2, 0]"
+--set "Gate/Door:sfs::TransformComponent.position=[0, 2, 0]"
 --set "Spawner:WaveScript.waves.2.count=40"
---set "scene:Wind={\"speed\": 12}"
+--set "scene:sfs::Wind={\"speed\": 12}"
 ```
 
-After the colon comes the component's or script's type, then a path of
+After the colon comes the component's or script's type, with its namespace (its
+[key](../../core/reflection/index.md)), then a path of
 fields: names, and indices into lists. An object value is merged into what's
 there (JSON Merge Patch, RFC 7386: fields it doesn't name keep their values);
 anything else replaces it. The value is read as the scene file's own is, so it
@@ -238,7 +239,7 @@ run ends with exit code 2. `--overrides FILE` holds several, in order:
 ```json
 {
   "Player:Health.max": 250,
-  "scene:Wind": { "speed": 12 }
+  "scene:sfs::Wind": { "speed": 12 }
 }
 ```
 
@@ -281,7 +282,7 @@ to `dump-<S>.json` in `--dump-dir`:
 
 ```json
 { "frame": 301, "gameTime": 5.0,
-  "entities": [ { "id": 12, "TransformComponent": { ... }, "Health": { ... } } ],
+  "entities": [ { "id": 12, "sfs::TransformComponent": { ... }, "Health": { ... } } ],
   "sceneData": { "Wind": { ... } } }
 ```
 
@@ -406,8 +407,8 @@ In a headless run:
   maps around the camera). No module updates or emits, nothing is sorted or
   submitted, and nothing is presented: the UI isn't laid out, and since no
   mesh is drawn every animator is posed as one off screen is, every 8th
-  update (see [Animation](../animation/index.md)). Ground deformation isn't
-  drawing: the `DeformationSystem` presses it each step, as in a seen game;
+  update (see [Animation](../animation/index.md)). The ground's
+  state is pressed as in a seen game, but no marks are made in it;
 - [presentation systems](../../core/ecs/index.md#presentation-systems) are left
   out: the engine, not the game, keeps visual-only work off a headless run.
 

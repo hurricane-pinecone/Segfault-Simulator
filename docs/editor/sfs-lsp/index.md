@@ -50,9 +50,9 @@ ignored; everything else is a warning.
 | Rule | Tool | Severity | What it says |
 | --- | --- | --- | --- |
 | `no-script-type` | sfs-codegen | warning | A header codegen reads should declare something it registers: a system, service, game object, mesh source or scriptable object named after the file, or a type marked `[[sfs::component]]`, `[[sfs::tag]]`, `[[sfs::scene_data]]`, `[[sfs::reflect]]` or as an event. Mark the type, or mark a helper header with `sfs-ignore-file(no-script-type)`. |
-| `duplicate-type` | sfs-codegen | error | Two types should not have one registered name. Give each type a name of its own. |
+| `duplicate-type` | sfs-codegen | error | Two types should not have one qualified name. Give each type a name of its own. |
 | `script-base` | sfs-codegen | error | A script type has at most one base, and it must be one codegen knows. Derive from one engine base or one reflected type. |
-| `component-base` | sfs-codegen | error | An `[[sfs::component]]` type should not have a base. Give it the fields itself, or put shared data in a component of its own. |
+| `component-base` | sfs-codegen | error | An `[[sfs::component]]` type should derive from another component or from nothing. Take the marker off, or the base. |
 | `component-not-registered` | sfs-codegen | warning | An unnamed, nested or template type can't be registered as a component. Declare the component as a plain named type at namespace scope. |
 | `field-type` | sfs-codegen | warning | The editor can't edit pointer, reference, array or unknown-type fields, so they're skipped. Store a value the editor can edit instead. |
 | `entity-field` | sfs-codegen | warning | Entity reference fields belong on components, so they're skipped on other types. Move the field to a component. |

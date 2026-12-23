@@ -236,7 +236,7 @@ int main()
     rig.getComponent<sfs::NameComponent>()->name = "Renamed";
     editor.scene->flushEntities();
 
-    prefabs::revertField(editor.context, rig, "NameComponent", "name");
+    prefabs::revertField(editor.context, rig, "sfs::NameComponent", "name");
     const Entity again = editor.find("Rig");
     CHECK(again.isValid() && again != rig);
     CHECK(lamp.getComponent<const PartsComponent>()->arm ==

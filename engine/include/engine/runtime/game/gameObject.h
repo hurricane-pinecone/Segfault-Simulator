@@ -49,10 +49,10 @@ protected:
   inline facility::DebugDraw debugDraw() const;
   /** The scene's marks on its surfaces (facility::Decals). */
   inline facility::Decals decals() const;
-  /** Deformable ground (facility::Deformation). */
-  inline facility::Deformation deformation() const;
   /** The scene's rendering (facility::Graphics). */
   inline facility::Graphics graphics() const;
+  /** Ground that gives: its state, and pressing it (facility::Ground). */
+  inline facility::Ground ground() const;
   /** The scene's background jobs (facility::Jobs). */
   inline facility::Jobs jobs() const;
   /** The scene's meshes (facility::Meshes). */

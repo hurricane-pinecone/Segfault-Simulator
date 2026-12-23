@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/core/rendering/deformationMap.h"
+#include "engine/core/rendering/groundMarks.h"
 #include "engine/core/rendering/mesh.h"
 
 #include <glm/glm/ext/vector_float2.hpp>
@@ -15,14 +16,15 @@ namespace sfs
 
 /**
  * A terrain material's deformation, as drawn (IRenderer::
- * setTerrainDeformation()): a window of its map around the camera, on the
- * GPU, which the terrain's patch (a fine mesh following the camera, drawn
- * with `patch`, a copy of its material) is displaced by, and the rest of
- * the ground is parallax-mapped with out to the window's edge.
+ * setTerrainDeformation()): nested windows of its marks around the camera, on
+ * the GPU (GroundMarks: each coarser and wider than the last), which the
+ * terrain's patch (a fine mesh following the camera, drawn with `patch`, a
+ * copy of its material) is displaced by, and the rest of the ground is
+ * parallax-mapped with out to the widest one's edge.
  */
 struct TerrainDeformation
 {
-  /** Whether it has no window (nothing to draw). */
+  /** Whether it has no windows (nothing to draw). */
   inline bool empty() const { return size <= 0; }
 
   /** Whether two are the same, field by field (the ground by pointer). */
@@ -30,8 +32,6 @@ struct TerrainDeformation
 
   /** The map's lowest offset (DeformationMap::deepest()). */
   float deepest = 0.0f;
-  /** The world texel the window's valid from. */
-  glm::ivec2 from{0};
   /** The ground under the patch (GroundSurface::raster()). */
   std::shared_ptr<const std::vector<glm::vec4>> ground;
   /** Where the ground's grid starts (world XY). */
@@ -50,12 +50,14 @@ struct TerrainDeformation
   /** Half the patch's size (world units). */
   float patchHalf = 0.0f;
   /**
-   * The window's texels each way (a multiple of DeformationMap::TILE),
-   * wrapping: world texel t is at t mod size.
+   * Each window's texels each way (a multiple of GroundMarks::BLOCK),
+   * wrapping: its texel t of the world is at t mod size.
    */
   int size = 0;
-  /** World units across a texel of the map. */
+  /** World units across a texel of the finest window. */
   float texel = DEFORMATION_TEXEL;
+  /** Where each window's valid from, the finest first: its own texels. */
+  GroundMarks::Windows windows{};
 };
 
 } // namespace sfs

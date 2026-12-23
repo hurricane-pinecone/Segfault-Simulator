@@ -132,11 +132,12 @@ int main()
         Kind::Request, "OpenDoorRequest", scripts, scripts));
     CHECK(!fs::exists(scripts / "OpenDoorRequest.h"));
 
-    // A type of that name registered from a file named otherwise (here, the
-    // engine's).
-    CHECK(!scriptTemplates::create(
-        Kind::Component, "TransformComponent", scripts, scripts));
-    CHECK(!fs::exists(scripts / "TransformComponent.h"));
+    // A type of that name registered from a file named otherwise.
+    sfs::reflect::TypeInfo taken;
+    taken.key = "Taken";
+    sfs::reflect::types().add(taken);
+    CHECK(!scriptTemplates::create(Kind::Component, "Taken", scripts, scripts));
+    CHECK(!fs::exists(scripts / "Taken.h"));
     fs::remove_all(scripts);
   }
 

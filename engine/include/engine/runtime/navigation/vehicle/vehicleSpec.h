@@ -15,7 +15,7 @@ namespace sfs
  * these, the rig's whole mass (what it tows and carries, which a game
  * reports to NavigationSystem) and the grip under it (a game's tyres x
  * surface): NavigationSystem::setRigProvider. A wheelbase of 0 means
- * "measured": the rig's (from the model) is used.
+ * "measured": WheelSystem works it out from the vehicle's wheels.
  *
  * A game extends it with its own kinds of vehicle:
  *

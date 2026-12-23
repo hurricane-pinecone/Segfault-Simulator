@@ -167,11 +167,11 @@ void registerRelations()
 json troopPrefab()
 {
   json rider = {{"$id", 1},
-                {"NameComponent", {{"name", "Rider"}}},
+                {"sfs::NameComponent", {{"name", "Rider"}}},
                 {"MountedOn", {{"$target", "2"}}},
                 {"MemberOf", {{"$target", ""}, {"rank", 1}}}};
-  json horse = {{"$id", 2}, {"NameComponent", {{"name", "Horse"}}}};
-  json root = {{"NameComponent", {{"name", "Troop"}}},
+  json horse = {{"$id", 2}, {"sfs::NameComponent", {{"name", "Horse"}}}};
+  json root = {{"sfs::NameComponent", {{"name", "Troop"}}},
                {"children", json::array({rider, horse})}};
   return {{"formatVersion", 2}, {"root", root}};
 }
@@ -182,8 +182,8 @@ const json* savedComponent(const json& saved,
                            const std::string& type)
 {
   for (const json& entry : saved["entities"])
-    if (entry.contains("NameComponent") &&
-        entry["NameComponent"]["name"] == name)
+    if (entry.contains("sfs::NameComponent") &&
+        entry["sfs::NameComponent"]["name"] == name)
       return entry.contains(type) ? &entry[type] : nullptr;
 
   return nullptr;
@@ -193,8 +193,9 @@ const json* savedComponent(const json& saved,
 std::string sceneRef(const json& saved, const std::string& name)
 {
   for (const json& entry : saved["entities"])
-    if (entry.contains("NameComponent") &&
-        entry["NameComponent"]["name"] == name && entry.contains("$sceneId"))
+    if (entry.contains("sfs::NameComponent") &&
+        entry["sfs::NameComponent"]["name"] == name &&
+        entry.contains("$sceneId"))
       return "/" + std::to_string(entry["$sceneId"].get<uint32_t>());
 
   return "";
@@ -263,9 +264,10 @@ int main()
     const json file = {
         {"formatVersion", 3},
         {"entities",
-         json::array({{{"$sceneId", 4}, {"NameComponent", {{"name", "Door"}}}},
-                      {{"NameComponent", {{"name", "Watcher"}}},
-                       {"Watching", {{"$target", "/4"}}}}})}};
+         json::array(
+             {{{"$sceneId", 4}, {"sfs::NameComponent", {{"name", "Door"}}}},
+              {{"sfs::NameComponent", {{"name", "Watcher"}}},
+               {"Watching", {{"$target", "/4"}}}}})}};
     CHECK(loaded.serializer().load(file, loaded.scene));
     CHECK(!loaded.find("Watcher").getComponent<const Watching>());
     CHECK(!loaded.find("Watcher").hasComponent<UnresolvedComponents>());
@@ -276,7 +278,7 @@ int main()
   {
     LogLines log;
     World w;
-    const json entry = {{"NameComponent", {{"name", "Guard"}}},
+    const json entry = {{"sfs::NameComponent", {{"name", "Guard"}}},
                         {"MemberOf", {{"$target", "/99"}, {"rank", 3}}}};
     const json file = {
         {"formatVersion", 3}, {"entities", json::array({entry, entry})}};
@@ -309,11 +311,12 @@ int main()
     const json file = {
         {"formatVersion", 3},
         {"entities",
-         json::array({{{"$sceneId", 5}, {"NameComponent", {{"name", "Horse"}}}},
-                      {{"NameComponent", {{"name", "First"}}},
-                       {"MountedOn", {{"$target", "/5"}}}},
-                      {{"NameComponent", {{"name", "Second"}}},
-                       {"MountedOn", {{"$target", "/5"}}}}})}};
+         json::array(
+             {{{"$sceneId", 5}, {"sfs::NameComponent", {{"name", "Horse"}}}},
+              {{"sfs::NameComponent", {{"name", "First"}}},
+               {"MountedOn", {{"$target", "/5"}}}},
+              {{"sfs::NameComponent", {{"name", "Second"}}},
+               {"MountedOn", {{"$target", "/5"}}}}})}};
     CHECK(w.serializer().load(file, w.scene));
 
     CHECK(w.find("First").target<MountedOn>() == EntityView(w.find("Horse")));
@@ -502,11 +505,11 @@ int main()
         {"$prefab", "asset:troop"},
         {"$overrides", {{"1", {{"MemberOf", {{"$target", "../4"}}}}}}}};
     json banner = {{"$id", 4},
-                   {"NameComponent", {{"name", "Banner"}}},
+                   {"sfs::NameComponent", {{"name", "Banner"}}},
                    {"MemberOf", {{"$target", "3/2"}, {"rank", 7}}}};
     w.prefabs["asset:army"] = {{"formatVersion", 2},
                                {"root",
-                                {{"NameComponent", {{"name", "Army"}}},
+                                {{"sfs::NameComponent", {{"name", "Army"}}},
                                  {"children", json::array({troop, banner})}}}};
 
     w.serializer().instantiate("asset:army", w.scene);

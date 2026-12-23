@@ -185,7 +185,7 @@ struct Project
            {"conditions",
             {{{"parameter", "attacking"}, {"test", "IsFalse"}}}}}}}};
     std::ofstream(root / "assets" / "Body.asset")
-        << ScriptableObjects::fileContents("AnimatorController", fields)
+        << ScriptableObjects::fileContents("sfs::AnimatorController", fields)
                .dump(2);
 
     // The two-joint model: Walk on the whole body, and an "Upper" layer over
@@ -216,7 +216,7 @@ struct Project
               {"conditions",
                {{{"parameter", "attacking"}, {"test", "IsFalse"}}}}}}}}}}};
     std::ofstream(root / "assets" / "Layered.asset")
-        << ScriptableObjects::fileContents("AnimatorController", layered)
+        << ScriptableObjects::fileContents("sfs::AnimatorController", layered)
                .dump(2);
     database = std::make_unique<AssetDatabase>(
         root, AssetDatabase::Mode::ReadWrite, std::vector<fs::path>{"assets"});

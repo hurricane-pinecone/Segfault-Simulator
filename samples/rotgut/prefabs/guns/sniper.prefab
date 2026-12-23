@@ -1,10 +1,10 @@
 {
  "formatVersion": 2,
  "root": {
-  "NameComponent": {
+  "sfs::NameComponent": {
    "name": "Sniper"
   },
-  "TransformComponent": {
+  "sfs::TransformComponent": {
    "position": [
     0,
     0,
@@ -28,10 +28,10 @@
     "$id": "model"
    },
    {
-    "NameComponent": {
+    "sfs::NameComponent": {
      "name": "Muzzle"
     },
-    "TransformComponent": {
+    "sfs::TransformComponent": {
      "position": [
       1.05,
       0.0,
@@ -49,7 +49,7 @@
       1
      ]
     },
-    "PointLightComponent": {
+    "sfs::PointLightComponent": {
      "color": [
       1.0,
       0.75,

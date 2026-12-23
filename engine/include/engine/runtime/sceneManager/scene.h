@@ -178,9 +178,6 @@ public:
   /** The scene's marks on its surfaces (facility::Decals). */
   inline facility::Decals decals();
 
-  /** Deformable ground (facility::Deformation). */
-  inline facility::Deformation deformation();
-
   /**
    * What destroying `entities` would destroy besides them: the sources of
    * `delete`-policy relationships pointing at them, transitively
@@ -307,6 +304,8 @@ public:
 
   /** The scene's rendering (facility::Graphics). */
   inline facility::Graphics graphics();
+  /** Ground that gives: its state, and pressing it (facility::Ground). */
+  inline facility::Ground ground();
 
   /** @return whether a system that is a TSystem is in the scene */
   template <typename TSystem>

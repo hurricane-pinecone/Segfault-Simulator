@@ -52,4 +52,10 @@ struct [[sfs::component]] Door
   std::vector<float> widths;
 };
 
+/** A kind of Door, whose base's fields come first. */
+struct [[sfs::component]] SlidingDoor : Door
+{
+  float travel = 1.0f;
+};
+
 } // namespace tests

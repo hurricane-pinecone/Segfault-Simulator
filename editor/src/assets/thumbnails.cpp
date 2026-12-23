@@ -1,8 +1,10 @@
 #include "assets/thumbnails.h"
 
 #include "engine/core/assets/assetDatabase.h"
+#include "engine/core/components/meshRendererComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/jobs/workerPool.h"
+#include "engine/core/reflection/reflection.h"
 #include "engine/core/rendering/mesh.h"
 #include "engine/core/rendering/meshPreview.h"
 #include "engine/runtime/assetStore/assetStore.h"
@@ -59,7 +61,8 @@ vec3Of(const nlohmann::json& json, const char* key, glm::vec3 fallback)
 // An entity's local transform, from its scene-file components.
 glm::mat4 localMatrix(const nlohmann::json& components)
 {
-  const auto it = components.find("TransformComponent");
+  const auto it =
+      components.find(sfs::reflect::keyOf<sfs::TransformComponent>());
 
   if (it == components.end())
     return glm::mat4(1.0f);
@@ -158,7 +161,8 @@ std::optional<sfs::MeshData> prefabMesh(const sfs::AssetId& prefab,
         localMatrix(entity.components);
     world[entity.key] = placed;
 
-    const auto renderer = entity.components.find("MeshRendererComponent");
+    const auto renderer = entity.components.find(
+        sfs::reflect::keyOf<sfs::MeshRendererComponent>());
 
     if (renderer == entity.components.end() ||
         !renderer->value("mesh", nlohmann::json()).is_string())

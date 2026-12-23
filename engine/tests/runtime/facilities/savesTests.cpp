@@ -113,7 +113,7 @@ int main()
   {
     const nlohmann::json file = fileOf(folder, "wave");
     CHECK(file["formatVersion"] == 1);
-    CHECK(file["type"] == "Wave");
+    CHECK(file["type"] == "tests::Wave");
     CHECK(file["data"]["name"] == "First");
     CHECK(!std::filesystem::exists(folder / "wave.json.tmp"));
   }
@@ -121,7 +121,7 @@ int main()
   TEST("a save missing a field should keep that field's value")
   {
     std::ofstream(folder / "old.json")
-        << R"({"formatVersion": 1, "type": "Wave", "data": {"delay": 9}})";
+        << R"({"formatVersion": 1, "type": "tests::Wave", "data": {"delay": 9}})";
     tests::Wave loaded;
     loaded.name = "Kept";
     CHECK(saves.load("old", loaded));
@@ -154,7 +154,7 @@ int main()
     LogLines log;
     tests::Spawner spawner;
     CHECK(!saves.load("wave", spawner));
-    CHECK(log.count("holds a Wave, not a Spawner") == 1u);
+    CHECK(log.count("holds a tests::Wave, not a tests::Spawner") == 1u);
   }
 
   TEST("a broken save should not load, logged, its values kept")
@@ -203,7 +203,7 @@ int main()
     const reflect::TypeInfo* hinge =
         detail::reflectedType(detail::componentTypeKey<tests::Door::Hinge>());
     CHECK(hinge != nullptr);
-    CHECK(hinge && hinge->name == "Door::Hinge");
+    CHECK(hinge && hinge->key == "tests::Door::Hinge");
     CHECK(detail::reflectedType(detail::componentTypeKey<Unreflected>()) ==
           nullptr);
   }

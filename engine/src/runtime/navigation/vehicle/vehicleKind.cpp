@@ -270,12 +270,17 @@ std::string VehicleKind::paramsOf(const Entity& agent,
   if (params.gravity <= 0.0f)
     return "has no gravity to grip the ground with";
 
+  // Never planned with a guessed shape (WheelSystem works it out).
+  if (vehicle->wheelbase <= 0.0f)
+    return "has no wheelbase: set its spec's, or give it steered and fixed "
+           "wheels";
+
   Rig rig = provider ? provider(agent) : Rig{};
   rig.effort = component.effort;
-  applySpec(params.spec, *spec, rig, params.gravity);
-  // Its reference point is the spec's, else the rig's measured axle.
-  params.axle = spec->axle != glm::vec3(0.0f) ? spec->axle
-                                              : glm::vec3(rig.axle, 0.0f, 0.0f);
+  applySpec(params.spec, *spec, vehicle->wheelbase, rig, params.gravity);
+  params.axle = spec->axle != glm::vec3(0.0f)
+                    ? spec->axle
+                    : glm::vec3(vehicle->fixedAxle, 0.0f, 0.0f);
   return {};
 }
 
@@ -320,6 +325,7 @@ void addKind(PlanningState& state)
 
 void applySpec(AgentSpec& agent,
                const VehicleSpec& spec,
+               float wheelbase,
                const Rig& rig,
                float gravity)
 {
@@ -329,8 +335,7 @@ void applySpec(AgentSpec& agent,
   const float effort = std::clamp(rig.effort, 0.01f, 1.0f);
   const float steer = glm::radians(std::clamp(spec.maxSteerAngle, 1.0f, 80.0f));
 
-  agent.wheelbase =
-      std::max(spec.wheelbase > 0.0f ? spec.wheelbase : rig.wheelbase, 0.05f);
+  agent.wheelbase = glm::max(wheelbase, 0.05f);
   agent.minRadius = radiusOf(steer, agent.wheelbase);
   agent.steerRate = glm::radians(std::max(spec.steerRate, 0.1f));
   agent.topSpeed =

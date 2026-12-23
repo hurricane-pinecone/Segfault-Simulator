@@ -274,11 +274,14 @@ std::array<glm::vec2, GROUND_SAMPLES> groundSamples(const Box3& box,
  * @param inAgent the collider's frame in the agent's
  * @param lo the collider's low corner, in its own frame
  * @param hi its high corner
+ * @param sink how far the ground may let the agent down (metres): its bottom's
+ *   that much lower
  * @return the box, its bottom never below 0
  */
 Box3 mountedBox(const glm::mat4& inAgent,
                 const glm::vec3& lo,
-                const glm::vec3& hi);
+                const glm::vec3& hi,
+                float sink = 0.0f);
 
 /**
  * How far two footprints overlap, by the separating axis test on their four

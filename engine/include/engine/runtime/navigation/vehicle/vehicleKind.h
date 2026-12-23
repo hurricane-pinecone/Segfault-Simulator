@@ -26,21 +26,13 @@ namespace sfs::nav::vehicle
 {
 
 /**
- * What a vehicle's motion depends on besides its spec: the mass it moves
- * besides its own, the grip under it, its driving style, and its wheelbase
- * and fixed axle as measured from its model, each of the last two used where
- * the spec's is 0. The axle is the vehicle's reference point: what its poses,
- * paths and boxes are of. One game function makes it for both the game's
- * planners and NavigationSystem::setRigProvider(), so there is one AgentSpec
- * and one reference point.
+ * What a vehicle's motion depends on besides its spec and its geometry
+ * (VehicleComponent): the mass it moves besides its own, the grip under it and
+ * its driving style. One game function makes it for both the game's planners
+ * and NavigationSystem::setRigProvider(), so there is one AgentSpec.
  */
 struct Rig
 {
-  /**
-   * Metres from the entity's origin to the fixed, rear, axle along +X, below
-   * 0 behind it, as measured from the model; 0 for the spec's own.
-   */
-  float axle = 0.0f;
   /**
    * The share of what its engine, brakes and grip allow that it uses, from
    * NavAgentComponent::effort.
@@ -50,8 +42,6 @@ struct Rig
   float extraMass = 0.0f;
   /** The friction coefficient under it, its tyres on the surface. */
   float grip = 0.6f;
-  /** Metres between its axles, as measured from the model; 0 for the spec's. */
-  float wheelbase = 0.0f;
 };
 
 /**
@@ -127,12 +117,14 @@ void addKind(PlanningState& state);
  * effort. Towing or loading makes it slower to speed up and stop.
  * @param agent the agent's spec, its motion filled
  * @param spec the vehicle's spec
- * @param rig what it moves, the grip under it and what was measured
+ * @param wheelbase metres between its axles (VehicleComponent::wheelbase)
+ * @param rig what it moves and the grip under it
  * @param gravity m/s^2 its scene's gravity pulls with (its Gravity scene
  *   data), its weight on the ground for grip and braking
  */
 void applySpec(AgentSpec& agent,
                const VehicleSpec& spec,
+               float wheelbase,
                const Rig& rig,
                float gravity);
 

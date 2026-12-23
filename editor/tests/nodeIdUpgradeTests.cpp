@@ -91,13 +91,13 @@ void writeModel(const fs::path& file)
 
 json named(const std::string& name, json extra = json::object())
 {
-  extra["NameComponent"] = {{"name", name}};
+  extra["sfs::NameComponent"] = {{"name", name}};
   return extra;
 }
 
 json moved(float z)
 {
-  return {{"TransformComponent", {{"position", {0, 0, z}}}}};
+  return {{"sfs::TransformComponent", {{"position", {0, 0, z}}}}};
 }
 
 // A project whose prefabs and scene were saved with the model's old ids.

@@ -1,10 +1,10 @@
 {
  "formatVersion": 2,
  "root": {
-  "NameComponent": {
+  "sfs::NameComponent": {
    "name": "Gib"
   },
-  "TransformComponent": {
+  "sfs::TransformComponent": {
    "position": [
     0,
     0,
@@ -22,7 +22,7 @@
     1
    ]
   },
-  "BoxCollider3DComponent": {
+  "sfs::BoxCollider3DComponent": {
    "size": [
     0.28,
     0.26,
@@ -35,7 +35,7 @@
    ],
    "trigger": false
   },
-  "RigidBody3DComponent": {
+  "sfs::RigidBody3DComponent": {
    "mass": 4.0,
    "kinematic": false,
    "friction": 0.9,
@@ -49,10 +49,10 @@
   "Remains": {
    "kind": "Gib"
   },
-  "LifespanComponent": {
+  "sfs::LifespanComponent": {
    "seconds": 25.0
   },
-  "ParticleEmitterComponent": {
+  "sfs::ParticleEmitterComponent": {
    "asset": "asset:53c5914aae2c55a69ab4b6279f05c391",
    "offset": [
     0,

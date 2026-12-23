@@ -34,7 +34,7 @@ struct Project
 
     for (const char* name : {"a", "b"})
       std::ofstream(folder / "prefabs" / (std::string(name) + ".prefab"))
-          << R"({"formatVersion": 1, "root": {"NameComponent": {"name": ")"
+          << R"({"formatVersion": 1, "root": {"sfs::NameComponent": {"name": ")"
           << name << R"("}}})";
   }
   ~Project() { fs::remove_all(folder); }
@@ -114,7 +114,7 @@ int main()
         const nlohmann::json hip =
             prefab->value("/root/children/0"_json_pointer, nlohmann::json());
         CHECK(hip.is_object() &&
-              hip.value("/NameComponent/name"_json_pointer, "") == "Hip");
+              hip.value("/sfs::NameComponent/name"_json_pointer, "") == "Hip");
         // Its $id: the stable id of its name path.
         CHECK(hip.is_object() && hip.value("/children/0/$id"_json_pointer,
                                            0u) == stableNodeId("Hip/Knee"));

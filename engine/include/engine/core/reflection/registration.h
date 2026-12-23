@@ -29,20 +29,30 @@ ComponentOps componentOps()
 {
   ComponentOps ops;
   ops.get = [](const Entity& entity) -> void*
-  { return entity.getComponent<T>(); };
+  {
+    Registry* registry = detail::EntityAccess::registry(entity);
+    return registry ? registry->getExactComponent<T>(entity) : nullptr;
+  };
 
   // A relationship's holders are its sources, which hold its data.
   if constexpr (detail::IS_RELATION<T>)
   {
     ops.has = [](const Entity& entity)
     { return entity.matches<detail::SourceEnd<T>>(); };
+    ops.holds = ops.has;
     ops.remove = [](const Entity& entity) { entity.removeRelation<T>(); };
     ops.holders = [](Registry& registry) -> const std::vector<Entity>&
     { return registry.query<detail::SourceEnd<T>>(); };
   }
   else
   {
-    ops.has = [](const Entity& entity) { return entity.hasComponent<T>(); };
+    ops.has = [](const Entity& entity)
+    {
+      Registry* registry = detail::EntityAccess::registry(entity);
+      return registry && entity.hasComponent<T>() &&
+             registry->getExactComponent<T>(entity);
+    };
+    ops.holds = [](const Entity& entity) { return entity.hasComponent<T>(); };
     ops.add = [](const Entity& entity) { entity.addComponent<T>(); };
     ops.remove = [](const Entity& entity) { entity.removeComponent<T>(); };
     ops.holders = [](Registry& registry) -> const std::vector<Entity>&
@@ -96,13 +106,17 @@ RelationOps relationOps()
 }
 
 /** A TypeInfo for component T, ready for fields to be appended. An empty T
- * is a tag (TypeInfo::tag). */
-template <typename T>
+ * is a tag (TypeInfo::tag). It declares T's family too: that it derives from
+ * TBase, or from nothing. */
+template <typename T, typename TBase = void>
 TypeInfo
-componentType(std::string name, std::string displayName, std::string module)
+componentType(std::string key, std::string displayName, std::string module)
 {
+  if constexpr (!detail::IS_RELATION<T>)
+    declareComponent<T, TBase>();
+
   TypeInfo type;
-  type.name = std::move(name);
+  type.key = std::move(key);
   type.displayName = std::move(displayName);
   type.module = std::move(module);
   type.kind = TypeKind::Component;
@@ -121,12 +135,12 @@ componentType(std::string name, std::string displayName, std::string module)
 /** A TypeInfo for scriptable object type T (an sfs::ScriptableObject), ready
  * for fields to be appended. */
 template <typename T>
-TypeInfo scriptableObjectType(std::string name,
+TypeInfo scriptableObjectType(std::string key,
                               std::string displayName,
                               std::string module)
 {
   TypeInfo type;
-  type.name = std::move(name);
+  type.key = std::move(key);
   type.displayName = std::move(displayName);
   type.module = std::move(module);
   type.kind = TypeKind::ScriptableObject;
@@ -148,10 +162,10 @@ TypeInfo scriptableObjectType(std::string name,
  * fields to be appended. */
 template <typename T>
 TypeInfo
-sceneDataType(std::string name, std::string displayName, std::string module)
+sceneDataType(std::string key, std::string displayName, std::string module)
 {
   TypeInfo type;
-  type.name = std::move(name);
+  type.key = std::move(key);
   type.displayName = std::move(displayName);
   type.module = std::move(module);
   type.kind = TypeKind::SceneData;
@@ -212,14 +226,14 @@ EnumInfo enumInfo(std::string name, std::initializer_list<EnumEntry<E>> values)
  */
 template <typename T>
 TypeInfo
-structType(std::string name, std::string displayName, std::string module)
+structType(std::string key, std::string displayName, std::string module)
 {
   static_assert(
       std::is_default_constructible_v<T> && std::is_copy_constructible_v<T>,
       "a reflected struct is made default and copied, so it needs a "
       "default constructor and a copy constructor");
   TypeInfo type;
-  type.name = std::move(name);
+  type.key = std::move(key);
   type.displayName = std::move(displayName);
   type.module = std::move(module);
   type.kind = TypeKind::Struct;
@@ -316,8 +330,9 @@ const ListOps& listOps()
 /**
  * A T from the pointer the editor and serializer hand a field's address
  * function: a scriptable object as its sfs::ScriptableObject (what its
- * ScriptableOps::create gives), anything else as itself. Going through the
- * common base makes a base type's fields work on a derived object.
+ * ScriptableOps::create gives), anything else as itself. A base type's fields
+ * work on a derived object: a scriptable object goes through the common base,
+ * and a component's base part starts at the component's own address.
  */
 template <typename T>
 T* objectAs(void* object)
@@ -329,23 +344,25 @@ T* objectAs(void* object)
 }
 
 /**
- * A TypeInfo for T, which derives from the reflected type `base` (a game's
- * TruckSpec from the engine's VehicleSpec, say): its kind is its base's.
- * For now only scriptable objects may derive from a reflected type.
+ * A TypeInfo for T, which derives from the reflected type Base (a game's
+ * TruckSpec from the engine's VehicleSpec, say): its kind is its base's, a
+ * scriptable object or a component.
  */
-template <typename T>
-TypeInfo derivedType(std::string name,
-                     std::string displayName,
-                     std::string module,
-                     std::string base)
+template <typename T, typename Base>
+TypeInfo
+derivedType(std::string key, std::string displayName, std::string module)
 {
-  static_assert(std::is_base_of_v<sfs::ScriptableObject, T>,
-                "only scriptable objects may derive from another reflected "
-                "type for now; derive a component or a script from nothing, "
-                "sfs::GameObject, sfs::System or sfs::MeshSource");
-  TypeInfo type = scriptableObjectType<T>(
-      std::move(name), std::move(displayName), std::move(module));
-  type.base = std::move(base);
+  static_assert(std::is_base_of_v<Base, T>, "T must derive from Base");
+  TypeInfo type;
+
+  if constexpr (std::is_base_of_v<ScriptableObject, T>)
+    type = scriptableObjectType<T>(
+        std::move(key), std::move(displayName), std::move(module));
+  else
+    type = componentType<T, Base>(
+        std::move(key), std::move(displayName), std::move(module));
+
+  type.base = keyOf<Base>();
   return type;
 }
 

@@ -3,6 +3,7 @@
 // it differs. See sceneSerializer.h for the format.
 
 #include "engine/core/components/sceneIdComponent.h"
+#include "engine/core/components/transformComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/expect.h"
 #include "engine/core/ecs/registry.h"
@@ -510,7 +511,7 @@ private:
   const reflect::TypeInfo* referencing(std::string_view name) const
   {
     for (const reflect::TypeInfo* type : m_types.referencingTypes())
-      if (type->name == name)
+      if (type->key == name)
         return type;
 
     return nullptr;
@@ -521,7 +522,7 @@ private:
   void rebase(json& components, const std::string& base) const
   {
     for (const reflect::TypeInfo* type : m_types.referencingTypes())
-      if (const auto it = components.find(type->name);
+      if (const auto it = components.find(type->key);
           it != components.end() && it->is_object())
         rebaseFields(*it, *type, base);
 
@@ -896,7 +897,7 @@ std::optional<std::string> SceneSerializer::pathInInstance(const Entity& entity,
 
 const json& SceneSerializer::defaultsOf(const reflect::TypeInfo& type) const
 {
-  auto [it, fresh] = m_defaults.try_emplace(type.name);
+  auto [it, fresh] = m_defaults.try_emplace(type.key);
 
   if (!fresh)
     return it->second;
@@ -1344,19 +1345,22 @@ json SceneSerializer::savePrefab(const Entity& root,
          expandBase(json{{"$prefab", prefabInstance->prefab}}))
       if (node.key.empty())
       {
-        const auto transform = node.components.find("TransformComponent");
+        const auto transform =
+            node.components.find(reflect::keyOf<TransformComponent>());
 
         if (transform != node.components.end())
-          rootEntry["TransformComponent"] = *transform;
+          rootEntry[reflect::keyOf<TransformComponent>()] = *transform;
         else
-          rootEntry.erase("TransformComponent");
+          rootEntry.erase(reflect::keyOf<TransformComponent>());
       }
   }
-  else if (rootEntry.contains("TransformComponent") && !keepRootPlacement)
+  else if (rootEntry.contains(reflect::keyOf<TransformComponent>()) &&
+           !keepRootPlacement)
   {
     // A new prefab is placed by its instances: its own root sits at the origin
     // (keeping its turn and size).
-    rootEntry["TransformComponent"]["position"] = json::array({0.0, 0.0, 0.0});
+    rootEntry[reflect::keyOf<TransformComponent>()]["position"] =
+        json::array({0.0, 0.0, 0.0});
   }
 
   json children = json::array();

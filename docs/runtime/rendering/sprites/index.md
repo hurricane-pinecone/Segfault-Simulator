@@ -38,9 +38,6 @@ top-bottom) rather than turning it away from the camera. A flat game's sprite
 turns with its transform's `yaw()`; an isometric one always faces the view. A
 child sprite is drawn where its parents put it (its world transform).
 
-Scenes saved with the retired `SpriteTint` and `ShadowCasterComponent`
-components load with them folded into the sprite's `tint` and `castsShadow`.
-
 `SpriteComponent` is reflected, so it's saved with the scene and edited in the
 Inspector, where `image` is a texture picker.
 

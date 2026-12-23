@@ -16,6 +16,7 @@
 // those instantiations happen.
 
 #include "engine/core/ecs/component.h"
+#include "engine/core/ecs/componentFamily.h"
 #include "engine/core/ecs/entityDeclaration.h"
 #include "engine/core/ecs/facilityAccess.h"
 #include "engine/core/ecs/hierarchyLinks.h"
@@ -156,14 +157,17 @@ public:
     /** One that finds nothing, for an empty list's loop. */
     Finder() = default;
     /**
-     * A Finder over `pool`, the registry's storage of TComponent (null when
-     * there is none yet).
+     * A Finder over a registry's storage of TComponent: its pool, or its
+     * family's members when other components derive from it.
      */
-    Finder(const Registry& registry, Pool<std::remove_cv_t<TComponent>>* pool)
-        : m_registry(&registry), m_pool(pool),
-          m_componentId(
-              static_cast<std::size_t>(Component<TComponent>::getId()))
+    explicit Finder(Registry& registry)
+        : m_registry(&registry), m_componentId(static_cast<std::size_t>(
+                                     Component<TComponent>::getId()))
     {
+      if (registry.isExtended(m_componentId))
+        m_members = registry.membersOf(m_componentId);
+      else
+        m_pool = registry.poolOf<TComponent>();
     }
 
     /**
@@ -172,7 +176,11 @@ public:
      * @param id a living entity's id that holds a TComponent
      * @return its component
      */
-    TComponent& held(Entity::EntityId id) const { return m_pool->get(id); }
+    TComponent& held(Entity::EntityId id) const
+    {
+      return m_pool ? m_pool->get(id)
+                    : *detail::memberAs<TComponent>((*m_members)[id]);
+    }
 
     /**
      * The TComponent of the living entity `id`, as find() gives it.
@@ -192,16 +200,20 @@ public:
       const std::vector<Signature>& signatures =
           m_registry->m_entityComponentSignatures;
 
-      if (!m_pool || id >= signatures.size() ||
-          !signatures[id].test(m_componentId))
+      if (id >= signatures.size() || !signatures[id].test(m_componentId))
         return nullptr;
 
-      return &m_pool->get(id);
+      if (m_pool)
+        return &m_pool->get(id);
+
+      return m_members ? detail::memberAs<TComponent>((*m_members)[id])
+                       : nullptr;
     }
 
   private:
     const Registry* m_registry = nullptr;
     Pool<std::remove_cv_t<TComponent>>* m_pool = nullptr;
+    const std::vector<void*>* m_members = nullptr;
     std::size_t m_componentId = 0;
   };
 
@@ -209,7 +221,7 @@ public:
   template <typename TComponent>
   Finder<TComponent> finder()
   {
-    return Finder<TComponent>(*this, poolOf<TComponent>());
+    return Finder<TComponent>(*this);
   }
 
   /**
@@ -340,16 +352,34 @@ public:
   bool hasComponent(const Entity& entity) const;
 
   /**
-   * The entity's TComponent, in one inline lookup: the handle's check, then
-   * the component's slot. In any hook or callback run while a TComponent is
-   * being removed (removal hooks, and the joining hooks of lists excluding
-   * it) it still gives the component (it's destroyed after them), though
-   * hasComponent() and find() say it's gone.
+   * The entity's TComponent, or its component derived from TComponent, in one
+   * inline lookup: the handle's check, then the component's slot. In any hook
+   * or callback run while a TComponent is being removed (removal hooks, and the
+   * joining hooks of lists excluding it) it still gives the component (it's
+   * destroyed after them), though hasComponent() and find() say it's gone.
    * @return the component, or null when it has none or the handle isn't
    *         valid
    */
   template <typename TComponent>
   TComponent* getComponent(const Entity& entity)
+  {
+    if (!isValid(entity))
+      return nullptr;
+
+    if (isExtended(static_cast<std::size_t>(Component<TComponent>::getId())))
+      return member<TComponent>(entity.getId());
+
+    return stored<TComponent>(entity.getId());
+  }
+
+  /**
+   * The entity's TComponent itself, never one derived from it: for tools that
+   * handle each component type once (the serializer, the Inspector).
+   * @return the component, or null when the entity has none of exactly this
+   *         type or the handle isn't valid
+   */
+  template <typename TComponent>
+  TComponent* getExactComponent(const Entity& entity)
   {
     return isValid(entity) ? stored<TComponent>(entity.getId()) : nullptr;
   }
@@ -481,6 +511,10 @@ public:
     m_clock.setMaxTimeStep(seconds, mostSteps);
   }
 
+  /** @return whether what the registry's scene shows is seen (setPresenting())
+   */
+  inline bool presenting() const { return m_presenting; }
+
   /** @param paused whether the game is paused (StepClock::paused()) */
   inline void setPaused(bool paused) { m_clock.setPaused(paused); }
 
@@ -597,6 +631,50 @@ private:
   void componentsChanged(const Entity& entity,
                          const Signature& before,
                          std::size_t componentId);
+  // An entity's components went from `before` to what they are now, the
+  // `changed` bits: each is counted, and the lists naming any of them synced
+  // once (one waiting for a flush joins them then).
+  // Returns whether any list was synced.
+  bool componentsChanged(Entity::EntityId id,
+                         const Signature& before,
+                         const Signature& changed);
+  // Whether other components derive from this one: it's read through its
+  // family's members, as its holder's component may be of any of them.
+  bool isExtended(std::size_t componentId) const
+  {
+    return (m_families.flags[componentId] &
+            detail::ComponentFamilies::Extended) != 0;
+  }
+  // The component an entity holds of this one's family, or NO_BASE.
+  uint16_t memberType(Entity::EntityId id, std::size_t componentId) const;
+  // Whether an entity may be given this component: not while it holds another
+  // of its family. Logged when it may not.
+  bool mayJoinFamily(Entity::EntityId id,
+                     std::size_t componentId,
+                     std::string_view type) const;
+  // An entity was given a component of a family, stored at `member`.
+  void joinedFamily(Entity::EntityId id, std::size_t componentId, void* member);
+  // Takes an entity's member of this component's family away.
+  void leaveFamily(Entity::EntityId id, std::size_t componentId);
+  // The members of this component's family, by entity id; null when the
+  // registry has none.
+  std::vector<void*>* membersOf(std::size_t componentId);
+  // The same, made and filled if there are none.
+  std::vector<void*>& ensureMembers(std::size_t componentId);
+  // The member an entity is losing, while its hooks run (its bits are gone,
+  // its slot isn't): null unless it's this component or derived from it.
+  void* leavingMember(Entity::EntityId id, std::size_t componentId);
+  // getComponent() of a component others derive from.
+  template <typename TComponent>
+  TComponent* member(Entity::EntityId id)
+  {
+    if (TComponent* held = finder<TComponent>()(id))
+      return held;
+
+    void* leaving = leavingMember(
+        id, static_cast<std::size_t>(Component<TComponent>::getId()));
+    return leaving ? detail::memberAs<TComponent>(leaving) : nullptr;
+  }
   // Makes the registry's T at its defaults, unless it has one.
   template <typename T>
   T& addSceneData();
@@ -813,6 +891,14 @@ private:
   // ComponentPool index = entity id
   std::vector<std::unique_ptr<IPool>> m_componentPools;
 
+  // The component families, and by a family's root id its members here: by
+  // entity id, the address of the member the entity holds (null: none). Only
+  // families in use have one. A deque, so one's address stays good as more
+  // are made.
+  const detail::ComponentFamilies& m_families = detail::componentFamilies();
+  std::array<std::vector<void*>*, MAX_COMPONENTS> m_membersOf{};
+  std::deque<std::vector<void*>> m_members;
+
   // Vector of component signatures, which allows us to tell which components
   // are turned on per entity
   std::vector<Signature> m_entityComponentSignatures;
@@ -866,8 +952,8 @@ private:
   std::deque<std::vector<QueryChange>> m_queryChanges;
   // How many syncQueries() calls are under way.
   uint32_t m_syncDepth = 0;
-  // settleEnd()'s merged lists, one per nesting depth, reused; and how many
-  // such merged syncs are under way.
+  // componentsChanged()'s merged lists, one per nesting depth, reused; and how
+  // many such merged syncs are under way.
   std::deque<std::vector<uint32_t>> m_bitLists;
   uint32_t m_bitsDepth = 0;
 

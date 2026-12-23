@@ -2,12 +2,15 @@
 
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/relationTraits.h"
+#include "engine/core/util/typeKey.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <typeinfo>
+#include <unordered_map>
 #include <vector>
 
 namespace sfs::reflect
@@ -65,15 +68,15 @@ struct FieldAttributes
   // blooms; "!field": only while it's off
   std::string showIf;
   bool hasRange = false; // [[sfs::range(min, max)]]
-  // AssetRef, AssetRefList: the scriptable object type it refers to, e.g.
-  // "ItemDef"
+  // AssetRef, AssetRefList: the key of the scriptable object type it refers
+  // to, e.g. "game::ItemDef"
   std::string assetType;
   // [[sfs::part("name")]]: on an Entity or EntityList field, the model node
   // name (a glob pattern for a list, e.g. "blade-*") the editor fills it from
   std::string part;
   // [[sfs::part(Component)]]: on an Entity or EntityList field, the component
-  // (its registered name, e.g. "WheelComponent") every node the editor fills
-  // it from has; with a name too, a node needs both
+  // (its key, e.g. "game::AxleComponent") every node the editor fills it from
+  // has; with a name too, a node needs both
   std::string partType;
   float min = 0.0f;
   float max = 0.0f;
@@ -162,8 +165,9 @@ struct FieldInfo
 
   std::string name;        // as declared, e.g. "castsShadow"
   std::string displayName; // for the editor, e.g. "Casts Shadow"
-  // The type that declares it: the owning type's own name, or a reflected
-  // base's for a field it inherits (filled in by TypeRegistry::add).
+  // The key of the type that declares it: the owning type's own, or a
+  // reflected base's for a field it inherits (filled in by
+  // TypeRegistry::add).
   std::string owner;
   FieldKind kind = FieldKind::Float;
   FieldAttributes attributes;
@@ -200,9 +204,11 @@ enum class TypeKind : uint8_t
 /** Type-erased access to component T on an entity. */
 struct ComponentOps
 {
-  /** Whether the entity has a T. */
+  /** Whether the entity has a T itself, not one derived from it. */
   bool (*has)(const Entity& entity) = nullptr;
-  /** The entity's T; null if it has none. */
+  /** Whether the entity has a T or a component derived from it. */
+  bool (*holds)(const Entity& entity) = nullptr;
+  /** The entity's T itself; null if it has none, or one derived from it. */
   void* (*get)(const Entity& entity) = nullptr;
   /**
    * Gives the entity a default-made T; null for a relationship, which needs
@@ -211,9 +217,28 @@ struct ComponentOps
   void (*add)(const Entity& entity) = nullptr;
   /** Takes the entity's T away; for a relationship, RelationOps::unrelate. */
   void (*remove)(const Entity& entity) = nullptr;
-  /** The registry's entities with T, as of its last flush (its query list). */
+  /**
+   * The registry's entities with T or a component derived from it, as of its
+   * last flush (its query list).
+   */
   const std::vector<Entity>& (*holders)(Registry& registry) = nullptr;
 };
+
+struct TypeInfo;
+class TypeRegistry;
+
+/**
+ * Whether an entity has a component of a type's family: the type, one it
+ * derives from, or one derived from the same root. It holds one at most, so
+ * a tool offers no other to add.
+ * @param entity the entity
+ * @param type a component type
+ * @param registry where the types are registered
+ * @return whether it has one
+ */
+bool holdsFamily(const Entity& entity,
+                 const TypeInfo& type,
+                 const TypeRegistry& registry);
 
 /**
  * What a relationship type R (a component marked [[sfs::relationship]]) is,
@@ -293,10 +318,12 @@ struct ScriptableOps
 struct TypeInfo
 {
   /**
-   * Its C++ name, e.g. "TransformComponent"; a value struct nested in a class
-   * keeps the class, e.g. "Door::Hinge".
+   * Its key: its qualified C++ name, e.g. "sfs::TransformComponent", or
+   * "Door" for a type in no namespace. What saved files name it by, and the
+   * same in every module, so two types of one name in different namespaces
+   * are kept apart.
    */
-  std::string name;
+  std::string key;
   /** Its name in the editor, e.g. "Transform". */
   std::string displayName;
   /** The module that registered it, e.g. "engine". */
@@ -313,7 +340,7 @@ struct TypeInfo
    * (`relationOps` holds the rest). The editor lists it under Relationships.
    */
   bool relation = false;
-  /** The reflected type it derives from; empty for none. */
+  /** The key of the reflected type it derives from; empty for none. */
   std::string base;
   /** Its fields, a base's first (FieldInfo::owner says whose). */
   std::vector<FieldInfo> fields;
@@ -335,18 +362,21 @@ struct TypeInfo
 class TypeRegistry
 {
 public:
-  /** Add a type (replacing any with the same name). */
+  /** Add a type (replacing any with the same key). */
   void add(TypeInfo type);
 
-  /** `type` and the reflected types it derives from, nearest first. */
+  /**
+   * The keys of `type` and the reflected types it derives from, nearest
+   * first.
+   */
   std::vector<std::string> chain(std::string_view type) const;
 
   /**
-   * The type registered as `name`.
-   * @param name its C++ name, e.g. "TransformComponent"
+   * The type registered under `key`.
+   * @param key its qualified C++ name, e.g. "sfs::TransformComponent"
    * @return it (valid until the registry next changes), or null
    */
-  const TypeInfo* find(std::string_view name) const;
+  const TypeInfo* find(std::string_view key) const;
 
   /**
    * Whether `type` is `base` or derives from it through reflected types
@@ -371,14 +401,42 @@ public:
   const std::vector<TypeInfo>& types() const { return m_types; }
 
 private:
+  // Looks a string up in a map keyed by std::string without copying it.
+  struct KeyHash
+  {
+    using is_transparent = void;
+
+    std::size_t operator()(std::string_view text) const
+    {
+      return std::hash<std::string_view>{}(text);
+    }
+  };
+  using Index =
+      std::unordered_map<std::string, std::size_t, KeyHash, std::equal_to<>>;
+
   void inheritFields();
-  // Fill every derived type's inherited fields in again (inheritFields), and
-  // list the referencing types.
+  // Index the types by key again, fill every derived type's inherited fields in
+  // (inheritFields), and list the referencing types.
   void resolve();
 
-  std::vector<TypeInfo> m_types;
+  // Each type's place in m_types, by key.
+  Index m_byKey;
   std::vector<const TypeInfo*> m_referencing;
+  std::vector<TypeInfo> m_types;
 };
+
+/**
+ * T's key (TypeInfo::key), from the compiler: its qualified name, whatever
+ * alias or using-declaration it's spelled through.
+ * @return it, made once for each T
+ */
+template <typename T>
+const std::string& keyOf()
+{
+  static const std::string key =
+      detail::readableTypeName(detail::componentTypeKey<T>());
+  return key;
+}
 
 /** Whether a field holds entity references (FieldKind Entity or EntityList). */
 inline bool isEntityField(const FieldInfo& field)

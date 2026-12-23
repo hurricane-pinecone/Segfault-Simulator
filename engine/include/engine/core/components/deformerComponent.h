@@ -4,6 +4,7 @@
 
 #include <glm/glm/ext/matrix_float4x4.hpp>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -11,20 +12,25 @@ namespace sfs
 {
 
 /**
- * Where one of a deformer's meshes last pressed the ground: what the
- * DeformationSystem keeps of it, to press again only once it's gone far
- * enough, and along the way it went since.
+ * Where one of a deformer's meshes last pressed the ground: what's kept to
+ * press again only once it's gone far enough, and along the way it went since.
  */
 struct DeformerPress
 {
+  /** The game time it last pressed (seconds). */
+  double at = 0.0;
   /** The mesh. */
   Entity mesh;
   /** Its world matrix as it last pressed. */
   glm::mat4 model{1.0f};
   /** Whether it rolled there (a wheel) rather than slid (a blade). */
   bool rolled = false;
-  /** Whether it was looked at this step: one that wasn't is forgotten. */
+  /** Whether it was looked at this frame: one that wasn't is forgotten. */
   bool seen = false;
+  /** Its presses waiting for a worker, of those in `waitingIn`. */
+  uint32_t waiting = 0;
+  /** Which of the worker's jobs `waiting` counts. */
+  uint64_t waitingIn = 0;
 };
 
 /**
@@ -35,12 +41,16 @@ struct DeformerPress
  * its children's: put one on a bulldozer prefab's root and its tracks and
  * blade all deform the ground (its body never reaches it).
  *
- * Each step it moves, its meshes' undersides (seen from below the ground)
- * press the ground under them down to `sinkDepth` below where they are
- * (DeformationSystem): the ground never rises back by itself, so its tracks
- * stay, deeper where it's gone over twice. Soil pressed aside is pushed up
- * in a low ridge along them. Rest a vehicle on the ground's surface as it
- * is (don't lower it by its sink: it would only sink further each pass).
+ * Each frame it has moved, its meshes' undersides (seen from below the ground)
+ * press marks into the ground under them, down to `sinkDepth` below where they
+ * are: the ground never rises back by itself, so its tracks stay. Soil
+ * pressed aside is pushed up in a low ridge along them. A wheel with a load on
+ * it (WheelComponent::load) already stands as deep as it sinks, so it presses
+ * just where it is.
+ *
+ * The marks are only seen (DeformationModule presses them on a worker and
+ * draws them; a run that shows nothing makes none). What a game plays by is the
+ * ground's own state (GroundComponent).
  */
 struct [[sfs::component]] DeformerComponent
 {
@@ -48,7 +58,7 @@ struct [[sfs::component]] DeformerComponent
   bool children = true;
   /** Whether it deforms the ground now (e.g. off while a blade's raised). */
   bool enabled = true;
-  /** Where each of its meshes last pressed (the DeformationSystem's). */
+  /** Where each of its meshes last pressed (the DeformationModule's). */
   [[sfs::hide]] std::vector<DeformerPress> presses;
   /** How much of the soil it presses out is pushed up alongside (0: none). */
   [[sfs::range(0, 1)]] float ridge = 0.5f;
@@ -58,8 +68,8 @@ struct [[sfs::component]] DeformerComponent
    */
   [[sfs::range(0, 0.4)]] float sinkDepth = 0.05f;
   /**
-   * How much the ground's softness (facility::Deformation::setSoftness(); wet
-   * mud soft, dry ground hard) changes how far it sinks: 0 always sinkDepth,
+   * How much the ground's softness (GroundComponent; wet mud soft, dry
+   * ground hard) changes how far it sinks: 0 always sinkDepth,
    * 1 sinkDepth x the softness.
    */
   [[sfs::range(0, 1)]] float softnessResponse = 0.8f;

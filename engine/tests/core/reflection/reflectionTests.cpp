@@ -82,7 +82,7 @@ int main()
   TEST("the engine's components should be registered with their fields")
   {
     const reflect::TypeInfo* transform =
-        reflect::types().find("TransformComponent");
+        reflect::types().find("sfs::TransformComponent");
     CHECK(transform != nullptr);
     CHECK(transform->kind == reflect::TypeKind::Component);
     CHECK(transform->displayName == std::string("Transform"));
@@ -90,19 +90,19 @@ int main()
     CHECK(transform->fields.size() == 3u);
     CHECK(findField(*transform, "rotation")->kind == reflect::FieldKind::Quat);
 
-    CHECK(reflect::types().find("NameComponent") != nullptr);
-    CHECK(reflect::types().find("PointLightComponent") != nullptr);
+    CHECK(reflect::types().find("sfs::NameComponent") != nullptr);
+    CHECK(reflect::types().find("sfs::PointLightComponent") != nullptr);
   }
 
   TEST("attributes should carry through from the headers")
   {
     const reflect::TypeInfo* renderer =
-        reflect::types().find("MeshRendererComponent");
+        reflect::types().find("sfs::MeshRendererComponent");
     CHECK(findField(*renderer, "tint")->attributes.color);
     CHECK(findField(*renderer, "mesh")->kind == reflect::FieldKind::Mesh);
 
     const reflect::TypeInfo* light =
-        reflect::types().find("PointLightComponent");
+        reflect::types().find("sfs::PointLightComponent");
     const reflect::FieldInfo* intensity = findField(*light, "intensity");
     CHECK(intensity->attributes.hasRange);
     CHECK(testing::approx(intensity->attributes.max, 10.0f));
@@ -113,7 +113,7 @@ int main()
     Registry registry;
     Entity entity = registry.createEntity();
     const reflect::TypeInfo* transform =
-        reflect::types().find("TransformComponent");
+        reflect::types().find("sfs::TransformComponent");
 
     CHECK(!transform->component.has(entity));
     CHECK(transform->component.get(entity) == nullptr);
@@ -138,10 +138,10 @@ int main()
   {
     reflect::TypeRegistry registry;
     reflect::TypeInfo a;
-    a.name = "A";
+    a.key = "A";
     a.module = "game";
     reflect::TypeInfo b;
-    b.name = "B";
+    b.key = "B";
     b.module = "other";
     registry.add(a);
     registry.add(b);
@@ -155,16 +155,40 @@ int main()
   {
     reflect::TypeRegistry registry;
     reflect::TypeInfo first;
-    first.name = "A";
+    first.key = "A";
     first.displayName = "Old";
     registry.add(first);
     reflect::TypeInfo second;
-    second.name = "A";
+    second.key = "A";
     second.displayName = "New";
     registry.add(second);
 
     CHECK(registry.types().size() == 1u);
     CHECK(registry.find("A")->displayName == std::string("New"));
+  }
+
+  TEST("types of one name in different namespaces should be kept apart")
+  {
+    reflect::TypeRegistry registry;
+    reflect::TypeInfo engine;
+    engine.key = "engine::Door";
+    engine.module = "engine";
+    registry.add(engine);
+    reflect::TypeInfo game;
+    game.key = "Door";
+    game.module = "game";
+    registry.add(game);
+
+    CHECK(registry.types().size() == 2u);
+    CHECK(registry.find("engine::Door")->module == "engine");
+    CHECK(registry.find("Door")->module == "game");
+  }
+
+  TEST("a type's key should be its qualified name, through any alias")
+  {
+    using Placed = TransformComponent;
+    CHECK(reflect::keyOf<Placed>() == "sfs::TransformComponent");
+    CHECK(reflect::types().find(reflect::keyOf<Placed>()) != nullptr);
   }
 
   TEST("an empty component should be a tag; one with hidden data should not")
@@ -174,9 +198,9 @@ int main()
     CHECK(
         !reflect::componentType<OnlyHidden>("OnlyHidden", "Only Hidden", "test")
              .tag);
-    const reflect::TypeInfo* solid = reflect::types().find("SolidObject");
+    const reflect::TypeInfo* solid = reflect::types().find("sfs::SolidObject");
     CHECK(solid != nullptr && solid->tag);
-    CHECK(!reflect::types().find("TransformComponent")->tag);
+    CHECK(!reflect::types().find("sfs::TransformComponent")->tag);
   }
 
   TEST("an EnumInfo should read and write enums of every width and sign")

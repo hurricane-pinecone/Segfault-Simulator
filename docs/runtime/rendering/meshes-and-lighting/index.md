@@ -353,8 +353,8 @@ Beyond the window water stands nowhere (the ground's only wet).
    grid on the CPU, in the background, each time the window moves 16 m on),
    less the terrain's micro relief (value-noise hollows, scaled by the
    layers' `puddles` through the splat map), plus how far the ground's
-   pressed in (a [deformable](#deformation) terrain's window: the lowest of
-   it under each texel, so a rut narrower than a texel still counts).
+   pressed in (a [deformable](#deformation) terrain's windows: the lowest of
+   them under each texel, so a rut narrower than a texel still counts).
 2. Its hollows are found by a morphological closing: each texel's highest
    neighbour within 2.5 m, then that's lowest within 2.5 m again, is the
    brim water fills a hollow narrower than that to. The lowest within 2.5 m
@@ -364,12 +364,11 @@ Beyond the window water stands nowhere (the ground's only wet).
    none in one shallower than 4 mm.
 
 It's found again when the window moves, the ground's pressed in (at most
-every 0.5 s while something drives over it), the deformation's window moves,
+every 0.5 s while something drives over it), the deformation's windows move,
 or the terrain's puddle settings change; not every frame. Each time costs
 the GPU a fraction of a millisecond (timed as `puddles` with
 `SFS_GPU_TIMING`). The water is drawn only: nothing on the CPU knows where it
-stands (a game reads the deformation map, `deformation().offsetAt()`, for
-its ruts and hollows).
+stands (a game reads the ground's ruts, `ground().at()`).
 
 The map holds, per texel, how far up its hollow's water line it is (0 its
 bottom, 1 the line) and how deep the hollow's water is there. The
@@ -379,14 +378,12 @@ the layers' `puddles` there, is above it. So as `puddles` goes from 0 to 1,
 water spreads out from each hollow's bottom to its line. Water stays
 when the rain stops: drying it is the game's job, by lowering `puddles`.
 
-**Fill rate.** `PuddleModule::setFillRate(ground, texture)` says how fast
-water rises in the puddles over the mesh's UVs (read as data, red 0 to 1;
-null, the default, is 1 everywhere): the line there is risen to `puddles` x
-that too, so where it's low water only stands in the deepest part of a
-hollow, if at all. A game's ground, say: loose sand soaks rain up (0.1),
-packed tracks pond at once (1). Setting it finds the puddles again, so set it
-when it changes (every few seconds at most), not every frame. The map keeps
-it per texel (its blue).
+**Fill rate.** On a terrain with a [`GroundComponent`](../../ground/index.md)
+water rises by how readily each cell ponds (its material's `pondingLoose`,
+`pondingPacked` and `pondingSoaked`): loose sand soaks rain up, packed tracks
+pond at once. Where it's low, water only stands in the deepest part of a
+hollow, if at all. The cells are looked at once a second. Without a
+`GroundComponent` water rises everywhere at the `puddles` parameter's rate.
 
 A puddle is flat water, drawn through the lit pass's wet surfaces (Surface's
 `water`): its own normal flat, very smooth, the ground under it darkened as
@@ -406,63 +403,26 @@ mesh its own terrain material. The CPU side is in
 
 #### Deformation
 
-A `deformable` terrain is pressed in where things go over it, and stays so:
-tyre tracks with their lugs in them, a sledge's runners, footprints. It's
-gameplay as much as looks (a game settles vehicles into their ruts and finds
-its puddles from it), so it's kept and pressed by `DeformationSystem`, a
-system every standard scene has, stepped with the game's other systems,
-headless or not; `DeformationModule`, a render module, only draws it. Each
-such entity gets a `DeformableSurfaceComponent` (hidden: never saved, shown or
-hashed) holding its **deformation map** (`engine/core/rendering/deformation.h`,
-which has the map, `DeformationMap`, the ground's surface, `GroundSurface`, and
-a mesh's underside, `underside()`, in their own headers):
-how far its ground is pressed in (negative) or pushed up, 3 cm a texel, in
-world space. It's sparse, in tiles of 64 x 64 texels (1.9 m, 16 KB) made only
-where something has touched the ground, so a big field costs nothing until
-it's driven over; it's plain data on the CPU. The system looks for deformable
-surfaces once a frame (an entity drawn with a terrain material that's
-`deformable`) and presses at the start of each step, before any game system,
-so what it presses is what moved up to the end of the last step (the first
-step presses nothing), and what a game reads in a step is the same at any
-frame rate.
+A `deformable` terrain is marked where things go over it, and stays so: tyre
+tracks with their lugs in them, a sledge's runners, furrows, footprints.
 
-**Deformers.** A `DeformerComponent` presses in wherever its meshes touch the
-ground: the entity's own and, with `children`, its children's (put one on a
-bulldozer prefab's root and its tracks and blade all deform; its body never
-reaches the ground). Each step only the deformers' meshes are looked at, in id
-order: each enabled deformer's own, and with `children` those below it that
-have no deformer of their own. A mesh under no deformer, such as a lone tree or
-the ground, costs the deformation nothing, and a mesh that hasn't moved costs
-only the check that it hasn't. As one of its meshes moves,
-the mesh's underside (what's seen of it from below, near the ground: lugs,
-treads, a roller), looked at sixteen times a texel so edges slope rather than
-step, presses the ground down to `sinkDepth` below it. It presses again once
-it's gone a little way, not each step, so what it costs goes with the distance
-driven, not the step rate, and a parked one costs nothing (where each of its
-meshes last pressed is kept on its `DeformerComponent`, hidden): one rolling (a
-wheel, a disc) pressed where it is, often enough that its ruts come within a
-millimetre of as deep (each 8 cm on a wheel of 80 cm radius, 5 cm on one of 30);
-one sliding (a blade, a sledge's runner) each 6 cm (its underside found afresh,
-as it bobs), or as soon as it's lowered or turned enough to move any of it a
-texel, pressed all along the way it went, a texel at a time (its underside moved
-back along it), so it cuts an unbroken groove rather than a row of dimples, its
-ridges even along it. A mesh that went further in a step than it presses at is
-pressed each stride along the way it went too, and either is pressed at most 16
-times a step (4 rolling), each press the lowest of its share of the places, so
-tracks stay unbroken; one that went further than 25 m/s of the step's game time
-could take it (or a metre) was put there, not driven, and is pressed only where
-it lands. A mesh is made
-ready for this once (its triangles grouped, so those nowhere near the ground
-aren't looked at, nor, on a closed solid, those facing up); a skinned one is
-taken as it's posed. The soil pressed out rises in a low ridge to the sides
-(`ridge`: the share of it; the rest compacts), at most 0.4 x `sinkDepth` high,
-or 0.4 x the rut a wheel's pressing, if deeper, and walls steeper than soil
-stands slump, around what it pressed. Nothing goes deeper than 0.5 m. Rest
-vehicles on the ground as it is: lowering one by its sink only presses it
-further each pass. In deep mud a game can let one sit down into the ground (say
-by how muddy it is there and how heavy the vehicle is, not by the rut it's
-making): its ruts go as deep as it sits plus its sink, its ridges higher, and
-its wheels sit in them.
+The marks are only looks. What your game plays by, how deep a rut is and how
+wet and packed the ground is, is the ground's state: see [Ground and
+wheels](../../ground/index.md). A run that shows nothing makes no marks and
+plays the same.
+
+**Deformers.** Put a `DeformerComponent` on whatever should leave marks. Its
+own mesh and, with `children`, its children's press in wherever they touch the
+ground: one on a bulldozer prefab's root covers its tracks and blade. As a mesh
+moves, what's seen of it from below (lugs, treads, a roller) presses the ground
+down to `sinkDepth` below it. A wheel leaves its treads one after another, and
+a blade cuts an unbroken groove. What it costs goes with the distance
+travelled: a parked vehicle costs nothing. A character's feet press as they're
+posed.
+
+The soil pressed out rises in a low ridge alongside, and walls steeper than
+soil stands slump. Nothing goes deeper than 0.5 m. A mesh that moves faster
+than 25 m/s was put there, not driven, and only marks where it lands.
 
 | DeformerComponent | Meaning (default) |
 | --- | --- |
@@ -474,74 +434,56 @@ its wheels sit in them.
 | `tread` | For smooth tyres: an image whose red is a pattern pressed in under it, laid along its +x ("": none; modelled lugs press in by themselves) |
 | `treadDepth`, `treadSize` | How deep the tread presses (0.02 m), and how far it spans before it repeats (0.5 m) |
 
-**Soil.** `setSoftness(ground, softness)` sets how soft the ground is, 0
-(hard: deformers barely mark it) to 1 (the default, the softest), everywhere
-or as a function of the world XY (e.g. a game's soil moisture: wet mud deep,
-dry ground shallow), asked where a deformer presses: at the corners of blocks
-of 4 x 4 texels (12 cm), blended between them (a step in it, at the edge of a
-game's grid cell, slopes over a block).
+How soft the ground is comes from the terrain's `GroundComponent`. Without one
+it's as soft as can be everywhere. A wheel with a load on it
+(`WheelComponent::load`) already stands as deep as it sinks, so it presses just
+where it is, and `sinkDepth` isn't used.
 
-**From a game.** Through `deformation()` (the deformation
-[facility](../../facilities/index.md)), got where it's used:
+**From a game.** Through `ground()` (the ground
+[facility](../../facilities/index.md)), on a terrain with a `GroundComponent`:
 
-- `stamp(ground, center, heading, size, depth, shape)` presses a shape in (a
-  footprint, a hoof): `shape` an image asset whose red is the imprint, from
-  above, its top along `heading` (empty: a rounded oval), `size` metres
-  along and across it, `depth` deep from the ground where it lands.
-- `relax(ground, smooth, fade)` weathers the tracks: edges round off and
-  ridges slump into ruts by `smooth`, and `fade` of what's left goes (call it
-  after rain, or once a day).
-- `relax(ground, tiles, corners)` weathers only some tiles, each by its own
-  amount: `corners` (one per tile) is the smoothing at its four corners,
-  blended across it, so wet ground can weather while dry ground beside it
-  stays as it is (no fade). `map(ground)->tiles()` lists the tiles that exist.
-- `clearRegion(ground, polygon)` (or a rectangle) flattens it, e.g. where the
-  ground's been levelled.
-- `offsetAt(ground, point)` and `heightAt(ground, point)` read it (the
-  latter the surface's height, pressed in: to settle a vehicle into its ruts).
-- `save(ground)` packs the map small (millimetres, runs of flat ground and
-  small steps between neighbours in few bytes) to keep with a saved game;
-  `load(ground, bytes)` takes it back. It isn't saved with the scene.
-- `map(ground)` is the `DeformationMap` itself, to read or change directly.
-  `DeformationMap::takeRevised()` is its own list of tiles changed, kept apart
-  from the renderer's upload tracking, so a game can watch for changes (to
-  save, to replicate, to react to) without disturbing the GPU's.
+- `imprint(ground, {...})` presses a shape in once, such as a footprint or a
+  hoof. `shape` is an image whose red is the imprint seen from above, its top
+  along `heading`; without one it's a rounded oval. The ground keeps the newest
+  `mostImprints` (512) and smooths older ones back out.
+- `level(ground, {...})` works an area level: ridges go, and ruts are left
+  `depth` shallower. `share` says how much of it is done where.
+- `weather(ground, {...})` rounds edges off and slumps ridges, by an amount at
+  each place, so wet ground can weather while dry ground beside it stays. Call
+  it now and then (once an hour of game time, say), not every frame.
 
 ```cpp
-const sfs::facility::Deformation deformation = this->deformation();
-deformation.setSoftness(ground, [&](glm::vec2 at) { return soil.wetness(at); });
-deformation.clearRegion(ground, plot.outline); // levelled
+ground().imprint(field, {.centre = hoof, .depth = 0.03f, .heading = facing});
+ground().level(field, {.area = plot.outline, .depth = 0.25f});
 ```
 
-**Drawing.** Near the camera it's real geometry: a patch of fine rings (4 cm
-between vertices at its middle, twice that each ring out, 20 m either side)
-around where the view meets the ground (at most 24 m from the camera),
-displaced on the GPU and drawn with a copy of the terrain's material, and
-the terrain's own mesh is cut away under it. Its rings meet without cracks,
-each vertex smoothed over its spacing (finer detail is in its per-pixel
-normals), and it casts and takes shadows, so ruts shade themselves. Out to
-about 30 m from the patch's middle, the ground is parallax-mapped from the
-same map, cross-fading with the patch over a band inside its edge, so there's
-no line; beyond, it's flat. The GPU holds a window of the map, 2048 texels
-square (61 m, 8 MB of half floats), that wraps, so as the camera moves only
-the tiles coming into it are uploaded. With nothing pressed in near the
-camera, nothing more is drawn.
+Marks aren't saved with the scene.
 
-Its [puddles](#puddles) fill the ruts. What traffic does to grass on it is
-the game's to decide (through its contacts). `setContacts(ground, callback)`
-tells a game where each deformer touches the ground as it moves (a
-`DeformerContact`: the
-deformer's entity and the mesh that touched, the underside's world XY
-rectangle, how far it moved since it last pressed, its `sinkDepth`, how
-much it pressed in, 0 on ground too hard to mark, how deep it pressed the
-ground below its own surface, and how soft the ground under it is), e.g. to
-pack its soil, wear paths, or tell a wheel bogging down in mud. The callback is
-called from inside the DeformationSystem's update, at the start of a step, so it
-notes what it needs (or sends an event, heard that step) and doesn't call the
-facility back. Drawing changes no map: where nothing is presented (a headless
-run) the module does nothing at all, and the ground still deforms the same. The renderer takes the window with `IRenderer::setTerrainDeformation()`
-and `writeTerrainDeformation()`; a surface places a mesh's vertices itself with
-an optional `surfaceVertex()` (see `meshSurface.wgsl`).
+**Drawing.** `DeformationModule` makes the marks on a worker thread, a moment
+behind what leaves them, so however much is pressed no frame waits for it. If
+the worker falls behind (a game run at many times its speed), each mesh's
+presses are merged into fewer, longer ones, and its tracks stay unbroken with
+less of their tread.
+
+Near the camera the marks are real geometry: a patch of fine rings (4 cm
+between vertices at its middle, 20 m either side) round where the view meets
+the ground, displaced on the GPU. It casts and takes shadows, so ruts shade
+themselves. Past the patch the ground is parallax-mapped, cross-fading with it
+so there's no line.
+
+Marks show for about 245 m each way, in four windows round the camera, each
+coarser and wider than the last, blended where they meet:
+
+| Window | A texel | Across |
+| --- | --- | --- |
+| Near | 3 cm | 31 m |
+| Second | 6 cm | 61 m |
+| Third | 12 cm | 123 m |
+| Far | 48 cm | 492 m |
+
+Together they take 8 MB on the GPU. Only what's marked, or comes into a window
+as the camera moves, is uploaded, and with no marks in reach nothing more is
+drawn. [Puddles](#puddles) fill the ruts.
 
 ### Materials from code
 
@@ -1565,8 +1507,8 @@ read them as they start.
 | `SFS_BLOOM_FROM_SCENE=1` | The lit pass draws no second target for the light that blooms (each material's Bloom), only the scene; bloom takes the scene's own light above the threshold (`BloomSettings::threshold`), so every bright thing blooms, whatever its material's Bloom. |
 | `SFS_RAIN_MAP_EXCLUDE=<names>` | The meshes named (comma separated globs of their names, e.g. `props:bush*,props:reed`) are left out of rain's overhead map: rain falls through them as through grass, and lands on what's under them. |
 | `SFS_FAR_CASCADES_EXCLUDE=<names>` | The meshes named (as above) cast no shadow into the far half of the sun's cascades (cascades 2 and 3 of 4; cascade 1 of 2), only the near ones. |
-| `SFS_DEFORMATION_NO_PATCH=1` | Deformed ground is drawn without its patch (the fine mesh displaced around the camera): the ground isn't cut away under it, and its parallax shows the ruts all over the window. |
-| `SFS_DEFORMATION_NO_PRESS=1` | Deformers (`DeformerComponent`) press nothing, and report no contacts: the ground keeps the shape it has (`stamp()` from code still changes it). The ground's shape is also what anything reading it (`deformation().offsetAt()`, `heightAt()`) sees, so this changes more than the picture: a game whose play reads the ruts plays differently. |
+| `SFS_DEFORMATION_NO_PATCH=1` | Deformed ground is drawn without its patch (the fine mesh displaced around the camera): the ground isn't cut away under it, and its parallax shows the ruts all over. |
+| `SFS_DEFORMATION_NO_PRESS=1` | Deformers (`DeformerComponent`) leave no marks: the ground keeps those it has (`ground().imprint()` from code still makes them). Only the picture changes. |
 | `SFS_GRASS_NO_TRAMPLE=1` | Nothing tramples grass: benders aren't gathered and trample maps aren't kept up (each field's is sent once, flat). |
 
 The three deformation and grass switches together leave out what wheels

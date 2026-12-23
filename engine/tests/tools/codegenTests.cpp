@@ -498,8 +498,8 @@ int main()
     const std::string code = generateRegistration({type}, options);
     CHECK(code.find("#include \"scripts/shield.h\"") != std::string::npos);
     CHECK(code.find("void game::registerTypes(") != std::string::npos);
-    CHECK(code.find("componentType<game::Shield>(\"Shield\", \"Shield\", "
-                    "\"game\")") != std::string::npos);
+    CHECK(code.find("componentType<game::Shield>(\"game::Shield\", "
+                    "\"Shield\", \"game\")") != std::string::npos);
     CHECK(code.find("field.attributes.hasRange = true;") != std::string::npos);
     CHECK(code.find("template struct MemberAccess<Access_game_Shield_secret, "
                     "&game::Shield::secret>;") != std::string::npos);
@@ -595,12 +595,12 @@ int main()
     CHECK(code.find("static_assert(std::is_base_of_v<sfs::ScriptableObject, "
                     "ItemDef>") != std::string::npos);
     CHECK(code.find("sfs::AssetRef<ItemDef>>") != std::string::npos);
-    CHECK(code.find("field.attributes.assetType = \"ItemDef\";") !=
+    CHECK(code.find("field.attributes.assetType = keyOf<ItemDef>();") !=
           std::string::npos);
     const std::string bagCode = generateRegistration({*bag.type}, options);
     CHECK(bagCode.find("sfs::AssetRefList<ItemDef>>") != std::string::npos);
     CHECK(bagCode.find("FieldKind::AssetRefList") != std::string::npos);
-    CHECK(bagCode.find("field.attributes.assetType = \"ItemDef\";") !=
+    CHECK(bagCode.find("field.attributes.assetType = keyOf<ItemDef>();") !=
           std::string::npos);
   }
 
@@ -801,7 +801,7 @@ sfs::ui::View look(sfs::ui::View view);
                                           "/project/scripts/TruckSpec.h");
     CHECK(truck.type.has_value() && truck.type->kind == TypeKind::Derived);
     CHECK(truck.diagnostics.empty());
-    CHECK(truck.type->base == "VehicleSpec");
+    CHECK(truck.type->base == "sfs::VehicleSpec");
     CHECK(findField(*truck.type, "hitchHeight") != nullptr);
 
     const ParseResult fancy = parseHeader(
@@ -815,8 +815,9 @@ sfs::ui::View look(sfs::ui::View view);
     options.function = "sfsRegisterModule";
     options.includeRoot = "/project/scripts";
     const std::string code = generateRegistration({*truck.type}, options);
-    CHECK(code.find("derivedType<TruckSpec>(\"TruckSpec\", \"Truck "
-                    "Spec\", \"game\", \"VehicleSpec\")") != std::string::npos);
+    CHECK(code.find("derivedType<TruckSpec, sfs::VehicleSpec>("
+                    "\"TruckSpec\", \"Truck Spec\", \"game\")") !=
+          std::string::npos);
     CHECK(code.find("objectAs<TruckSpec>(object)->hitchHeight") !=
           std::string::npos);
     // Scriptable objects need nothing of the scripting runtime.
@@ -851,8 +852,9 @@ sfs::ui::View look(sfs::ui::View view);
     options.function = "registerTypes";
     const std::string code = generateRegistration({*car.type}, options);
     CHECK(code.find("sfs::AssetRef<sfs::VehicleSpec>>") != std::string::npos);
-    CHECK(code.find("field.attributes.assetType = \"VehicleSpec\";") !=
-          std::string::npos);
+    CHECK(
+        code.find("field.attributes.assetType = keyOf<sfs::VehicleSpec>();") !=
+        std::string::npos);
   }
 
   TEST("an AssetRef written unqualified inside a namespace should be named "
@@ -887,7 +889,7 @@ sfs::ui::View look(sfs::ui::View view);
     const std::string code = generateRegistration({*chest.type}, options);
     CHECK(code.find("sfs::AssetRef<game::ItemDef>>") != std::string::npos);
     CHECK(code.find("sfs::AssetRefList<game::ItemDef>>") != std::string::npos);
-    CHECK(code.find("field.attributes.assetType = \"ItemDef\";") !=
+    CHECK(code.find("field.attributes.assetType = keyOf<game::ItemDef>();") !=
           std::string::npos);
   }
 
@@ -1623,18 +1625,29 @@ struct [[sfs::event_request(sfs::EngineResponse)]] AskEngine { int g = 0; };
         hasDiagnostic(result, Severity::Warning, "component Local is nested"));
   }
 
-  TEST("a [[sfs::component]] type with a base should be an error")
+  TEST("a [[sfs::component]] type should derive from another component or "
+       "from nothing")
   {
     const ParseResult result =
-        parseHeader("struct Spec : sfs::ScriptableObject {};\n"
-                    "struct [[sfs::component]] Bad : Other {};",
-                    "Spec.h");
-    CHECK(hasDiagnostic(
-        result,
-        Severity::Error,
-        "A component can't derive from another type, but Bad derives "
-        "from Other"));
-    CHECK(result.components.empty());
+        parseHeader("struct [[sfs::component]] Door {};\n"
+                    "struct [[sfs::component]] SlidingDoor : Door {};\n"
+                    "struct [[sfs::component]] Bad : sfs::ScriptableObject {};",
+                    "Doors.h");
+    CHECK(hasDiagnostic(result,
+                        Severity::Error,
+                        "A component derives from another component or from "
+                        "nothing, but Bad derives from sfs::ScriptableObject"));
+    CHECK(!hasDiagnostic(result, Severity::Error, "SlidingDoor derives from"));
+    CHECK(result.components.size() == 2);
+  }
+
+  TEST("a component that derives from another may refer to entities")
+  {
+    const ParseResult result = parseHeader(
+        "struct [[sfs::component]] SlidingDoor : Door { sfs::Entity rail; };",
+        "SlidingDoor.h");
+    CHECK(result.diagnostics.empty());
+    CHECK(result.type && findField(*result.type, "rail") != nullptr);
   }
 
   TEST("[[sfs::scene_data]] should mark scene data, the file's type or another")
@@ -2391,7 +2404,7 @@ struct [[sfs::component]] Spawner
     options.module = "game";
     options.function = "registerTypes";
     const std::string code = generateRegistration(types, options);
-    CHECK(code.find("structType<game::Spawner::Gate>(\"Spawner::Gate\", "
+    CHECK(code.find("structType<game::Spawner::Gate>(\"game::Spawner::Gate\", "
                     "\"Gate\", \"game\")") != std::string::npos);
     CHECK(code.find("field.list = &listOps<std::vector<game::Wave>>();") !=
           std::string::npos);
@@ -2749,9 +2762,11 @@ struct [[sfs::component]] Turret
     options.module = "game";
     options.function = "registerTypes";
     const std::string code = generateRegistration({*result.type}, options);
-    CHECK(code.find("field.attributes.partType = \"PointLightComponent\";") !=
-          std::string::npos);
-    CHECK(code.find("field.attributes.partType = \"GunComponent\";") !=
+    CHECK(
+        code.find(
+            "field.attributes.partType = keyOf<sfs::PointLightComponent>();") !=
+        std::string::npos);
+    CHECK(code.find("field.attributes.partType = keyOf<GunComponent>();") !=
           std::string::npos);
   }
 
@@ -3061,7 +3076,8 @@ struct [[sfs::component]] Turret
          "A.h",
          RuleId::DuplicateType},
         {"struct S : sfs::System, Other {};", "S.h", RuleId::ScriptBase},
-        {"struct [[sfs::tag]] C {}; struct [[sfs::component]] D : Other {};",
+        {"struct [[sfs::tag]] C {}; struct [[sfs::component]] D "
+         ": sfs::System {};",
          "C.h",
          RuleId::ComponentBase},
         {"struct [[sfs::component]] S { struct [[sfs::component]] N {}; int a; "

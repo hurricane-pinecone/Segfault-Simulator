@@ -92,7 +92,7 @@ crate.addComponent<sfs::RigidBody2DComponent>(glm::vec2{0.0f},
                                               glm::vec2{0.0f, -900.0f});
 ```
 
-A scene file asks for it by listing `"PhysicsSystem2D"` among its systems (the
+A scene file asks for it by listing `"sfs::PhysicsSystem2D"` among its systems (the
 editor's Scene Settings > Systems), which also hands it the scene.
 
 ### Contacts

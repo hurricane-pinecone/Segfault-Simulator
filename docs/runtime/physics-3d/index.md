@@ -14,7 +14,7 @@ list its game systems go in:
 
 - **In the editor:** Scene Settings → Systems → **Add System** → *Engine:*
   PhysicsSystem3D.
-- **In the scene file:** `"systems": ["PhysicsSystem3D", ...]`.
+- **In the scene file:** `"systems": ["sfs::PhysicsSystem3D", ...]`.
 
 Like a game system, it's created when the scene plays, and only then: in the
 editor it doesn't exist while you edit.

@@ -1,10 +1,10 @@
 {
  "formatVersion": 2,
  "root": {
-  "NameComponent": {
+  "sfs::NameComponent": {
    "name": "Car"
   },
-  "TransformComponent": {
+  "sfs::TransformComponent": {
    "position": [
     0,
     0,
@@ -22,7 +22,7 @@
     1
    ]
   },
-  "BoxCollider3DComponent": {
+  "sfs::BoxCollider3DComponent": {
    "size": [
     4.2,
     1.8,
@@ -49,7 +49,7 @@
     "3"
    ]
   },
-  "ParticleEmitterComponent": {
+  "sfs::ParticleEmitterComponent": {
    "asset": "asset:24fe61bf2664594db8a77eac32e28959",
    "offset": [
     1.4,
@@ -77,7 +77,7 @@
     "$prefab": "asset:ddd681ed4bd45fb9bb8070505c523ceb",
     "$overrides": {
      "3370226704": {
-      "BoxCollider3DComponent": {
+      "sfs::BoxCollider3DComponent": {
        "size": [
         1.15,
         1.6,
@@ -90,7 +90,7 @@
        ],
        "trigger": false
       },
-      "RigidBody3DComponent": {
+      "sfs::RigidBody3DComponent": {
        "mass": 18.0,
        "kinematic": true,
        "friction": 0.7,
@@ -107,7 +107,7 @@
       }
      },
      "4270995916": {
-      "BoxCollider3DComponent": {
+      "sfs::BoxCollider3DComponent": {
        "size": [
         0.66,
         1.6,
@@ -120,7 +120,7 @@
        ],
        "trigger": false
       },
-      "RigidBody3DComponent": {
+      "sfs::RigidBody3DComponent": {
        "mass": 14.0,
        "kinematic": true,
        "friction": 0.7,
@@ -137,7 +137,7 @@
       }
      },
      "2395804784": {
-      "BoxCollider3DComponent": {
+      "sfs::BoxCollider3DComponent": {
        "size": [
         1.156,
         0.255,
@@ -150,7 +150,7 @@
        ],
        "trigger": false
       },
-      "RigidBody3DComponent": {
+      "sfs::RigidBody3DComponent": {
        "mass": 25.0,
        "kinematic": true,
        "friction": 0.7,
@@ -167,7 +167,7 @@
       }
      },
      "3013800627": {
-      "BoxCollider3DComponent": {
+      "sfs::BoxCollider3DComponent": {
        "size": [
         1.156,
         0.255,
@@ -180,7 +180,7 @@
        ],
        "trigger": false
       },
-      "RigidBody3DComponent": {
+      "sfs::RigidBody3DComponent": {
        "mass": 25.0,
        "kinematic": true,
        "friction": 0.7,
@@ -197,7 +197,7 @@
       }
      },
      "3237757191": {
-      "BoxCollider3DComponent": {
+      "sfs::BoxCollider3DComponent": {
        "size": [
         0.175,
         1.72,
@@ -210,7 +210,7 @@
        ],
        "trigger": false
       },
-      "RigidBody3DComponent": {
+      "sfs::RigidBody3DComponent": {
        "mass": 10.0,
        "kinematic": true,
        "friction": 0.7,
@@ -227,7 +227,7 @@
       }
      },
      "2508341285": {
-      "BoxCollider3DComponent": {
+      "sfs::BoxCollider3DComponent": {
        "size": [
         0.175,
         1.72,
@@ -240,7 +240,7 @@
        ],
        "trigger": false
       },
-      "RigidBody3DComponent": {
+      "sfs::RigidBody3DComponent": {
        "mass": 10.0,
        "kinematic": true,
        "friction": 0.7,
@@ -257,7 +257,7 @@
       }
      },
      "4253402321": {
-      "BoxCollider3DComponent": {
+      "sfs::BoxCollider3DComponent": {
        "size": [
         0.68,
         0.28,
@@ -270,7 +270,7 @@
        ],
        "trigger": false
       },
-      "RigidBody3DComponent": {
+      "sfs::RigidBody3DComponent": {
        "mass": 20.0,
        "kinematic": true,
        "friction": 0.7,
@@ -287,7 +287,7 @@
       }
      },
      "3093519577": {
-      "BoxCollider3DComponent": {
+      "sfs::BoxCollider3DComponent": {
        "size": [
         0.68,
         0.28,
@@ -300,7 +300,7 @@
        ],
        "trigger": false
       },
-      "RigidBody3DComponent": {
+      "sfs::RigidBody3DComponent": {
        "mass": 20.0,
        "kinematic": true,
        "friction": 0.7,
@@ -317,7 +317,7 @@
       }
      },
      "4036074769": {
-      "BoxCollider3DComponent": {
+      "sfs::BoxCollider3DComponent": {
        "size": [
         0.68,
         0.28,
@@ -330,7 +330,7 @@
        ],
        "trigger": false
       },
-      "RigidBody3DComponent": {
+      "sfs::RigidBody3DComponent": {
        "mass": 20.0,
        "kinematic": true,
        "friction": 0.7,
@@ -347,7 +347,7 @@
       }
      },
      "3446650989": {
-      "BoxCollider3DComponent": {
+      "sfs::BoxCollider3DComponent": {
        "size": [
         0.68,
         0.28,
@@ -360,7 +360,7 @@
        ],
        "trigger": false
       },
-      "RigidBody3DComponent": {
+      "sfs::RigidBody3DComponent": {
        "mass": 20.0,
        "kinematic": true,
        "friction": 0.7,
@@ -380,10 +380,10 @@
     "$id": 1
    },
    {
-    "NameComponent": {
+    "sfs::NameComponent": {
      "name": "LightL"
     },
-    "TransformComponent": {
+    "sfs::TransformComponent": {
      "position": [
       2.08,
       0.6,
@@ -401,7 +401,7 @@
       1
      ]
     },
-    "PointLightComponent": {
+    "sfs::PointLightComponent": {
      "color": [
       1.0,
       0.7,
@@ -423,10 +423,10 @@
     "$id": 2
    },
    {
-    "NameComponent": {
+    "sfs::NameComponent": {
      "name": "LightR"
     },
-    "TransformComponent": {
+    "sfs::TransformComponent": {
      "position": [
       2.08,
       -0.6,
@@ -444,7 +444,7 @@
       1
      ]
     },
-    "PointLightComponent": {
+    "sfs::PointLightComponent": {
      "color": [
       1.0,
       0.7,

@@ -63,7 +63,7 @@ class Scene;
  * raycasts, overlaps, forces, velocities), never by looking it
  * up.
  *
- * A scene lists it by name ("PhysicsSystem3D") to have physics. It exists
+ * A scene lists it by name ("sfs::PhysicsSystem3D") to have physics. It exists
  * only while the scene plays, so nothing falls while a scene is edited.
  */
 class PhysicsSystem3D : public System
@@ -239,6 +239,14 @@ public:
    * @return world units a second; zero for no dynamic body
    */
   glm::vec3 velocity(const Entity& entity) const;
+
+  /**
+   * How fast a point of a dynamic body moves, its spin counted.
+   * @param entity the body's entity
+   * @param point the point, in world space
+   * @return world units a second; zero for no dynamic body
+   */
+  glm::vec3 velocityAt(const Entity& entity, const glm::vec3& point) const;
 
 protected:
   void update(double deltaTime) override;

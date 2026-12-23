@@ -232,17 +232,18 @@ attribute(WGPUVertexFormat format, uint64_t offset, uint32_t location)
 // window: its corner (world XY), texel and texels across; ground: the
 // mesh's under it, the same; shape: the most a hollow holds, the radius
 // (texels), the micro relief and its size; deform: pressed in (0/1), its
-// texel and its window's texels, then kPuddleDepthRange; and its window's
-// first texel.
+// texel and its windows' texels, then kPuddleDepthRange; its windows' first
+// texels; and rate: what the fill rate covers (its corner, 1 / its size).
 struct PuddleUniforms
 {
   glm::vec4 window;
   glm::vec4 ground;
   glm::vec4 shape;
   glm::vec4 deform;
-  glm::ivec4 deformFrom;
+  std::array<glm::ivec4, GroundMarks::LEVELS> deformFrom;
+  glm::vec4 rate;
 };
-static_assert(sizeof(PuddleUniforms) == 80,
+static_assert(sizeof(PuddleUniforms) == 80 + 16 * GroundMarks::LEVELS,
               "PuddleUniforms must match puddles.wgsl");
 
 // The two vertex buffers every mesh pipeline reads: per-vertex mesh data and
@@ -1611,21 +1612,23 @@ void WebGpuRenderer::setTerrainDeformation(
     m_patches[deformation.patch.id] = handle.id;
 
   const WGPUDevice device = m_context.device();
-  const auto make = [&](glm::ivec2 size, WGPUTextureFormat format)
+  const auto make = [&](glm::ivec2 size, WGPUTextureFormat format, int layers)
   {
     auto texture = std::make_shared<GpuTexture>();
-    GpuImage image = makeImage(device, size, format);
+    GpuImage image = makeImage(device, size, format, TEXEL_IMAGE, layers);
     texture->texture = std::move(image.texture);
     texture->view = std::move(image.view);
     texture->size = glm::uvec2(image.size);
     return texture;
   };
-  // Its window of the map: half floats, flat until written.
+  // Its windows, a layer each: half floats, flat until written.
   const auto size = static_cast<uint32_t>(deformation.size);
 
   if (!gpu.map || gpu.map->size.x != size)
   {
-    gpu.map = make(glm::ivec2(deformation.size), WGPUTextureFormat_R16Float);
+    gpu.map = make(glm::ivec2(deformation.size),
+                   WGPUTextureFormat_R16Float,
+                   GroundMarks::LEVELS);
     rebind = true;
   }
 
@@ -1637,7 +1640,7 @@ void WebGpuRenderer::setTerrainDeformation(
 
     if (!gpu.ground || glm::ivec2(gpu.ground->size) != groundSize)
     {
-      gpu.ground = make(groundSize, WGPUTextureFormat_RGBA32Float);
+      gpu.ground = make(groundSize, WGPUTextureFormat_RGBA32Float, 0);
       rebind = true;
     }
 
@@ -1654,7 +1657,8 @@ void WebGpuRenderer::setTerrainDeformation(
 
   // Its puddles take its window's pressed ground: found again once it moves.
   if (const auto puddles = m_puddles.find(handle.id);
-      puddles != m_puddles.end() && (rebind || was.from != deformation.from))
+      puddles != m_puddles.end() &&
+      (rebind || was.windows != deformation.windows))
     puddles->second.stale = true;
 
   if (rebind)
@@ -1667,7 +1671,7 @@ void WebGpuRenderer::setTerrainDeformation(
   // Only its uniforms change (the patch following the camera): point lights'
   // shadows of the ground it leaves and comes to are drawn again, and all of
   // them if the window moved (where it's flat changed).
-  if (was.from != deformation.from || was.size != deformation.size)
+  if (was.windows != deformation.windows || was.size != deformation.size)
     ++m_shadowsEpoch;
   else if (was.patchCenter != deformation.patchCenter ||
            was.patchHalf != deformation.patchHalf)
@@ -1679,6 +1683,23 @@ void WebGpuRenderer::setTerrainDeformation(
     }
 
   writeTerrainUniforms(handle.id);
+}
+
+std::shared_ptr<WebGpuRenderer::GpuTexture> WebGpuRenderer::unmarked()
+{
+  if (m_unmarked)
+    return m_unmarked;
+
+  GpuImage image = makeImage(m_context.device(),
+                             glm::ivec2(1),
+                             WGPUTextureFormat_R16Float,
+                             TEXEL_IMAGE,
+                             GroundMarks::LEVELS);
+  m_unmarked = std::make_shared<GpuTexture>();
+  m_unmarked->texture = std::move(image.texture);
+  m_unmarked->view = std::move(image.view);
+  m_unmarked->size = glm::uvec2(1);
+  return m_unmarked;
 }
 
 void WebGpuRenderer::writeTerrainUniforms(uint32_t ground)
@@ -1712,14 +1733,15 @@ void WebGpuRenderer::writeTerrainUniforms(uint32_t ground)
 }
 
 void WebGpuRenderer::writeTerrainDeformation(MaterialHandle handle,
+                                             int level,
                                              glm::ivec2 from,
                                              std::span<const uint16_t> halves)
 {
   const auto it = m_deformations.find(handle.id);
-  constexpr int TILE = DeformationMap::TILE;
+  constexpr int TILE = GroundMarks::BLOCK;
 
-  if (it == m_deformations.end() || !it->second.map ||
-      halves.size() < std::size_t(TILE) * TILE)
+  if (it == m_deformations.end() || !it->second.map || level < 0 ||
+      level >= GroundMarks::LEVELS || halves.size() < std::size_t(TILE) * TILE)
     return;
 
   // Where it wraps to in the window.
@@ -1734,10 +1756,11 @@ void WebGpuRenderer::writeTerrainDeformation(MaterialHandle handle,
                at,
                glm::ivec2(TILE),
                halves.data(),
-               sizeof(uint16_t));
+               sizeof(uint16_t),
+               static_cast<uint32_t>(level));
   // Point lights' shadows of the ground there drawn again (a few texels more,
   // as it's smoothed).
-  const float texel = it->second.settings.texel;
+  const float texel = GroundMarks::texelOf(level);
   m_shadowGroundMoved.emplace_back(
       glm::vec2(from - 4) * texel, glm::vec2(from + TILE + 4) * texel);
 }
@@ -1816,7 +1839,7 @@ void WebGpuRenderer::setTerrainPuddles(MaterialHandle handle,
                    sizeof(glm::vec4));
   }
 
-  // How fast they fill, over the mesh's UVs (data, one level).
+  // How fast they fill (data, one level: it changes in place).
   if (puddles.fillRate != was.fillRate || !gpu.fillRate)
     gpu.fillRate = uploadTexture(puddles.fillRate, false);
 
@@ -1990,20 +2013,28 @@ void WebGpuRenderer::stampStains(uint32_t id, const StainUpdate& update)
 WebGpuRenderer::GpuImage WebGpuRenderer::makeImage(WGPUDevice device,
                                                    glm::ivec2 size,
                                                    WGPUTextureFormat format,
-                                                   WGPUTextureUsage usage)
+                                                   WGPUTextureUsage usage,
+                                                   int layers)
 {
   WGPUTextureDescriptor desc = {};
   desc.usage = usage;
   desc.dimension = WGPUTextureDimension_2D;
   desc.size = {static_cast<uint32_t>(std::max(size.x, 1)),
                static_cast<uint32_t>(std::max(size.y, 1)),
-               1};
+               static_cast<uint32_t>(glm::max(layers, 1))};
   desc.format = format;
   desc.mipLevelCount = 1;
   desc.sampleCount = 1;
   GpuImage image;
   image.texture.reset(wgpuDeviceCreateTexture(device, &desc));
-  image.view.reset(wgpuTextureCreateView(image.texture.get(), nullptr));
+
+  // An array, however many layers it has.
+  WGPUTextureViewDescriptor array = {};
+  array.dimension = WGPUTextureViewDimension_2DArray;
+  array.mipLevelCount = 1;
+  array.arrayLayerCount = desc.size.depthOrArrayLayers;
+  image.view.reset(wgpuTextureCreateView(
+      image.texture.get(), layers > 0 ? &array : nullptr));
   image.size = glm::max(size, glm::ivec2(1));
   return image;
 }
@@ -2023,7 +2054,8 @@ void WebGpuRenderer::writeTexture(WGPUQueue queue,
                                   glm::ivec2 origin,
                                   glm::ivec2 size,
                                   const void* pixels,
-                                  uint32_t bytesPerPixel)
+                                  uint32_t bytesPerPixel,
+                                  uint32_t layer)
 {
   if (size.x <= 0 || size.y <= 0 || !texture)
     return;
@@ -2031,7 +2063,7 @@ void WebGpuRenderer::writeTexture(WGPUQueue queue,
   WGPUTexelCopyTextureInfo destination = {};
   destination.texture = texture;
   destination.origin = {
-      static_cast<uint32_t>(origin.x), static_cast<uint32_t>(origin.y), 0};
+      static_cast<uint32_t>(origin.x), static_cast<uint32_t>(origin.y), layer};
   destination.aspect = WGPUTextureAspect_All;
   WGPUTexelCopyBufferLayout layout = {};
   layout.bytesPerRow = static_cast<uint32_t>(size.x) * bytesPerPixel;
@@ -2235,7 +2267,7 @@ void WebGpuRenderer::rebuildGrassBindings(GpuGrass& grass)
   const std::shared_ptr<GpuTexture> farSplat =
       grass.farSplat ? grass.farSplat : solidTexture(glm::vec4(0.0f));
   const std::shared_ptr<GpuTexture> deformMap =
-      grass.deformMap ? grass.deformMap : solidTexture(glm::vec4(0.0f));
+      grass.deformMap ? grass.deformMap : unmarked();
 
   for (std::size_t list = 0; list < grass.drawBindings.size(); ++list)
   {
@@ -2782,13 +2814,7 @@ void WebGpuRenderer::growGrass()
 
     if (deformation)
     {
-      const TerrainDeformation& d = deformation->settings;
-      const float window = d.texel * static_cast<float>(d.size);
-      draw.deform = glm::vec4(1.0f, d.texel, static_cast<float>(d.size), 0.0f);
-      draw.deformWindow =
-          glm::vec4(glm::vec2(d.from) * d.texel, window, window);
-      draw.deformPatch =
-          glm::vec4(d.patchCenter, d.patchHalf, std::max(d.patchBand, 1e-3f));
+      grassDeformation(draw, deformation->settings);
     }
 
     if (m_grassStats)
@@ -3391,7 +3417,7 @@ void WebGpuRenderer::findPuddles()
   {
     const GpuDeformation* deformation = deformationOf(id);
 
-    if (deformation && deformation->settings.from != gpu.deformFrom)
+    if (deformation && deformation->settings.windows != gpu.deformFrom)
       gpu.stale = true;
 
     if (gpu.stale && gpu.map && gpu.ground && gpu.uniforms)
@@ -3431,7 +3457,8 @@ void WebGpuRenderer::findPuddles()
     const TerrainPuddles& settings = gpu.settings;
     const GpuDeformation* deformation = deformationOf(id);
     const bool pressed = deformation && deformation->map;
-    gpu.deformFrom = deformation ? deformation->settings.from : glm::ivec2(0);
+    gpu.deformFrom =
+        deformation ? deformation->settings.windows : GroundMarks::Windows{};
 
     PuddleUniforms uniforms{};
     uniforms.window = glm::vec4(
@@ -3449,13 +3476,20 @@ void WebGpuRenderer::findPuddles()
         pressed ? deformation->settings.texel : 1.0f,
         pressed ? static_cast<float>(deformation->settings.size) : 1.0f,
         kPuddleDepthRange);
-    uniforms.deformFrom = glm::ivec4(gpu.deformFrom, 0, 0);
+
+    for (std::size_t level = 0; level < gpu.deformFrom.size(); ++level)
+      uniforms.deformFrom[level] =
+          glm::ivec4(gpu.deformFrom[level], GroundMarks::SCALES[level], 0);
+
+    uniforms.rate =
+        glm::vec4(settings.fillFrom,
+                  1.0f / glm::max(settings.fillSize, glm::vec2(1e-3f)));
     wgpuQueueWriteBuffer(
         queue, gpu.uniforms.get(), 0, &uniforms, sizeof(uniforms));
 
     // Two bind groups: reading one work texture and writing the other, each
     // way round.
-    const std::shared_ptr<GpuTexture> flat = solidTexture(glm::vec4(0.0f));
+    const std::shared_ptr<GpuTexture> flat = unmarked();
     const std::shared_ptr<GpuTexture> fillRate =
         gpu.fillRate ? gpu.fillRate : solidTexture(glm::vec4(1.0f));
     std::array<wgpu::BindGroup, 2> groups;
@@ -4498,8 +4532,9 @@ WebGpuRenderer::makeTerrainMaterial(const MeshMaterial& material, uint32_t id)
           binding == 9 ? WGPUTextureSampleType_UnfilterableFloat
                        : WGPUTextureSampleType_Float;
       entries[binding].texture.viewDimension =
-          binding == 3 || binding == 4 ? WGPUTextureViewDimension_2DArray
-                                       : WGPUTextureViewDimension_2D;
+          binding == 3 || binding == 4 || binding == 8
+              ? WGPUTextureViewDimension_2DArray
+              : WGPUTextureViewDimension_2D;
     }
 
     for (const uint32_t binding : {2u, 5u})
@@ -4574,9 +4609,8 @@ WebGpuRenderer::makeTerrainMaterial(const MeshMaterial& material, uint32_t id)
   // Its deformation (flat without one).
   const GpuDeformation* deformation =
       id != 0 && terrain.deformable ? deformationOf(id) : nullptr;
-  std::shared_ptr<GpuTexture> deformMap = deformation && deformation->map
-                                              ? deformation->map
-                                              : solidTexture(glm::vec4(0.0f));
+  std::shared_ptr<GpuTexture> deformMap =
+      deformation && deformation->map ? deformation->map : unmarked();
   std::shared_ptr<GpuTexture> deformGround =
       deformation && deformation->ground ? deformation->ground
                                          : solidTexture(glm::vec4(0.0f));
@@ -4963,7 +4997,7 @@ bool WebGpuRenderer::createPipelines()
     entries[8].binding = 9;
     entries[8].visibility = both;
     entries[8].texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
-    entries[8].texture.viewDimension = WGPUTextureViewDimension_2D;
+    entries[8].texture.viewDimension = WGPUTextureViewDimension_2DArray;
     // Its vigour field (its ground's, at its vertices).
     entries[9].binding = 10;
     entries[9].visibility = WGPUShaderStage_Vertex;
@@ -5195,7 +5229,9 @@ bool WebGpuRenderer::createPipelines()
       entries[binding].visibility = WGPUShaderStage_Compute;
       entries[binding].texture.sampleType =
           WGPUTextureSampleType_UnfilterableFloat;
-      entries[binding].texture.viewDimension = WGPUTextureViewDimension_2D;
+      entries[binding].texture.viewDimension =
+          binding == 2 ? WGPUTextureViewDimension_2DArray
+                       : WGPUTextureViewDimension_2D;
     }
 
     const WGPUTextureFormat outputs[] = {
@@ -5271,7 +5307,7 @@ bool WebGpuRenderer::createPipelines()
     entries[5].binding = 5;
     entries[5].visibility = WGPUShaderStage_Vertex;
     entries[5].texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
-    entries[5].texture.viewDimension = WGPUTextureViewDimension_2D;
+    entries[5].texture.viewDimension = WGPUTextureViewDimension_2DArray;
     entries[2] = wgpu::storageEntry(
         2, WGPUShaderStage_Vertex, WGPUBufferBindingType_Uniform);
     entries[3].binding = 3;
@@ -7242,13 +7278,7 @@ void WebGpuRenderer::growFeedGrass()
     if (deformed != m_deformations.end() && deformed->second.map &&
         !deformed->second.settings.empty())
     {
-      const TerrainDeformation& d = deformed->second.settings;
-      const float window = d.texel * static_cast<float>(d.size);
-      draw.deform = glm::vec4(1.0f, d.texel, static_cast<float>(d.size), 0.0f);
-      draw.deformWindow =
-          glm::vec4(glm::vec2(d.from) * d.texel, window, window);
-      draw.deformPatch =
-          glm::vec4(d.patchCenter, d.patchHalf, std::max(d.patchBand, 1e-3f));
+      grassDeformation(draw, deformed->second.settings);
     }
 
     draw.shadow.w = 0.0f; // (not counted)
@@ -7305,7 +7335,7 @@ void WebGpuRenderer::growFeedGrass()
     const std::shared_ptr<GpuTexture> farSplat =
         grass.farSplat ? grass.farSplat : solidTexture(glm::vec4(0.0f));
     const std::shared_ptr<GpuTexture> deformMap =
-        grass.deformMap ? grass.deformMap : solidTexture(glm::vec4(0.0f));
+        grass.deformMap ? grass.deformMap : unmarked();
 
     for (std::size_t list = 0; list < feed.drawBindings.size(); ++list)
     {

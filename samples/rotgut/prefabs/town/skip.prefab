@@ -1,10 +1,10 @@
 {
  "formatVersion": 2,
  "root": {
-  "NameComponent": {
+  "sfs::NameComponent": {
    "name": "Skip"
   },
-  "TransformComponent": {
+  "sfs::TransformComponent": {
    "position": [
     0,
     0,
@@ -22,7 +22,7 @@
     1
    ]
   },
-  "BoxCollider3DComponent": {
+  "sfs::BoxCollider3DComponent": {
    "size": [
     3.15,
     1.75,

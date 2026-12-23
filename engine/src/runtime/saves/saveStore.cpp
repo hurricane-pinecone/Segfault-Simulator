@@ -60,21 +60,7 @@ std::filesystem::path fileOf(std::string_view name)
 
 const reflect::TypeInfo* reflectedType(std::string_view typeKey)
 {
-  const std::string readable = readableTypeName(typeKey);
-  std::string_view name = readable;
-
-  while (true)
-  {
-    if (const reflect::TypeInfo* type = reflect::types().find(name))
-      return type;
-
-    const std::size_t scope = name.find("::");
-
-    if (scope == std::string_view::npos)
-      return nullptr;
-
-    name.remove_prefix(scope + 2);
-  }
+  return reflect::types().find(readableTypeName(typeKey));
 }
 
 bool readSave(std::string_view name,
@@ -101,10 +87,10 @@ bool readSave(std::string_view name,
       return false;
     }
 
-    if (kind->get<std::string>() != type.name)
+    if (kind->get<std::string>() != type.key)
     {
       LOG_ERROR("The save " + file.string() + " holds a " +
-                kind->get<std::string>() + ", not a " + type.name);
+                kind->get<std::string>() + ", not a " + type.key);
       return false;
     }
 
@@ -186,7 +172,7 @@ bool writeSave(std::string_view name,
   const SceneSerializer serializer(reflect::types(), nullptr);
   const nlohmann::json save = {
       {"formatVersion", SAVE_FORMAT_VERSION},
-      {"type", type.name},
+      {"type", type.key},
       {"data", serializer.saveObject(type, const_cast<void*>(object))},
   };
 

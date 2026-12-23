@@ -103,7 +103,7 @@ constexpr const char* LEG = "3000000007";
 
 json named(const std::string& name, json extra = json::object())
 {
-  extra["NameComponent"] = {{"name", name}};
+  extra["sfs::NameComponent"] = {{"name", name}};
   return extra;
 }
 
@@ -111,18 +111,19 @@ json named(const std::string& name, json extra = json::object())
 // leg, each $id a stable id.
 json stableModel()
 {
-  json arm =
-      named("Arm",
-            {{"$id", std::stoul(ARM)}, {"TransformComponent", json::object()}});
-  arm["children"] = json::array({named(
-      "Hand",
-      {{"$id", std::stoul(HAND)}, {"TransformComponent", json::object()}})});
-  json model = named("Model", {{"TransformComponent", json::object()}});
+  json arm = named(
+      "Arm",
+      {{"$id", std::stoul(ARM)}, {"sfs::TransformComponent", json::object()}});
+  arm["children"] =
+      json::array({named("Hand",
+                         {{"$id", std::stoul(HAND)},
+                          {"sfs::TransformComponent", json::object()}})});
+  json model = named("Model", {{"sfs::TransformComponent", json::object()}});
   model["children"] =
       json::array({arm,
                    named("Leg",
                          {{"$id", std::stoul(LEG)},
-                          {"TransformComponent", json::object()}})});
+                          {"sfs::TransformComponent", json::object()}})});
   return {{"formatVersion", 2}, {"model", true}, {"root", model}};
 }
 
@@ -145,7 +146,7 @@ json cartWithModel(const json& overrides,
     instance["$added"] =
         json::array({named("Glove", {{"$parent", gloveParent}})});
 
-  json cart = named("Cart", {{"TransformComponent", json::object()}});
+  json cart = named("Cart", {{"sfs::TransformComponent", json::object()}});
   cart["children"] = json::array({instance});
   return {{"formatVersion", 1}, {"root", cart}};
 }
@@ -154,15 +155,15 @@ json cartWithModel(const json& overrides,
 json fencePrefab()
 {
   json post =
-      named("Post", {{"TransformComponent", {{"position", {0, 0, 0}}}}});
+      named("Post", {{"sfs::TransformComponent", {{"position", {0, 0, 0}}}}});
   post["children"] = json::array(
       {named("Rail A",
              {{"$id", 1},
-              {"MeshRendererComponent",
+              {"sfs::MeshRendererComponent",
                {{"mesh", "builtin:cube"}, {"tint", {1, 1, 1, 1}}}}}),
        named("Rail B",
              {{"$id", 2},
-              {"MeshRendererComponent",
+              {"sfs::MeshRendererComponent",
                {{"mesh", "builtin:cube"}, {"tint", {1, 0, 0, 1}}}}})});
   return {{"formatVersion", 1}, {"root", post}};
 }
@@ -171,7 +172,7 @@ json rigPrefab()
 {
   json rig = named(
       "Rig",
-      {{"TransformComponent", json::object()},
+      {{"sfs::TransformComponent", json::object()},
        {"RigComponent", {{"arm", "1"}, {"blades", {"2", nullptr, "3"}}}}});
   rig["children"] = json::array({named("Arm", {{"$id", 1}}),
                                  named("Blade A", {{"$id", 2}}),
@@ -185,7 +186,7 @@ json yardPrefab(const std::string& rig7Arm)
 {
   json yard =
       named("Yard",
-            {{"TransformComponent", json::object()},
+            {{"sfs::TransformComponent", json::object()},
              {"RigComponent", {{"arm", "5/1"}, {"blades", json::array()}}}});
   yard["children"] = json::array(
       {{{"$id", 5}, {"$prefab", "asset:rig"}},
@@ -484,8 +485,9 @@ int main()
     const std::string innerId = added[0].value("$sceneId", json()).dump();
     const std::string extraId = added[1].value("$sceneId", json()).dump();
     CHECK(added[0].value("$prefab", "") == "asset:inner");
-    CHECK(added[1].value("NameComponent", json::object()).value("name", "") ==
-          "Extra");
+    CHECK(added[1]
+              .value("sfs::NameComponent", json::object())
+              .value("name", "") == "Extra");
     CHECK(saved["entities"][1]["RigComponent"] ==
           json({{"arm", "/" + extraId},
                 {"blades", {"/" + innerId + "/2", "/" + innerId}}}));
@@ -642,7 +644,7 @@ int main()
             {"formatVersion", 3},
             {"entities",
              {{{"$prefab", "asset:gone"}, {"$sceneId", 5}},
-              {{"NameComponent", {{"name", "Pointer"}}},
+              {{"sfs::NameComponent", {{"name", "Pointer"}}},
                {"RigComponent", {{"arm", "/5"}, {"blades", json::array()}}}}}}},
         w.scene);
     w.scene.flushEntities();
@@ -708,8 +710,9 @@ int main()
 
     const json entry = w.serializer().save(w.scene)["entities"][0];
     CHECK(entry["$overrides"].size() == 2u);
-    CHECK(entry["$overrides"][""]["TransformComponent"]["position"][0] == 5.0);
-    CHECK(entry["$overrides"]["1"]["MeshRendererComponent"].size() ==
+    CHECK(entry["$overrides"][""]["sfs::TransformComponent"]["position"][0] ==
+          5.0);
+    CHECK(entry["$overrides"]["1"]["sfs::MeshRendererComponent"].size() ==
           1u); // just the tint
     CHECK(!entry["$overrides"].contains("2"));
 
@@ -729,10 +732,10 @@ int main()
     const json saved = w.serializer().save(w.scene);
 
     // Both rails turn green in the prefab.
-    w.prefabs["asset:fence"]["root"]["children"][0]["MeshRendererComponent"]
-             ["tint"] = {0, 1, 0, 1};
-    w.prefabs["asset:fence"]["root"]["children"][1]["MeshRendererComponent"]
-             ["tint"] = {0, 1, 0, 1};
+    w.prefabs["asset:fence"]["root"]["children"][0]
+             ["sfs::MeshRendererComponent"]["tint"] = {0, 1, 0, 1};
+    w.prefabs["asset:fence"]["root"]["children"][1]
+             ["sfs::MeshRendererComponent"]["tint"] = {0, 1, 0, 1};
 
     for (Entity entity : w.scene.entities())
       w.scene.destroyEntity(entity);
@@ -780,7 +783,8 @@ int main()
         {{{"$id", 5},
           {"$prefab", "asset:fence"},
           {"$overrides",
-           {{"1", {{"MeshRendererComponent", {{"tint", {1, 1, 0, 1}}}}}}}}}});
+           {{"1",
+             {{"sfs::MeshRendererComponent", {{"tint", {1, 1, 0, 1}}}}}}}}}});
     w.prefabs["asset:yard"] = {{"formatVersion", 1}, {"root", yard}};
 
     const Entity root = w.serializer().instantiate("asset:yard", w.scene);
@@ -800,8 +804,8 @@ int main()
     CHECK(entry["$overrides"].contains("5/2"));
 
     // The fence prefab changes rail A's mesh: still yellow, via the yard.
-    w.prefabs["asset:fence"]["root"]["children"][0]["NameComponent"]["name"] =
-        "Rail A2";
+    w.prefabs["asset:fence"]["root"]["children"][0]["sfs::NameComponent"]
+             ["name"] = "Rail A2";
 
     for (Entity entity : w.scene.entities())
       w.scene.destroyEntity(entity);
@@ -826,7 +830,7 @@ int main()
         {{{"$id", 5},
           {"$prefab", "asset:fence"},
           {"$overrides",
-           {{"", {{"TransformComponent", {{"position", {3, 0, 0}}}}}}}},
+           {{"", {{"sfs::TransformComponent", {{"position", {3, 0, 0}}}}}}}},
           {"$added", json::array({named("Sign", {{"$parent", ""}})})}}});
     w.prefabs["asset:yard"] = {{"formatVersion", 1}, {"root", yard}};
 
@@ -841,7 +845,7 @@ int main()
     World w;
     const json entry = {
         {"$prefab", "asset:gone"},
-        {"$overrides", {{"", {{"NameComponent", {{"name", "X"}}}}}}}};
+        {"$overrides", {{"", {{"sfs::NameComponent", {{"name", "X"}}}}}}}};
     w.serializer().load(
         json{{"formatVersion", 2}, {"entities", {entry}}}, w.scene);
     CHECK(w.scene.entities().size() == 1u);
@@ -940,7 +944,8 @@ int main()
         {{{"$id", 5},
           {"$prefab", "asset:fence"},
           {"$overrides",
-           {{"1", {{"MeshRendererComponent", {{"tint", {1, 1, 0, 1}}}}}}}}}});
+           {{"1",
+             {{"sfs::MeshRendererComponent", {{"tint", {1, 1, 0, 1}}}}}}}}}});
     w.prefabs["asset:yard"] = {{"formatVersion", 1}, {"root", yard}};
 
     const auto entities = w.serializer().expandPrefab("asset:yard");
@@ -956,7 +961,7 @@ int main()
     CHECK(railA != entities.end());
     CHECK(railA != entities.end() && railA->parent == "5");
     CHECK(railA != entities.end() &&
-          railA->components["MeshRendererComponent"]["tint"][2] ==
+          railA->components["sfs::MeshRendererComponent"]["tint"][2] ==
               0); // overridden
     CHECK(w.serializer().expandPrefab("asset:nothing").empty());
   }
@@ -978,7 +983,7 @@ int main()
 
     const json prefab = w.serializer().savePrefab(house);
     const json& root = prefab["root"];
-    CHECK(root["TransformComponent"]["position"] ==
+    CHECK(root["sfs::TransformComponent"]["position"] ==
           json::array({0.0, 0.0, 0.0}));
     CHECK(root["children"].size() == 2u);
     CHECK(root["children"][0].contains("$id"));
@@ -1009,10 +1014,10 @@ int main()
     root.getComponent<TransformComponent>()->position = {9, 9, 0};
     w.find("Rail A").getComponent<MeshRendererComponent>()->tint = {0, 0, 0, 1};
     const json applied = w.serializer().savePrefab(root);
-    CHECK(applied["root"]["TransformComponent"]["position"] ==
+    CHECK(applied["root"]["sfs::TransformComponent"]["position"] ==
           json::array({0, 0, 0}));
-    CHECK(applied["root"]["children"][0]["MeshRendererComponent"]["tint"][0] ==
-          0.0);
+    CHECK(applied["root"]["children"][0]["sfs::MeshRendererComponent"]["tint"]
+                 [0] == 0.0);
     CHECK(applied["root"]["children"][0]["$id"] == 1);
   }
 
@@ -1021,25 +1026,27 @@ int main()
   {
     World w;
     json arm = named(
-        "Arm", {{"$id", 1}, {"TransformComponent", {{"position", {0, 0, 1}}}}});
+        "Arm",
+        {{"$id", 1}, {"sfs::TransformComponent", {{"position", {0, 0, 1}}}}});
     arm["children"] = json::array({named(
         "Joint",
-        {{"$id", 2}, {"TransformComponent", {{"position", {0, 0, 2}}}}})});
-    json model = named("Model", {{"TransformComponent", json::object()}});
+        {{"$id", 2}, {"sfs::TransformComponent", {{"position", {0, 0, 2}}}}})});
+    json model = named("Model", {{"sfs::TransformComponent", json::object()}});
     model["children"] = json::array({arm});
     w.prefabs["asset:model"] = {
         {"formatVersion", 1}, {"model", true}, {"root", model}};
-    json cart = named("Cart", {{"TransformComponent", json::object()}});
+    json cart = named("Cart", {{"sfs::TransformComponent", json::object()}});
     cart["children"] = json::array(
         {named("Handle",
-               {{"$id", 1}, {"TransformComponent", {{"position", {1, 0, 0}}}}}),
+               {{"$id", 1},
+                {"sfs::TransformComponent", {{"position", {1, 0, 0}}}}}),
          {{"$id", 2}, {"$prefab", "asset:model"}}});
     w.prefabs["asset:cart"] = {{"formatVersion", 1}, {"root", cart}};
 
     const json entry = {
         {"$prefab", "asset:cart"},
         {"$overrides",
-         {{"2/2", {{"TransformComponent", {{"position", {0, 0, 7}}}}}}}}};
+         {{"2/2", {{"sfs::TransformComponent", {{"position", {0, 0, 7}}}}}}}}};
     w.serializer().load({{"formatVersion", 2}, {"entities", {entry}}}, w.scene);
 
     const Entity joint = w.find("Joint");
@@ -1066,9 +1073,9 @@ int main()
     w.prefabs["asset:model"] = stableModel();
     // Old ids are the nodes' places in the model's order: Arm 1, Hand 2, Leg 3.
     const json old = cartWithModel(
-        {{"1", {{"PointLightComponent", json::object()}}}}, {"3"}, "2");
+        {{"1", {{"sfs::PointLightComponent", json::object()}}}}, {"3"}, "2");
     const json upgraded = cartWithModel(
-        {{ARM, {{"PointLightComponent", json::object()}}}}, {LEG}, HAND);
+        {{ARM, {{"sfs::PointLightComponent", json::object()}}}}, {LEG}, HAND);
     w.prefabs["asset:old"] = old;
     w.prefabs["asset:new"] = upgraded;
     const SceneSerializer serializer = w.serializer();
@@ -1087,10 +1094,10 @@ int main()
     // A scene's override through the cart into the model, both ways.
     const json oldEntry = {
         {"$prefab", "asset:new"},
-        {"$overrides", {{"7/2", {{"NameComponent", {{"name", "Paw"}}}}}}}};
+        {"$overrides", {{"7/2", {{"sfs::NameComponent", {{"name", "Paw"}}}}}}}};
     json newEntry = oldEntry;
-    newEntry["$overrides"] = {
-        {std::string("7/") + HAND, {{"NameComponent", {{"name", "Paw"}}}}}};
+    newEntry["$overrides"] = {{std::string("7/") + HAND,
+                               {{"sfs::NameComponent", {{"name", "Paw"}}}}}};
     const auto a = serializer.expandEntry(oldEntry);
     const auto b = serializer.expandEntry(newEntry);
     CHECK(a.size() == b.size());
@@ -1114,11 +1121,12 @@ int main()
     World w;
     w.prefabs["asset:model"] = stableModel();
     w.prefabs["asset:cart"] = cartWithModel(json::object(), {}, "");
-    const json gone = {{"PointLightComponent", json::object()}};
+    const json gone = {{"sfs::PointLightComponent", json::object()}};
     const json entry = {
         {"$prefab", "asset:cart"},
         {"$overrides",
-         {{std::string("7/") + ARM, {{"NameComponent", {{"name", "Limb"}}}}},
+         {{std::string("7/") + ARM,
+           {{"sfs::NameComponent", {{"name", "Limb"}}}}},
           {"7/2999999999", gone}}},
         {"$removed", {"7/3111111111"}},
         {"$added", {named("Ghost", {{"$parent", "7/3222222222"}})}}};
@@ -1202,7 +1210,7 @@ int main()
           json({{"$prefab", "asset:cart"}}));
     glove.getComponent<NameComponent>()->name = "Mitten";
     const json saved = w.serializer().save(w.scene)["entities"][0];
-    const json mitten = {{"NameComponent", {{"name", "Mitten"}}}};
+    const json mitten = {{"sfs::NameComponent", {{"name", "Mitten"}}}};
     CHECK(saved ==
           json({{"$prefab", "asset:cart"}, {"$overrides", {{path, mitten}}}}));
     World again;

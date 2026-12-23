@@ -136,7 +136,7 @@ create(Kind kind,
     }
 
     // One header may declare several types, so one of that name may be in a
-    // file named otherwise (or be the engine's).
+    // file named otherwise.
     if (sfs::reflect::types().find(type))
     {
       LOG_ERROR("There's already a type called " + type +

@@ -689,7 +689,7 @@ int main()
     manager.setSceneBackends(&backends);
     StandardScene& scene = *manager.createScene<StandardScene>();
     CHECK(!scene.physics().available());
-    startScripts(scene, {{"PhysicsSystem3D"}});
+    startScripts(scene, {{"sfs::PhysicsSystem3D"}});
     CHECK(scene.physics().available());
   }
 
@@ -703,7 +703,8 @@ int main()
     manager.setSceneBackends(&backends);
     StandardScene& scene = *manager.createScene<StandardScene>();
     startScripts(
-        scene, {{"PhysicsSystem3D"}}); // as when a scene lists it and plays
+        scene,
+        {{"sfs::PhysicsSystem3D"}}); // as when a scene lists it and plays
 
     Entity floor = scene.createEntity();
     floor.addComponent<TransformComponent>(

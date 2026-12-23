@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/core/ecs/component.h"
+#include "engine/core/ecs/componentFamily.h"
 #include "engine/core/ecs/entityDeclaration.h"
 #include "engine/core/ecs/entityView.h"
 #include "engine/core/ecs/links.h"
@@ -50,7 +51,12 @@ Pool<TComponent>& Registry::ensurePool()
     m_componentPools.resize(componentId + 1);
 
   if (!m_componentPools[componentId])
+  {
+    static_assert(!std::is_polymorphic_v<TComponent>,
+                  "a component is plain data: it has no virtual functions");
     m_componentPools[componentId] = std::make_unique<Pool<TComponent>>();
+    detail::countComponentPools(componentId, 1);
+  }
 
   return *static_cast<Pool<TComponent>*>(m_componentPools[componentId].get());
 }
@@ -79,6 +85,19 @@ void Registry::put(const Entity& entity, TArgs&&... args)
   const auto componentId =
       static_cast<std::size_t>(Component<TComponent>::getId());
   const auto entityId = entity.getId();
+
+  if (m_families.flags[componentId] != 0)
+  {
+    if (!mayJoinFamily(
+            entityId, componentId, detail::componentTypeKey<TComponent>()))
+      return;
+
+    Pool<TComponent>& pool = ensurePool<TComponent>();
+    pool.set(entityId, std::forward<TArgs>(args)...);
+    joinedFamily(entityId, componentId, &pool.get(entityId));
+    return;
+  }
+
   ensurePool<TComponent>().set(entityId, std::forward<TArgs>(args)...);
 
   const Signature before = m_entityComponentSignatures[entityId];
@@ -289,6 +308,12 @@ void Registry::removeComponent(const Entity& entity)
 
   if (!before.test(componentId))
     return;
+
+  if (m_families.flags[componentId] != 0)
+  {
+    leaveFamily(entityId, static_cast<std::size_t>(componentId));
+    return;
+  }
 
   m_entityComponentSignatures[entityId].set(componentId, false);
   componentsChanged(entity, before, static_cast<std::size_t>(componentId));

@@ -29,11 +29,11 @@ struct Grass {
   far: vec4f,
   farMeadow: vec4f, // how much each of the splat map's channels' layers is
   // The ground's deformation (ruts, see deformation.h): x 1 deformed, y a
-  // texel (m), z the window's size (texels); the window's valid part (xy its
-  // corner, zw its size, world); its patch (xy centre, z half its size, w the
+  // texel (m), z the windows' size (texels); each window's valid part, the finest
+  // first (xy its corner, zw its size, world); its patch (xy centre, z half its size, w the
   // band it hands over in).
   deform: vec4f,
-  deformWindow: vec4f,
+  deformWindows: array<vec4f, 4>,
   deformPatch: vec4f,
   // Its vigour, as meshGrassGrow.wgsl's Grow has it.
   vigour: vec4f,
@@ -45,13 +45,9 @@ struct Grass {
 // terrain's patch shows it: all of it inside the patch, handing over to none
 // over the band inside its edge (past it the ground's only parallax-mapped,
 // its surface where it was), and none off the window. The pass declares
-// `grassDeformMap` (r16float, the window, wrapping).
+// `grassDeformMap` (r16float, a window a layer, wrapping).
 fn grassDeformAt(p: vec2f) -> f32 {
   if (grass.deform.x < 0.5) {
-    return 0.0;
-  }
-  let local = p - grass.deformWindow.xy;
-  if (any(local < vec2f(0.0)) || any(local >= grass.deformWindow.zw)) {
     return 0.0;
   }
   let away = max(abs(p.x - grass.deformPatch.x), abs(p.y - grass.deformPatch.y));
@@ -59,10 +55,18 @@ fn grassDeformAt(p: vec2f) -> f32 {
   if (weight <= 0.0) {
     return 0.0;
   }
+  // The finest window that reaches it.
   let size = i32(grass.deform.z);
-  let texel = vec2i(floor(p / grass.deform.y));
-  let wrapped = ((texel % vec2i(size)) + vec2i(size)) % vec2i(size);
-  return textureLoad(grassDeformMap, wrapped, 0).r * weight;
+  for (var level = 0; level < 4; level++) {
+    let window = grass.deformWindows[level];
+    let local = p - window.xy;
+    if (all(local >= vec2f(0.0)) && all(local < window.zw)) {
+      let texel = vec2i(floor(p * grass.deform.z / window.z));
+      let wrapped = ((texel % vec2i(size)) + vec2i(size)) % vec2i(size);
+      return textureLoad(grassDeformMap, wrapped, level, 0).r * weight;
+    }
+  }
+  return 0.0;
 }
 
 struct Blade {

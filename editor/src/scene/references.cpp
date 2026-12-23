@@ -299,7 +299,7 @@ bool copy(const TypeInfo& type,
       holder.addComponent<sfs::UnresolvedComponents>();
 
     holder.getComponent<sfs::UnresolvedComponents>()
-        ->refs[type.name][field.name] = *kept;
+        ->refs[type.key][field.name] = *kept;
   }
 
   return true;
@@ -337,7 +337,7 @@ std::vector<Inbound> inboundTo(sfs::Scene& scene, const sfs::Entity& root)
 
         if (!locate(target, root, ref))
         {
-          LOG_WARN(entityLabel(holder) + " " + type->name + "." + field.name +
+          LOG_WARN(entityLabel(holder) + " " + type->key + "." + field.name +
                    " names " + entityLabel(target) +
                    ", which its instance can't name again once rebuilt");
           return;
@@ -503,7 +503,7 @@ void restore(const std::vector<Inbound>& refs,
     const sfs::Entity target = targetOf(ref);
 
     if (!target.isValid())
-      LOG_WARN(entityLabel(ref.holder) + " " + ref.type->name + "." +
+      LOG_WARN(entityLabel(ref.holder) + " " + ref.type->key + "." +
                ref.field->name + ": its target is gone from " +
                entityLabel(root) + "; left empty");
 

@@ -16,6 +16,9 @@ class IPool
 public:
   virtual ~IPool() = default;
 
+  /** The address of the component at `index`, or null when it has none. */
+  virtual void* address(size_t index) = 0;
+
   virtual void remove(size_t index) = 0;
 };
 
@@ -30,6 +33,8 @@ class Pool : public IPool
 public:
   Pool() = default;
   virtual ~Pool() = default;
+
+  void* address(size_t index) override { return find(index); }
 
   void clear()
   {

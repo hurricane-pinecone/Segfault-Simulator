@@ -178,7 +178,8 @@ std::vector<std::pair<std::string, std::string>> everyRuleFixtures()
       {"t/S.h",
        "struct [[sfs::component]] S { [[sfs::hide]] int a; };\n"
        "namespace b { struct [[sfs::tag]] S {}; }\n"},
-      {"t/Spec.h", "struct [[sfs::component]] Spec : Other {};\n"},
+      {"t/Spec.h",
+       "struct [[sfs::component]] Spec : sfs::ScriptableObject {};\n"},
       {"t/Boss.h", "struct Boss : A, B { [[sfs::hide]] int y; };\n"},
       {"t/Health.h",
        "struct [[sfs::component]] Health\n{\n  [[sfs::hdie]] int a;\n  "

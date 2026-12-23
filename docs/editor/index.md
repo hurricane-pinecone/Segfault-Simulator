@@ -394,6 +394,10 @@ struct [[sfs::component]] Turret
 };
 ```
 
+Include the header of a component you name: the code generated for yours uses
+the type. Nothing else in the file may use it, so mark the include `// IWYU
+pragma: keep`.
+
 Parts are looked for in order below the field's entity. If none are there,
 the search widens to the whole prefab its references are named from (the
 instance it's part of, or a prefab tab's root), so a component on one node can

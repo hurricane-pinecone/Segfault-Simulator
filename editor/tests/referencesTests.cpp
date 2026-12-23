@@ -782,9 +782,10 @@ int main()
     // Its blades not in the file yet, and a mesh component with only some of
     // its fields: neither may change but for the part values.
     json rigFile = rigPrefab({{"arm", nullptr}});
-    const json body = named(
-        "Body",
-        {{"$id", 4}, {"MeshRendererComponent", {{"mesh", "builtin:cube"}}}});
+    const json body =
+        named("Body",
+              {{"$id", 4},
+               {"sfs::MeshRendererComponent", {{"mesh", "builtin:cube"}}}});
     rigFile["root"]["children"].push_back(body);
     writeFile(rig, rigFile);
     writeMeta(rig, "7123456789abcdef0123456789abcdef");
@@ -886,7 +887,7 @@ int main()
     const std::string craneBefore = spelled(R"({
   "formatVersion": 2,
   "root": {
-    "NameComponent": {
+    "sfs::NameComponent": {
       "name": "Crane"
     },
     "PartsComponent": {
@@ -901,7 +902,7 @@ int main()
             "SocketComponent": {}
           },
           "BODY": {
-            "TransformComponent": {
+            "sfs::TransformComponent": {
               "position": [0.0, 0.5, 0.0]
             },
             "PartsComponent": {
@@ -913,7 +914,7 @@ int main()
         "$added": [
           {
             "$parent": "BODY",
-            "NameComponent": {
+            "sfs::NameComponent": {
               "name": "Lamp"
             },
             "FittingsComponent": {
@@ -924,17 +925,17 @@ int main()
       },
       {
         "$id": 2,
-        "NameComponent": {
+        "sfs::NameComponent": {
           "name": "Hook"
         },
         "FittingsComponent": {}
       },
       {
         "$id": 3,
-        "NameComponent": {
+        "sfs::NameComponent": {
           "name": "Cab"
         },
-        "MeshRendererComponent": {
+        "sfs::MeshRendererComponent": {
           "mesh": "builtin:cube"
         }
       }
@@ -945,7 +946,7 @@ int main()
     const std::string craneFilled = spelled(R"({
   "formatVersion": 2,
   "root": {
-    "NameComponent": {
+    "sfs::NameComponent": {
       "name": "Crane"
     },
     "PartsComponent": {
@@ -960,7 +961,7 @@ int main()
             "SocketComponent": {}
           },
           "BODY": {
-            "TransformComponent": {
+            "sfs::TransformComponent": {
               "position": [0.0, 0.5, 0.0]
             },
             "PartsComponent": {
@@ -972,7 +973,7 @@ int main()
         "$added": [
           {
             "$parent": "BODY",
-            "NameComponent": {
+            "sfs::NameComponent": {
               "name": "Lamp"
             },
             "FittingsComponent": {
@@ -984,7 +985,7 @@ int main()
       },
       {
         "$id": 2,
-        "NameComponent": {
+        "sfs::NameComponent": {
           "name": "Hook"
         },
         "FittingsComponent": {
@@ -993,10 +994,10 @@ int main()
       },
       {
         "$id": 3,
-        "NameComponent": {
+        "sfs::NameComponent": {
           "name": "Cab"
         },
-        "MeshRendererComponent": {
+        "sfs::MeshRendererComponent": {
           "mesh": "builtin:cube"
         }
       }
@@ -1011,10 +1012,10 @@ int main()
     const std::string winchBefore = R"({
   "formatVersion": 2,
   "root": {
-    "NameComponent": {
+    "sfs::NameComponent": {
       "name": "Winch"
     },
-    "Transform3DComponent": {
+    "sfs::TransformComponent": {
       "position": [0.0, 0.0, 0.0]
     },
     "FittingsComponent": {
@@ -1026,17 +1027,17 @@ int main()
     "children": [
       {
         "$id": 1,
-        "NameComponent": {
+        "sfs::NameComponent": {
           "name": "Drum"
         },
-        "Transform3DComponent": {
+        "sfs::TransformComponent": {
           "position": [0.0, 1.0, 0.0]
         },
         "SocketComponent": {}
       },
       {
         "$id": 2,
-        "NameComponent": {
+        "sfs::NameComponent": {
           "name": "Arm"
         }
       }
@@ -1047,10 +1048,10 @@ int main()
     const std::string winchFilled = R"({
   "formatVersion": 2,
   "root": {
-    "NameComponent": {
+    "sfs::NameComponent": {
       "name": "Winch"
     },
-    "Transform3DComponent": {
+    "sfs::TransformComponent": {
       "position": [0.0, 0.0, 0.0]
     },
     "FittingsComponent": {
@@ -1063,17 +1064,17 @@ int main()
     "children": [
       {
         "$id": 1,
-        "NameComponent": {
+        "sfs::NameComponent": {
           "name": "Drum"
         },
-        "Transform3DComponent": {
+        "sfs::TransformComponent": {
           "position": [0.0, 1.0, 0.0]
         },
         "SocketComponent": {}
       },
       {
         "$id": 2,
-        "NameComponent": {
+        "sfs::NameComponent": {
           "name": "Arm"
         }
       }

@@ -25,8 +25,9 @@
 #include "engine/runtime/serialization/sceneOverride.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
 #include "engine/runtime/systems/audioSystem.h"
-#include "engine/runtime/systems/deformationSystem.h"
+#include "engine/runtime/systems/groundSystem.h"
 #include "engine/runtime/systems/prefabSystem.h"
+#include "engine/runtime/systems/wheelSystem.h"
 
 #include <glm/glm/ext/vector_float3.hpp>
 #include <nlohmann/json.hpp>
@@ -112,10 +113,10 @@ void StandardScene::onInit()
   auto& decals = m_render->withModule<DecalModule>(assetStore(), renderer);
   m_render->withModule<ParticleModule>(assetStore()).enableStains(decals);
   m_render->withModule<UiModule>(*this);
-  // Deformers press deformable surfaces (drawn by DeformationModule): before
-  // any game system, so each step presses what moved up to the end of the
-  // last.
-  addSystem<DeformationSystem>(m_render->meshes(), assetStore());
+  // The ground's state and the wheels on it: before any game system, so each
+  // step presses what moved up to the end of the last.
+  addSystem<GroundSystem>();
+  addSystem<WheelSystem>();
   // Animators pose their joints and skinned meshes (drawn by MeshModule).
   addSystem<AnimationSystem>(m_render->meshes(), assetStore());
   // Prefab copies made while the game runs (needs the render system's meshes).

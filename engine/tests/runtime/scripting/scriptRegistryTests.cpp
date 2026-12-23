@@ -76,7 +76,7 @@ struct World
 void registerTestScripts()
 {
   ScriptType tick;
-  tick.name = "TickSystem";
+  tick.key = "TickSystem";
   tick.module = "test";
   tick.kind = ScriptType::Kind::System;
   tick.addSystem = [](Scene& scene) -> System&
@@ -84,7 +84,7 @@ void registerTestScripts()
   scripts().add(tick);
 
   ScriptType counting;
-  counting.name = "CountingService";
+  counting.key = "CountingService";
   counting.module = "test";
   counting.kind = ScriptType::Kind::Service;
   counting.addService = [](Scene& scene) -> Service&
@@ -92,7 +92,7 @@ void registerTestScripts()
   scripts().add(counting);
 
   ScriptType mover;
-  mover.name = "Mover";
+  mover.key = "Mover";
   mover.module = "test";
   mover.kind = ScriptType::Kind::GameObject;
   mover.createObject = []() -> std::unique_ptr<GameObject>
@@ -100,7 +100,7 @@ void registerTestScripts()
   scripts().add(mover);
 
   reflect::TypeInfo moverType;
-  moverType.name = "Mover";
+  moverType.key = "Mover";
   moverType.module = "test";
   moverType.kind = reflect::TypeKind::GameObject;
   reflect::FieldInfo speed;
@@ -216,13 +216,13 @@ int main()
   {
     ScriptRegistry registry;
     ScriptType a;
-    a.name = "A";
+    a.key = "A";
     a.module = "game";
     ScriptType b;
-    b.name = "B";
+    b.key = "B";
     b.module = "other";
     ScriptType c;
-    c.name = "C";
+    c.key = "C";
     c.module = "game";
     c.kind = ScriptType::Kind::Service;
     registry.add(a);

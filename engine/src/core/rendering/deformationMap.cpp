@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -27,6 +28,12 @@ namespace
 {
 
 constexpr int TILE_TEXELS = DeformationMap::TILE * DeformationMap::TILE;
+// A tile's side as a power of two: a texel's tile is its index shifted down
+// by it, whichever side of the origin it's on.
+constexpr int TILE_SHIFT = 6;
+static_assert(DeformationMap::TILE == 1 << TILE_SHIFT);
+// Texels settleAll() looks over at once for any too steep.
+constexpr int SETTLE_BLOCK = 8;
 // Offsets nearer 0 than this (metres) are flat ground.
 constexpr float FLAT = 0.0005f;
 // A texel the deformer's underside is within this of (metres) is under it:
@@ -59,11 +66,6 @@ struct PressScratch
 // None found yet: a texel index far beyond any grid's.
 constexpr int FAR_AWAY = std::numeric_limits<int>::max() / 4;
 
-int floorDiv(int value, int by)
-{
-  return value >= 0 ? value / by : -((-value + by - 1) / by);
-}
-
 PressScratch& pressScratch()
 {
   thread_local PressScratch scratch;
@@ -80,7 +82,7 @@ int distance2(glm::ivec2 a, glm::ivec2 b)
 // One sweep of nearestPressed()'s distance transform, `step` 1 from the first
 // row and column, -1 from the last: each texel takes its neighbours' nearest
 // (the one before it in its row, and the three beside it in the row before)
-// where nearer than its own.
+// where nearer than its own. A pressed one is its own nearest already.
 void sweepNearest(std::vector<glm::ivec2>& source, glm::ivec2 size, int step)
 {
   const int y0 = step > 0 ? 0 : size.y - 1;
@@ -98,6 +100,10 @@ void sweepNearest(std::vector<glm::ivec2>& source, glm::ivec2 size, int step)
     {
       const glm::ivec2 here(x, y);
       glm::ivec2& best = row[x];
+
+      if (best == here)
+        continue;
+
       int bestDistance = best.x == FAR_AWAY ? 0 : distance2(here, best);
       const auto consider = [&](glm::ivec2 theirs)
       {
@@ -160,10 +166,8 @@ void nearestPressed(const std::vector<uint8_t>& pressed,
 // A texel's index in its tile.
 int indexInTile(glm::ivec2 texel)
 {
-  const glm::ivec2 tile(floorDiv(texel.x, DeformationMap::TILE),
-                        floorDiv(texel.y, DeformationMap::TILE));
-  const glm::ivec2 local = texel - tile * DeformationMap::TILE;
-  return local.y * DeformationMap::TILE + local.x;
+  constexpr int WITHIN = DeformationMap::TILE - 1;
+  return ((texel.y & WITHIN) << TILE_SHIFT) + (texel.x & WITHIN);
 }
 
 // How much of the soil pushed out rises at a texel `distance` from its
@@ -181,9 +185,9 @@ float riseWeight(float distance,
 
   if (moving > 1e-6f)
   {
-    const glm::vec2 out = -glm::vec2(from) / std::max(distance, 1e-6f);
+    const glm::vec2 out = -glm::vec2(from) / glm::max(distance, 1e-6f);
     weight *=
-        std::clamp(1.0f - 1.25f * std::abs(glm::dot(out, heading)), 0.0f, 1.0f);
+        glm::clamp(1.0f - 1.25f * std::abs(glm::dot(out, heading)), 0.0f, 1.0f);
   }
 
   return weight;
@@ -193,8 +197,8 @@ float riseWeight(float distance,
 // they're steeper than `most` (a texel's rise), but not between two held
 // ones, nor where both are below `floor`: half the excess each way (all of
 // it into or out of the free one beside a held one), and a little less, so
-// it settles.
-void settle(std::vector<float>& height,
+// it settles. Whether it moved any.
+bool settle(std::vector<float>& height,
             const std::vector<uint8_t>& held,
             std::size_t a,
             std::size_t b,
@@ -204,8 +208,8 @@ void settle(std::vector<float>& height,
   const float drop = height[a] - height[b];
 
   if (std::abs(drop) <= most || (held[a] && held[b]) ||
-      std::max(height[a], height[b]) < floor)
-    return;
+      glm::max(height[a], height[b]) < floor)
+    return false;
 
   float move = (std::abs(drop) - most) * 0.4f * (drop > 0 ? 1.0f : -1.0f);
 
@@ -217,10 +221,34 @@ void settle(std::vector<float>& height,
 
   if (!held[b])
     height[b] += move;
+
+  return true;
+}
+
+// Whether settle() might move any of SETTLE_BLOCK texels of slump()'s heights
+// from `here`, each with the one after it and the one beside it in the next
+// row (`next`): any pair of them too steep, and not both below `floor`.
+bool steepIn(const float* here, const float* next, float most, float floor)
+{
+  int steep = 0;
+
+  for (int k = 0; k < SETTLE_BLOCK; ++k)
+  {
+    const float a = here[k];
+    const float along = here[k + 1];
+    const float across = next[k];
+    const int above = a >= floor;
+    steep |= (std::abs(a - along) > most) & (above | (along >= floor));
+    steep |= (std::abs(a - across) > most) & (above | (across >= floor));
+  }
+
+  return steep != 0;
 }
 
 // slump()'s heights (`size` texels) evened out a few times over: each texel
-// with the one after it along x, then along y (settle()).
+// with the one after it along x, then along y (settle()). Most of the ground
+// round a press lies even, so it's looked over a block at a time and only
+// blocks with something to move are gone through.
 void settleAll(std::vector<float>& height,
                const std::vector<uint8_t>& held,
                glm::ivec2 size,
@@ -230,20 +258,42 @@ void settleAll(std::vector<float>& height,
   const std::size_t across = std::size_t(size.x);
 
   for (int pass = 0; pass < 3; ++pass)
+  {
+    bool moved = false;
+
     for (int y = 0; y < size.y; ++y)
     {
       const std::size_t row = std::size_t(y) * across;
       const bool lastRow = y + 1 >= size.y;
 
-      for (std::size_t x = 0; x < across; ++x)
+      for (std::size_t x = 0; x < across;)
       {
-        if (x + 1 < across)
-          settle(height, held, row + x, row + x + 1, most, floor);
+        const std::size_t end = glm::min(x + SETTLE_BLOCK, across);
 
-        if (!lastRow)
-          settle(height, held, row + x, row + x + across, most, floor);
+        // The last row and column have nothing after them to look at.
+        if (!lastRow && end < across && end - x == SETTLE_BLOCK &&
+            !steepIn(&height[row + x], &height[row + x + across], most, floor))
+        {
+          x = end;
+          continue;
+        }
+
+        for (; x < end; ++x)
+        {
+          if (x + 1 < across)
+            moved |= settle(height, held, row + x, row + x + 1, most, floor);
+
+          if (!lastRow)
+            moved |=
+                settle(height, held, row + x, row + x + across, most, floor);
+        }
       }
     }
+
+    // Nothing moved, so nothing would next time either.
+    if (!moved)
+      return;
+  }
 }
 
 } // namespace
@@ -261,8 +311,8 @@ float redAt(const TextureData& image, glm::vec2 uv)
   const glm::vec2 f = at - glm::vec2(low);
   const auto texel = [&](int x, int y)
   {
-    x = std::clamp(x, 0, static_cast<int>(image.width) - 1);
-    y = std::clamp(y, 0, static_cast<int>(image.height) - 1);
+    x = glm::clamp(x, 0, static_cast<int>(image.width) - 1);
+    y = glm::clamp(y, 0, static_cast<int>(image.height) - 1);
     return image.rgba[(std::size_t(y) * image.width + x) * 4] / 255.0f;
   };
   return glm::mix(
@@ -350,7 +400,7 @@ void putFloat(std::vector<uint8_t>& out, float value)
 
 } // namespace
 
-DeformationMap::DeformationMap(float texel) : m_texel(std::max(texel, 1e-3f)) {}
+DeformationMap::DeformationMap(float texel) : m_texel(glm::max(texel, 1e-3f)) {}
 
 glm::vec2 DeformationMap::centerOf(glm::ivec2 texel) const
 {
@@ -364,7 +414,7 @@ glm::ivec2 DeformationMap::texelOf(glm::vec2 point) const
 
 glm::ivec2 DeformationMap::tileOf(glm::ivec2 texel)
 {
-  return {floorDiv(texel.x, TILE), floorDiv(texel.y, TILE)};
+  return {texel.x >> TILE_SHIFT, texel.y >> TILE_SHIFT};
 }
 
 int64_t DeformationMap::keyOf(glm::ivec2 tile)
@@ -427,88 +477,6 @@ float DeformationMap::at(glm::ivec2 texel, Cursor& cursor)
   }
 
   return cursor.tile ? (*cursor.tile)[indexInTile(texel)] : 0.0f;
-}
-
-void DeformationMap::clear(glm::vec2 low, glm::vec2 high)
-{
-  const glm::vec2 corners[4] = {low, {high.x, low.y}, high, {low.x, high.y}};
-  clear(corners);
-}
-
-void DeformationMap::clear(std::span<const glm::vec2> polygon)
-{
-  if (polygon.size() < 3)
-    return;
-
-  glm::vec2 low = polygon[0];
-  glm::vec2 high = polygon[0];
-
-  for (const glm::vec2& p : polygon)
-  {
-    low = glm::min(low, p);
-    high = glm::max(high, p);
-  }
-
-  const auto inside = [&](glm::vec2 p)
-  {
-    bool in = false;
-
-    for (std::size_t i = 0, j = polygon.size() - 1; i < polygon.size(); j = i++)
-    {
-      const glm::vec2 a = polygon[i];
-      const glm::vec2 b = polygon[j];
-
-      if ((a.y > p.y) != (b.y > p.y) &&
-          p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
-        in = !in;
-    }
-
-    return in;
-  };
-  const glm::ivec2 from = tileOf(texelOf(low));
-  const glm::ivec2 to = tileOf(texelOf(high));
-  std::vector<glm::ivec2> touched;
-
-  for (int ty = from.y; ty <= to.y; ++ty)
-    for (int tx = from.x; tx <= to.x; ++tx)
-    {
-      Tile* tile = tileAt({tx, ty});
-
-      if (!tile)
-        continue;
-
-      bool any = false;
-
-      for (int y = 0; y < TILE; ++y)
-        for (int x = 0; x < TILE; ++x)
-        {
-          float& value = (*tile)[y * TILE + x];
-
-          if (value != 0.0f &&
-              inside(centerOf(glm::ivec2(tx, ty) * TILE + glm::ivec2(x, y))))
-          {
-            value = 0.0f;
-            any = true;
-          }
-        }
-
-      if (any)
-      {
-        markChanged(keyOf({tx, ty}));
-        touched.push_back({tx, ty});
-      }
-    }
-
-  dropFlat(touched);
-}
-
-void DeformationMap::clearAll()
-{
-  for (const auto& [key, tile] : m_tiles)
-    markChanged(key);
-
-  m_tiles.clear();
-  m_deepest = 0.0f;
 }
 
 void DeformationMap::dropFlat(std::span<const glm::ivec2> tiles)
@@ -602,48 +570,13 @@ bool DeformationMap::load(std::span<const uint8_t> bytes)
     return false;
 
   m_texel = texel;
-  m_deepest = std::min(deepest, 0.0f);
+  m_deepest = glm::min(deepest, 0.0f);
   m_tiles = std::move(read);
 
   for (const auto& [key, tile] : m_tiles)
     markChanged(key);
 
   return true;
-}
-
-std::vector<float>
-DeformationMap::lowestOver(glm::vec2 origin, float texel, glm::ivec2 size) const
-{
-  std::vector<float> out(
-      std::size_t(std::max(size.x, 0)) * std::max(size.y, 0), 0.0f);
-
-  if (out.empty() || texel <= 0.0f)
-    return out;
-
-  for (const auto& [key, tile] : m_tiles)
-  {
-    const glm::ivec2 corner = tileOfKey(key) * TILE;
-
-    for (int y = 0; y < TILE; ++y)
-      for (int x = 0; x < TILE; ++x)
-      {
-        const float value = tile[y * TILE + x];
-
-        if (value >= 0.0f)
-          continue;
-
-        const glm::ivec2 at(
-            glm::floor((centerOf(corner + glm::ivec2(x, y)) - origin) / texel));
-
-        if (at.x < 0 || at.y < 0 || at.x >= size.x || at.y >= size.y)
-          continue;
-
-        float& lowest = out[std::size_t(at.y) * size.x + at.x];
-        lowest = std::min(lowest, value);
-      }
-  }
-
-  return out;
 }
 
 DeformationMap::Tile& DeformationMap::makeTile(glm::ivec2 tile)
@@ -656,17 +589,13 @@ DeformationMap::Tile& DeformationMap::makeTile(glm::ivec2 tile)
   return made;
 }
 
-void DeformationMap::markChanged(int64_t key)
-{
-  m_changed.insert(key);
-  m_revised.insert(key);
-}
+void DeformationMap::markChanged(int64_t key) { m_changed.insert(key); }
 
 float DeformationMap::press(const Footprint& footprint,
                             const PressSettings& settings)
 {
-  const std::size_t count = std::size_t(std::max(footprint.size.x, 0)) *
-                            std::max(footprint.size.y, 0);
+  const std::size_t count = std::size_t(glm::max(footprint.size.x, 0)) *
+                            glm::max(footprint.size.y, 0);
 
   if (footprint.empty() || footprint.target.size() != count)
     return 0.0f;
@@ -695,7 +624,7 @@ float DeformationMap::press(const Footprint& footprint,
       const glm::ivec2 texel = footprint.from + glm::ivec2(x, y);
       const float now = at(texel, cursor);
       const float cover = footprint.coverage.size() == count
-                              ? std::clamp(footprint.coverage[i], 0.0f, 1.0f)
+                              ? glm::clamp(footprint.coverage[i], 0.0f, 1.0f)
                               : 1.0f;
 
       if (target > now + UNDER)
@@ -705,8 +634,8 @@ float DeformationMap::press(const Footprint& footprint,
         under[i] = 1;
 
       // Part of it pressed: part way down.
-      target = std::max(
-          now + (std::min(target, now) - now) * cover, -DEEPEST_DEFORMATION);
+      target = glm::max(
+          now + (glm::min(target, now) - now) * cover, -DEEPEST_DEFORMATION);
 
       if (target >= now)
         continue;
@@ -747,7 +676,7 @@ void DeformationMap::pushUp(const Footprint& footprint,
   // most near the edge and to the sides of the way it's going, not into
   // ruts or under the deformer itself.
   const int reach =
-      std::max(1, static_cast<int>(std::lround(settings.ridgeWidth / m_texel)));
+      glm::max(1, static_cast<int>(std::lround(settings.ridgeWidth / m_texel)));
   const float moving = glm::length(settings.motion);
   const glm::vec2 heading =
       moving > 1e-6f ? settings.motion / moving : glm::vec2(0.0f);
@@ -805,21 +734,21 @@ void DeformationMap::pushUp(const Footprint& footprint,
   if (total <= 0.0f)
     return;
 
-  const float share = pressedOut * std::clamp(settings.ridge, 0.0f, 1.0f);
+  const float share = pressedOut * glm::clamp(settings.ridge, 0.0f, 1.0f);
 
   for (const Rise& rise : rises)
   {
     const float now = at(rise.texel, cursor);
     set(rise.texel,
-        std::min(now + share * rise.weight / total, settings.ridgeMost),
+        glm::min(now + share * rise.weight / total, settings.ridgeMost),
         cursor);
   }
 }
 
 void DeformationMap::relax(float smooth, float fade)
 {
-  smooth = std::clamp(smooth, 0.0f, 1.0f);
-  fade = std::clamp(fade, 0.0f, 1.0f);
+  smooth = glm::clamp(smooth, 0.0f, 1.0f);
+  fade = glm::clamp(fade, 0.0f, 1.0f);
 
   if ((smooth <= 0.0f && fade <= 0.0f) || m_tiles.empty())
     return;
@@ -865,7 +794,7 @@ void DeformationMap::relax(float smooth, float fade)
 void DeformationMap::relax(std::span<const glm::ivec2> tiles,
                            std::span<const glm::vec4> corners)
 {
-  const std::size_t count = std::min(tiles.size(), corners.size());
+  const std::size_t count = glm::min(tiles.size(), corners.size());
   std::vector<glm::ivec2> done;
   Tile out(TILE_TEXELS);
 
@@ -874,7 +803,7 @@ void DeformationMap::relax(std::span<const glm::ivec2> tiles,
     const glm::vec4 c =
         glm::clamp(corners[t], glm::vec4(0.0f), glm::vec4(1.0f));
 
-    if (std::max(std::max(c.x, c.y), std::max(c.z, c.w)) <= 0.0f)
+    if (glm::max(glm::max(c.x, c.y), glm::max(c.z, c.w)) <= 0.0f)
       continue;
 
     Tile* tile = tileAt(tiles[t]);
@@ -1010,8 +939,35 @@ void DeformationMap::set(glm::ivec2 texel, float offset)
 
   Tile& into = existing ? *existing : makeTile(tile);
   into[indexInTile(texel)] = offset;
-  m_deepest = std::min(m_deepest, offset);
+  m_deepest = glm::min(m_deepest, offset);
   markChanged(keyOf(tile));
+}
+
+void DeformationMap::readRow(glm::ivec2 from,
+                             int count,
+                             float* out,
+                             Cursor& cursor)
+{
+  for (int x = 0; x < count;)
+  {
+    // As far as the end of the tile it's in.
+    const glm::ivec2 texel(from.x + x, from.y);
+    const glm::ivec2 tile = tileOf(texel);
+    const int run = glm::min((tile.x + 1) * TILE - texel.x, count - x);
+
+    if (const int64_t key = keyOf(tile); key != cursor.key)
+    {
+      cursor.key = key;
+      cursor.tile = tileAt(tile);
+    }
+
+    if (cursor.tile)
+      std::copy_n(cursor.tile->begin() + indexInTile(texel), run, out + x);
+    else
+      std::fill_n(out + x, run, 0.0f);
+
+    x += run;
+  }
 }
 
 void DeformationMap::set(glm::ivec2 texel, float offset, Cursor& cursor)
@@ -1032,7 +988,7 @@ void DeformationMap::set(glm::ivec2 texel, float offset, Cursor& cursor)
     cursor.tile = &makeTile(tile);
 
   (*cursor.tile)[indexInTile(texel)] = offset;
-  m_deepest = std::min(m_deepest, offset);
+  m_deepest = glm::min(m_deepest, offset);
 
   if (cursor.changed != key)
   {
@@ -1052,7 +1008,7 @@ void DeformationMap::slump(const Footprint& footprint,
   // lower, a few times over: walls a texel apart a rut's depth high would
   // stand in steps, and soil doesn't. What's under the deformer is held.
   const int margin =
-      std::max(
+      glm::max(
           1, static_cast<int>(std::lround(settings.ridgeWidth / m_texel))) +
       2;
   const glm::ivec2 from = footprint.from + first - margin;
@@ -1061,23 +1017,29 @@ void DeformationMap::slump(const Footprint& footprint,
   std::vector<float>& height = scratch.height;
   std::vector<uint8_t>& held = scratch.held;
   height.resize(std::size_t(size.x) * size.y);
-  held.resize(height.size());
+  held.assign(height.size(), 0);
   Cursor cursor;
 
+  // The rectangle's place in the footprint, and the columns they share.
+  const glm::ivec2 in = first - margin;
+  const int shared = glm::max(-in.x, 0);
+  const int sharedEnd = glm::min(footprint.size.x - in.x, size.x);
+
   for (int y = 0; y < size.y; ++y)
-    for (int x = 0; x < size.x; ++x)
-    {
-      const std::size_t i = std::size_t(y) * size.x + x;
-      height[i] = at(from + glm::ivec2(x, y), cursor);
-      const glm::ivec2 in = glm::ivec2(x, y) + first - margin;
-      held[i] = in.x >= 0 && in.y >= 0 && in.x < footprint.size.x &&
-                in.y < footprint.size.y &&
-                under[std::size_t(in.y) * footprint.size.x + in.x];
-    }
+  {
+    const std::size_t row = std::size_t(y) * size.x;
+    readRow(from + glm::ivec2(0, y), size.x, &height[row], cursor);
+
+    if (const int inY = in.y + y; inY >= 0 && inY < footprint.size.y)
+      std::copy_n(under.begin() + std::ptrdiff_t(inY) * footprint.size.x +
+                      in.x + shared,
+                  sharedEnd - shared,
+                  held.begin() + row + shared);
+  }
 
   std::vector<float>& was = scratch.was;
   was.assign(height.begin(), height.end());
-  const float most = std::max(settings.steepest, 0.1f) * m_texel;
+  const float most = glm::max(settings.steepest, 0.1f) * m_texel;
   // A tyre's: the floor it's on (the bottom `tread` of it) left alone.
   float floor = -std::numeric_limits<float>::infinity();
 
@@ -1093,7 +1055,7 @@ void DeformationMap::slump(const Footprint& footprint,
 
       if (std::abs(height[i] - was[i]) > 1e-5f)
         set(from + glm::ivec2(x, y),
-            std::max(height[i], -DEEPEST_DEFORMATION),
+            glm::max(height[i], -DEEPEST_DEFORMATION),
             cursor);
     }
 }
@@ -1161,18 +1123,6 @@ void DeformationMap::takeChanged(std::vector<glm::ivec2>& out)
     out.push_back(tileOfKey(key));
 
   m_changed.clear();
-}
-
-std::vector<glm::ivec2> DeformationMap::takeRevised()
-{
-  std::vector<glm::ivec2> out;
-  out.reserve(m_revised.size());
-
-  for (const int64_t key : m_revised)
-    out.push_back(tileOfKey(key));
-
-  m_revised.clear();
-  return out;
 }
 
 DeformationMap::Tile* DeformationMap::tileAt(glm::ivec2 tile)

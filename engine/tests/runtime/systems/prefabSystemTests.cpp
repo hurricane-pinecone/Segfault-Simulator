@@ -59,27 +59,27 @@ struct Project
     std::ofstream(folder / "prefabs" / "tree.prefab") << R"({
       "formatVersion": 1,
       "root": {
-        "NameComponent": {"name": "Tree"},
-        "TransformComponent": {"position": [0, 0, 0]},
-        "CapsuleCollider3DComponent": {"radius": 0.5, "height": 4.0,
+        "sfs::NameComponent": {"name": "Tree"},
+        "sfs::TransformComponent": {"position": [0, 0, 0]},
+        "sfs::CapsuleCollider3DComponent": {"radius": 0.5, "height": 4.0,
                                        "offset": [0, 0, 2]},
-        "ScriptComponent": {"script": "Counter"},
-        "children": [{"$id": 1, "NameComponent": {"name": "Crown"},
-                      "TransformComponent": {"position": [0, 0, 5]},
-                      "ScriptComponent": {"script": "Counter"}}]}})";
+        "sfs::ScriptComponent": {"script": "Counter"},
+        "children": [{"$id": 1, "sfs::NameComponent": {"name": "Crown"},
+                      "sfs::TransformComponent": {"position": [0, 0, 5]},
+                      "sfs::ScriptComponent": {"script": "Counter"}}]}})";
     std::ofstream(folder / "prefabs" / "post.prefab") << R"({
       "formatVersion": 1,
-      "root": {"NameComponent": {"name": "Post"}}})";
+      "root": {"sfs::NameComponent": {"name": "Post"}}})";
     // A camera that follows its own child, and one whose target is gone.
     std::ofstream(folder / "prefabs" / "follower.prefab") << R"({
       "formatVersion": 2,
-      "root": {"NameComponent": {"name": "Follower"},
-               "CameraFollowComponent": {"target": "1"},
-               "children": [{"$id": 1, "NameComponent": {"name": "Dog"}}]}})";
+      "root": {"sfs::NameComponent": {"name": "Follower"},
+               "sfs::CameraFollowComponent": {"target": "1"},
+               "children": [{"$id": 1, "sfs::NameComponent": {"name": "Dog"}}]}})";
     std::ofstream(folder / "prefabs" / "lost.prefab") << R"({
       "formatVersion": 2,
-      "root": {"NameComponent": {"name": "Lost"},
-               "CameraFollowComponent": {"target": "8"}}})";
+      "root": {"sfs::NameComponent": {"name": "Lost"},
+               "sfs::CameraFollowComponent": {"target": "8"}}})";
     const AssetDatabase database(folder,
                                  AssetDatabase::Mode::ReadWrite,
                                  AssetDatabase::projectFolders());
@@ -148,7 +148,7 @@ TransformComponent at(glm::vec3 position, float yaw = 0.0f, float scale = 1.0f)
 
 int main()
 {
-  scripts().add({.name = "Counter",
+  scripts().add({.key = "Counter",
                  .kind = ScriptType::Kind::GameObject,
                  .createObject = []() -> std::unique_ptr<GameObject>
                  { return std::make_unique<Counter>(); }});

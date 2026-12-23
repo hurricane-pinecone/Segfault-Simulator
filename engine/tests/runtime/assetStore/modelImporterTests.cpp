@@ -1057,16 +1057,17 @@ int main()
     const nlohmann::json machine = {
         {"formatVersion", 1},
         {"root",
-         {{"NameComponent", {{"name", "Machine"}}},
+         {{"sfs::NameComponent", {{"name", "Machine"}}},
           {"children",
            {{{"$id", 1},
              {"$prefab", model},
              {"$overrides",
-              {{"2", {{"TransformComponent", {{"position", {0, 0, 2}}}}}}}},
+              {{"2",
+                {{"sfs::TransformComponent", {{"position", {0, 0, 2}}}}}}}},
              {"$removed", {"4"}},
              {"$added",
               {{{"$parent", "3"},
-                {"NameComponent", {{"name", "Glove"}}}}}}}}}}}};
+                {"sfs::NameComponent", {{"name", "Glove"}}}}}}}}}}}};
     SceneSerializer serializer(reflect::types(), &render.meshes());
     serializer.setPrefabSource(
         [&](std::string_view name) -> std::optional<nlohmann::json>
@@ -1083,7 +1084,8 @@ int main()
         {"entities",
          {{{"$prefab", "asset:machine"},
            {"$overrides",
-            {{"1/5", {{"TransformComponent", {{"position", {0, 0, 5}}}}}}}}}}}};
+            {{"1/5",
+              {{"sfs::TransformComponent", {{"position", {0, 0, 5}}}}}}}}}}}};
     CHECK(serializer.load(saved, scene));
     scene.update(0.0);
     const auto find = [&](const std::string& name)

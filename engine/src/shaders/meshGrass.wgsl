@@ -91,8 +91,8 @@ struct BladeOut {
 // The splat map of the terrain the grass grows on (its ground's material),
 // for its ground past the maps (see fs_ground; a stand-in without one).
 @group(2) @binding(8) var farSplat: texture_2d<f32>;
-// Its ground's deformation window (r: the offset, m; see grassDeformAt()).
-@group(2) @binding(9) var grassDeformMap: texture_2d<f32>;
+// Its ground's deformation windows (r: the offset, m; see grassDeformAt()).
+@group(2) @binding(9) var grassDeformMap: texture_2d_array<f32>;
 // The field it grows by (vigour; its ground's, at its vertices).
 @group(2) @binding(10) var vigourMap: texture_2d<f32>;
 

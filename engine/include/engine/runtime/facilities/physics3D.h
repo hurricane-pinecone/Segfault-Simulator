@@ -223,6 +223,14 @@ public:
    */
   glm::vec3 velocity(const EntityView& entity) const;
 
+  /**
+   * How fast a point of a dynamic body moves, its spin counted.
+   * @param entity the body's entity
+   * @param point the point, in world space
+   * @return world units a second; zero for no dynamic body
+   */
+  glm::vec3 velocityAt(const EntityView& entity, const glm::vec3& point) const;
+
   /** Earth's standard gravity, m/s^2: sfs::STANDARD_GRAVITY (gravity.h). */
   static constexpr float STANDARD_GRAVITY = sfs::STANDARD_GRAVITY;
 

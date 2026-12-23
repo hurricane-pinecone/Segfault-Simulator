@@ -1,5 +1,6 @@
 #include "scripting/fieldMigration.h"
 
+#include "engine/core/components/scriptComponent.h"
 #include "engine/core/reflection/reflection.h"
 
 #include <nlohmann/json.hpp>
@@ -52,7 +53,7 @@ Field fieldOf(const sfs::reflect::FieldInfo& info)
   }
 
   if (held->structType)
-    field.valueType = held->structType->name;
+    field.valueType = held->structType->key;
   else if (held->enumType)
     field.valueType = held->enumType->name;
 
@@ -425,8 +426,8 @@ bool walk(json& data, const Changes& changes, const TypeChanges& unnamedScript)
         changed |=
             rewriteValuesOf(value, key, changes.componentValues, changes);
 
-        if (key == "ScriptComponent" && value.contains("script") &&
-            value["script"].is_string())
+        if (key == sfs::reflect::keyOf<sfs::ScriptComponent>() &&
+            value.contains("script") && value["script"].is_string())
           if (const auto renamed = changes.renamedScripts.find(
                   value["script"].get<std::string>());
               renamed != changes.renamedScripts.end())
@@ -435,7 +436,8 @@ bool walk(json& data, const Changes& changes, const TypeChanges& unnamedScript)
             changed = true;
           }
 
-        if (key == "ScriptComponent" && value.contains("fields"))
+        if (key == sfs::reflect::keyOf<sfs::ScriptComponent>() &&
+            value.contains("fields"))
         {
           const json& script =
               value.contains("script") ? value["script"] : json();
@@ -577,7 +579,7 @@ Layouts layoutsOf(const sfs::reflect::TypeRegistry& registry,
     if (type.module != module)
       continue;
 
-    Layout layout{type.name, type.kind, {}};
+    Layout layout{type.key, type.kind, {}};
     layout.fields.reserve(type.fields.size());
 
     for (const sfs::reflect::FieldInfo& field : type.fields)

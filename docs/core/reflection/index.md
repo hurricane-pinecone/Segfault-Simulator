@@ -40,8 +40,9 @@ These rules decide what is reflected:
   `[[sfs::component]]`, wherever it's declared and however many share a
   header, so one header can declare a concern's small components together.
   One with no data at all is a [tag](#tags), marked `[[sfs::tag]]` instead. A
-  marked type can't have a base (components aren't extended by inheritance:
-  that's an error), and one nested in a class or a function, or a template,
+  marked type may [derive from another
+  component](../ecs/index.md#component-inheritance), and from nothing else.
+  One nested in a class or a function, or a template,
   is warned about and not registered. A type with no base and no marker is
   plain data: never registered, and its fields aren't read.
 - **Scripts with an engine base:** a type deriving from `sfs::GameObject` is a
@@ -53,11 +54,15 @@ These rules decide what is reflected:
   declares `SpawnSystem`. A type deriving from another reflected type
   (`struct TruckSpec : sfs::VehicleSpec`) is that type's kind with the base's
   fields first (`TypeInfo::base`, each `FieldInfo::owner`,
-  `TypeRegistry::isA()` / `chain()`); for now only scriptable objects may.
+  `TypeRegistry::isA()` / `chain()`). Scriptable objects and components may;
+  a field with the name of one of its base's is an error, and not reflected.
 - **Fields:** public data members are reflected, in the same way Unity
   serializes public fields. Static, `const` and function members are ignored.
-  Two types with the same name, in one header or across a build's headers,
-  are an error.
+  A type's key, which saved files name it by, is its qualified name
+  (`TypeInfo::key`: `"sfs::TransformComponent"`, `"game::Door"`, `"Door"` for
+  one in no namespace; `reflect::keyOf<T>()` in code), so types of one name in
+  different namespaces are kept apart, a game's and the engine's too. Two types
+  with the same key, in one header or across a build's headers, are an error.
 - **Events:** a struct marked `[[sfs::event_news]]`,
   `[[sfs::event_entity_news]]`, `[[sfs::event_request(...)]]` or
   `[[sfs::event_response]]` is an [event](../events/index.md) type: codegen

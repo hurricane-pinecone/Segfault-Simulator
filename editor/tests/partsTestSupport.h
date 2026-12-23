@@ -119,13 +119,13 @@ inline const sfs::reflect::TypeInfo& fittingsType()
 
 inline json named(const std::string& name, json extra = json::object())
 {
-  extra["NameComponent"] = {{"name", name}};
+  extra["sfs::NameComponent"] = {{"name", name}};
   return extra;
 }
 
 inline json moved(float z)
 {
-  return {{"TransformComponent", {{"position", {0, 0, z}}}}};
+  return {{"sfs::TransformComponent", {{"position", {0, 0, z}}}}};
 }
 
 inline Entity childNamed(const Entity& parent, const std::string& name)

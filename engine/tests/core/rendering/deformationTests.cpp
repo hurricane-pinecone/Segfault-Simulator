@@ -292,25 +292,6 @@ int main()
     CHECK(near(map.at({200, 0}), -0.09f)); // dry: as it was
   }
 
-  TEST("clearing should flatten inside the region only")
-  {
-    DeformationMap map(0.1f);
-
-    for (int x = 0; x < 20; ++x)
-      map.set({x, 0}, -0.05f);
-
-    map.clear({0.0f, -1.0f}, {1.0f, 1.0f});
-    CHECK(map.at({5, 0}) == 0.0f);
-    CHECK(near(map.at({15, 0}), -0.05f));
-    // A triangle's inside only.
-    const glm::vec2 triangle[] = {{1.0f, -1.0f}, {2.0f, -1.0f}, {1.0f, 1.0f}};
-    map.clear(triangle);
-    CHECK(map.at({11, 0}) == 0.0f);
-    CHECK(near(map.at({19, 0}), -0.05f));
-    map.clearAll();
-    CHECK(map.empty());
-  }
-
   TEST("changed tiles should be told once")
   {
     DeformationMap map;
@@ -352,16 +333,6 @@ int main()
     const std::vector<uint8_t> junk = {1, 2, 3, 4, 5, 6, 7};
     CHECK(!back.load(junk));
     CHECK(back.empty());
-  }
-
-  TEST("the lowest offset over a coarser grid should keep a narrow rut")
-  {
-    DeformationMap map(0.03f);
-    map.set(map.texelOf({0.6f, 0.6f}), -0.06f); // one texel deep
-    const std::vector<float> lowest =
-        map.lowestOver({0.0f, 0.0f}, 0.25f, {4, 4});
-    CHECK(near(lowest[2 * 4 + 2], -0.06f)); // the 0.25 m texel it's in
-    CHECK(lowest[0] == 0.0f);
   }
 
   TEST("a ground surface should give its height and UVs under a point")

@@ -3,6 +3,7 @@
 #include "assets/scriptableObjectFiles.h"
 #include "editorContext.h"
 #include "engine/core/animation/animationName.h"
+#include "engine/core/animation/animatorController.h"
 #include "engine/core/animation/animatorGraph.h"
 #include "engine/core/assets/assetDatabase.h"
 #include "engine/core/components/animatorComponent.h"
@@ -74,9 +75,8 @@ const ImU32 ARROW_TAKEN = IM_COL32(110, 210, 120, 255);
 
 const sfs::reflect::TypeInfo* controllerType()
 {
-  const sfs::reflect::TypeInfo* type =
-      sfs::reflect::types().find("AnimatorController");
-  return type ? type : sfs::reflect::types().find("sfs::AnimatorController");
+  return sfs::reflect::types().find(
+      sfs::reflect::keyOf<sfs::AnimatorController>());
 }
 
 // Where the segment from a box's centre towards `towards` leaves the box.
@@ -296,7 +296,8 @@ bool AnimatorGraphPanel::load(EditorContext& context)
   const sfs::reflect::TypeInfo* type = controllerType();
 
   if (!data || !type ||
-      data->value("type", std::string()) != "AnimatorController")
+      data->value("type", std::string()) !=
+          sfs::reflect::keyOf<sfs::AnimatorController>())
   {
     LOG_ERROR("Animator graph: " + m_name + " isn't an animator controller");
     return false;
@@ -630,8 +631,10 @@ void AnimatorGraphPanel::drawLayer(EditorContext& context)
 
   sfs::AnimatorLayer& layer = m_asset.layers[m_layer - 1];
   ImGui::SeparatorText("Layer");
-  drawReflectedFields(
-      context, "AnimatorLayer", &layer, {"joints", "states", "transitions"});
+  drawReflectedFields(context,
+                      sfs::reflect::keyOf<sfs::AnimatorLayer>(),
+                      &layer,
+                      {"joints", "states", "transitions"});
 
   // Its joints, picked from the preview's model.
   std::vector<std::string> joints;
@@ -775,7 +778,8 @@ void AnimatorGraphPanel::drawParameters(EditorContext& context)
 
     if (open)
     {
-      drawReflectedFields(context, "AnimatorParameter", &parameter);
+      drawReflectedFields(
+          context, sfs::reflect::keyOf<sfs::AnimatorParameter>(), &parameter);
 
       if (parameter.name != before)
         renameParameter(m_asset, before, parameter.name);
@@ -886,7 +890,10 @@ void AnimatorGraphPanel::drawSelection(EditorContext& context)
     sfs::AnimatorState& state = states()[selected.front() - 1];
     ImGui::SeparatorText("State");
     const std::string before = state.name;
-    drawReflectedFields(context, "AnimatorState", &state, {"position"});
+    drawReflectedFields(context,
+                        sfs::reflect::keyOf<sfs::AnimatorState>(),
+                        &state,
+                        {"position"});
 
     if (state.name != before)
       renameState(transitions(), before, state.name);
@@ -904,7 +911,8 @@ void AnimatorGraphPanel::drawSelection(EditorContext& context)
         "%s -> %s",
         transition.from.empty() ? "Any State" : transition.from.c_str(),
         transition.to.c_str());
-    drawReflectedFields(context, "AnimatorTransition", &transition);
+    drawReflectedFields(
+        context, sfs::reflect::keyOf<sfs::AnimatorTransition>(), &transition);
 
     if (ImGui::Button("Delete Transition"))
     {
@@ -1117,9 +1125,11 @@ void AnimatorGraphPanel::saveChanges(EditorContext& context)
   const sfs::SceneSerializer serializer(sfs::reflect::types(), nullptr);
   nlohmann::json fields = serializer.saveObject(*type, &m_asset);
 
-  if (fields == m_saved ||
-      !scriptableObjectFiles::write(
-          *context.assets, *record, "AnimatorController", fields))
+  if (fields == m_saved || !scriptableObjectFiles::write(
+                               *context.assets,
+                               *record,
+                               sfs::reflect::keyOf<sfs::AnimatorController>(),
+                               fields))
     return;
 
   m_saved = std::move(fields);

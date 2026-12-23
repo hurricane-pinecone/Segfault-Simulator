@@ -31,7 +31,8 @@ add_runtime_test(lifespanSystemTests systems/lifespanSystemTests.cpp)
 add_runtime_test(colliderFitTests systems/colliderFitTests.cpp)
 add_runtime_test(prefabSystemTests systems/prefabSystemTests.cpp)
 add_runtime_test(transformSystemTests systems/transformSystemTests.cpp)
-add_runtime_test(deformationSystemTests systems/deformationSystemTests.cpp)
+add_runtime_test(markGathererTests rendering/markGathererTests.cpp)
+add_runtime_test(wheelSystemTests systems/wheelSystemTests.cpp)
 add_runtime_test(gameTests game/gameTests.cpp)
 
 # navigation/

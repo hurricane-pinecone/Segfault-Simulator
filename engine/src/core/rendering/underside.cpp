@@ -35,6 +35,11 @@ constexpr float NONE = std::numeric_limits<float>::quiet_NaN();
 constexpr int SAMPLES = 4;
 // Triangles in a group of an UndersideMesh, about.
 constexpr float GROUP_TRIANGLES = 48.0f;
+// A triangle at most this many samples across has each looked at: finding
+// where its rows start and end (rowRun()) costs more.
+constexpr int NARROW = 8;
+// How far outside a triangle's edge (its weight there) a sample still counts.
+constexpr float EDGE_SLACK = -1e-4f;
 
 // What finding an underside works in, kept between calls (one for each
 // thread) so it doesn't allocate each time.
@@ -143,7 +148,7 @@ void layCorners(const glm::vec3* p, float below, const SampleGrid& grid)
       continue;
 
     float& bottom = grid.samples[std::size_t(at.y) * grid.size.x + at.x];
-    bottom = std::min(bottom, p[k].z);
+    bottom = glm::min(bottom, p[k].z);
   }
 }
 
@@ -164,7 +169,7 @@ glm::ivec2 rowRun(const Edges& edges,
   {
     if (edges.perRow[e] == 0.0f)
     {
-      if (rows[e] * edges.inverse < -1e-4f)
+      if (rows[e] * edges.inverse < EDGE_SLACK)
         to = from - 1;
 
       continue;
@@ -174,9 +179,9 @@ glm::ivec2 rowRun(const Edges& edges,
         floorToInt((rows[e] + slack) * edges.perRow[e] + edges.offset[e]);
 
     if (edges.before[e])
-      to = std::min(to, at + 1);
+      to = glm::min(to, at + 1);
     else
-      from = std::max(from, at - 1);
+      from = glm::max(from, at - 1);
   }
 
   // Its ends found edge by edge, so only those between are looked at.
@@ -185,14 +190,59 @@ glm::ivec2 rowRun(const Edges& edges,
     const float* c = column[e];
 
     if (edges.before[e])
-      while (to >= from && (rows[e] - c[to]) * edges.inverse < -1e-4f)
+      while (to >= from && (rows[e] - c[to]) * edges.inverse < EDGE_SLACK)
         --to;
     else
-      while (from <= to && (rows[e] - c[from]) * edges.inverse < -1e-4f)
+      while (from <= to && (rows[e] - c[from]) * edges.inverse < EDGE_SLACK)
         ++from;
   }
 
   return {from, to};
+}
+
+// layTriangle() for a triangle at most NARROW samples across: every sample of
+// the rectangle `first` to `last` looked at.
+void layNarrow(const glm::vec3* p,
+               float area,
+               glm::ivec2 first,
+               glm::ivec2 last,
+               const SampleGrid& grid)
+{
+  const float inverse = 1.0f / area;
+  const glm::vec2 corner[3] = {
+      glm::vec2(p[1]), glm::vec2(p[2]), glm::vec2(p[0])};
+  const glm::vec2 across[3] = {
+      corner[1] - corner[0], corner[2] - corner[1], corner[0] - corner[2]};
+  const int width = last.x - first.x + 1;
+  float column[3][NARROW];
+
+  for (int x = 0; x < width; ++x)
+  {
+    const float cx = (static_cast<float>(first.x + x) + 0.5f) * grid.half;
+
+    for (int e = 0; e < 3; ++e)
+      column[e][x] = across[e].y * (cx - corner[e].x);
+  }
+
+  for (int y = first.y; y <= last.y; ++y)
+  {
+    const float cy = (static_cast<float>(y) + 0.5f) * grid.half;
+    const float rows[3] = {across[0].x * (cy - corner[0].y),
+                           across[1].x * (cy - corner[1].y),
+                           across[2].x * (cy - corner[2].y)};
+    float* row = grid.samples + std::size_t(y - grid.origin.y) * grid.size.x +
+                 (first.x - grid.origin.x);
+
+    for (int x = 0; x < width; ++x)
+    {
+      const float w0 = (rows[0] - column[0][x]) * inverse;
+      const float w1 = (rows[1] - column[1][x]) * inverse;
+      const float w2 = (rows[2] - column[2][x]) * inverse;
+
+      if (w0 >= EDGE_SLACK && w1 >= EDGE_SLACK && w2 >= EDGE_SLACK)
+        row[x] = glm::min(row[x], w0 * p[0].z + w1 * p[1].z + w2 * p[2].z);
+    }
+  }
 }
 
 // One triangle (placed, its corners `p`) laid on the grid: each sample it's
@@ -224,6 +274,12 @@ void layTriangle(const glm::vec3* p,
 
   if (last.x < first.x || last.y < first.y)
     return;
+
+  if (last.x - first.x < NARROW)
+  {
+    layNarrow(p, area, first, last, grid);
+    return;
+  }
 
   const Edges edges = edgesOf(p, area, half);
 
@@ -261,7 +317,7 @@ void layTriangle(const glm::vec3* p,
       const float w0 = (rows[0] - column[0][x]) * edges.inverse;
       const float w1 = (rows[1] - column[1][x]) * edges.inverse;
       const float w2 = (rows[2] - column[2][x]) * edges.inverse;
-      row[x] = std::min(row[x], w0 * p[0].z + w1 * p[1].z + w2 * p[2].z);
+      row[x] = glm::min(row[x], w0 * p[0].z + w1 * p[1].z + w2 * p[2].z);
     }
   }
 }
@@ -474,9 +530,9 @@ byCell(std::span<const glm::vec3> positions,
 {
   const glm::vec3 extent = glm::max(high - low, glm::vec3(1e-4f));
   const float groups =
-      std::max(1.0f, static_cast<float>(triangles.size()) / GROUP_TRIANGLES);
+      glm::max(1.0f, static_cast<float>(triangles.size()) / GROUP_TRIANGLES);
   const float cell =
-      std::max(std::cbrt(extent.x * extent.y * extent.z / groups),
+      glm::max(std::cbrt(extent.x * extent.y * extent.z / groups),
                std::max({extent.x, extent.y, extent.z}) / 64.0f);
   const glm::ivec3 grid =
       glm::max(glm::ivec3(glm::ceil(extent / cell)), glm::ivec3(1));
@@ -577,7 +633,7 @@ UndersideMesh::UndersideMesh(std::span<const glm::vec3> positions,
     group.center = (a + b) * 0.5f;
 
     for (uint32_t v = 0; v < group.vertices; ++v)
-      group.radius = std::max(
+      group.radius = glm::max(
           group.radius,
           glm::distance(group.center, m_vertices[group.firstVertex + v]));
 
@@ -731,7 +787,7 @@ float lowestPoint(const UndersideMesh& mesh, const glm::mat4& model)
     for (uint32_t v = 0; v < group.vertices; ++v)
     {
       const glm::vec3& p = mesh.m_vertices[group.firstVertex + v];
-      lowest = std::min(lowest,
+      lowest = glm::min(lowest,
                         model[0][2] * p.x + model[1][2] * p.y +
                             model[2][2] * p.z + model[3][2]);
     }
@@ -771,7 +827,7 @@ Underside merged(const Underside& a, const Underside& b)
           out.bottom[to] = z;
 
         if (from < part->coverage.size())
-          out.coverage[to] = std::max(out.coverage[to], part->coverage[from]);
+          out.coverage[to] = glm::max(out.coverage[to], part->coverage[from]);
       }
 
   return out;

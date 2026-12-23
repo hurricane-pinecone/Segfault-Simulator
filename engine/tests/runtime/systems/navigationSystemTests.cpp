@@ -7,6 +7,7 @@
 #include "engine/core/components/rigidBody3DComponent.h"
 #include "engine/core/components/transformComponent.h"
 #include "engine/core/components/vehicleComponent.h"
+#include "engine/core/components/wheelComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/ecs/moduleSettings.h"
 #include "engine/core/events/eventConsumer.h"
@@ -43,6 +44,7 @@
 #include "engine/runtime/scriptableObjects/scriptableObjects.h"
 #include "engine/runtime/scripting/scriptRegistry.h"
 #include "engine/runtime/systems/navigationSystem.h"
+#include "engine/runtime/systems/wheelSystem.h"
 
 #include <glm/glm/ext/quaternion_float.hpp>
 #include <glm/glm/ext/quaternion_trigonometric.hpp>
@@ -134,7 +136,7 @@ struct Specs
     fs::remove_all(root);
     fs::create_directories(root / "assets");
     write("Car",
-          "VehicleSpec",
+          "sfs::VehicleSpec",
           {{"wheelbase", 2.7f},
            {"maxSteerAngle", 28.4f},
            {"topSpeed", 6.0f},
@@ -346,6 +348,8 @@ struct World
                                     : std::nullopt,
                     .workers = workers}};
   /** Its navigation. */
+  /** Works out the vehicles' geometry. */
+  WheelSystem& wheels = scene.addSystem<WheelSystem>();
   NavigationSystem& navigation = scene.addSystem<NavigationSystem>();
   /** What the navigation's agents heard, read after each frame. */
   EventConsumer<nav::AgentEvent> agentNews =
@@ -453,8 +457,8 @@ straightPath(const nav::AgentSpec& agent, float x0, float x1, float y)
 void registerTruckSpec()
 {
   using namespace reflect;
-  TypeInfo type = derivedType<TestTruckSpec>(
-      "TestTruckSpec", "Test Truck Spec", "navTests", "VehicleSpec");
+  TypeInfo type = derivedType<TestTruckSpec, VehicleSpec>(
+      "TestTruckSpec", "Test Truck Spec", "navTests");
   FieldInfo field;
   field.name = "hitchHeight";
   field.kind = FieldKind::Float;
@@ -472,19 +476,19 @@ int main()
   TEST("VehicleSpec should be reflected as the engine's, and a game's spec "
        "derived from it should have its fields first")
   {
-    const reflect::TypeInfo* spec = reflect::types().find("VehicleSpec");
+    const reflect::TypeInfo* spec = reflect::types().find("sfs::VehicleSpec");
     CHECK(spec && spec->kind == reflect::TypeKind::ScriptableObject &&
           spec->module == "engine");
     const reflect::TypeInfo* truck = reflect::types().find("TestTruckSpec");
     CHECK(truck && spec && truck->fields.size() == spec->fields.size() + 1);
     CHECK(truck && truck->fields.front().name == "wheelbase" &&
           truck->fields.back().name == "hitchHeight");
-    CHECK(reflect::types().isA("TestTruckSpec", "VehicleSpec"));
+    CHECK(reflect::types().isA("TestTruckSpec", "sfs::VehicleSpec"));
   }
 
   TEST("a scene should be able to list NavigationSystem by name")
   {
-    const ScriptType* type = scripts().find("NavigationSystem");
+    const ScriptType* type = scripts().find("sfs::NavigationSystem");
     CHECK(type != nullptr);
     CHECK(type && type->kind == ScriptType::Kind::System);
   }
@@ -916,7 +920,7 @@ int main()
     world.scene.update(FRAME);
     AssetRef<VehicleSpec> ref(specs.truck);
     CHECK(ref.get<TestTruckSpec>() != nullptr);
-    CHECK(detail::scriptableObjects().list("VehicleSpec").size() == 2u);
+    CHECK(detail::scriptableObjects().list("sfs::VehicleSpec").size() == 2u);
     world.navigation.requestGoal(truck, {.pose = {{15.0f, 0.0f}, 0.0f}});
     world.navigation.requestGoal(bare, {.pose = {{15.0f, 10.0f}, 0.0f}});
     world.run(truck, 60.0);
@@ -938,12 +942,12 @@ int main()
     nav::AgentSpec slippery;
     nav::vehicle::Rig rig;
     rig.effort = 1.0f;
-    nav::vehicle::applySpec(alone, spec, rig, STANDARD_GRAVITY);
+    nav::vehicle::applySpec(alone, spec, 2.6f, rig, STANDARD_GRAVITY);
     rig.extraMass = 5000.0f;
-    nav::vehicle::applySpec(towing, spec, rig, STANDARD_GRAVITY);
+    nav::vehicle::applySpec(towing, spec, 2.6f, rig, STANDARD_GRAVITY);
     rig.extraMass = 0.0f;
     rig.grip = 0.2f;
-    nav::vehicle::applySpec(slippery, spec, rig, STANDARD_GRAVITY);
+    nav::vehicle::applySpec(slippery, spec, 2.6f, rig, STANDARD_GRAVITY);
     CHECK(alone.accel > 0.0f && towing.accel < alone.accel * 0.6f);
     CHECK(towing.brake < alone.brake * 0.6f);
     CHECK(slippery.lateralAccel < alone.lateralAccel * 0.5f);
@@ -953,7 +957,7 @@ int main()
 
   TEST("one AgentSpec: the agent's spec should be applySpec of its "
        "VehicleSpec and the rig the game's provider gives (the game's planners "
-       "call the same), a measured wheelbase used only where the spec's is 0")
+       "call the same)")
   {
     Specs specs;
     World world;
@@ -961,7 +965,6 @@ int main()
     nav::vehicle::Rig given;
     given.extraMass = 1234.5f;
     given.grip = 0.437f;
-    given.wheelbase = 1.1f;
     // Not the provider's effort counts, but the component's.
     given.effort = 0.9f;
     world.navigation.setRigProvider([&](const Entity&) { return given; });
@@ -972,7 +975,8 @@ int main()
     nav::vehicle::Rig rig = given;
     rig.effort = NavAgentComponent{}.effort;
     nav::AgentSpec planned;
-    nav::vehicle::applySpec(planned, *ref.get(), rig, STANDARD_GRAVITY);
+    nav::vehicle::applySpec(
+        planned, *ref.get(), ref.get()->wheelbase, rig, STANDARD_GRAVITY);
 
     if (driven)
     {
@@ -987,7 +991,8 @@ int main()
     given.extraMass = 1300.25f;
     world.scene.update(FRAME);
     rig.extraMass = given.extraMass;
-    nav::vehicle::applySpec(planned, *ref.get(), rig, STANDARD_GRAVITY);
+    nav::vehicle::applySpec(
+        planned, *ref.get(), ref.get()->wheelbase, rig, STANDARD_GRAVITY);
     CHECK(specOf(world, truck.getId())->accel == planned.accel);
     // Its spec edited as the editor edits it, saved and read again in place:
     // the stand at a change of direction is re-derived too.
@@ -999,29 +1004,20 @@ int main()
     CHECK(ref.get()->shuttleSeconds == 1.75f);
     world.scene.update(FRAME);
     CHECK(specOf(world, truck.getId())->shuttleSeconds == 1.75f);
-    // A spec whose wheelbase is 0, meaning "measure it", takes the measured
-    // one.
-    VehicleSpec measure;
-    measure.wheelbase = 0.0f;
-    nav::AgentSpec measured;
-    nav::vehicle::applySpec(measured, measure, given, STANDARD_GRAVITY);
-    CHECK(measured.wheelbase == 1.1f);
-    CHECK(std::abs(measured.minRadius -
-                   1.1f / std::tan(glm::radians(measure.maxSteerAngle))) <
-          1.0e-4f);
   }
 
-  TEST("a measured fixed axle (the rig's, where the spec's is 0) is the "
-       "agent's reference point: its pose is the axle's, the entity's origin "
-       "stays where it is")
+  TEST("a vehicle's fixed axle should be the agent's reference point: its "
+       "pose is the axle's, the entity's origin stays where it is")
   {
     Specs specs;
     World world;
     Entity truck = world.car({4.0f, 2.0f}, 0.5f * nav::PI, specs.truck);
-    nav::vehicle::Rig given;
-    // Behind its origin.
-    given.axle = -1.5f;
-    world.navigation.setRigProvider([&](const Entity&) { return given; });
+    // A wheel that doesn't steer, behind its origin.
+    Entity wheel = world.scene.createEntity();
+    wheel.addComponent<TransformComponent>(
+        TransformComponent{glm::vec3(-1.5f, 0.0f, 0.4f)});
+    wheel.addComponent<WheelComponent>();
+    hierarchy::setParent(wheel, truck);
     world.scene.update(FRAME);
     const nav::Pose2 pose = agentState(truck)->where();
     CHECK(glm::length(pose.position - glm::vec2(4.0f, 0.5f)) < 1.0e-3f);

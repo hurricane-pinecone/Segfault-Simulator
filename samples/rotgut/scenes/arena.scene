@@ -1,8 +1,8 @@
 {
  "formatVersion": 3,
  "systems": [
-  "PhysicsSystem3D",
-  "CameraSystem",
+  "sfs::PhysicsSystem3D",
+  "sfs::CameraSystem",
   "TrackingSystem",
   "ZombieSystem",
   "SurvivorSystem",
@@ -51,7 +51,7 @@
    "roster": "asset:3efaade89369561fb828f476e052305e",
    "town": "asset:25739bbcc2935343a64a5ddcd8d016fc"
   },
-  "PhysicsLayers3D": {
+  "sfs::PhysicsLayers3D": {
    "ignores": [
     0,
     4,
@@ -87,7 +87,7 @@
     0
    ]
   },
-  "DirectionalLighting": {
+  "sfs::DirectionalLighting": {
    "direction": [
     0.6,
     0.3,
@@ -100,7 +100,7 @@
    ],
    "intensity": 0.12
   },
-  "AmbientLighting": {
+  "sfs::AmbientLighting": {
    "intensity": 0.07,
    "skyColor": [
     0.22,
@@ -126,10 +126,10 @@
  },
  "entities": [
   {
-   "NameComponent": {
+   "sfs::NameComponent": {
     "name": "Player"
    },
-   "TransformComponent": {
+   "sfs::TransformComponent": {
     "position": [
      0,
      0,
@@ -147,7 +147,7 @@
      1
     ]
    },
-   "CapsuleCollider3DComponent": {
+   "sfs::CapsuleCollider3DComponent": {
     "radius": 0.35,
     "height": 1.8,
     "offset": [
@@ -158,7 +158,7 @@
     "trigger": false,
     "layer": 2
    },
-   "CharacterController3DComponent": {
+   "sfs::CharacterController3DComponent": {
     "velocity": [
      0.0,
      0.0
@@ -188,7 +188,7 @@
    },
    "Prey": {},
    "Leader": {},
-   "ScriptComponent": {
+   "sfs::ScriptComponent": {
     "script": "Player",
     "fields": {}
    },
@@ -199,10 +199,10 @@
    "$sceneId": 1,
    "children": [
     {
-     "NameComponent": {
+     "sfs::NameComponent": {
       "name": "Facing"
      },
-     "TransformComponent": {
+     "sfs::TransformComponent": {
       "position": [
        0,
        0,
@@ -226,7 +226,7 @@
        "$prefab": "asset:013f6ab32766593d8523f7a4f7f31655",
        "$overrides": {
         "": {
-         "AnimatorComponent": {
+         "sfs::AnimatorComponent": {
           "clip": "",
           "loop": true,
           "playing": true,
@@ -235,12 +235,12 @@
           "source": "asset:013f6ab32766593d8523f7a4f7f31655",
           "controller": "asset:5f86d4f8b2305dfebe0b8ed36a3c0e36"
          },
-         "RagdollComponent": {
+         "sfs::RagdollComponent": {
           "simulating": false
          }
         },
         "4271278881": {
-         "BoxCollider3DComponent": {
+         "sfs::BoxCollider3DComponent": {
           "size": [
            0.256,
            0.37,
@@ -254,7 +254,7 @@
           "trigger": false,
           "layer": 1
          },
-         "RigidBody3DComponent": {
+         "sfs::RigidBody3DComponent": {
           "mass": 12.0,
           "kinematic": false,
           "friction": 0.8,
@@ -271,7 +271,7 @@
          }
         },
         "3666194959": {
-         "BoxCollider3DComponent": {
+         "sfs::BoxCollider3DComponent": {
           "size": [
            0.396,
            0.5,
@@ -285,7 +285,7 @@
           "trigger": false,
           "layer": 1
          },
-         "RigidBody3DComponent": {
+         "sfs::RigidBody3DComponent": {
           "mass": 22.0,
           "kinematic": false,
           "friction": 0.8,
@@ -297,7 +297,7 @@
           "touchStatic": false,
           "maxSpeed": 14.0
          },
-         "CharacterJoint3DComponent": {
+         "sfs::CharacterJoint3DComponent": {
           "$target": "4271278881",
           "anchor": [
            0,
@@ -325,7 +325,7 @@
          }
         },
         "3282466349": {
-         "BoxCollider3DComponent": {
+         "sfs::BoxCollider3DComponent": {
           "size": [
            0.345,
            0.315,
@@ -339,7 +339,7 @@
           "trigger": false,
           "layer": 1
          },
-         "RigidBody3DComponent": {
+         "sfs::RigidBody3DComponent": {
           "mass": 5.0,
           "kinematic": false,
           "friction": 0.8,
@@ -351,7 +351,7 @@
           "touchStatic": false,
           "maxSpeed": 14.0
          },
-         "CharacterJoint3DComponent": {
+         "sfs::CharacterJoint3DComponent": {
           "$target": "3666194959",
           "anchor": [
            0,
@@ -379,7 +379,7 @@
          }
         },
         "3182271374": {
-         "BoxCollider3DComponent": {
+         "sfs::BoxCollider3DComponent": {
           "size": [
            0.1475,
            0.135,
@@ -393,7 +393,7 @@
           "trigger": false,
           "layer": 1
          },
-         "RigidBody3DComponent": {
+         "sfs::RigidBody3DComponent": {
           "mass": 4.0,
           "kinematic": false,
           "friction": 0.8,
@@ -405,7 +405,7 @@
           "touchStatic": false,
           "maxSpeed": 14.0
          },
-         "CharacterJoint3DComponent": {
+         "sfs::CharacterJoint3DComponent": {
           "$target": "3666194959",
           "anchor": [
            0,
@@ -433,7 +433,7 @@
          }
         },
         "3264680308": {
-         "BoxCollider3DComponent": {
+         "sfs::BoxCollider3DComponent": {
           "size": [
            0.1475,
            0.135,
@@ -447,7 +447,7 @@
           "trigger": false,
           "layer": 1
          },
-         "RigidBody3DComponent": {
+         "sfs::RigidBody3DComponent": {
           "mass": 4.0,
           "kinematic": false,
           "friction": 0.8,
@@ -459,7 +459,7 @@
           "touchStatic": false,
           "maxSpeed": 14.0
          },
-         "CharacterJoint3DComponent": {
+         "sfs::CharacterJoint3DComponent": {
           "$target": "3666194959",
           "anchor": [
            0,
@@ -487,7 +487,7 @@
          }
         },
         "3306474660": {
-         "BoxCollider3DComponent": {
+         "sfs::BoxCollider3DComponent": {
           "size": [
            0.2725,
            0.18,
@@ -501,7 +501,7 @@
           "trigger": false,
           "layer": 1
          },
-         "RigidBody3DComponent": {
+         "sfs::RigidBody3DComponent": {
           "mass": 11.0,
           "kinematic": false,
           "friction": 0.8,
@@ -513,7 +513,7 @@
           "touchStatic": false,
           "maxSpeed": 14.0
          },
-         "CharacterJoint3DComponent": {
+         "sfs::CharacterJoint3DComponent": {
           "$target": "4271278881",
           "anchor": [
            0,
@@ -541,7 +541,7 @@
          }
         },
         "2904897031": {
-         "BoxCollider3DComponent": {
+         "sfs::BoxCollider3DComponent": {
           "size": [
            0.2725,
            0.18,
@@ -555,7 +555,7 @@
           "trigger": false,
           "layer": 1
          },
-         "RigidBody3DComponent": {
+         "sfs::RigidBody3DComponent": {
           "mass": 11.0,
           "kinematic": false,
           "friction": 0.8,
@@ -567,7 +567,7 @@
           "touchStatic": false,
           "maxSpeed": 14.0
          },
-         "CharacterJoint3DComponent": {
+         "sfs::CharacterJoint3DComponent": {
           "$target": "4271278881",
           "anchor": [
            0,
@@ -602,10 +602,10 @@
    ]
   },
   {
-   "NameComponent": {
+   "sfs::NameComponent": {
     "name": "Camera"
    },
-   "TransformComponent": {
+   "sfs::TransformComponent": {
     "position": [
      -10,
      0,
@@ -623,7 +623,7 @@
      1
     ]
    },
-   "CameraComponent": {
+   "sfs::CameraComponent": {
     "active": true,
     "orthographic": false,
     "fieldOfView": 46.0,
@@ -632,7 +632,7 @@
     "bloom": true,
     "depthOfField": false
    },
-   "CameraFollowComponent": {
+   "sfs::CameraFollowComponent": {
     "target": "/1",
     "offset": [
      -10,
@@ -642,13 +642,13 @@
     "smoothing": 6.0,
     "shakeMaxOffset": 0.7
    },
-   "AudioListenerComponent": {}
+   "sfs::AudioListenerComponent": {}
   },
   {
-   "NameComponent": {
+   "sfs::NameComponent": {
     "name": "Hud"
    },
-   "TransformComponent": {
+   "sfs::TransformComponent": {
     "position": [
      0,
      0,
@@ -666,7 +666,7 @@
      1
     ]
    },
-   "ScriptComponent": {
+   "sfs::ScriptComponent": {
     "script": "Hud",
     "fields": {
      "sceneFile": "scenes/arena.scene"
@@ -674,10 +674,10 @@
    }
   },
   {
-   "NameComponent": {
+   "sfs::NameComponent": {
     "name": "AutoPick"
    },
-   "TransformComponent": {
+   "sfs::TransformComponent": {
     "position": [
      0,
      0,
@@ -695,7 +695,7 @@
      1
     ]
    },
-   "ScriptComponent": {
+   "sfs::ScriptComponent": {
     "script": "AutoPick"
    }
   }

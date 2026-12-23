@@ -56,7 +56,7 @@ std::string describe(const sfs::Entity& entity,
                      const TypeInfo& type,
                      const FieldInfo& field)
 {
-  return entityLabel(entity) + " " + type.name + "." + field.name;
+  return entityLabel(entity) + " " + type.key + "." + field.name;
 }
 
 // The parts of a field on `entity`, in preorder: those below it, else those

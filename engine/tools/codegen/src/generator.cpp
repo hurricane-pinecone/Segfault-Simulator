@@ -258,29 +258,17 @@ void emitField(std::ostringstream& out,
 
   if (field.kind == "AssetRef" || field.kind == "AssetRefList")
   {
-    // By the registered (unqualified) name: AssetRef<sfs::VehicleSpec> refers
-    // to "VehicleSpec".
-    const std::size_t colons = field.assetType.rfind("::");
-    out << "      field.attributes.assetType = "
-        << literal(colons == std::string::npos
-                       ? field.assetType
-                       : field.assetType.substr(colons + 2))
-        << ";\n";
+    // From the compiler, which knows the type through any alias.
+    out << "      field.attributes.assetType = keyOf<" << field.assetType
+        << ">();\n";
   }
 
   if (!field.part.empty())
     out << "      field.attributes.part = " << literal(field.part) << ";\n";
 
-  // By the registered (unqualified) name, as the editor finds it.
   if (!field.partType.empty())
-  {
-    const std::size_t colons = field.partType.rfind("::");
-    out << "      field.attributes.partType = "
-        << literal(colons == std::string::npos
-                       ? field.partType
-                       : field.partType.substr(colons + 2))
-        << ";\n";
-  }
+    out << "      field.attributes.partType = keyOf<" << field.partType
+        << ">();\n";
 
   if (field.range)
     out << "      field.attributes.hasRange = true;\n"
@@ -401,7 +389,7 @@ void emitStructs(std::ostringstream& out,
         << "const TypeInfo& " << structFunction(type.qualifiedName)
         << "()\n{\n  static const TypeInfo info = []\n  {\n"
         << "    TypeInfo type = structType<" << type.qualifiedName << ">("
-        << literal(registeredName(type)) << ", "
+        << literal(type.qualifiedName) << ", "
         << literal(displayName(type.name, false)) << ", "
         << literal(options.module) << ");\n";
 
@@ -416,7 +404,7 @@ void emitType(std::ostringstream& out,
               const TypeModel& type,
               const GeneratorOptions& options)
 {
-  const std::string name = literal(type.name);
+  const std::string key = literal(type.qualifiedName);
   const std::string module = literal(options.module);
 
   // A value struct's TypeInfo is made by its own function.
@@ -433,12 +421,12 @@ void emitType(std::ostringstream& out,
   {
   case TypeKind::Component:
     out << "    TypeInfo type = componentType<" << type.qualifiedName << ">("
-        << name << ", " << literal(displayName(type.name, true)) << ", "
+        << key << ", " << literal(displayName(type.name, true)) << ", "
         << module << ");\n";
     break;
   case TypeKind::SceneData:
     out << "    TypeInfo type = sceneDataType<" << type.qualifiedName << ">("
-        << name << ", " << literal(displayName(type.name, false)) << ", "
+        << key << ", " << literal(displayName(type.name, false)) << ", "
         << module << ");\n";
     break;
   case TypeKind::ScriptableObject:
@@ -447,14 +435,22 @@ void emitType(std::ostringstream& out,
         << literal(type.name + " must derive from sfs::ScriptableObject")
         << ");\n"
         << "    TypeInfo type = scriptableObjectType<" << type.qualifiedName
-        << ">(" << name << ", " << literal(displayName(type.name, false))
-        << ", " << module << ");\n";
+        << ">(" << key << ", " << literal(displayName(type.name, false)) << ", "
+        << module << ");\n";
     break;
   case TypeKind::Derived:
-    // derivedType's static_assert says what may derive (scriptable objects).
-    out << "    TypeInfo type = derivedType<" << type.qualifiedName << ">("
-        << name << ", " << literal(displayName(type.name, false)) << ", "
-        << module << ", " << literal(type.base) << ");\n";
+    // derivedType tells a component from a scriptable object by the type.
+    if (type.component)
+      out << "    static_assert(!std::is_base_of_v<sfs::ScriptableObject, "
+          << type.qualifiedName << ">,\n                  "
+          << literal(type.name + " is marked [[sfs::component]] but derives "
+                                 "from a scriptable object")
+          << ");\n";
+
+    out << "    TypeInfo type = derivedType<" << type.qualifiedName << ", "
+        << type.base << ">(" << key << ", "
+        << literal(displayName(type.name, type.component)) << ", " << module
+        << ");\n";
     break;
   case TypeKind::MeshSource:
     out << "    static_assert(std::is_base_of_v<sfs::MeshSource, "
@@ -462,7 +458,7 @@ void emitType(std::ostringstream& out,
         << literal(type.name + " must derive from sfs::MeshSource") << ");\n";
     // StandardScene asks every mesh source for its meshes when it is created.
     out << "    {\n      sfs::ScriptType script;\n"
-        << "      script.name = " << name << ";\n"
+        << "      script.key = " << key << ";\n"
         << "      script.module = " << module << ";\n"
         << "      script.kind = sfs::ScriptType::Kind::MeshSource;\n"
         << "      script.buildMeshes = [](sfs::MeshLibrary& library) {\n"
@@ -471,7 +467,7 @@ void emitType(std::ostringstream& out,
         << "      };\n"
         << "      sfs::scripts().add(std::move(script));\n    }\n"
         << "    TypeInfo type;\n"
-        << "    type.name = " << name << ";\n"
+        << "    type.key = " << key << ";\n"
         << "    type.displayName = " << literal(displayName(type.name, false))
         << ";\n"
         << "    type.module = " << module << ";\n"
@@ -497,7 +493,7 @@ void emitType(std::ostringstream& out,
 
     // How to instantiate it when a scene plays.
     out << "    {\n      sfs::ScriptType script;\n"
-        << "      script.name = " << name << ";\n"
+        << "      script.key = " << key << ";\n"
         << "      script.module = " << module << ";\n";
 
     if (isSystem)
@@ -530,7 +526,7 @@ void emitType(std::ostringstream& out,
 
     // Reflected too, so the editor can list it and show its fields.
     out << "    TypeInfo type;\n"
-        << "    type.name = " << name << ";\n"
+        << "    type.key = " << key << ";\n"
         << "    type.displayName = " << literal(displayName(type.name, false))
         << ";\n"
         << "    type.module = " << module << ";\n"

@@ -1,6 +1,7 @@
 #include "engine/runtime/navigation/agentColliders.h"
 
 #include "engine/core/components/navAgentComponent.h"
+#include "engine/core/components/vehicleComponent.h"
 #include "engine/core/ecs/entity.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/runtime/collision/colliderShapes.h"
@@ -110,6 +111,9 @@ AgentSpec specOf(const Entity& agent,
   s.boxes.clear();
   s.trailer.reset();
   const glm::vec3& axle = params.axle;
+  const VehicleComponent* vehicle =
+      agent.getComponent<const VehicleComponent>();
+  const float sink = vehicle ? vehicle->mostSink : 0.0f;
   const Entity towed =
       hitch && hitch->towed.isValid() ? hitch->towed : Entity{};
 
@@ -127,7 +131,7 @@ AgentSpec specOf(const Entity& agent,
                 forEachSolid(e,
                              [&](const glm::vec3& lo, const glm::vec3& hi)
                              {
-                               const Box3 b = mountedBox(inAgent, lo, hi);
+                               const Box3 b = mountedBox(inAgent, lo, hi, sink);
 
                                if (onGround(b))
                                  s.boxes.push_back(b);
@@ -149,7 +153,7 @@ AgentSpec specOf(const Entity& agent,
                 forEachSolid(e,
                              [&](const glm::vec3& lo, const glm::vec3& hi)
                              {
-                               Box3 b = mountedBox(part, lo, hi);
+                               Box3 b = mountedBox(part, lo, hi, sink);
 
                                if (!onGround(b))
                                  return;

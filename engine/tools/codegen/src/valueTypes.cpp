@@ -702,7 +702,7 @@ bool fieldFits(const FieldModel& field,
   }
 
   // Shared assets can't point at entities, and script fields can't yet.
-  if (type.kind != TypeKind::Component)
+  if (type.kind != TypeKind::Component && !type.component)
   {
     diagnostics.push_back(
         {RuleId::EntityField,

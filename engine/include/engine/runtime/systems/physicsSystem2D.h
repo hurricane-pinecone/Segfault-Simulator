@@ -28,7 +28,8 @@ class Scene;
  *
  * Positions are the entities' world positions on the plane (a body may be a
  * child: it's moved in the world). Only things at the same height (the
- * transform's z, rounded) meet. A scene lists it by name ("PhysicsSystem2D").
+ * transform's z, rounded) meet. A scene lists it by name
+ * ("sfs::PhysicsSystem2D").
  */
 class PhysicsSystem2D : public System
 {

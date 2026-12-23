@@ -959,7 +959,7 @@ void ViewportPanel::drawRelationLines(const EditorContext& context,
     if (!a || !b)
       return;
 
-    const ImU32 color = relationColor(type.name, outgoing ? 255 : 110);
+    const ImU32 color = relationColor(type.key, outgoing ? 255 : 110);
     drawList->AddLine(*a, *b, color, outgoing ? 2.0f : 1.5f);
     drawList->AddCircleFilled(*b, outgoing ? 3.5f : 2.5f, color);
 

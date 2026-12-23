@@ -12,7 +12,6 @@
 #include "engine/runtime/rendering/meshLibrary.h"
 #include "engine/runtime/rendering/nullRenderer.h"
 #include "engine/runtime/sceneManager/scene.h"
-#include "engine/runtime/serialization/legacyComponentNames.h"
 #include "engine/runtime/serialization/prefabComponents.h"
 #include "engine/runtime/serialization/sceneSerializer.h"
 #include "scene/parts.h"
@@ -535,8 +534,6 @@ FillPartsReport run(const sfs::AssetDatabase& database,
       continue;
     }
 
-    // Read as the asset store reads a prefab's file.
-    sfs::upgradeComponentNames(reread);
     edited = std::move(reread);
     checking = name;
     const sfs::Entity again = open(name);

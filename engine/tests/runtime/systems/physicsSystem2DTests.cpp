@@ -200,7 +200,7 @@ int main()
   {
     AssetStore store;
     Scene scene{0, SceneBackends{.assetStore = store}};
-    startScripts(scene, {{"PhysicsSystem2D"}});
+    startScripts(scene, {{"sfs::PhysicsSystem2D"}});
     CHECK(scene.tryGetSystem<PhysicsSystem2D>() != nullptr);
   }
 

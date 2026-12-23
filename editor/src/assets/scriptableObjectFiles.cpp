@@ -78,7 +78,7 @@ std::optional<sfs::AssetId> create(sfs::AssetDatabase& assets,
   const fs::path relative = freeName(assets, folder, safeName(name));
 
   if (!save(assets.root() / relative,
-            sfs::ScriptableObjects::fileContents(type.name, fields)))
+            sfs::ScriptableObjects::fileContents(type.key, fields)))
   {
     LOG_ERROR("Can't write the scriptable object " + relative.generic_string());
     return std::nullopt;

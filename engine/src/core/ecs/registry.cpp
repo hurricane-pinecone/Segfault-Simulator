@@ -54,6 +54,10 @@ Registry::~Registry()
     system.reset();
 
   m_leftOut.clear();
+
+  for (std::size_t id = 0; id < m_componentPools.size(); ++id)
+    if (m_componentPools[id])
+      detail::countComponentPools(id, -1);
 }
 
 void Registry::clearRelations(const Entity& entity, std::size_t relation)
@@ -80,6 +84,9 @@ Entity Registry::createEntity()
     m_generations.resize(m_entityCount, 0);
     m_entityDebugIds.resize(m_entityCount, 0);
     m_links.nodes.resize(m_entityCount);
+
+    for (std::vector<void*>& members : m_members)
+      members.resize(m_entityCount, nullptr);
   }
 
   m_entityDebugIds[id] = m_nextDebugId++;
@@ -181,7 +188,15 @@ void Registry::flushEntities()
     unlinkRemoved(id);
     forEachBit(had,
                [&](std::size_t componentId)
-               { m_componentPools[componentId]->remove(id); });
+               {
+                 // A base's bit may be set with no storage of its own.
+                 if (componentId < m_componentPools.size() &&
+                     m_componentPools[componentId])
+                   m_componentPools[componentId]->remove(id);
+
+                 if (std::vector<void*>* members = m_membersOf[componentId])
+                   (*members)[id] = nullptr;
+               });
 
     m_events.entityRemoved(id, m_generations[id]);
     m_generations[id] = (m_generations[id] + 1) | DEAD;
@@ -442,10 +457,90 @@ void Registry::componentsChanged(const Entity& entity,
   syncQueries(id, before, true, after, true, &m_queriesNaming[componentId]);
 }
 
+bool Registry::componentsChanged(Entity::EntityId id,
+                                 const Signature& before,
+                                 const Signature& changed)
+{
+  const std::vector<uint32_t>* named = nullptr;
+  bool several = false;
+
+  forEachBit(changed,
+             [&](std::size_t componentId)
+             {
+               ++m_componentChanges[componentId];
+
+               if (m_queriesNaming[componentId].empty())
+                 return;
+
+               several = several || named;
+               named = &m_queriesNaming[componentId];
+             });
+
+  // No list names one, or the entity is in no query yet (it joins them, as it
+  // is then, at the next flush): nothing to sync.
+  if (!named || isPending(id))
+    return false;
+
+  const Signature after = m_entityComponentSignatures[id];
+
+  if (!several)
+  {
+    syncQueries(id, before, true, after, true, named);
+    return true;
+  }
+
+  // Several bits' lists, merged once each into this depth's scratch (a hook
+  // may change several again inside the sync).
+  struct Depth
+  {
+    explicit Depth(uint32_t& depth) : depth(depth) { ++depth; }
+    ~Depth() { --depth; }
+    uint32_t& depth;
+  };
+
+  if (m_bitsDepth == m_bitLists.size())
+    m_bitLists.emplace_back();
+
+  std::vector<uint32_t>& lists = m_bitLists[m_bitsDepth];
+  const Depth nested(m_bitsDepth);
+  lists.clear();
+  forEachBit(changed,
+             [&](std::size_t componentId)
+             {
+               const std::vector<uint32_t>& naming =
+                   m_queriesNaming[componentId];
+               lists.insert(lists.end(), naming.begin(), naming.end());
+             });
+  std::sort(lists.begin(), lists.end());
+  lists.erase(std::unique(lists.begin(), lists.end()), lists.end());
+  syncQueries(id, before, true, after, true, &lists);
+  return true;
+}
+
 void Registry::countChanges(const Signature& before, const Signature& after)
 {
   forEachBit(
       before ^ after, [this](std::size_t id) { ++m_componentChanges[id]; });
+}
+
+std::vector<void*>& Registry::ensureMembers(std::size_t componentId)
+{
+  const std::size_t root = m_families.root[componentId];
+
+  if (m_membersOf[root])
+    return *m_membersOf[root];
+
+  // Filled from what entities already hold: a type may be extended after the
+  // registry first held it.
+  std::vector<void*>& members = m_members.emplace_back(m_entityCount, nullptr);
+  m_membersOf[root] = &members;
+
+  for (Entity::EntityId id = 0; id < m_entityCount; ++id)
+    if (const uint16_t type = memberType(id, root);
+        type != detail::ComponentFamilies::NO_BASE)
+      members[id] = m_componentPools[type]->address(id);
+
+  return members;
 }
 
 void Registry::findOnDead(Entity::EntityId id, std::string_view type) const
@@ -536,6 +631,21 @@ bool Registry::isPending(Entity::EntityId id) const
   return m_entitiesToBeAdded.contains(probe);
 }
 
+void Registry::joinedFamily(Entity::EntityId id,
+                            std::size_t componentId,
+                            void* member)
+{
+  if (isExtended(m_families.root[componentId]))
+    ensureMembers(componentId)[id] = member;
+
+  const Signature before = m_entityComponentSignatures[id];
+  const Signature& lineage = m_families.lineage[componentId];
+  m_entityComponentSignatures[id] |= lineage;
+
+  if (const Signature gained = lineage & ~before; gained.any())
+    componentsChanged(id, before, gained);
+}
+
 RelationTable& Registry::keepRelationTable(std::unique_ptr<RelationTable> made)
 {
   RelationTable& table = *m_relations.emplace_back(std::move(made));
@@ -548,6 +658,38 @@ RelationTable& Registry::keepRelationTable(std::unique_ptr<RelationTable> made)
     m_deleteTargetedBits.set(table.targeted);
 
   return table;
+}
+
+void Registry::leaveFamily(Entity::EntityId id, std::size_t componentId)
+{
+  const uint16_t type = memberType(id, componentId);
+  const Signature before = m_entityComponentSignatures[id];
+  const Signature lost = m_families.lineage[type];
+  m_entityComponentSignatures[id] &= ~lost;
+  componentsChanged(id, before, lost);
+
+  if (std::vector<void*>* members = m_membersOf[m_families.root[type]])
+    (*members)[id] = nullptr;
+
+  m_componentPools[type]->remove(id);
+}
+
+void* Registry::leavingMember(Entity::EntityId id, std::size_t componentId)
+{
+  const std::vector<void*>* members = membersOf(componentId);
+
+  if (!members || !(*members)[id])
+    return nullptr;
+
+  void* found = nullptr;
+  forEachBit(
+      m_families.derived[componentId] | Signature().set(componentId),
+      [&](std::size_t type)
+      {
+        if (!found && type < m_componentPools.size() && m_componentPools[type])
+          found = m_componentPools[type]->address(id);
+      });
+  return found;
 }
 
 Registry::Linked Registry::linkRelation(const Entity& source,
@@ -680,6 +822,54 @@ void Registry::markRemoving(Entity::EntityId id)
 
   m_removing[id] = 1;
   m_marked.push_back(id);
+}
+
+bool Registry::mayJoinFamily(Entity::EntityId id,
+                             std::size_t componentId,
+                             std::string_view type) const
+{
+  const uint16_t held = memberType(id, componentId);
+
+  if (held == detail::ComponentFamilies::NO_BASE || held == componentId)
+    return true;
+
+  LOG_ERROR("addComponent<" + detail::readableTypeName(type) + ">: entity " +
+            std::to_string(id) +
+            " already has another component of its family, and holds one at "
+            "most; remove that one first");
+  return false;
+}
+
+std::vector<void*>* Registry::membersOf(std::size_t componentId)
+{
+  const std::size_t root = m_families.root[componentId];
+
+  if (m_membersOf[root])
+    return m_membersOf[root];
+
+  // None were made for it, but its root may have been held before any type
+  // derived from it.
+  const bool held =
+      root < m_componentPools.size() && m_componentPools[root] != nullptr;
+  return held ? &ensureMembers(componentId) : nullptr;
+}
+
+uint16_t Registry::memberType(Entity::EntityId id,
+                              std::size_t componentId) const
+{
+  const std::size_t root = m_families.root[componentId];
+  const Signature held = m_entityComponentSignatures[id] &
+                         (m_families.derived[root] | Signature().set(root));
+  uint16_t type = detail::ComponentFamilies::NO_BASE;
+
+  // The one whose bases are all the rest.
+  forEachBit(held,
+             [&](std::size_t bit)
+             {
+               if (m_families.lineage[bit] == held)
+                 type = static_cast<uint16_t>(bit);
+             });
+  return type;
 }
 
 void Registry::misreadRelation(const RelationTable& table,
@@ -877,68 +1067,11 @@ bool Registry::settleEnd(Entity::EntityId id,
   if (!sourceChanges && !targetChanges && !endChanges)
     return false;
 
-  // Each changed bit is counted, and the lists naming any of them synced
-  // once; none when no list does, or the entity is in no query yet (it joins
-  // them, as it is then, at the next flush).
-  const std::vector<uint32_t>* named[3] = {};
-  int namedCount = 0;
-  const auto changed = [&](bool changes, std::size_t bit)
-  {
-    if (!changes)
-      return;
-
-    ++m_componentChanges[bit];
-
-    if (!m_queriesNaming[bit].empty())
-      named[namedCount++] = &m_queriesNaming[bit];
-  };
-  changed(sourceChanges, table.relation);
-  changed(targetChanges, table.targeted);
-  changed(endChanges, table.inRelation);
-
-  if (namedCount == 0 || isPending(id))
-  {
-    bits.set(table.relation, source);
-    bits.set(table.targeted, target);
-    bits.set(table.inRelation, source || target);
-    return false;
-  }
-
   const Signature before = bits;
   bits.set(table.relation, source);
   bits.set(table.targeted, target);
   bits.set(table.inRelation, source || target);
-  const Signature after = bits;
-
-  if (namedCount == 1)
-  {
-    syncQueries(id, before, true, after, true, named[0]);
-    return true;
-  }
-
-  // Several bits' lists, merged once each into this depth's scratch (a hook
-  // may settle an end again inside the sync).
-  struct Depth
-  {
-    explicit Depth(uint32_t& depth) : depth(depth) { ++depth; }
-    ~Depth() { --depth; }
-    uint32_t& depth;
-  };
-
-  if (m_bitsDepth == m_bitLists.size())
-    m_bitLists.emplace_back();
-
-  std::vector<uint32_t>& lists = m_bitLists[m_bitsDepth];
-  const Depth nested(m_bitsDepth);
-  lists.clear();
-
-  for (int i = 0; i < namedCount; ++i)
-    lists.insert(lists.end(), named[i]->begin(), named[i]->end());
-
-  std::sort(lists.begin(), lists.end());
-  lists.erase(std::unique(lists.begin(), lists.end()), lists.end());
-  syncQueries(id, before, true, after, true, &lists);
-  return true;
+  return componentsChanged(id, before, before ^ bits);
 }
 
 void Registry::syncQueries(Entity::EntityId id,

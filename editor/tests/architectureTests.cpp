@@ -48,7 +48,7 @@ constexpr std::string_view FIXTURE = R"({
      "qualifiedName": "Health", "file": "scripts/components/Health.h",
      "line": 3, "declared": true, "engine": false},
     {"id": "component:sfs::TransformComponent", "kind": "component",
-     "name": "TransformComponent", "qualifiedName": "sfs::TransformComponent",
+     "name": "sfs::TransformComponent", "qualifiedName": "sfs::TransformComponent",
      "declared": false, "engine": true},
     {"id": "event:EnemyDiedEvent", "kind": "event", "name": "EnemyDiedEvent",
      "qualifiedName": "EnemyDiedEvent", "file": "scripts/events/EnemyEvents.h",
@@ -550,7 +550,7 @@ int main()
 
     arch::search(graph, "ar", 10, hits);
     CHECK(names(graph, hits) ==
-          (std::vector<std::string>{"Armor", "TransformComponent"}));
+          (std::vector<std::string>{"Armor", "sfs::TransformComponent"}));
     CHECK(hits[0].rank < hits[1].rank);
 
     arch::search(graph, "edv", 10, hits);

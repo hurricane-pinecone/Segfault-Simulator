@@ -68,23 +68,13 @@ struct QuerySignature
    * The same query in its one canonical form: an Any group of one component
    * is that component in `all`, and an Any group sharing a component with
    * `all` is always met, so it goes. `excluding` is left as it is: taking it
-   * out of `any` would turn an unmeetable Any into none.
+   * out of `any` would turn an unmeetable Any into none. Where one
+   * component derives from another, the term the other already says goes: a
+   * base beside its derived type in `all`, a derived type beside its base in
+   * `any` or `excluding`.
    * @return the canonical signature
    */
-  QuerySignature canonical() const
-  {
-    QuerySignature result = *this;
-
-    if (result.any.count() == 1)
-    {
-      result.all |= result.any;
-      result.any.reset();
-    }
-    else if ((result.any & result.all).any())
-      result.any.reset();
-
-    return result;
-  }
+  QuerySignature canonical() const;
 
   /**
    * Whether every entity this signature matches also matches `other`, both
@@ -94,12 +84,7 @@ struct QuerySignature
    * @param other the signature to test against
    * @return true if this one's entities are all `other`'s
    */
-  bool implies(const QuerySignature& other) const
-  {
-    return (other.all & ~all).none() && (other.excluding & ~excluding).none() &&
-           (other.any.none() || (other.any & all).any() ||
-            (any.any() && (any & ~other.any).none()));
-  }
+  bool implies(const QuerySignature& other) const;
 
   /**
    * Whether an entity with these components belongs in the query's list.

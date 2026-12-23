@@ -1,10 +1,10 @@
 {
  "formatVersion": 2,
  "root": {
-  "NameComponent": {
+  "sfs::NameComponent": {
    "name": "Survivor"
   },
-  "TransformComponent": {
+  "sfs::TransformComponent": {
    "position": [
     0,
     0,
@@ -22,7 +22,7 @@
     1
    ]
   },
-  "CapsuleCollider3DComponent": {
+  "sfs::CapsuleCollider3DComponent": {
    "radius": 0.32,
    "height": 1.8,
    "offset": [
@@ -33,7 +33,7 @@
    "trigger": false,
    "layer": 2
   },
-  "CharacterController3DComponent": {
+  "sfs::CharacterController3DComponent": {
    "velocity": [
     0.0,
     0.0
@@ -69,10 +69,10 @@
   },
   "children": [
    {
-    "NameComponent": {
+    "sfs::NameComponent": {
      "name": "Facing"
     },
-    "TransformComponent": {
+    "sfs::TransformComponent": {
      "position": [
       0,
       0,
@@ -96,7 +96,7 @@
       "$prefab": "asset:6b3ccb406d465228bb5ee5f2f3fd1d07",
       "$overrides": {
        "": {
-        "AnimatorComponent": {
+        "sfs::AnimatorComponent": {
          "clip": "",
          "loop": true,
          "playing": true,
@@ -105,12 +105,12 @@
          "source": "asset:6b3ccb406d465228bb5ee5f2f3fd1d07",
          "controller": "asset:5f86d4f8b2305dfebe0b8ed36a3c0e36"
         },
-        "RagdollComponent": {
+        "sfs::RagdollComponent": {
          "simulating": false
         }
        },
        "4271278881": {
-        "BoxCollider3DComponent": {
+        "sfs::BoxCollider3DComponent": {
          "size": [
           0.256,
           0.37,
@@ -124,7 +124,7 @@
          "trigger": false,
          "layer": 1
         },
-        "RigidBody3DComponent": {
+        "sfs::RigidBody3DComponent": {
          "mass": 12.0,
          "kinematic": false,
          "friction": 0.8,
@@ -141,7 +141,7 @@
         }
        },
        "3666194959": {
-        "BoxCollider3DComponent": {
+        "sfs::BoxCollider3DComponent": {
          "size": [
           0.293,
           0.5,
@@ -155,7 +155,7 @@
          "trigger": false,
          "layer": 1
         },
-        "RigidBody3DComponent": {
+        "sfs::RigidBody3DComponent": {
          "mass": 22.0,
          "kinematic": false,
          "friction": 0.8,
@@ -167,7 +167,7 @@
          "touchStatic": false,
          "maxSpeed": 14.0
         },
-        "CharacterJoint3DComponent": {
+        "sfs::CharacterJoint3DComponent": {
          "$target": "4271278881",
          "anchor": [
           0,
@@ -195,7 +195,7 @@
         }
        },
        "3282466349": {
-        "BoxCollider3DComponent": {
+        "sfs::BoxCollider3DComponent": {
          "size": [
           0.345,
           0.315,
@@ -209,7 +209,7 @@
          "trigger": false,
          "layer": 1
         },
-        "RigidBody3DComponent": {
+        "sfs::RigidBody3DComponent": {
          "mass": 5.0,
          "kinematic": false,
          "friction": 0.8,
@@ -221,7 +221,7 @@
          "touchStatic": false,
          "maxSpeed": 14.0
         },
-        "CharacterJoint3DComponent": {
+        "sfs::CharacterJoint3DComponent": {
          "$target": "3666194959",
          "anchor": [
           0,
@@ -249,7 +249,7 @@
         }
        },
        "3182271374": {
-        "BoxCollider3DComponent": {
+        "sfs::BoxCollider3DComponent": {
          "size": [
           0.1475,
           0.135,
@@ -263,7 +263,7 @@
          "trigger": false,
          "layer": 1
         },
-        "RigidBody3DComponent": {
+        "sfs::RigidBody3DComponent": {
          "mass": 4.0,
          "kinematic": false,
          "friction": 0.8,
@@ -275,7 +275,7 @@
          "touchStatic": false,
          "maxSpeed": 14.0
         },
-        "CharacterJoint3DComponent": {
+        "sfs::CharacterJoint3DComponent": {
          "$target": "3666194959",
          "anchor": [
           0,
@@ -303,7 +303,7 @@
         }
        },
        "3264680308": {
-        "BoxCollider3DComponent": {
+        "sfs::BoxCollider3DComponent": {
          "size": [
           0.1475,
           0.135,
@@ -317,7 +317,7 @@
          "trigger": false,
          "layer": 1
         },
-        "RigidBody3DComponent": {
+        "sfs::RigidBody3DComponent": {
          "mass": 4.0,
          "kinematic": false,
          "friction": 0.8,
@@ -329,7 +329,7 @@
          "touchStatic": false,
          "maxSpeed": 14.0
         },
-        "CharacterJoint3DComponent": {
+        "sfs::CharacterJoint3DComponent": {
          "$target": "3666194959",
          "anchor": [
           0,
@@ -357,7 +357,7 @@
         }
        },
        "3306474660": {
-        "BoxCollider3DComponent": {
+        "sfs::BoxCollider3DComponent": {
          "size": [
           0.26,
           0.17,
@@ -371,7 +371,7 @@
          "trigger": false,
          "layer": 1
         },
-        "RigidBody3DComponent": {
+        "sfs::RigidBody3DComponent": {
          "mass": 11.0,
          "kinematic": false,
          "friction": 0.8,
@@ -383,7 +383,7 @@
          "touchStatic": false,
          "maxSpeed": 14.0
         },
-        "CharacterJoint3DComponent": {
+        "sfs::CharacterJoint3DComponent": {
          "$target": "4271278881",
          "anchor": [
           0,
@@ -411,7 +411,7 @@
         }
        },
        "2904897031": {
-        "BoxCollider3DComponent": {
+        "sfs::BoxCollider3DComponent": {
          "size": [
           0.26,
           0.17,
@@ -425,7 +425,7 @@
          "trigger": false,
          "layer": 1
         },
-        "RigidBody3DComponent": {
+        "sfs::RigidBody3DComponent": {
          "mass": 11.0,
          "kinematic": false,
          "friction": 0.8,
@@ -437,7 +437,7 @@
          "touchStatic": false,
          "maxSpeed": 14.0
         },
-        "CharacterJoint3DComponent": {
+        "sfs::CharacterJoint3DComponent": {
          "$target": "4271278881",
          "anchor": [
           0,

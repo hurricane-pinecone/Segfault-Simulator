@@ -44,7 +44,7 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      false,
      false,
      false,
-     "Two types should not have one registered name. Give each type a "
+     "Two types should not have one qualified name. Give each type a "
      "name of its own."},
     {ScriptBase,
      "script-base",
@@ -62,8 +62,8 @@ constexpr std::array<RuleInfo, static_cast<std::size_t>(Count)> RULES = {{
      false,
      false,
      false,
-     "An `[[sfs::component]]` type should not have a base. Give it the "
-     "fields itself, or put shared data in a component of its own."},
+     "An `[[sfs::component]]` type should derive from another component or "
+     "from nothing. Take the marker off, or the base."},
     {EngineNamespace,
      "engine-namespace",
      E,

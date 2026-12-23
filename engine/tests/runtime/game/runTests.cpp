@@ -184,19 +184,19 @@ struct Run
 
 void registerScripts()
 {
-  scripts().add(ScriptType{.name = "Wander",
+  scripts().add(ScriptType{.key = "Wander",
                            .module = "test",
                            .kind = ScriptType::Kind::System,
                            .addSystem = [](Scene& scene) -> System&
                            { return scene.addSystem<Wander>(); }});
-  scripts().add(ScriptType{.name = "Spinner",
+  scripts().add(ScriptType{.key = "Spinner",
                            .module = "test",
                            .kind = ScriptType::Kind::GameObject,
                            .createObject = []() -> std::unique_ptr<GameObject>
                            { return std::make_unique<Spinner>(); }});
 
   reflect::TypeInfo spinner;
-  spinner.name = "Spinner";
+  spinner.key = "Spinner";
   spinner.module = "test";
   spinner.kind = reflect::TypeKind::GameObject;
   reflect::FieldInfo speed;
@@ -214,17 +214,17 @@ std::filesystem::path writeSampleScene()
   const std::filesystem::path file =
       std::filesystem::temp_directory_path() / "sfs_run_sample.scene";
   std::ofstream out(file);
-  out << R"({"formatVersion": 2, "systems": ["NavigationSystem", "Wander"],
-    "sceneData": {"Wind": {"speed": 4.0}},
+  out << R"({"formatVersion": 2, "systems": ["sfs::NavigationSystem", "Wander"],
+    "sceneData": {"sfs::Wind": {"speed": 4.0}},
     "entities": [)";
 
   for (int i = 0; i < 8; ++i)
-    out << R"({"NameComponent": {"name": "Box )" << i << R"("},
-      "TransformComponent": {"position": [0, 0, 0], "scale": [2, 2, 2]}},)";
+    out << R"({"sfs::NameComponent": {"name": "Box )" << i << R"("},
+      "sfs::TransformComponent": {"position": [0, 0, 0], "scale": [2, 2, 2]}},)";
 
-  out << R"({"NameComponent": {"name": "Top"},
-      "TransformComponent": {"position": [0, 0, 5]},
-      "ScriptComponent": {"script": "Spinner", "fields": {"speed": 1.0}}}]})";
+  out << R"({"sfs::NameComponent": {"name": "Top"},
+      "sfs::TransformComponent": {"position": [0, 0, 5]},
+      "sfs::ScriptComponent": {"script": "Spinner", "fields": {"speed": 1.0}}}]})";
   return file;
 }
 
@@ -319,7 +319,7 @@ int main()
                            "--dump-at",
                            "1,2.5",
                            "--set",
-                           "Box 0:TransformComponent.position=[1,2,3]",
+                           "Box 0:sfs::TransformComponent.position=[1,2,3]",
                            "--",
                            "--level",
                            "3"});
@@ -336,7 +336,8 @@ int main()
     CHECK(options->hashEvery == 5.0);
     CHECK(options->dumpAt == std::vector<double>({1.0, 2.5}));
     CHECK(options->overrides.size() == 1u);
-    CHECK(options->overrides[0].target == "Box 0:TransformComponent.position");
+    CHECK(options->overrides[0].target ==
+          "Box 0:sfs::TransformComponent.position");
     CHECK(options->arguments == std::vector<std::string>({"--level", "3"}));
     CHECK(options->debugFlag() == "--dump-at");
   }
@@ -348,7 +349,8 @@ int main()
     CHECK(!RunOptions::parse({"--until", "(unclosed"}));
     CHECK(!RunOptions::parse({"--latency", "fast"}));
     CHECK(!RunOptions::parse({"--jitter", "1:2"}));
-    CHECK(!RunOptions::parse({"--set", "Box 0:TransformComponent.position"}));
+    CHECK(!RunOptions::parse(
+        {"--set", "Box 0:sfs::TransformComponent.position"}));
     CHECK(!RunOptions::parse({"--set", "no target=1"}));
     CHECK(!RunOptions::parse({"--frames"}));
     CHECK(!RunOptions::parse({"--seconds", " 5"}));
@@ -374,24 +376,25 @@ int main()
   {
     CHECK(RunOptions::parse({"--seconds", "1"})->debugFlag().empty());
     CHECK(RunOptions::parse({"--trace", "t.txt"})->debugFlag() == "--trace");
-    CHECK(RunOptions::parse({"--set", "scene:Wind.speed=1"})->debugFlag() ==
-          "--set");
+    CHECK(
+        RunOptions::parse({"--set", "scene:sfs::Wind.speed=1"})->debugFlag() ==
+        "--set");
   }
 
   TEST("an overrides file's targets should be set in the file's order")
   {
     const std::filesystem::path file =
         std::filesystem::temp_directory_path() / "sfs_run_overrides.json";
-    std::ofstream(file) << R"({"scene:Wind.speed": 9,
-      "Box 1:TransformComponent.position": [4, 0, 0],
-      "Box 1:TransformComponent.position.0": 5})";
+    std::ofstream(file) << R"({"scene:sfs::Wind.speed": 9,
+      "Box 1:sfs::TransformComponent.position": [4, 0, 0],
+      "Box 1:sfs::TransformComponent.position.0": 5})";
     const std::expected<RunOptions, std::string> options =
         RunOptions::parse({"--overrides", file.string()});
     std::filesystem::remove(file);
     CHECK(options.has_value() && options->overrides.size() == 3u);
-    CHECK(options->overrides[0].target == "scene:Wind.speed");
+    CHECK(options->overrides[0].target == "scene:sfs::Wind.speed");
     CHECK(options->overrides[2].target ==
-          "Box 1:TransformComponent.position.0");
+          "Box 1:sfs::TransformComponent.position.0");
   }
 
   TEST("overrides should set components, scripts and scene data before the "
@@ -399,17 +402,17 @@ int main()
   {
     const std::expected<RunOptions, std::string> options = RunOptions::parse(
         {"--set",
-         "Box 0:TransformComponent.position=[1,2,3]",
+         "Box 0:sfs::TransformComponent.position=[1,2,3]",
          "--set",
-         R"(Box 1:TransformComponent={"position": [7, 0, 0]})",
+         R"(Box 1:sfs::TransformComponent={"position": [7, 0, 0]})",
          "--set",
-         "Box 2:TransformComponent.position.2=4",
+         "Box 2:sfs::TransformComponent.position.2=4",
          "--set",
          "Top:Spinner.speed=3.5",
          "--set",
-         "scene:Wind.speed=12",
+         "scene:sfs::Wind.speed=12",
          "--set",
-         R"(scene:Wind={"gustiness": 0.25})"});
+         R"(scene:sfs::Wind={"gustiness": 0.25})"});
     CHECK(options.has_value());
     RunGame game(scene);
     CHECK(game.init("test", 64, 64));
@@ -438,8 +441,8 @@ int main()
 
   TEST("an override that names nothing should stop the scene being played")
   {
-    for (const char* wrong : {"Nobody:TransformComponent.position=[1,2,3]",
-                              "Box 0:TransformComponent.nothing=1",
+    for (const char* wrong : {"Nobody:sfs::TransformComponent.position=[1,2,3]",
+                              "Box 0:sfs::TransformComponent.nothing=1",
                               "Box 0:Spinner.speed=2",
                               "Top:Spinner.nothing=2",
                               "scene:NoSuchData.speed=1"})
@@ -460,9 +463,10 @@ int main()
     debugFeatures::allow(false);
 
     for (const std::vector<std::string>& arguments :
-         std::vector<std::vector<std::string>>{{"--set", "scene:Wind.speed=1"},
-                                               {"--hash-every", "1"},
-                                               {"--dump-at", "1"}})
+         std::vector<std::vector<std::string>>{
+             {"--set", "scene:sfs::Wind.speed=1"},
+             {"--hash-every", "1"},
+             {"--dump-at", "1"}})
     {
       const std::expected<RunOptions, std::string> options =
           RunOptions::parse(arguments);
@@ -588,8 +592,8 @@ int main()
           "--dump-dir",
           dir.string()});
     const std::string dump = readFile(dir / "dump-0.5.json");
-    CHECK(dump.find("\"TransformComponent\"") != std::string::npos);
-    CHECK(dump.find("\"Wind\"") != std::string::npos);
+    CHECK(dump.find("\"sfs::TransformComponent\"") != std::string::npos);
+    CHECK(dump.find("\"sfs::Wind\"") != std::string::npos);
     CHECK(dump.find("\"frame\"") != std::string::npos);
     std::filesystem::remove_all(dir);
   }

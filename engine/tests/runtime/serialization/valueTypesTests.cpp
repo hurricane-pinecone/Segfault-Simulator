@@ -124,7 +124,8 @@ void load(std::string_view type, T& object, const json& fields)
 json saveAsset(tests::EnemyDef& enemy)
 {
   return SceneSerializer(reflect::types(), nullptr)
-      .saveObject(typeOf("EnemyDef"), static_cast<ScriptableObject*>(&enemy));
+      .saveObject(
+          typeOf("tests::EnemyDef"), static_cast<ScriptableObject*>(&enemy));
 }
 
 } // namespace
@@ -135,18 +136,19 @@ int main()
 
   TEST("value structs should be registered under their class-qualified names")
   {
-    const reflect::TypeInfo* hinge = reflect::types().find("Door::Hinge");
+    const reflect::TypeInfo* hinge =
+        reflect::types().find("tests::Door::Hinge");
     CHECK(hinge != nullptr);
     CHECK(hinge && hinge->kind == reflect::TypeKind::Struct);
     CHECK(hinge && hinge->displayName == "Hinge");
-    CHECK(reflect::types().find("Wave") != nullptr);
+    CHECK(reflect::types().find("tests::Wave") != nullptr);
 
-    const reflect::FieldInfo& swing = typeOf("Door").fields[0];
+    const reflect::FieldInfo& swing = typeOf("tests::Door").fields[0];
     CHECK(swing.kind == reflect::FieldKind::Enum);
     CHECK(swing.enumType && swing.enumType->name == "Swing");
     CHECK(swing.enumType && swing.enumType->values.size() == 4u);
     // Every field holding one enum points at its one description.
-    const reflect::FieldInfo& gate = typeOf("Wave").fields[3];
+    const reflect::FieldInfo& gate = typeOf("tests::Wave").fields[3];
     CHECK(gate.enumType == swing.enumType);
   }
 
@@ -155,21 +157,21 @@ int main()
     tests::Door door;
     door.swing = tests::Swing::Sliding;
     door.hinge.side = tests::Door::Side::Right;
-    const json saved = save("Door", door);
+    const json saved = save("tests::Door", door);
     CHECK(saved["swing"] == "Sliding");
     CHECK(saved["hinge"]["side"] == "Right");
 
     tests::Door loaded;
-    load("Door", loaded, saved);
+    load("tests::Door", loaded, saved);
     CHECK(loaded.swing == tests::Swing::Sliding);
     CHECK(loaded.hinge.side == tests::Door::Side::Right);
 
     // An alias loads, and saves as the first name of its value.
-    load("Door", loaded, {{"swing", "Open"}});
+    load("tests::Door", loaded, {{"swing", "Open"}});
     CHECK(loaded.swing == tests::Swing::Outward);
-    CHECK(save("Door", loaded)["swing"] == "Outward");
+    CHECK(save("tests::Door", loaded)["swing"] == "Outward");
 
-    load("Door", loaded, {{"swing", 0}, {"hinge", {{"side", -1}}}});
+    load("tests::Door", loaded, {{"swing", 0}, {"hinge", {{"side", -1}}}});
     CHECK(loaded.swing == tests::Swing::Inward);
     CHECK(loaded.hinge.side == tests::Door::Side::Left);
   }
@@ -179,12 +181,12 @@ int main()
     LogLines log;
     tests::Door door;
     door.swing = static_cast<tests::Swing>(9);
-    CHECK(save("Door", door)["swing"] == 9);
-    CHECK(save("Door", door)["swing"] == 9);
+    CHECK(save("tests::Door", door)["swing"] == 9);
+    CHECK(save("tests::Door", door)["swing"] == 9);
     CHECK(log.count("Door.swing: 9 is none of Swing's values") == 1u);
 
     tests::Door loaded;
-    load("Door", loaded, {{"swing", 9}});
+    load("tests::Door", loaded, {{"swing", 9}});
     CHECK(loaded.swing == static_cast<tests::Swing>(9));
   }
 
@@ -197,7 +199,7 @@ int main()
     {
       tests::Door loaded;
       loaded.swing = tests::Swing::Outward;
-      load("Door", loaded, {{"swing", 300}, {"hinge", {{"side", -1}}}});
+      load("tests::Door", loaded, {{"swing", 300}, {"hinge", {{"side", -1}}}});
       CHECK(loaded.swing == tests::Swing::Outward); // uint8_t: not 44
       CHECK(loaded.hinge.side == tests::Door::Side::Left);
     }
@@ -214,16 +216,16 @@ int main()
     {
       tests::Door loaded;
       loaded.swing = tests::Swing::Outward;
-      load("Door", loaded, {{"swing", "Revolving"}});
+      load("tests::Door", loaded, {{"swing", "Revolving"}});
       CHECK(loaded.swing == tests::Swing::Outward);
     }
 
     CHECK(log.count("Door.swing: Swing has no value named 'Revolving'") == 1u);
     tests::Door other;
-    load("Door", other, {{"swing", "Folding"}});
+    load("tests::Door", other, {{"swing", "Folding"}});
     CHECK(log.count("no value named 'Folding'") == 1u);
     // A value of the wrong shape is the wrong type.
-    load("Door", other, {{"swing", true}});
+    load("tests::Door", other, {{"swing", true}});
     CHECK(log.count("Door.swing: the saved value has the wrong type") == 1u);
   }
 
@@ -232,18 +234,20 @@ int main()
     LogLines log;
     tests::Door door;
     door.allowed = {tests::Swing::Sliding, tests::Swing::Inward};
-    CHECK(save("Door", door)["allowed"] == json({"Inward", "Sliding"}));
+    CHECK(save("tests::Door", door)["allowed"] == json({"Inward", "Sliding"}));
 
     door.allowed = {};
-    CHECK(save("Door", door)["allowed"] == json::array());
+    CHECK(save("tests::Door", door)["allowed"] == json::array());
 
     // A bit with no name is saved as its number.
     door.allowed.bits = (uint64_t{1} << 1) | (uint64_t{1} << 40);
-    CHECK(save("Door", door)["allowed"] == json({"Outward", 40}));
+    CHECK(save("tests::Door", door)["allowed"] == json({"Outward", 40}));
 
     // Names, aliases and numbers load; an unknown name is left out, logged.
     tests::Door loaded;
-    load("Door", loaded, {{"allowed", {"Open", "Revolving", 2, "Revolving"}}});
+    load("tests::Door",
+         loaded,
+         {{"allowed", {"Open", "Revolving", 2, "Revolving"}}});
     CHECK(loaded.allowed.contains(tests::Swing::Outward));
     CHECK(loaded.allowed.contains(tests::Swing::Sliding));
     CHECK(!loaded.allowed.contains(tests::Swing::Inward));
@@ -255,19 +259,21 @@ int main()
   {
     tests::Door door;
     door.hinge.angle = 120.0f;
-    const json saved = save("Door", door);
+    const json saved = save("tests::Door", door);
     CHECK(saved["hinge"] == json({{"angle", 120.0}, {"side", "Left"}}));
 
     // A missing key keeps its default; an unknown one is ignored.
     tests::Door loaded;
-    load("Door", loaded, {{"hinge", {{"side", "Right"}, {"oiled", true}}}});
+    load("tests::Door",
+         loaded,
+         {{"hinge", {{"side", "Right"}, {"oiled", true}}}});
     CHECK(loaded.hinge.angle == 90.0f);
     CHECK(loaded.hinge.side == tests::Door::Side::Right);
-    CHECK(!save("Door", loaded)["hinge"].contains("oiled"));
+    CHECK(!save("tests::Door", loaded)["hinge"].contains("oiled"));
 
     // A wrong shape keeps the defaults.
     LogLines log;
-    load("Door", loaded, {{"hinge", 3}});
+    load("tests::Door", loaded, {{"hinge", 3}});
     CHECK(log.count("Door.hinge: the saved value has the wrong type") == 1u);
   }
 
@@ -285,7 +291,7 @@ int main()
     spawner.waves = {first, second};
     spawner.order = {tests::Swing::Sliding, tests::Swing::Inward};
 
-    const json saved = save("Spawner", spawner);
+    const json saved = save("tests::Spawner", spawner);
     CHECK(saved["waves"].size() == 2u);
     CHECK(saved["waves"][0] == json({{"name", "First"},
                                      {"delay", 2.5},
@@ -296,7 +302,7 @@ int main()
 
     tests::Spawner loaded;
     loaded.waves.resize(5);
-    load("Spawner", loaded, saved);
+    load("tests::Spawner", loaded, saved);
     CHECK(loaded.waves.size() == 2u);
     CHECK(loaded.waves.size() == 2u && loaded.waves[0].name == "First" &&
           loaded.waves[0].points.size() == 2u &&
@@ -304,7 +310,7 @@ int main()
           loaded.waves[0].exits.contains(tests::Swing::Sliding) &&
           loaded.waves[1].gate == tests::Swing::Inward);
     CHECK(loaded.order == spawner.order);
-    CHECK(save("Spawner", loaded) == saved);
+    CHECK(save("tests::Spawner", loaded) == saved);
   }
 
   TEST("a list item of the wrong shape should load default-made, logged "
@@ -312,7 +318,7 @@ int main()
   {
     LogLines log;
     tests::Spawner loaded;
-    load("Spawner",
+    load("tests::Spawner",
          loaded,
          {{"waves", {{{"name", "Kept"}}, 7, {{"name", "Also"}}}},
           {"order", {"Inward", false}}});
@@ -328,14 +334,14 @@ int main()
 
     // Loaded again (a prefab spawned again): not said again.
     tests::Spawner again;
-    load("Spawner", again, {{"waves", {7}}});
+    load("tests::Spawner", again, {{"waves", {7}}});
     CHECK(again.waves.size() == 1u);
     CHECK(log.count("Spawner.waves[") == 1u);
 
     // Not a list at all keeps the default.
     tests::Spawner kept;
     kept.order = {tests::Swing::Sliding};
-    load("Spawner", kept, {{"order", "Sliding"}});
+    load("tests::Spawner", kept, {{"order", "Sliding"}});
     CHECK(kept.order.size() == 1u);
   }
 
@@ -352,8 +358,9 @@ int main()
 
     tests::EnemyDef loaded;
     SceneSerializer(reflect::types(), nullptr)
-        .loadObject(
-            typeOf("EnemyDef"), static_cast<ScriptableObject*>(&loaded), saved);
+        .loadObject(typeOf("tests::EnemyDef"),
+                    static_cast<ScriptableObject*>(&loaded),
+                    saved);
     CHECK(loaded.displayName == "Goblin");
     CHECK(loaded.waves.size() == 1u && loaded.waves[0].name == "Raid" &&
           loaded.waves[0].exits.contains(tests::Swing::Outward));
@@ -388,9 +395,9 @@ int main()
        "one not at all, and a nested struct field by field")
   {
     World w;
-    json root = {{"NameComponent", {{"name", "Gate"}}},
-                 {"TransformComponent", json::object()},
-                 {"Door",
+    json root = {{"sfs::NameComponent", {{"name", "Gate"}}},
+                 {"sfs::TransformComponent", json::object()},
+                 {"tests::Door",
                   {{"tags", {"a", "b", "c"}},
                    {"hinge", {{"angle", 90}, {"side", "Left"}}}}}};
     w.prefabs["asset:gate"] = {{"formatVersion", 1}, {"root", root}};
@@ -404,7 +411,7 @@ int main()
     door.tags[1] = "changed";
     door.hinge.side = tests::Door::Side::Right;
     entry = w.serializer().save(w.scene)["entities"][0];
-    const json& patch = entry["$overrides"][""]["Door"];
+    const json& patch = entry["$overrides"][""]["tests::Door"];
     CHECK(patch["tags"] == json({"a", "changed", "c"}));
     CHECK(patch["hinge"] == json({{"side", "Right"}}));
     CHECK(!patch.contains("widths"));
@@ -427,7 +434,7 @@ int main()
     const json expected = json::parse(
         R"([{"name": "wetness", "value": [0.5, 0.0, 0.0, 0.0]},
             {"name": "glow", "value": [1.0, 2.0, 3.0, 4.0]}])");
-    CHECK(saved["sceneData"]["ShaderGlobals"]["parameters"] == expected);
+    CHECK(saved["sceneData"]["sfs::ShaderGlobals"]["parameters"] == expected);
 
     // The list's shape as it's always been saved loads as it did.
     World other;
@@ -440,7 +447,7 @@ int main()
           loaded.parameters[1].value == glm::vec4(1, 2, 3, 4));
 
     const std::vector<reflect::FieldInfo>& fields =
-        typeOf("MeshRendererComponent").fields;
+        typeOf("sfs::MeshRendererComponent").fields;
     const auto materials = std::find_if(fields.begin(),
                                         fields.end(),
                                         [](const reflect::FieldInfo& field)
@@ -449,13 +456,13 @@ int main()
           materials->attributes.materials);
     tests::Door door;
     door.tags = {"x", "y"};
-    CHECK(save("Door", door)["tags"] == json({"x", "y"}));
+    CHECK(save("tests::Door", door)["tags"] == json({"x", "y"}));
   }
 
   TEST("std::array and PrefabRef fields should be reflected as fixed lists "
        "and prefab references")
   {
-    const reflect::TypeInfo& banner = typeOf("Banner");
+    const reflect::TypeInfo& banner = typeOf("tests::Banner");
     const auto field = [&](std::string_view name) -> const reflect::FieldInfo*
     {
       for (const reflect::FieldInfo& found : banner.fields)
@@ -478,7 +485,7 @@ int main()
           pinned->element->kind == reflect::FieldKind::Bool);
     const reflect::FieldInfo* hinges = field("hinges");
     CHECK(hinges && hinges->element->kind == reflect::FieldKind::Struct &&
-          hinges->element->structType->name == "Door::Hinge");
+          hinges->element->structType->key == "tests::Door::Hinge");
     CHECK(field("sway") && field("sway")->list->fixedSize == 2u);
     CHECK(field("remains") &&
           field("remains")->kind == reflect::FieldKind::Prefab);
@@ -486,8 +493,9 @@ int main()
     CHECK(hangings && hangings->kind == reflect::FieldKind::List &&
           hangings->list->fixedSize == 0u &&
           hangings->element->kind == reflect::FieldKind::Prefab);
-    CHECK(typeOf("Charm").fields[0].kind == reflect::FieldKind::Prefab);
-    CHECK(typeOf("PropDef").fields[0].kind == reflect::FieldKind::Prefab);
+    CHECK(typeOf("tests::Charm").fields[0].kind == reflect::FieldKind::Prefab);
+    CHECK(typeOf("tests::PropDef").fields[0].kind ==
+          reflect::FieldKind::Prefab);
 
     // An array's length never changes through its ListOps.
     tests::Banner made;
@@ -509,7 +517,7 @@ int main()
     banner.pinned = {false, true, true, false};
     banner.hinges[1].side = tests::Door::Side::Right;
     banner.swings = {tests::Swing::Outward, tests::Swing::Inward};
-    const json saved = save("Banner", banner);
+    const json saved = save("tests::Banner", banner);
     CHECK(saved["colours"] ==
           json({{1.0, 1.0, 1.0}, {0.25, 0.5, 0.75}, {0.0, 0.0, 0.0}}));
     CHECK(saved["stripes"].size() == 3u);
@@ -519,12 +527,12 @@ int main()
     CHECK(saved["sway"] == json({0.25, 0.5}));
 
     tests::Banner loaded;
-    load("Banner", loaded, saved);
+    load("tests::Banner", loaded, saved);
     CHECK(loaded.colours == banner.colours);
     CHECK(loaded.pinned == banner.pinned);
     CHECK(loaded.hinges[1].side == tests::Door::Side::Right);
     CHECK(loaded.swings == banner.swings);
-    CHECK(save("Banner", loaded) == saved);
+    CHECK(save("tests::Banner", loaded) == saved);
   }
 
   TEST("an array saved with the wrong length should keep defaults for the "
@@ -535,7 +543,7 @@ int main()
     for (int i = 0; i < 2; ++i)
     {
       tests::Banner shorter;
-      load("Banner", shorter, {{"colours", {{0.0, 1.0, 0.0}}}});
+      load("tests::Banner", shorter, {{"colours", {{0.0, 1.0, 0.0}}}});
       CHECK(shorter.colours[0] == glm::vec3(0.0f, 1.0f, 0.0f));
       CHECK(shorter.colours[1] == glm::vec3(0.5f));
       CHECK(shorter.colours[2] == glm::vec3(0.0f));
@@ -545,7 +553,9 @@ int main()
                     "keep their defaults") == 1u);
 
     tests::Banner longer;
-    load("Banner", longer, {{"pinned", {false, false, false, false, true}}});
+    load("tests::Banner",
+         longer,
+         {{"pinned", {false, false, false, false, true}}});
     CHECK((longer.pinned == std::array<bool, 4>{false, false, false, false}));
     CHECK(log.count("Banner.pinned: saved with a length of 5, not 4; the "
                     "extra ones are ignored") == 1u);
@@ -553,7 +563,9 @@ int main()
     // An item of the wrong shape keeps its default; not a list at all keeps
     // the whole array.
     tests::Banner wrong;
-    load("Banner", wrong, {{"swings", {"Outward", 7.5}}, {"sway", "far"}});
+    load("tests::Banner",
+         wrong,
+         {{"swings", {"Outward", 7.5}}, {"sway", "far"}});
     CHECK(wrong.swings[0] == tests::Swing::Outward);
     CHECK(wrong.swings[1] == tests::Swing::Sliding);
     CHECK(log.count("Banner.swings[1]: the saved item has the wrong type") ==
@@ -571,20 +583,20 @@ int main()
     banner.charms.resize(1);
     banner.charms[0].prefab.setAsset(id);
     banner.charms[0].size = {2.0f, 3.0f};
-    const json saved = save("Banner", banner);
+    const json saved = save("tests::Banner", banner);
     CHECK(saved["remains"] == id.reference());
     CHECK(saved["hangings"] == json({id.reference(), ""}));
     CHECK(saved["charms"][0] ==
           json({{"prefab", id.reference()}, {"size", {2.0, 3.0}}}));
 
     tests::Banner loaded;
-    load("Banner", loaded, saved);
+    load("tests::Banner", loaded, saved);
     CHECK(loaded.remains.asset() == id && loaded.remains);
     CHECK(loaded.hangings.size() == 2u &&
           loaded.hangings[0] == banner.remains && loaded.hangings[1].empty());
     CHECK(loaded.charms.size() == 1u && loaded.charms[0].prefab.asset() == id &&
           loaded.charms[0].size[1] == 3.0f);
-    CHECK(save("Banner", loaded) == saved);
+    CHECK(save("tests::Banner", loaded) == saved);
 
     LogLines log;
 
@@ -592,7 +604,7 @@ int main()
     {
       tests::Banner bad;
       bad.remains.setAsset(id);
-      load("Banner", bad, {{"remains", "prefabs/tree.prefab"}});
+      load("tests::Banner", bad, {{"remains", "prefabs/tree.prefab"}});
       CHECK(bad.remains.empty());
     }
 
@@ -600,7 +612,7 @@ int main()
                     "reference") == 1u);
     tests::Banner kept;
     kept.remains.setAsset(id);
-    load("Banner", kept, {{"remains", 4}});
+    load("tests::Banner", kept, {{"remains", 4}});
     CHECK(kept.remains.asset() == id);
     CHECK(log.count("Banner.remains: the saved value has the wrong type") ==
           1u);
@@ -608,7 +620,7 @@ int main()
     tests::PropDef prop;
     prop.prefab.setAsset(id);
     const json asset = SceneSerializer(reflect::types(), nullptr)
-                           .saveObject(typeOf("PropDef"),
+                           .saveObject(typeOf("tests::PropDef"),
                                        static_cast<ScriptableObject*>(&prop));
     CHECK(asset ==
           json({{"prefab", id.reference()}, {"tints", {1.0, 1.0, 1.0}}}));
@@ -620,9 +632,9 @@ int main()
     World w;
     const AssetId id = AssetId::generate();
     json root = {
-        {"NameComponent", {{"name", "Flag"}}},
-        {"TransformComponent", json::object()},
-        {"Banner",
+        {"sfs::NameComponent", {{"name", "Flag"}}},
+        {"sfs::TransformComponent", json::object()},
+        {"tests::Banner",
          {{"pinned", {true, true, true, true}}, {"remains", id.reference()}}}};
     w.prefabs["asset:flag"] = {{"formatVersion", 1}, {"root", root}};
     const Entity flag = w.serializer().instantiate("asset:flag", w.scene);
@@ -631,8 +643,8 @@ int main()
     CHECK(!w.serializer().save(w.scene)["entities"][0].contains("$overrides"));
 
     banner->pinned[2] = false;
-    const json patch =
-        w.serializer().save(w.scene)["entities"][0]["$overrides"][""]["Banner"];
+    const json patch = w.serializer().save(
+        w.scene)["entities"][0]["$overrides"][""]["tests::Banner"];
     CHECK(patch["pinned"] == json({true, true, false, true}));
     CHECK(!patch.contains("remains") && !patch.contains("colours"));
 
@@ -641,6 +653,38 @@ int main()
     CHECK(loaded &&
           (loaded->pinned == std::array<bool, 4>{true, true, false, true}));
     CHECK(loaded && loaded->remains.asset() == id);
+  }
+
+  TEST("a derived component should be saved once, with its base's fields")
+  {
+    const reflect::TypeInfo& type = typeOf("tests::SlidingDoor");
+    CHECK(type.kind == reflect::TypeKind::Component);
+    CHECK(type.base == "tests::Door");
+    CHECK(type.fields.front().name == typeOf("tests::Door").fields[0].name);
+    CHECK(type.fields.back().name == "travel");
+
+    Registry registry;
+    const Entity entity = registry.createEntity();
+    type.component.add(entity);
+    CHECK(type.component.has(entity) && type.component.holds(entity));
+    CHECK(!typeOf("tests::Door").component.has(entity));
+    CHECK(typeOf("tests::Door").component.holds(entity));
+    CHECK(typeOf("tests::Door").component.get(entity) == nullptr);
+    CHECK(
+        reflect::holdsFamily(entity, typeOf("tests::Door"), reflect::types()));
+
+    entity.getComponent<tests::SlidingDoor>()->travel = 2.5f;
+    entity.getComponent<tests::Door>()->swing = tests::Swing::Outward;
+    const json saved = SceneSerializer(reflect::types(), nullptr)
+                           .saveObject(type, type.component.get(entity));
+    CHECK(saved["travel"] == 2.5f && saved["swing"] == "Outward");
+
+    const Entity copy = registry.createEntity();
+    type.component.add(copy);
+    SceneSerializer(reflect::types(), nullptr)
+        .loadObject(type, type.component.get(copy), saved);
+    CHECK(copy.getComponent<tests::SlidingDoor>()->travel == 2.5f);
+    CHECK(copy.getComponent<tests::Door>()->swing == tests::Swing::Outward);
   }
 
   return testing::report("valueTypesTests");

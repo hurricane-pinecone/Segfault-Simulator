@@ -88,7 +88,7 @@ particle and UI modules.
 | `VoxelModule` | A `VoxelWorld`'s block faces and water (see [Voxel world](../../voxel/index.md)) | the asset store, the world, its block registry |
 | `GrassModule` | `GrassComponent` grass on mesh entities (see [Grass](../meshes-and-lighting/index.md#grass)); its maps around the camera are kept in `prepare()` | the renderer |
 | `PuddleModule` | Water standing in a terrain's hollows (see [Puddles](../meshes-and-lighting/index.md#puddles)) | the renderer |
-| `DeformationModule` | Deformable terrains pressed in as their `DeformationSystem` maps say (see [Deformation](../meshes-and-lighting/index.md#deformation)); it changes no map | the renderer |
+| `DeformationModule` | Marks in deformable terrains: made on a worker from their deformers and what `ground()` is asked, and drawn (see [Deformation](../meshes-and-lighting/index.md#deformation)) | the renderer |
 | `UiModule` | The scene's `ui::Layer`s, over the finished frame (see [Game UI](../../ui/index.md)) | the scene |
 
 ### DecalModule

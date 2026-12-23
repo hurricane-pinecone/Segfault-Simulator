@@ -1,10 +1,10 @@
 {
  "formatVersion": 2,
  "root": {
-  "NameComponent": {
+  "sfs::NameComponent": {
    "name": "Propane"
   },
-  "TransformComponent": {
+  "sfs::TransformComponent": {
    "position": [
     0,
     0,
@@ -22,7 +22,7 @@
     1
    ]
   },
-  "BoxCollider3DComponent": {
+  "sfs::BoxCollider3DComponent": {
    "size": [
     0.4,
     0.4,
@@ -35,7 +35,7 @@
    ],
    "trigger": false
   },
-  "RigidBody3DComponent": {
+  "sfs::RigidBody3DComponent": {
    "mass": 18.0,
    "kinematic": false,
    "friction": 0.6,
@@ -54,7 +54,7 @@
    "leavesWreck": false
   },
   "Scattered": {},
-  "ParticleEmitterComponent": {
+  "sfs::ParticleEmitterComponent": {
    "asset": "asset:24fe61bf2664594db8a77eac32e28959",
    "offset": [
     0,

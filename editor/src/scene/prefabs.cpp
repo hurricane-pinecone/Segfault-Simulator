@@ -9,6 +9,7 @@
 #include "engine/core/ecs/ecs.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/logger/logger.h"
+#include "engine/core/reflection/reflection.h"
 #include "engine/runtime/assetStore/assetStore.h"
 #include "engine/runtime/assetStore/modelData.h"
 #include "engine/runtime/serialization/prefabComponents.h"
@@ -305,9 +306,11 @@ void revert(EditorContext& context, const sfs::Entity& root)
         json kept = json::object();
 
         if (entry.contains("$overrides") && entry["$overrides"].contains("") &&
-            entry["$overrides"][""].contains("TransformComponent"))
-          kept[""]["TransformComponent"] =
-              entry["$overrides"][""]["TransformComponent"];
+            entry["$overrides"][""].contains(
+                sfs::reflect::keyOf<sfs::TransformComponent>()))
+          kept[""][sfs::reflect::keyOf<sfs::TransformComponent>()] =
+              entry["$overrides"][""]
+                   [sfs::reflect::keyOf<sfs::TransformComponent>()];
 
         entry.erase("$removed");
         entry.erase("$added");

@@ -4,6 +4,7 @@
 #include "engine/core/components/cameraFollowComponent.h"
 #include "engine/core/components/grassBenderComponent.h"
 #include "engine/core/components/grassComponent.h"
+#include "engine/core/components/groundComponent.h"
 #include "engine/core/components/meshRendererComponent.h"
 #include "engine/core/components/nameComponent.h"
 #include "engine/core/components/pointLightComponent.h"
@@ -336,7 +337,7 @@ int main()
     World plain;
     const nlohmann::json plainSaved = plain.serializer().save(plain.scene);
     // Every scene holds the engine's scene data, saved at its defaults.
-    CHECK(plainSaved["sceneData"]["Wind"]["speed"] == 0.0);
+    CHECK(plainSaved["sceneData"]["sfs::Wind"]["speed"] == 0.0);
 
     for (const char* old : {"lighting", "wind", "weather"})
       CHECK(!plainSaved["render"].contains(old));
@@ -355,8 +356,8 @@ int main()
     setShaderGlobal(globals, "wetness", 0.25f);
     setShaderGlobal(globals, "glow", glm::vec4(0.5f, 1.0f, 1.5f, 2.0f));
     const nlohmann::json saved = source.serializer().save(source.scene);
-    CHECK(saved["sceneData"]["Wind"]["speed"] == 6.5);
-    CHECK(saved["sceneData"]["ShaderGlobals"]["parameters"] ==
+    CHECK(saved["sceneData"]["sfs::Wind"]["speed"] == 6.5);
+    CHECK(saved["sceneData"]["sfs::ShaderGlobals"]["parameters"] ==
           nlohmann::json::array(
               {{{"name", "wetness"}, {"value", {0.25, 0.0, 0.0, 0.0}}},
                {{"name", "glow"}, {"value", {0.5, 1.0, 1.5, 2.0}}}}));
@@ -438,7 +439,7 @@ int main()
     // Saved again, they're scene data.
     const nlohmann::json saved = target.serializer().save(target.scene);
     CHECK(!saved["render"].contains("lighting"));
-    CHECK(saved["sceneData"].contains("DirectionalLighting"));
+    CHECK(saved["sceneData"].contains("sfs::DirectionalLighting"));
 
     // With its moon down, a physical sky's sun is still where the light was.
     nlohmann::json moonless = file;
@@ -576,14 +577,39 @@ int main()
     CHECK((bends && testing::approx(bends->radius, 1.25f)));
   }
 
+  TEST("a ground's materials should save and load with it, in order")
+  {
+    World source;
+    Entity yard = source.named("Yard");
+    GroundComponent ground;
+    ground.cellSize = 0.5f;
+    ground.materials.assets.resize(2);
+    ground.materials.assets[0].setAsset(AssetId{1, 2});
+    ground.materials.assets[1].setAsset(AssetId{3, 4});
+    yard.addComponent<GroundComponent>(ground);
+
+    World target;
+    target.serializer().load(
+        source.serializer().save(source.scene), target.scene);
+    const Entity loaded = target.findByName("Yard");
+    const auto* back = loaded.getComponent<const GroundComponent>();
+    CHECK(back != nullptr);
+
+    if (back)
+    {
+      CHECK(testing::approx(back->cellSize, 0.5f));
+      CHECK(back->materials == ground.materials);
+    }
+  }
+
   TEST("unknown components and missing fields should not stop a load")
   {
     const nlohmann::json data = {
         {"formatVersion", 1},
         {"entities",
-         {{{"NameComponent", {{"name", "Survivor"}}},
+         {{{"sfs::NameComponent", {{"name", "Survivor"}}},
            {"RemovedComponent", {{"x", 1}}},
-           {"TransformComponent", {{"position", {4.0, 5.0, 6.0}}}}}}}};
+           {"sfs::TransformComponent", {{"position", {4.0, 5.0, 6.0}}}}}}}};
 
     World world;
     CHECK(world.serializer().load(data, world.scene));
@@ -599,7 +625,7 @@ int main()
     const nlohmann::json data = {
         {"formatVersion", 1},
         {"entities",
-         {{{"NameComponent", {{"name", "Cave"}}},
+         {{{"sfs::NameComponent", {{"name", "Cave"}}},
            {"SpawnerComponent", {{"rate", 0.75}, {"enemy", "goblin"}}}}}}};
 
     World world;
@@ -610,14 +636,15 @@ int main()
     CHECK(entity.contains("SpawnerComponent"));
     CHECK(entity["SpawnerComponent"]["enemy"] == "goblin");
     CHECK(entity["SpawnerComponent"]["rate"] == 0.75);
-    CHECK(entity.contains("NameComponent"));
+    CHECK(entity.contains("sfs::NameComponent"));
   }
 
   TEST("a wrongly typed field should keep its default")
   {
     const nlohmann::json data = {
         {"formatVersion", 1},
-        {"entities", {{{"PointLightComponent", {{"intensity", "bright"}}}}}}};
+        {"entities",
+         {{{"sfs::PointLightComponent", {{"intensity", "bright"}}}}}}};
 
     World world;
     world.serializer().load(data, world.scene);
@@ -632,7 +659,7 @@ int main()
     const nlohmann::json data = {
         {"formatVersion", 1},
         {"entities",
-         {{{"MeshRendererComponent", {{"mesh", "mygame:tower"}}}}}}};
+         {{{"sfs::MeshRendererComponent", {{"mesh", "mygame:tower"}}}}}}};
 
     World world;
     world.serializer().load(data, world.scene);
@@ -646,7 +673,7 @@ int main()
           mesh); // one stand-in per name
 
     const nlohmann::json saved = world.serializer().save(world.scene);
-    CHECK(saved["entities"][0]["MeshRendererComponent"]["mesh"] ==
+    CHECK(saved["entities"][0]["sfs::MeshRendererComponent"]["mesh"] ==
           "mygame:tower");
 
     // Expected missing (its game module isn't built yet): the same, quietly.
@@ -740,70 +767,6 @@ int main()
     std::filesystem::remove_all(dir);
   }
 
-  TEST("a file saved before the components were shared should still load")
-  {
-    const std::filesystem::path dir =
-        std::filesystem::temp_directory_path() / "sfsSceneSerializerLegacy";
-    std::filesystem::create_directories(dir);
-    const nlohmann::json legacy = {
-        {"formatVersion", 1},
-        {"entities",
-         {{{"Transform3DComponent", {{"position", {1.0, 2.0, 3.0}}}},
-           {"PointLight3DComponent", {{"radius", 4.0}}},
-           {"Camera3DComponent", {{"fieldOfView", 60.0}}},
-           {"children",
-            {{{"Transform3DComponent", {{"position", {0.0, 0.0, 5.0}}}}}}}}}}};
-    std::ofstream(dir / "old.scene") << legacy.dump();
-
-    World world;
-    CHECK(world.serializer().loadFile(dir / "old.scene", world.scene));
-    world.scene.flushEntities();
-
-    const auto entities = world.scene.entities();
-    CHECK(entities.size() == 2u);
-    const Entity root = entities[0];
-    CHECK(testing::approx(
-        root.getComponent<TransformComponent>()->position.z, 3.0f));
-    CHECK(testing::approx(
-        root.getComponent<PointLightComponent>()->radius, 4.0f));
-    CHECK(testing::approx(
-        root.getComponent<CameraComponent>()->fieldOfView, 60.0f));
-    CHECK(!root.hasComponent<UnresolvedComponents>());
-    CHECK(testing::approx(
-        entities[1].getComponent<TransformComponent>()->position.z, 5.0f));
-
-    std::filesystem::remove_all(dir);
-  }
-
-  TEST("a sprite's old tint and shadow components should fold into it")
-  {
-    const std::filesystem::path dir =
-        std::filesystem::temp_directory_path() / "sfsSceneSerializerSprite";
-    std::filesystem::create_directories(dir);
-    const nlohmann::json legacy = {
-        {"formatVersion", 1},
-        {"entities",
-         {{{"SpriteComponent", {{"image", "white_pixel"}}},
-           {"SpriteTint", {{"color", {0.5, 0.25, 1.0}}, {"alpha", 0.75}}},
-           {"ShadowCasterComponent", nlohmann::json::object()}}}}};
-    std::ofstream(dir / "old.scene") << legacy.dump();
-
-    World world;
-    CHECK(world.serializer().loadFile(dir / "old.scene", world.scene));
-    world.scene.flushEntities();
-
-    const auto entities = world.scene.entities();
-    CHECK(entities.size() == 1u);
-    const auto* sprite = entities[0].getComponent<const SpriteComponent>();
-    CHECK(sprite->image == "white_pixel");
-    CHECK(testing::approx(sprite->tint.y, 0.25f));
-    CHECK(testing::approx(sprite->tint.w, 0.75f));
-    CHECK(sprite->castsShadow);
-    CHECK(!entities[0].hasComponent<UnresolvedComponents>());
-
-    std::filesystem::remove_all(dir);
-  }
-
   TEST("a hierarchy should save nested and load back with the same parents")
   {
     World source;
@@ -818,10 +781,10 @@ int main()
     const nlohmann::json saved = source.serializer().save(source.scene);
     CHECK(saved["formatVersion"] == SceneSerializer::SCENE_FORMAT_VERSION);
     CHECK(saved["entities"].size() == 2u); // roots: Town, Loose
-    CHECK(saved["entities"][0]["children"][0]["NameComponent"]["name"] ==
+    CHECK(saved["entities"][0]["children"][0]["sfs::NameComponent"]["name"] ==
           "House");
-    CHECK(saved["entities"][0]["children"][0]["children"][0]["NameComponent"]
-               ["name"] == "Door");
+    CHECK(saved["entities"][0]["children"][0]["children"][0]
+               ["sfs::NameComponent"]["name"] == "Door");
     CHECK(!saved["entities"][1].contains("children"));
     CHECK(!saved.dump().contains("Parent"));
 
@@ -918,7 +881,7 @@ int main()
     World world;
     const nlohmann::json v1 = {
         {"formatVersion", 1},
-        {"entities", {{{"NameComponent", {{"name", "Old"}}}}}},
+        {"entities", {{{"sfs::NameComponent", {{"name", "Old"}}}}}},
     };
     CHECK(world.serializer().load(v1, world.scene));
     world.scene.flushEntities();
@@ -1064,8 +1027,8 @@ int main()
     old.serializer().load(
         json{{"formatVersion", 2},
              {"entities",
-              {{{"CameraFollowComponent", {{"target", 0}}}},
-               {{"CameraFollowComponent", {{"target", -1}}}}}}},
+              {{{"sfs::CameraFollowComponent", {{"target", 0}}}},
+               {{"sfs::CameraFollowComponent", {{"target", -1}}}}}}},
         old.scene);
 
     for (const Entity& entity : old.scene.entities())
@@ -1080,7 +1043,7 @@ int main()
     const json file = {
         {"formatVersion", 3},
         {"entities",
-         {{{"NameComponent", {{"name", "A"}}},
+         {{{"sfs::NameComponent", {{"name", "A"}}},
            {"RigComponent", {{"arm", "/77"}, {"blades", {"/78", "/79"}}}}}}}};
     w.serializer().load(file, w.scene);
     Entity a = w.findByName("A");
@@ -1110,9 +1073,9 @@ int main()
     w.serializer().load(
         json{{"formatVersion", 3},
              {"entities",
-              {{{"NameComponent", {{"name", "A"}}},
+              {{{"sfs::NameComponent", {{"name", "A"}}},
                 {"RigComponent", {{"arm", "/4"}, {"blades", json::array()}}}},
-               {{"$sceneId", 4}, {"NameComponent", {{"name", "B"}}}}}}},
+               {{"$sceneId", 4}, {"sfs::NameComponent", {{"name", "B"}}}}}}},
         w.scene);
     CHECK(w.findByName("A").getComponent<const RigComponent>()->arm ==
           w.findByName("B"));
@@ -1221,9 +1184,10 @@ int main()
     LogLines log;
     World empty;
     json file = empty.serializer().save(empty.scene);
-    file["sceneData"] = {{"Scoreboard", {{"home", 5}}},
-                         {"NotBuiltYet", {{"level", 2}}},
-                         {"TransformComponent", {{"position", {1, 2, 3}}}}};
+    file["sceneData"] = {
+        {"Scoreboard", {{"home", 5}}},
+        {"NotBuiltYet", {{"level", 2}}},
+        {"sfs::TransformComponent", {{"position", {1, 2, 3}}}}};
     World target;
     CHECK(target.serializer().load(file, target.scene));
     CHECK(target.scene.requireSceneData<const Scoreboard>().home == 5);
@@ -1233,7 +1197,7 @@ int main()
     const json saved = target.serializer().save(target.scene);
     CHECK(saved["sceneData"]["NotBuiltYet"] == json({{"level", 2}}));
     CHECK(saved["sceneData"]["Scoreboard"]["home"] == 5);
-    CHECK(saved["sceneData"]["TransformComponent"] ==
+    CHECK(saved["sceneData"]["sfs::TransformComponent"] ==
           json({{"position", {1, 2, 3}}}));
   }
 

@@ -30,7 +30,7 @@ void ScriptRegistry::add(ScriptType type)
   const auto existing =
       std::find_if(m_types.begin(),
                    m_types.end(),
-                   [&](const ScriptType& t) { return t.name == type.name; });
+                   [&](const ScriptType& t) { return t.key == type.key; });
 
   if (existing != m_types.end())
     *existing = std::move(type);
@@ -38,12 +38,12 @@ void ScriptRegistry::add(ScriptType type)
     m_types.push_back(std::move(type));
 }
 
-const ScriptType* ScriptRegistry::find(std::string_view name) const
+const ScriptType* ScriptRegistry::find(std::string_view key) const
 {
   const auto it =
       std::find_if(m_types.begin(),
                    m_types.end(),
-                   [&](const ScriptType& type) { return type.name == name; });
+                   [&](const ScriptType& type) { return type.key == key; });
   return it != m_types.end() ? &*it : nullptr;
 }
 
@@ -66,25 +66,25 @@ namespace
 // wants one lists it by name, like a game system.
 void registerEngineSystems(ScriptRegistry& registry)
 {
-  registry.add(ScriptType{.name = "CameraSystem",
+  registry.add(ScriptType{.key = reflect::keyOf<CameraSystem>(),
                           .module = "engine",
                           .kind = ScriptType::Kind::System,
                           .addSystem = [](Scene& scene) -> System&
                           { return scene.addSystem<CameraSystem>(); }});
-  registry.add(ScriptType{.name = "PhysicsSystem2D",
+  registry.add(ScriptType{.key = reflect::keyOf<PhysicsSystem2D>(),
                           .module = "engine",
                           .kind = ScriptType::Kind::System,
                           .addSystem = [](Scene& scene) -> System& {
                             return scene.addSystem<PhysicsSystem2D>(&scene);
                           }});
 #ifdef SFS_HAS_PHYSICS
-  registry.add(ScriptType{.name = "PhysicsSystem3D",
+  registry.add(ScriptType{.key = reflect::keyOf<PhysicsSystem3D>(),
                           .module = "engine",
                           .kind = ScriptType::Kind::System,
                           .addSystem = [](Scene& scene) -> System& {
                             return scene.addSystem<PhysicsSystem3D>(&scene);
                           }});
-  registry.add(ScriptType{.name = "NavigationSystem",
+  registry.add(ScriptType{.key = reflect::keyOf<NavigationSystem>(),
                           .module = "engine",
                           .kind = ScriptType::Kind::System,
                           .addSystem = [](Scene& scene) -> System&

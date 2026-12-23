@@ -259,11 +259,11 @@ public:
 
   /**
    * How the ground drawn with a terrain material is deformed (see
-   * DeformationModule): its window of the map, its patch's material (drawn
+   * DeformationModule): its windows of the marks, its patch's material (drawn
    * displaced near the camera; the material itself is cut away under it and
    * parallax-mapped beyond) and the ground under the patch, kept with the
    * material through its updates until set again (empty: none). The
-   * window's texels are written with writeTerrainDeformation(); they start
+   * windows' texels are written with writeTerrainDeformation(); they start
    * flat. Ignored for other materials.
    */
   inline virtual void
@@ -391,15 +391,21 @@ public:
   }
 
   /**
-   * One tile of a terrain material's deformation window (setTerrainDeformation
-   * first): DeformationMap::TILE square from world texel `from` (a multiple
-   * of the tile), as half floats (DeformationMap::halves()).
+   * A block of one of a terrain material's deformation windows
+   * (setTerrainDeformation() first).
+   * @param material the terrain's material
+   * @param level which window, 0 the finest
+   * @param from its first texel, of the window's own over the world (a
+   *        multiple of GroundMarks::BLOCK)
+   * @param halves GroundMarks::BLOCK square of offsets, as half floats
    */
   inline virtual void writeTerrainDeformation(MaterialHandle material,
+                                              int level,
                                               glm::ivec2 from,
                                               std::span<const uint16_t> halves)
   {
     (void)material;
+    (void)level;
     (void)from;
     (void)halves;
   }

@@ -231,8 +231,8 @@ void ScriptableObjects::fill(detail::ScriptableList& list,
 
   for (const detail::ScriptableRecord& record : *list.index)
   {
-    if (record.type != info->name &&
-        !reflect::types().isA(record.type, info->name))
+    if (record.type != info->key &&
+        !reflect::types().isA(record.type, info->key))
       continue;
 
     if (const ScriptableObject* object = load(record.asset))
@@ -246,7 +246,7 @@ void ScriptableObjects::fill(detail::ScriptableList& list,
     const detail::ScriptableRecord& second = *list.items[i].record;
 
     if (first.name == second.name)
-      LOG_WARN("Two " + info->name + " assets are named '" + second.name +
+      LOG_WARN("Two " + info->key + " assets are named '" + second.name +
                "' (" + first.path + ", " + second.path +
                "): finding it by name gives the first");
   }

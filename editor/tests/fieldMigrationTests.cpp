@@ -34,7 +34,7 @@ Layout sceneData(const std::string& name, std::vector<Field> fields)
 json spinScene(json fields)
 {
   return {{"entities",
-           json::array({{{"ScriptComponent",
+           json::array({{{"sfs::ScriptComponent",
                           {{"script", "Spin"}, {"fields", fields}}}}})}};
 }
 } // namespace
@@ -54,7 +54,7 @@ int main()
     CHECK(changes.scripts.at("Spin").removed.empty());
     json scene = spinScene({{"axis", {0, 0, 1}}, {"degreesPerSecond", 40}});
     CHECK(apply(changes, scene));
-    const json& fields = scene["entities"][0]["ScriptComponent"]["fields"];
+    const json& fields = scene["entities"][0]["sfs::ScriptComponent"]["fields"];
     CHECK(fields["speed"] == 40);
     CHECK(!fields.contains("degreesPerSecond"));
     CHECK(fields["axis"] == json({0, 0, 1}));
@@ -74,11 +74,11 @@ int main()
                {{{"$prefab", "asset:model"},
                  {"$overrides",
                   {{"3",
-                    {{"ScriptComponent",
+                    {{"sfs::ScriptComponent",
                       {{"fields", {{"degreesPerSecond", 40}}}}}}}}}}})}}}};
     CHECK(apply(changes, prefab));
-    CHECK(prefab["root"]["children"][0]["$overrides"]["3"]["ScriptComponent"]
-                ["fields"]["speed"] == 40);
+    CHECK(prefab["root"]["children"][0]["$overrides"]["3"]
+                ["sfs::ScriptComponent"]["fields"]["speed"] == 40);
   }
 
   TEST("an added field should change nothing saved")
@@ -99,8 +99,10 @@ int main()
     CHECK(changes.scripts.at("Spin").removed.contains("axis"));
     json scene = spinScene({{"speed", 40}, {"axis", {0, 0, 1}}});
     CHECK(apply(changes, scene));
-    CHECK(!scene["entities"][0]["ScriptComponent"]["fields"].contains("axis"));
-    CHECK(scene["entities"][0]["ScriptComponent"]["fields"]["speed"] == 40);
+    CHECK(!scene["entities"][0]["sfs::ScriptComponent"]["fields"].contains(
+        "axis"));
+    CHECK(scene["entities"][0]["sfs::ScriptComponent"]["fields"]["speed"] ==
+          40);
   }
 
   TEST("a rename alongside a new field should still be found by position")
@@ -172,15 +174,15 @@ int main()
                                   script("B", {{"speed", FieldKind::Float}})},
                                  {script("A", {{"pace", FieldKind::Float}}),
                                   script("B", {{"rate", FieldKind::Float}})});
-    json patch = {{"ScriptComponent", {{"fields", {{"speed", 2}}}}}};
+    json patch = {{"sfs::ScriptComponent", {{"fields", {{"speed", 2}}}}}};
     CHECK(!apply(changes, patch));
     // Named, each follows its own.
     json scene = {
         {"entities",
-         json::array({{{"ScriptComponent",
+         json::array({{{"sfs::ScriptComponent",
                         {{"script", "B"}, {"fields", {{"speed", 2}}}}}}})}};
     CHECK(apply(changes, scene));
-    CHECK(scene["entities"][0]["ScriptComponent"]["fields"]["rate"] == 2);
+    CHECK(scene["entities"][0]["sfs::ScriptComponent"]["fields"]["rate"] == 2);
   }
 
   TEST(
@@ -194,8 +196,9 @@ int main()
     CHECK(changes.renamedScripts.at("Spin") == "Spinner");
     json scene = spinScene({{"speed", 40}});
     CHECK(apply(changes, scene));
-    CHECK(scene["entities"][0]["ScriptComponent"]["script"] == "Spinner");
-    CHECK(scene["entities"][0]["ScriptComponent"]["fields"]["speed"] == 40);
+    CHECK(scene["entities"][0]["sfs::ScriptComponent"]["script"] == "Spinner");
+    CHECK(scene["entities"][0]["sfs::ScriptComponent"]["fields"]["speed"] ==
+          40);
   }
 
   TEST("a script renamed along with a field should follow both")
@@ -209,8 +212,9 @@ int main()
     CHECK(changes.renamedScripts.at("Spin") == "Spinner");
     json scene = spinScene({{"degreesPerSecond", 40}});
     CHECK(apply(changes, scene));
-    CHECK(scene["entities"][0]["ScriptComponent"]["script"] == "Spinner");
-    CHECK(scene["entities"][0]["ScriptComponent"]["fields"]["speed"] == 40);
+    CHECK(scene["entities"][0]["sfs::ScriptComponent"]["script"] == "Spinner");
+    CHECK(scene["entities"][0]["sfs::ScriptComponent"]["fields"]["speed"] ==
+          40);
   }
 
   TEST("a renamed component should move its saved data, in overrides too")
@@ -334,7 +338,7 @@ int main()
              {script("Spin", {{"pace", FieldKind::Float}})});
     json scene = {
         {"entities",
-         json::array({{{"ScriptComponent",
+         json::array({{{"sfs::ScriptComponent",
                         {{"script", "Other"}, {"fields", {{"speed", 2}}}}}}})}};
     CHECK(!apply(changes, scene));
   }

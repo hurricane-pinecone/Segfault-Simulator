@@ -32,7 +32,8 @@ struct ScriptType
     MeshSource,
   };
 
-  std::string name;   // C++ class name, e.g. "Player"
+  // Its qualified C++ name (reflect::TypeInfo::key), e.g. "game::Player"
+  std::string key;
   std::string module; // which module registered it
   Kind kind = Kind::GameObject;
 
@@ -60,10 +61,15 @@ struct ScriptType
 class ScriptRegistry
 {
 public:
-  /** Add a script type (replacing any with the same name). */
+  /** Add a script type (replacing any with the same key). */
   void add(ScriptType type);
 
-  const ScriptType* find(std::string_view name) const;
+  /**
+   * The script type registered under `key`.
+   * @param key its qualified C++ name, e.g. "game::Player"
+   * @return it (valid until the registry next changes), or null
+   */
+  const ScriptType* find(std::string_view key) const;
 
   /** Drop every script type a module registered, e.g. before unloading it. */
   void removeModule(std::string_view module);

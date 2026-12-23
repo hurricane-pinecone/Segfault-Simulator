@@ -77,9 +77,9 @@ struct WorldTransformComponent;
  * and its boxes from its colliders, nav::specOf(). An agent of kind
  * "vehicle" needs a VehicleComponent: its motion is derived from that
  * component's VehicleSpec and its rig, from setRigProvider(): the mass it
- * moves, the grip under it and a measured wheelbase, its weight from the
- * scene's Gravity. One whose kind can't plan it is left out, with an error
- * logged.
+ * moves and the grip under it; its wheelbase is the component's, its weight
+ * from the scene's Gravity. One whose kind can't plan it is left out, with an
+ * error logged.
  *
  * Everything its plans share and keep between them is the scene's own
  * nav::PlanningState, planningState(): its agent kinds, "vehicle" built in,
@@ -96,7 +96,7 @@ struct WorldTransformComponent;
  *
  * Debug views of paths, claims, what blocks a way and the costmap are drawn
  * with debugDraw() while debugFeatures::enabled(), switched on in settings().
- * A scene lists it by name, "NavigationSystem".
+ * A scene lists it by name, "sfs::NavigationSystem".
  *
  * Its sources are split by part: this file's orders and queries,
  * navigationAgents.cpp's mirror of the agents' components in the fleet,
@@ -263,8 +263,8 @@ public:
 
   /**
    * Sets a vehicle agent's rig, asked each update: the mass it moves besides
-   * its own, what it tows and carries, the grip under it from its tyres and
-   * the surface, and its measured wheelbase, as nav::vehicle::Rig holds them.
+   * its own, what it tows and carries, and the grip under it from its tyres and
+   * the surface, as nav::vehicle::Rig holds them.
    * Its effort is always its component's. The game's own planners derive
    * their spec from the same function, nav::vehicle::applySpec(), so planner
    * and driver go by one spec. Without one there's no load and the grip is
