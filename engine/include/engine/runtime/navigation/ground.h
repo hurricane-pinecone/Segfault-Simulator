@@ -134,13 +134,13 @@ struct Tilt
 
 /**
  * THE stance of a body on uneven ground: at the ground under its reference
- * point, yawed to its heading and tilted as the ground under it lies,
- * pitched by the ground at its back and front ends and rolled by the ground
- * at its two sides. A Space's exact checks and a game's live look-ahead stand
- * boxes by this one function, so a tall body's top on a slope is where the
- * physics has it.
+ * point, yawed to its heading and tilted as the ground under it lies, by the
+ * ground under the four corners of what it stands on: its wheels, or its
+ * boxes for a body without any. A Space's exact checks and a game's live
+ * look-ahead stand boxes by this one function, so a tall body's top on a slope
+ * is where the physics has it.
  * @param pose where it stands
- * @param span its boxes' span, from boundsOf()
+ * @param span what it stands on, CheckBody::span
  * @param ground the ground; null for level ground at 0
  * @return its position and rotation
  */
@@ -149,7 +149,7 @@ Stance stanceOf(Pose2 pose, const BoxBounds& span, const Ground* ground);
 /**
  * How far from its reference point stanceOf() reads the ground: every point
  * it samples is within this of the pose.
- * @param span its boxes' span, from boundsOf()
+ * @param span what it stands on, CheckBody::span
  * @return metres
  */
 float stanceReach(const BoxBounds& span);
@@ -159,7 +159,7 @@ float stanceReach(const BoxBounds& span);
  * ends and sides are `length` and `width` apart, so their heights' difference
  * is at most the relief's height range and its slope times that distance.
  * @param relief the ground's relief over everything stanceReach() covers
- * @param span its boxes' span, from boundsOf()
+ * @param span what it stands on, CheckBody::span
  * @return the bounds
  */
 Tilt tiltIn(const GroundRelief& relief, const BoxBounds& span);

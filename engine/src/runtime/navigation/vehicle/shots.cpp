@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -73,6 +74,18 @@ Shots::Shots(const RigCheck& rig, SearchScratch& scratch)
   }
 }
 
+std::optional<Pose2> Shots::approach(const Goal& goal, int8_t* linedIn)
+{
+  const std::array<Segment, 2> ins = straightIns(goal);
+
+  // The furthest out that's clear, where its trailer straightens for sure.
+  for (std::size_t i = ins.size(); i-- > 0;)
+    if (clearIn(goal, ins[i], linedIn[i]))
+      return linedUp(goal, ins[i]);
+
+  return std::nullopt;
+}
+
 bool Shots::shoot(const RigCheck::Walk& from,
                   Pose2 at,
                   const Goal& goal,
@@ -110,6 +123,27 @@ bool Shots::shootIn(const RigCheck::Walk& from,
   return pick(from, at, goal, words, most, nullptr, out, end);
 }
 
+bool Shots::clearIn(const Goal& goal, const Segment& in, int8_t& clear) const
+{
+  if (!m_rig.mayDrive(in.gear) ||
+      (goal.arriveGear != 0 && in.gear != goal.arriveGear))
+    return false;
+
+  // The straight in is the same from every pose shot from: walked once.
+  if (clear == 0)
+  {
+    RigCheck::Walk last;
+    last.gear = in.gear;
+    const bool ok =
+        m_rig.walk(
+            linedUp(goal, in), std::span<const Segment>(&in, 1), true, last) &&
+        arrives(last.end, goal.pose);
+    clear = ok ? 1 : -1;
+  }
+
+  return clear > 0;
+}
+
 float Shots::estimate(std::span<const Segment> word) const
 {
   float cost = 0.0f;
@@ -131,6 +165,14 @@ float Shots::estimate(std::span<const Segment> word) const
   return cost;
 }
 
+Pose2 Shots::linedUp(const Goal& goal, const Segment& in)
+{
+  // Behind the goal to drive in forward, ahead of it to back in.
+  const float back = in.length * static_cast<float>(in.gear);
+  return {goal.pose.position - math::directionOf(goal.pose.heading) * back,
+          goal.pose.heading};
+}
+
 bool Shots::lineUp(const RigCheck::Walk& from,
                    Pose2 at,
                    const Goal& goal,
@@ -142,45 +184,18 @@ bool Shots::lineUp(const RigCheck::Walk& from,
   // A goal hemmed in, in a garage or a gap, is reached straight in, the way
   // it faces or backing in, from its lined-up pose a turn or two out in the
   // open.
-  const glm::vec2 f = math::directionOf(goal.pose.heading);
+  const std::array<Segment, 2> ins = straightIns(goal);
 
-  // Asked to come to it in a gear, the straight in is at least the rig's
-  // length, the whole rig coming in that way.
-  const float run =
-      goal.arriveGear != 0
-          ? std::max(LINE_UP_RADII * m_rig.minRadius, m_rig.length)
-          : LINE_UP_RADII * m_rig.minRadius;
-
-  for (const int gear : {1, -1})
+  for (std::size_t i = 0; i < ins.size(); ++i)
   {
-    if (!m_rig.mayDrive(gear) || (m_towing && gear < 0) ||
-        (goal.arriveGear != 0 && gear != goal.arriveGear))
-      continue;
+    const Segment& in = ins[i];
 
-    // It lines up behind the goal to drive in forward, ahead of it to back
-    // in.
-    const Pose2 lined{goal.pose.position - f * (run * static_cast<float>(gear)),
-                      goal.pose.heading};
-    const Segment in{gear, run, 0.0f, 0.0f};
-
-    // The straight in is the same from every pose shot from: walked once.
-    int8_t& inClear = linedIn[gear > 0 ? 0 : 1];
-
-    if (inClear == 0)
-    {
-      RigCheck::Walk last;
-      last.gear = gear;
-      const bool clear =
-          m_rig.walk(lined, std::span<const Segment>(&in, 1), true, last) &&
-          arrives(last.end, goal.pose);
-      inClear = clear ? 1 : -1;
-    }
-
-    if (inClear < 0)
+    if (!clearIn(goal, in, linedIn[i]))
       continue;
 
     // The word to the lined-up pose is bound by its own ends, as every
     // shot's is: the straight in is no allowance for a loop before it.
+    const Pose2 lined = linedUp(goal, in);
     const float most = std::max(m_rig.request.tunables.shotBound, 1.0f) *
                        shortestBetween(at, lined);
     WordList& words = m_scratch.wordLists[1];
@@ -261,6 +276,34 @@ float Shots::shortestBetween(Pose2 a, Pose2 b) const
   const bool reverse = m_rig.mayDrive(-1) && !m_towing;
   return reverse ? reedsSheppLength(a, b, m_rig.minRadius)
                  : dubinsLength(a, b, m_rig.minRadius);
+}
+
+float Shots::straightensOver(const Goal& goal) const
+{
+  // Pulled straight, a trailer's angle falls off by a factor of e every
+  // drawbar's length.
+  const Towed& towed = *m_rig.towed();
+  const float most = towed.forwardLimit;
+  const float asked = std::max(goal.hitchTolerance, 1e-3f);
+  return most > asked ? towed.drawbar * std::log(most / asked) : 0.0f;
+}
+
+std::array<Segment, 2> Shots::straightIns(const Goal& goal) const
+{
+  // Asked to come to it in a gear, the straight in is at least the rig's
+  // length, the whole rig coming in that way.
+  const float run =
+      goal.arriveGear != 0
+          ? std::max(LINE_UP_RADII * m_rig.minRadius, m_rig.length)
+          : LINE_UP_RADII * m_rig.minRadius;
+
+  // A rig without a trailer drives in or backs in. One towing only drives in,
+  // from as near as that and from far enough out for its trailer to come
+  // straight behind it whatever the turn before.
+  return {Segment{1, run, 0.0f, 0.0f},
+          m_towing
+              ? Segment{1, std::max(run, straightensOver(goal)), 0.0f, 0.0f}
+              : Segment{-1, run, 0.0f, 0.0f}};
 }
 
 bool Shots::walkWord(const RigCheck::Walk& from,

@@ -85,6 +85,11 @@ struct WorldAsk
    * the agent's own plans.
    */
   bool others = true;
+  /**
+   * With `others`, whether those on the move count too, where they are now and
+   * over the next seconds of their ways.
+   */
+  bool moving = false;
 };
 
 /** Where an agent is sent. */
@@ -150,6 +155,12 @@ struct StandAsk
    * of the others.
    */
   bool others = true;
+  /**
+   * With `others`, whether those on the move count too, where they are now
+   * and over the next seconds of their ways: for a body about to change shape
+   * where it stands, such as raising a mast.
+   */
+  bool moving = false;
   /**
    * The agent as it would stand, in place of its own spec, such as with
    * something it's still to hitch on; none for its own.

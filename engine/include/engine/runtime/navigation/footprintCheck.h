@@ -175,7 +175,10 @@ struct CheckBody
    * point along the ground: how fast its fastest point moves when it turns.
    */
   float reach = 0.0f;
-  /** The ungrown boxes' bounds, which its stance is read over (stanceOf()). */
+  /**
+   * What it stands on, which the ground tilts it by (stanceOf()): the ungrown
+   * boxes' bounds, or for a vehicle where its wheels stand.
+   */
   BoxBounds span;
   /** Metres above the ground to its highest box's top. */
   float top = 0.0f;

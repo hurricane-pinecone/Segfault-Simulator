@@ -1068,8 +1068,7 @@ SearchEnd RoutedSearch::searchArea(float spans,
   // It never rejoins past a narrow passage nor the back-in pose: it searches
   // to the pose.
   const std::size_t through = nextThrough();
-  const bool toLineUp =
-      through < route.size() && (!rejoins || s >= route[through].s);
+  bool toLineUp = through < route.size() && (!rejoins || s >= route[through].s);
 
   if (toLineUp)
   {
@@ -1089,6 +1088,19 @@ SearchEnd RoutedSearch::searchArea(float spans,
     area.hi = glm::max(area.hi, route[k].pose.position);
   }
 
+  // Grown to hold every goal, it's no longer a stretch of the way: it searches
+  // to them, as the pose along the route may be what's hard to get to.
+  const Rect held{area.lo - reach, area.hi + reach};
+
+  if (rejoins && firstArea > 0.0f &&
+      std::ranges::all_of(q.goals,
+                          [&](const Goal& g)
+                          { return held.contains(g.pose.position); }))
+  {
+    rejoins = false;
+    toLineUp = false;
+  }
+
   const std::span<const Goal> goals = rejoins
                                           ? std::span<const Goal>(&m_rejoin, 1)
                                           : std::span<const Goal>(q.goals);
@@ -1099,12 +1111,16 @@ SearchEnd RoutedSearch::searchArea(float spans,
     area.hi = glm::max(area.hi, g.pose.position);
   }
 
-  area.lo = glm::max(area.lo - reach, m_bounds.lo);
-  area.hi = glm::min(area.hi + reach, m_bounds.hi);
+  // To the goals with its first area not enough: one search over all of the
+  // bounds, with what's left of the plan's budget. Growing the area bit by bit
+  // would grow the same nodes again each time.
+  const bool opened = !rejoins && firstArea > 0.0f;
+  area.lo = opened ? m_bounds.lo : glm::max(area.lo - reach, m_bounds.lo);
+  area.hi = opened ? m_bounds.hi : glm::min(area.hi + reach, m_bounds.hi);
   whole = area.lo.x <= m_bounds.lo.x && area.lo.y <= m_bounds.lo.y &&
           area.hi.x >= m_bounds.hi.x && area.hi.y >= m_bounds.hi.y;
 
-  if (whole)
+  if (whole && !opened)
     return searchWhole(blockers);
 
   ++m_stats.areas;
@@ -1118,12 +1134,19 @@ SearchEnd RoutedSearch::searchArea(float spans,
     firstArea = squareMetres;
 
   const double grown = std::max(squareMetres / firstArea, 1.0f);
-  const auto budget = static_cast<uint64_t>(std::ceil(
-      static_cast<double>(std::max(q.tunables.areaBudget, 1u)) * grown));
+  const uint64_t budget =
+      opened ? std::numeric_limits<uint64_t>::max()
+             : static_cast<uint64_t>(std::ceil(
+                   static_cast<double>(std::max(q.tunables.areaBudget, 1u)) *
+                   grown));
   const float base = rejoins ? m_field->at(m_rejoin.pose.position) : 0.0f;
   Way piece;
   const SearchEnd end =
       search(contextOf(area, m_cell, goals, base), budget, piece, blockers);
+
+  // No way on from here, though there may be one from the start.
+  if (opened && end == SearchEnd::Exhausted && m_way.poses.size() > 1)
+    return searchWhole(blockers);
 
   if (end != SearchEnd::Found)
     return end;

@@ -1,3 +1,4 @@
+#include "engine/core/math/angles.h"
 #include "engine/core/util/profiling.h"
 #include "engine/runtime/navigation/agentId.h"
 #include "engine/runtime/navigation/agentKind.h"
@@ -23,6 +24,19 @@
 
 namespace sfs::nav
 {
+
+bool Fleet::bends(std::span<const AgentPath::Sample> p, std::size_t k) const
+{
+  if (k == 0 || p[k].s <= p[k - 1].s)
+    return false;
+
+  const float turned =
+      std::abs(math::wrapAngle(p[k].pose.heading - p[k - 1].pose.heading)) +
+      std::abs(p[k].hitch - p[k - 1].hitch);
+  const float curvature = turned / (p[k].s - p[k - 1].s);
+  return 0.125f * m_settings.claimEvery * m_settings.claimEvery * curvature >
+         CONTACT_TOLERANCE;
+}
 
 void Fleet::claim(AgentId id, NavAgentState& a, float dt)
 {
@@ -59,25 +73,32 @@ void Fleet::claim(AgentId id, NavAgentState& a, float dt)
   const float t0 = p[i0].time;
   // Samples on a fixed grid along the path, the same whichever frame it's
   // claimed in; its end too: where it will stand.
-  long last = -1;
+  float last = -1.0f;
   // Its stopping stretch is its body: braking now, it still goes there, but
   // never past where it was told to stand. Every claimEvery along it, and
   // where it stands at its end.
   const float stopTo = std::min(c.s + a.motion->stoppingDistance(dt), a.stopAt);
 
   for (std::size_t k = i0 + 1; k < p.size() && p[k].s <= stopTo; ++k)
-    if (onClaimGrid(p, k, last) || k + 1 == p.size() || p[k + 1].s > stopTo)
+    if (onClaimGrid(p, k, m_settings.claimEvery, last) || k + 1 == p.size() ||
+        p[k + 1].s > stopTo)
       a.kind->footprintInto(a.spec, p[k].pose, p[k].hitch, c.body);
 
   // Its next seconds, and on at least through its stopping stretch: it
-  // stands short of whatever that reaches.
-  last = -1;
+  // stands short of whatever that reaches. Looked at closely over what it's
+  // about to drive, so its corners can't swing out into another between two.
+  last = -1.0f;
   std::size_t k = i0;
+  const float nearTo = stopTo + m_settings.claimEvery;
 
   for (; k < p.size() &&
          (p[k].time - t0 < m_settings.claimSeconds || p[k].s <= stopTo);
        ++k)
-    if (onClaimGrid(p, k, last))
+    if (onClaimGrid(p,
+                    k,
+                    p[k].s <= nearTo && bends(p, k) ? m_settings.claimEveryNear
+                                                    : m_settings.claimEvery,
+                    last))
     {
       TrafficSample& t = c.ahead.emplace_back();
       t.boxes = takeSpare();
@@ -88,7 +109,7 @@ void Fleet::claim(AgentId id, NavAgentState& a, float dt)
     }
 
   for (; k < p.size() && p[k].s - c.s <= m_settings.wayReach; ++k)
-    if (onClaimGrid(p, k, last))
+    if (onClaimGrid(p, k, m_settings.claimEvery, last))
       a.kind->footprintInto(a.spec, p[k].pose, p[k].hitch, c.way);
 
   zones(a, c.s, i0, c.zones);
@@ -99,16 +120,29 @@ void Fleet::claim(AgentId id, NavAgentState& a, float dt)
     a.kind->footprintInto(a.spec, p[0].pose, p[0].hitch, c.start);
 }
 
+void Fleet::nextInto(const NavAgentState& a, std::vector<Footprint>& out) const
+{
+  const std::vector<AgentPath::Sample>& p = a.motion->path()->samples;
+  const std::size_t from = std::min(a.motion->index(), p.size() - 1);
+  float last = -1.0f;
+
+  for (std::size_t k = from;
+       k < p.size() && p[k].time - p[from].time < m_settings.claimSeconds;
+       ++k)
+    if (onClaimGrid(p, k, m_settings.claimEvery, last))
+      a.kind->footprintInto(a.spec, p[k].pose, p[k].hitch, out);
+}
+
 bool Fleet::onClaimGrid(std::span<const AgentPath::Sample> p,
                         std::size_t k,
-                        long& last) const
+                        float every,
+                        float& last)
 {
-  const long cell = static_cast<long>(p[k].s / m_settings.claimEvery);
-
-  if (cell == last && k + 1 != p.size())
+  if (last >= 0.0f && k + 1 != p.size() &&
+      std::floor(p[k].s / every) == std::floor(last / every))
     return false;
 
-  last = cell;
+  last = p[k].s;
   return true;
 }
 

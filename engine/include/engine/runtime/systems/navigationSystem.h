@@ -452,6 +452,14 @@ private:
   };
 
   /**
+   * The agent an entity is part of: itself or above it in the hierarchy, or
+   * towing it.
+   * @param entity an entity partOfAgent() finds one for
+   * @return the agent; nullopt for none
+   */
+  std::optional<nav::AgentId> agentWith(const EntityView& entity) const;
+
+  /**
    * The hash of an obstacle's colliders, each one's fields in THE fixed order
    * (collision::forEachColliderShape()), and its body's kind: what tells
    * whether its shapes may have changed besides its transform.
@@ -651,6 +659,10 @@ private:
   std::vector<nav::Fleet::Event> m_events;
   std::unique_ptr<nav::Fleet> m_fleet;
   std::shared_ptr<const nav::Ground> m_ground;
+  /** How many costmaps have been handed to be built, the first included. */
+  uint64_t m_builds = 0;
+  /** The last of `m_builds` that has come. */
+  uint64_t m_buildsCome = 0;
   /** The costmap being built, a job on the scheduler; 0 for none. */
   nav::PlanScheduler::JobId m_job = 0;
   /** The ground the costmap being built is built over. */
@@ -687,6 +699,11 @@ private:
    * callback, makes its own list.
    */
   mutable bool m_walkingTracked = false;
+  /**
+   * update()'s scratch: the agents that took on something solid as the
+   * obstacles were read, whose plans wait for a costmap without it.
+   */
+  std::vector<nav::AgentId> m_tookOn;
   /** Whether the fleet's world is to be made again: its costs changed. */
   bool m_worldDirty = true;
 };

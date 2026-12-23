@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -48,6 +49,15 @@ public:
   Shots(const RigCheck& rig, SearchScratch& scratch);
 
   /**
+   * Where a goal is best lined up for: the start of its longest straight in
+   * that's clear.
+   * @param goal the goal
+   * @param linedIn the goal's straight-in flags (shoot())
+   * @return the pose; none when no straight in is clear
+   */
+  std::optional<Pose2> approach(const Goal& goal, int8_t* linedIn);
+
+  /**
    * The shot from where a walk stands to a goal: of the cheapest few words
    * at each steering level that arrive as the goal asks, no longer than
    * `reach` and within the bound, the clear one whose walk costs least
@@ -56,8 +66,8 @@ public:
    * @param at where it starts
    * @param goal the goal
    * @param reach metres a word may be at most; infinite for any
-   * @param linedIn the goal's two flags (forward, backing) of whether its
-   *   straight in is clear, 0 until walked, 1 clear, -1 not, kept by the
+   * @param linedIn the goal's two flags of whether each of its straight ins
+   *   (lineUp()) is clear, 0 until walked, 1 clear, -1 not, kept by the
    *   caller across shots at that goal; null to try no lined-up approach
    * @param out given the word found
    * @param end given the walk at its end
@@ -105,6 +115,15 @@ public:
 
 private:
   /**
+   * Whether a straight in to a goal may be driven and is clear.
+   * @param goal the goal
+   * @param in the straight in
+   * @param clear its flag (shoot()), set when it's still 0
+   * @return true if so
+   */
+  bool clearIn(const Goal& goal, const Segment& in, int8_t& clear) const;
+
+  /**
    * The search cost a word would come to on the cheapest ground with room to
    * spare: how words are ordered, never more than their walk.
    * @param word its segments
@@ -113,9 +132,18 @@ private:
   float estimate(std::span<const Segment> word) const;
 
   /**
+   * Where a straight in to a goal starts.
+   * @param goal the goal
+   * @param in the straight in
+   * @return the pose
+   */
+  static Pose2 linedUp(const Goal& goal, const Segment& in);
+
+  /**
    * The goal's lined-up approach, as a driver parks in a bay: a shot to its
    * lined-up pose a turn or two out, the way it faces or backing, and the
-   * straight in from there, both walked as any.
+   * straight in from there, both walked as any. Towing, it's never backing
+   * but may be from further out, where its trailer has room to straighten.
    * @param from the walk where the shot starts
    * @param at where it starts
    * @param goal the goal
@@ -165,6 +193,23 @@ private:
    * @return metres
    */
   float shortestBetween(Pose2 a, Pose2 b) const;
+
+  /**
+   * How far a rig towing must be driven straight for its trailer to come
+   * behind it as near straight as a goal asks, from the most it may be
+   * angled going forward.
+   * @param goal the goal
+   * @return metres
+   */
+  float straightensOver(const Goal& goal) const;
+
+  /**
+   * The straight ins to a goal that are tried: forward and backing, or both
+   * forward for a rig towing.
+   * @param goal the goal
+   * @return them
+   */
+  std::array<Segment, 2> straightIns(const Goal& goal) const;
 
   /**
    * Walks a word from where a walk stands, checked, and asks whether it

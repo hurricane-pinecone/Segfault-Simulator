@@ -159,6 +159,9 @@ int main()
     CHECK(std::abs(first->wheelbase - 2.5f) < 1.0e-4f);
     CHECK(std::abs(first->fixedAxle + 0.5f) < 1.0e-4f);
     CHECK(given.getComponent<VehicleComponent>()->wheelbase == 3.3f);
+    // Where they stand: from its fixed axle to its steered one.
+    CHECK(first->wheels && std::abs(first->wheels->back) < 1.0e-4f &&
+          std::abs(first->wheels->front - 2.5f) < 1.0e-4f);
 
     // A third axle further back moves the fixed one.
     world.wheel(measured, {-1.5f, 0.0f, 0.0f}, false, 0.0f);

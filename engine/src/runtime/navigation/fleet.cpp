@@ -85,6 +85,12 @@ bool Fleet::add(AgentId id, AgentSpec spec, Pose2 pose, float hitch)
   return true;
 }
 
+void Fleet::awaitWorld(AgentId id, uint64_t build)
+{
+  if (NavAgentState* a = stateOf(id))
+    a->worldAwaited = build;
+}
+
 void Fleet::cancel(AgentId id)
 {
   auto* const it = stateOf(id);
@@ -358,6 +364,13 @@ void Fleet::update(double deltaTime, uint64_t step)
   }
 
   breakDeadlocks(dt, m_waits);
+}
+
+void Fleet::worldBuilt(uint64_t build)
+{
+  for (auto [entity, a] : agents())
+    if (a.worldAwaited <= build)
+      a.worldAwaited = 0;
 }
 
 // Who, where, and what it stands for: a deadlock's log line.

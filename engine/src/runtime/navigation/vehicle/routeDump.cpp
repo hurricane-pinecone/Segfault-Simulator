@@ -634,6 +634,11 @@ json vehicle(const VehicleModel& v)
               {"topSpeed", v.topSpeed},
               {"wheelbase", v.wheelbase}};
 
+  if (v.wheels)
+    out["wheels"] = {{"back", v.wheels->back},
+                     {"front", v.wheels->front},
+                     {"half", v.wheels->half}};
+
   if (v.trailer)
     out["trailer"] = {{"box", box(v.trailer->box)},
                       {"drawbar", v.trailer->drawbar},
@@ -671,6 +676,14 @@ VehicleModel vehicleOf(const json& j)
   v.steerRate = j.at("steerRate");
   v.topSpeed = j.at("topSpeed");
   v.wheelbase = j.at("wheelbase");
+
+  if (j.contains("wheels"))
+  {
+    const json& w = j.at("wheels");
+    v.wheels = VehicleComponent::WheelSpan{.back = w.at("back").get<float>(),
+                                           .front = w.at("front").get<float>(),
+                                           .half = w.at("half").get<float>()};
+  }
 
   if (j.contains("trailer"))
   {

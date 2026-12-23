@@ -151,7 +151,7 @@ StandCheck Fleet::standCheck(AgentId id, StandAsk ask) const
 
   return [kind = a->kind,
           spec = a->spec,
-          world = worldFor(id, {.others = ask.others}),
+          world = worldFor(id, {.others = ask.others, .moving = ask.moving}),
           ask = std::move(ask)](Pose2 pose)
   { return !kind->standHit(spec, world, pose, ask); };
 }
@@ -165,13 +165,16 @@ Fleet::standHit(AgentId id, Pose2 pose, const StandAsk& ask) const
     return std::nullopt;
 
   return a->kind->standHit(
-      a->spec, worldFor(id, {.others = ask.others}), pose, ask);
+      a->spec,
+      worldFor(id, {.others = ask.others, .moving = ask.moving}),
+      pose,
+      ask);
 }
 
 World Fleet::worldFor(AgentId id, const WorldAsk& ask) const
 {
   if (ask.others)
-    return planWorld(id, {}, ask.ignore);
+    return planWorld(id, {}, ask.ignore, ask.moving);
 
   return m_world;
 }
@@ -236,11 +239,11 @@ Fleet::planRound(AgentId id, NavAgentState& a, const AgentPlan& plan)
   way.leaving = a.toWaitSpot ? a.waitFrom : 0;
   way.leavingAll = a.toWaitSpot && !a.yieldTo.empty();
   const std::vector<AgentPath::Sample>& p = plan.path->samples;
-  long last = -1;
+  float last = -1.0f;
 
   for (std::size_t k = 0; k < p.size(); ++k)
   {
-    if (!onClaimGrid(p, k, last))
+    if (!onClaimGrid(p, k, m_settings.claimEvery, last))
       continue;
 
     way.ahead.push_back(
@@ -304,7 +307,8 @@ Fleet::planRound(AgentId id, NavAgentState& a, const AgentPlan& plan)
 
 World Fleet::planWorld(AgentId except,
                        const std::vector<Footprint>& more,
-                       std::span<const uint64_t> ignore) const
+                       std::span<const uint64_t> ignore,
+                       bool moving) const
 {
   const Ground* ground = m_world.map ? m_world.map->ground() : nullptr;
   std::vector<Shape> shapes;
@@ -334,12 +338,16 @@ World Fleet::planWorld(AgentId except,
   {
     const AgentId id = entity.getId();
 
-    if (id == except || !standsInWay(a, speedCapOf(id)) ||
+    if (id == except || (!moving && !standsInWay(a, speedCapOf(id))) ||
         std::find(ignore.begin(), ignore.end(), id) != ignore.end())
       continue;
 
     feet.clear();
     a.kind->footprintInto(a.spec, a.where(), a.hitchNow(), feet);
+
+    if (moving && !a.standing())
+      nextInto(a, feet);
+
     const HeightBand band = heightsOf(a);
 
     for (std::size_t k = 0; k < feet.size(); ++k)

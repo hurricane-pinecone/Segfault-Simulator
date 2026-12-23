@@ -124,6 +124,15 @@ public:
   uint32_t shots() const override;
 
 private:
+  /** A pose the guide leads to. */
+  struct Aim
+  {
+    /** Metres from it on to its goal. */
+    float past = 0.0f;
+    /** The pose. */
+    Pose2 pose;
+  };
+
   /**
    * A search using a scratch.
    * @param context the rig, area, cells, start, goals and heuristic
@@ -131,6 +140,9 @@ private:
    * @param owned whether it took the scratch and gives it back
    */
   HybridAStar(const SearchContext& context, SearchScratch& scratch, bool owned);
+
+  /** Sets what the guide leads to, m_aims, from the goals. */
+  void aim();
 
   /**
    * A node's search bin: its cell, heading bin, trailer's angle bin when
@@ -201,6 +213,8 @@ private:
    */
   RigCheck::Walk walkFrom(const SearchNode& n) const;
 
+  /** What the guide leads to: the goals, or where a trailer lines up. */
+  std::vector<Aim> m_aims;
   /** The search's bounds. */
   Rect m_area;
   /** Metres across a search bin. */
@@ -222,8 +236,8 @@ private:
   /** Whether a node's primitives would have left the search's area. */
   bool m_leftArea = false;
   /**
-   * Per goal and gear, whether the straight in from its lined-up pose is
-   * clear: 0 not yet walked, 1 clear, -1 not.
+   * Per goal, whether each of its straight ins (Shots::shoot()) is clear: 0 not
+   * yet walked, 1 clear, -1 not.
    */
   std::vector<int8_t> m_linedIn;
   /** The plan's obstacle heuristic; null for none. */

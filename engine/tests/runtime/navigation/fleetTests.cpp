@@ -1131,6 +1131,77 @@ int main()
     }
   }
 
+  // A kerb under its body but between its wheels doesn't lean a vehicle.
+  TEST("a vehicle is leaned by the ground under its wheels, not its sides")
+  {
+    const auto kerb = std::make_shared<FunctionGround>(
+        [](glm::vec2 at) { return at.y > 1.1f ? 0.18f : 0.0f; });
+    const BoxBounds body{.back = -1.0f, .front = 4.0f, .half = 1.3f};
+    const BoxBounds wheels{.back = 0.0f, .front = 2.6f, .half = 0.9f};
+    CHECK(stanceOf({}, body, kerb.get()).roll > 0.05f);
+    CHECK(stanceOf({}, wheels, kerb.get()).roll == 0.0f);
+  }
+
+  TEST("a stand check counting those on the move finds one that's about to "
+       "come past")
+  {
+    TestFleet f(deterministic());
+    f.setWorld({.map = Costmap::build(std::vector<Shape>{})});
+    f.add(1, car(), {{12.0f, 0.0f}, 0.0f});
+    f.add(2, car(), {{0.0f, 3.0f}, 0.0f});
+    f.setPath(2, straightPath(0.0f, 30.0f, 3.0f));
+
+    for (int i = 0; i < 15; ++i)
+      f.update(1.0 / 30.0);
+
+    // As it would stand made wide enough to reach over the other's way.
+    AgentSpec wide = car();
+    wide.boxes.front().half = 2.9f;
+    StandAsk ask;
+    ask.spec = wide;
+    CHECK(!f.standHit(1, f.pose(1), ask).has_value());
+    ask.moving = true;
+    const std::optional<Hit> hit = f.standHit(1, f.pose(1), ask);
+    CHECK(hit && hit->id == 2);
+    ask.spec.reset();
+    CHECK(!f.standHit(1, f.pose(1), ask).has_value());
+  }
+
+  // A tight curve sweeps a body's corners out between two places it's looked
+  // at, more the further apart they are: one turning past a standing one has to
+  // be looked at closely enough to see it.
+  TEST("one turning past a standing one, at any distance off it, never "
+       "touches it")
+  {
+    int touches = 0;
+
+    for (int step = 0; step < 120; ++step)
+    {
+      TestFleet f(deterministic());
+      f.setWorld({.map = Costmap::build(std::vector<Shape>{})});
+      AgentSpec truck = car();
+      truck.boxes = {
+          {.back = -1.0f, .front = 3.96f, .half = 1.31f, .top = 3.5f}};
+      f.add(1, truck, {{0.0f, 0.0f}, 0.0f});
+      f.setPath(
+          1, turnPath(truck, {0.0f, 0.0f}, 0.0f, 1.0f, 5.0f, -3.0f, 4.0f));
+      const Pose2 stood{{9.0f + 0.01f * static_cast<float>(step), -5.0f}, 1.6f};
+      f.add(2, truck, stood);
+
+      if (touching(f, 1, 2))
+        continue;
+
+      for (int i = 0; i < 30 * 12; ++i)
+      {
+        f.update(1.0 / 30.0);
+        f.takeEvents();
+        touches += touching(f, 1, 2);
+      }
+    }
+
+    CHECK(touches == 0);
+  }
+
   // A loader with a bucket on its front stands waiting for its route while a
   // truck's game path crosses in front of it; the route comes with the
   // truck's front in its way. The loader ranks higher but stands for the

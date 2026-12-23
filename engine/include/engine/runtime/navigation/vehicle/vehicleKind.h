@@ -117,14 +117,15 @@ void addKind(PlanningState& state);
  * effort. Towing or loading makes it slower to speed up and stop.
  * @param agent the agent's spec, its motion filled
  * @param spec the vehicle's spec
- * @param wheelbase metres between its axles (VehicleComponent::wheelbase)
+ * @param vehicle the vehicle's geometry: its wheelbase and where its wheels
+ *   stand
  * @param rig what it moves and the grip under it
  * @param gravity m/s^2 its scene's gravity pulls with (its Gravity scene
  *   data), its weight on the ground for grip and braking
  */
 void applySpec(AgentSpec& agent,
                const VehicleSpec& spec,
-               float wheelbase,
+               const VehicleComponent& vehicle,
                const Rig& rig,
                float gravity);
 

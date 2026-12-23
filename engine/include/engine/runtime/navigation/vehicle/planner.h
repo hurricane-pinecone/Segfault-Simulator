@@ -336,7 +336,8 @@ float lastRun(std::span<const Segment> segments);
  * Each search is priced by distance times penalties (RigCheck::stepCost()),
  * guided by the max of the distance table and the obstacle heuristic, its
  * bins closed once grown, with shots on Smac's schedule. An area exhausted,
- * or out of its own budget, grows to twice its reach; once it would be the
+ * or out of its own budget, grows to twice its reach, searching to the goals
+ * once that holds them; once it would be the
  * plan's bounds, the whole trip is searched from the start (a long trip's
  * downsampled first, then again at the fine cells). The way is smoothed to
  * curvature-continuous once over all of it, checked once more by THE check,

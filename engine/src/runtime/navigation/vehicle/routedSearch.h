@@ -80,10 +80,12 @@ struct NarrowPassage
  * bounded area round a stretch no curve gets past, from where the way so far
  * ends to a pose further along the route, within a budget of nodes of its
  * own (Tunables::areaBudget). An area exhausted, or out of its own budget,
- * grows to twice its reach, its budget scaled with its size; once it would
- * be the plan's bounds, the whole trip is searched from the start,
- * downsampled first on a long trip, so a plan is Blocked only when that's
- * proven. A goal test, with no goal poses, is that whole-trip search.
+ * grows to twice its reach, its budget scaled with its size; one that
+ * searches to the goals opens to the plan's bounds instead, once, with all of
+ * the plan's budget left; once a stretch's area would be the plan's bounds,
+ * the whole trip is searched from the start, downsampled first on a long trip,
+ * so a plan is Blocked only when that's proven. A goal test, with no goal
+ * poses, is that whole-trip search.
  *
  * Every search of a plan grows into one scratch and reads one field, and
  * their nodes count against the request's budgets: its first budget, doubled
@@ -411,9 +413,12 @@ private:
    * stretch from the next corner on, its reach `spans` rig spans: to the
    * pose it rejoins the route at, or to the goals when the route ends first,
    * or to the next narrow passage's line-up pose or the back-in pose when
-   * it would rejoin past it, going on from there (driveOn()).
-   * Its own budget is Tunables::areaBudget times how many times larger than
-   * the stretch's first area it is. When its area would be the plan's
+   * it would rejoin past it, going on from there (driveOn()). Once it's grown
+   * to hold every goal, it searches to the goals. A search to the goals its
+   * first area wasn't enough for is over the plan's bounds, once, within the
+   * plan's budget only: `whole` then, as there's nothing larger to try.
+   * Else its own budget is Tunables::areaBudget times how many times larger
+   * than the stretch's first area it is. When its area would be the plan's
    * bounds, the whole trip is searched.
    * @param spans the area's reach in rig spans
    * @param firstArea the square metres of the stretch's first area; 0 until

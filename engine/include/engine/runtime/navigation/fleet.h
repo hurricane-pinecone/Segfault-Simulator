@@ -99,6 +99,13 @@ public:
     uint32_t budgetCap = 1u << 18;
     /** Metres between the samples of an agent's claim. */
     float claimEvery = 1.0f;
+    /**
+     * Metres between them where the stretch it's about to drive, its stopping
+     * stretch and claimEvery on, bends: between two samples on a curve its
+     * corners swing out by about this squared over eight times the radius,
+     * and that has to stay under CONTACT_TOLERANCE.
+     */
+    float claimEveryNear = 0.2f;
     /** Seconds ahead an agent claims its way, and at least through its stopping
      * stretch. */
     float claimSeconds = 8.0f;
@@ -227,6 +234,14 @@ public:
    * @return the plan, or none while it's on its way or when none was asked
    */
   std::optional<AgentPlan> ahead(AgentId id);
+
+  /**
+   * Has an agent's plans wait for a costmap build, as one that has just hitched
+   * a trailer, still a solid in the costmap there is, does.
+   * @param id the agent
+   * @param build the build, as worldBuilt() will number it
+   */
+  void awaitWorld(AgentId id, uint64_t build);
 
   /**
    * Stops it and forgets its goal.
@@ -450,6 +465,13 @@ public:
   inline const World& world() const { return m_world; }
 
   /**
+   * Lets the plans go that waited for a costmap build, once setWorld() has
+   * given it.
+   * @param build the last build given
+   */
+  void worldBuilt(uint64_t build);
+
+  /**
    * The world an agent's plans and checks see: the scene's, with the other
    * agents that won't move in its overlay when `ask` wants them, but those
    * it leaves out. Colliders it leaves out are NavigationSystem's to leave
@@ -502,6 +524,15 @@ private:
 
   /** Drops the ground its way was last planned round. */
   static void avoidNone(NavAgentState& a);
+
+  /**
+   * Whether a path bends enough at a sample for a corner to swing out by more
+   * than CONTACT_TOLERANCE between two samples claimEvery apart.
+   * @param p the path's samples
+   * @param k the sample
+   * @return whether it does; false at the first
+   */
+  bool bends(std::span<const AgentPath::Sample> p, std::size_t k) const;
 
   /**
    * Brakes it to a stand by `stopAt` at its own rate.
@@ -624,6 +655,13 @@ private:
   moveOff(AgentId id, NavAgentState& a, const TrafficSchedule& sched, float dt);
 
   /**
+   * Adds the ground an agent on its way covers over its next claimSeconds.
+   * @param a the agent, with a path to drive
+   * @param out where its footprints are added
+   */
+  void nextInto(const NavAgentState& a, std::vector<Footprint>& out) const;
+
+  /**
    * Keeps its record of who holds it up current: who it waits for, with the
    * news of it, a wait ending once its hold has stayed gone for
    * Settings::resumeAfter, and the meetings and deferrals that have ended.
@@ -643,17 +681,19 @@ private:
 
   /**
    * Whether a path's sample is on its claims' fixed grid: the first of its
-   * claimEvery cell along the path, or the path's last, the same samples
+   * `every` cell along the path, or the path's last, the same samples
    * whichever frame it's claimed in.
    * @param p the path's samples
    * @param k the sample
-   * @param last the cell last taken, -1 before the first; set to k's when
-   *   it's taken
+   * @param every metres each cell is long
+   * @param last metres along to the sample last taken, below 0 before the
+   *   first; set to k's when it's taken
    * @return whether k is taken
    */
-  bool onClaimGrid(std::span<const AgentPath::Sample> p,
-                   std::size_t k,
-                   long& last) const;
+  static bool onClaimGrid(std::span<const AgentPath::Sample> p,
+                          std::size_t k,
+                          float every,
+                          float& last);
 
   /**
    * Whether it has stood still parkedAfter with no plan on the way, not for
@@ -683,11 +723,14 @@ private:
    * @param except the agent planning
    * @param more ground to keep off too, at the planning agent's own heights
    * @param ignore the agents left out besides it
+   * @param moving whether the others on the move are in it too, where they are
+   *   and over their next claimSeconds
    * @return the world
    */
   World planWorld(AgentId except,
                   const std::vector<Footprint>& more,
-                  std::span<const uint64_t> ignore = {}) const;
+                  std::span<const uint64_t> ignore = {},
+                  bool moving = false) const;
 
   /**
    * Takes its finished plans and asks for those it wants.

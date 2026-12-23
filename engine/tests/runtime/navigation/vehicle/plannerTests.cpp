@@ -1545,6 +1545,72 @@ int main()
                 r.path.length());
   }
 
+  // The route's narrow gaps are awkward to line up for from the start, with
+  // open ground beside them: once a search round them holds the goal, it goes
+  // straight there rather than to a gap's line-up at any cost.
+  TEST("a towing rig by a yard's narrow gaps should go to its goal over the "
+       "open ground beside them")
+  {
+    const std::vector<Shape> yard = {
+        box({-12.0f, 5.0f}, {4.4f, 3.5f}, 1, 6.6f),
+        box({-11.0f, -8.0f}, {2.0f, 2.5f}, 2, 5.8f),
+        box({-1.9f, 1.4f}, {0.4f, 0.2f}, 3, 2.2f),
+        box({-1.9f, -3.4f}, {0.4f, 0.2f}, 4, 2.2f),
+        box({-10.2f, -10.9f}, {0.2f, 0.4f}, 5, 2.2f),
+        box({-5.7f, -6.2f}, {0.3f, 0.3f}, 6, 0.5f),
+        box({7.9f, 15.3f}, {1.0f, 1.6f}, 7, 1.2f),
+        box({-6.0f, -13.0f}, {0.2f, 0.2f}, 8, 1.0f),
+        box({-5.1f, -16.5f}, {0.1f, 0.1f}, 9, 1.3f),
+        box({12.8f, 11.4f}, {1.1f, 0.8f}, 10, 1.8f)};
+    PlanRequest q =
+        request(yard, {{-27.0f, -10.5f}, 0.0f}, {{23.5f, 19.6f}, 1.5708f});
+    q.vehicle.boxes.front().top = 3.56f;
+    q.vehicle.minRadius = 4.19f;
+    q.vehicle.trailer = trailer();
+    q.goals.front().hitch = 0.0f;
+    q.tunables.room = 1.0f;
+    const PlanResult r = planNow(q);
+    CHECK(r.state == PlanState::Found);
+    CHECK(clearAll(q, r.path));
+    CHECK(r.stats.nodes < 10000);
+    std::printf("    (by the gaps: %u nodes, %.0f ms, %.1f m, %.1f s)\n",
+                r.stats.nodes,
+                r.stats.ms,
+                r.path.length(),
+                r.seconds);
+  }
+
+  // It drives past the goal, loops round and runs in straight. Led to the goal
+  // itself it would try every angle beside it first, and an area grown bit by
+  // bit would grow the same nodes again each time.
+  TEST("a towing rig whose goal faces back the way it came should line up for "
+       "it from far enough out, in one search")
+  {
+    const std::vector<Shape> yard = {
+        box({-12.0f, 5.0f}, {4.4f, 3.5f}, 1, 6.6f),
+        box({-11.0f, -8.0f}, {2.0f, 2.5f}, 2, 5.8f),
+        box({-1.9f, 1.4f}, {0.4f, 0.2f}, 3, 2.2f),
+        box({-1.9f, -3.4f}, {0.4f, 0.2f}, 4, 2.2f),
+        box({7.9f, 15.3f}, {1.0f, 1.6f}, 5, 1.2f),
+        box({12.8f, 11.4f}, {1.1f, 0.8f}, 6, 1.8f)};
+    PlanRequest q =
+        request(yard, {{45.2f, 4.5f}, 0.0f}, {{-32.8f, -10.5f}, 0.0f});
+    q.vehicle.minRadius = 4.19f;
+    q.vehicle.trailer = trailer();
+    q.goals.front().hitch = 0.0f;
+    q.tunables.room = 1.0f;
+    const PlanResult r = planNow(q);
+    CHECK(r.state == PlanState::Found);
+    CHECK(clearAll(q, r.path));
+    CHECK(r.stats.areas <= 2);
+    CHECK(r.stats.nodes < 40000);
+    std::printf("    (facing back: %u nodes, %u areas, %.0f ms, %.1f m)\n",
+                r.stats.nodes,
+                r.stats.areas,
+                r.stats.ms,
+                r.path.length());
+  }
+
   // Every way is checked as it's driven, in and out of lock rather than held
   // at full lock, the rig's outline, its corners, and the trailer's, swung as
   // a turn leaves it.

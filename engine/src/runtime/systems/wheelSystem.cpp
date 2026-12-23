@@ -31,6 +31,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <span>
 
@@ -251,15 +252,11 @@ void WheelSystem::measure(const Entity& entity, VehicleComponent& vehicle)
   const bool given = spec && spec->wheelbase > 0.0f;
   const bool placed = spec && spec->axle != glm::vec3(0.0f);
 
-  if (given && placed)
-  {
-    vehicle.wheelbase = spec->wheelbase;
-    vehicle.fixedAxle = spec->axle.x;
-    return;
-  }
-
   if (given)
     vehicle.wheelbase = spec->wheelbase;
+
+  if (placed)
+    vehicle.fixedAxle = spec->axle.x;
 
   // Measured once: wheels turn about their axles, which stay where they are.
   if (vehicle.wheelbase > 0.0f && !m_changed)
@@ -271,10 +268,17 @@ void WheelSystem::measure(const Entity& entity, VehicleComponent& vehicle)
   float steered = 0.0f;
   int fixedCount = 0;
   int steeredCount = 0;
+  float back = std::numeric_limits<float>::max();
+  float front = std::numeric_limits<float>::lowest();
+  float half = 0.0f;
 
   for (const Entity& wheel : m_wheels)
   {
-    const float x = (toVehicle * hierarchy::worldMatrix(wheel)[3]).x;
+    const glm::vec4 at = toVehicle * hierarchy::worldMatrix(wheel)[3];
+    const float x = at.x;
+    back = glm::min(back, x);
+    front = glm::max(front, x);
+    half = glm::max(half, std::abs(at.y));
 
     if (wheel.getComponent<WheelComponent>()->steered)
     {
@@ -294,6 +298,13 @@ void WheelSystem::measure(const Entity& entity, VehicleComponent& vehicle)
     steered /= static_cast<float>(steeredCount);
 
   vehicle.fixedAxle = placed ? spec->axle.x : fixed;
+  vehicle.wheels.reset();
+
+  if (!m_wheels.empty())
+    vehicle.wheels =
+        VehicleComponent::WheelSpan{.back = back - vehicle.fixedAxle,
+                                    .front = front - vehicle.fixedAxle,
+                                    .half = half};
 
   if (given)
     return;

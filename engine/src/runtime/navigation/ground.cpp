@@ -76,11 +76,16 @@ Stance stanceOf(Pose2 pose, const BoxBounds& span, const Ground* ground)
   if (length < LEAST_SPAN || width < LEAST_SPAN)
     return {.position = {pose.position, z}, .rotation = yaw};
 
-  const glm::vec2 mid = pose.position + f * (0.5f * (span.back + span.front));
-  const float zBack = ground->heightAt(pose.position + f * span.back);
-  const float zFront = ground->heightAt(pose.position + f * span.front);
-  const float zLeft = ground->heightAt(mid + l * span.half);
-  const float zRight = ground->heightAt(mid - l * span.half);
+  const auto cornerAt = [&](float along, float across)
+  { return ground->heightAt(pose.position + f * along + l * across); };
+  const float backLeft = cornerAt(span.back, span.half);
+  const float backRight = cornerAt(span.back, -span.half);
+  const float frontLeft = cornerAt(span.front, span.half);
+  const float frontRight = cornerAt(span.front, -span.half);
+  const float zBack = 0.5f * (backLeft + backRight);
+  const float zFront = 0.5f * (frontLeft + frontRight);
+  const float zLeft = 0.5f * (backLeft + frontLeft);
+  const float zRight = 0.5f * (backRight + frontRight);
   // Nose up turns +x towards +z, a negative turn about +y. Left side up turns
   // +y towards +z, a positive turn about +x.
   const float pitch = -std::atan2(zFront - zBack, length);
@@ -94,10 +99,8 @@ Stance stanceOf(Pose2 pose, const BoxBounds& span, const Ground* ground)
 
 float stanceReach(const BoxBounds& span)
 {
-  const float mid = 0.5f * (span.back + span.front);
-  return std::max({std::abs(span.back),
-                   std::abs(span.front),
-                   glm::length(glm::vec2(mid, span.half))});
+  return glm::length(glm::vec2(
+      std::max(std::abs(span.back), std::abs(span.front)), span.half));
 }
 
 Tilt tiltIn(const GroundRelief& relief, const BoxBounds& span)

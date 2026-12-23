@@ -43,8 +43,9 @@ struct Tunables
    * first area of a stretch: enough for a yard manoeuvre, a three-point turn
    * or a way through a gateway (about twice the most a yard's area grew in
    * navBench). A grown area's budget is this times how many times larger it
-   * is. An area out of its budget is taken as exhausted, so it grows, and
-   * the whole-trip search is the last fallback.
+   * is. An area out of its budget is taken as exhausted, so it grows, or
+   * opens to the plan's bounds when it searches to the goals, and the
+   * whole-trip search is the last fallback.
    */
   uint32_t areaBudget = 4096;
   /**

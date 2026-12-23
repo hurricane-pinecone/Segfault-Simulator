@@ -430,14 +430,15 @@ void Fleet::standToPlan(AgentId id,
                         float dt)
 {
   // Stand first, then plan from there: never on past where traffic has it
-  // stand. With no world yet it waits for one.
+  // stand. With no world yet, or one that still has what it took on as a
+  // solid, it waits for one.
   if (!a.standing() && std::abs(a.speed()) >= STILL)
   {
     brake(a, dt, sched.stopAt);
     return;
   }
 
-  if (m_world.map)
+  if (m_world.map && !a.worldAwaited)
     submit(id, a);
 }
 

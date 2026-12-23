@@ -187,6 +187,26 @@ void NavigationSystem::onObstacleGone(const Entity& entity)
     entity.removeComponent<NavObstacleState>();
 }
 
+std::optional<nav::AgentId>
+NavigationSystem::agentWith(const EntityView& entity) const
+{
+  for (EntityView e = entity; e.isValid(); e = hierarchy::parentOf(e))
+  {
+    if (m_fleet->has(e.getId()))
+      return e.getId();
+
+    if (!m_agentParts.contains(e.getId()))
+      continue;
+
+    for (const auto [agent, component] :
+         registry->query<const NavAgentComponent>())
+      if (component.hitch && component.hitch->towed == e)
+        return agent.getId();
+  }
+
+  return std::nullopt;
+}
+
 bool NavigationSystem::partOfAgent(const EntityView& entity) const
 {
   for (EntityView e = entity; e.isValid(); e = hierarchy::parentOf(e))
@@ -203,6 +223,12 @@ void NavigationSystem::readObstacle(const Entity& entity,
 {
   obstacle.colliderHash = hash;
   obstacle.ofAgent = partOfAgent(entity);
+
+  // It was a solid of its own, and is in the costmap still.
+  if (obstacle.ofAgent && !obstacle.shapes.empty())
+    if (const std::optional<nav::AgentId> agent = agentWith(entity))
+      m_tookOn.push_back(*agent);
+
   obstacle.stale = false;
   obstacle.transformVersion = version;
   m_shapes.clear();
@@ -246,6 +272,7 @@ bool NavigationSystem::syncMap()
       {
         m_map = *built;
         m_mapGround = m_jobGround;
+        m_buildsCome = m_builds;
         came = true;
       }
 
@@ -298,10 +325,12 @@ bool NavigationSystem::syncMap()
     m_map = nav::Costmap::update(nullptr, m_changes, m_ground);
     m_mapGround = m_ground;
     m_changes.clear();
+    m_buildsCome = ++m_builds;
     return true;
   }
 
   m_jobGround = m_ground;
+  ++m_builds;
   m_job = m_scheduler->submitOne(
       0,
       "costmap",
@@ -388,11 +417,20 @@ void NavigationSystem::syncWorld()
   if (syncMap())
     m_worldDirty = true;
 
-  if (!m_worldDirty || !m_map)
-    return;
+  // What they took on goes from the costmap with the changes just handed over,
+  // or with the next ones where a build was under way.
+  for (const nav::AgentId agent : m_tookOn)
+    m_fleet->awaitWorld(agent, m_changes.empty() ? m_builds : m_builds + 1);
 
-  m_fleet->setWorld({.cost = combinedCost(), .map = m_map});
-  m_worldDirty = false;
+  m_tookOn.clear();
+
+  if (m_worldDirty && m_map)
+  {
+    m_fleet->setWorld({.cost = combinedCost(), .map = m_map});
+    m_worldDirty = false;
+  }
+
+  m_fleet->worldBuilt(m_buildsCome);
 }
 
 } // namespace sfs

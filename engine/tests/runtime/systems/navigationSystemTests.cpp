@@ -826,6 +826,30 @@ int main()
     CHECK(holds(map.get(), trailer, at));
   }
 
+  TEST("an agent sent off as it hitches a trailer should plan with the trailer "
+       "its own, never as a solid behind it")
+  {
+    Specs specs;
+    World world;
+    Entity car = world.car({0.0f, 0.0f}, 0.0f, specs.car);
+    Entity trailer = world.solid({-4.0f, 0.0f, 0.5f}, {4.0f, 2.0f, 1.0f});
+    world.step();
+    world.step();
+
+    NavHitch towed;
+    towed.towed = trailer;
+    towed.hitchBehind = 1.0f;
+    towed.drawbar = 3.0f;
+    car.getComponent<NavAgentComponent>()->hitch = towed;
+    world.navigation.requestGoal(car, {.pose = {{30.0f, 0.0f}, 0.0f}});
+    const std::vector<Heard> heard = world.run(car, 60.0);
+    CHECK(std::ranges::any_of(heard,
+                              [&](const Heard& e) {
+                                return e.agent == car &&
+                                       e.kind == nav::AgentEvent::Kind::Arrived;
+                              }));
+  }
+
   TEST("a new ground should go for what's planned and checked after it, over "
        "the same colliders, and a costmap held from before should keep the "
        "ground it had")
@@ -942,12 +966,15 @@ int main()
     nav::AgentSpec slippery;
     nav::vehicle::Rig rig;
     rig.effort = 1.0f;
-    nav::vehicle::applySpec(alone, spec, 2.6f, rig, STANDARD_GRAVITY);
+    nav::vehicle::applySpec(
+        alone, spec, {.wheelbase = 2.6f}, rig, STANDARD_GRAVITY);
     rig.extraMass = 5000.0f;
-    nav::vehicle::applySpec(towing, spec, 2.6f, rig, STANDARD_GRAVITY);
+    nav::vehicle::applySpec(
+        towing, spec, {.wheelbase = 2.6f}, rig, STANDARD_GRAVITY);
     rig.extraMass = 0.0f;
     rig.grip = 0.2f;
-    nav::vehicle::applySpec(slippery, spec, 2.6f, rig, STANDARD_GRAVITY);
+    nav::vehicle::applySpec(
+        slippery, spec, {.wheelbase = 2.6f}, rig, STANDARD_GRAVITY);
     CHECK(alone.accel > 0.0f && towing.accel < alone.accel * 0.6f);
     CHECK(towing.brake < alone.brake * 0.6f);
     CHECK(slippery.lateralAccel < alone.lateralAccel * 0.5f);
@@ -975,8 +1002,11 @@ int main()
     nav::vehicle::Rig rig = given;
     rig.effort = NavAgentComponent{}.effort;
     nav::AgentSpec planned;
-    nav::vehicle::applySpec(
-        planned, *ref.get(), ref.get()->wheelbase, rig, STANDARD_GRAVITY);
+    nav::vehicle::applySpec(planned,
+                            *ref.get(),
+                            {.wheelbase = ref.get()->wheelbase},
+                            rig,
+                            STANDARD_GRAVITY);
 
     if (driven)
     {
@@ -991,8 +1021,11 @@ int main()
     given.extraMass = 1300.25f;
     world.scene.update(FRAME);
     rig.extraMass = given.extraMass;
-    nav::vehicle::applySpec(
-        planned, *ref.get(), ref.get()->wheelbase, rig, STANDARD_GRAVITY);
+    nav::vehicle::applySpec(planned,
+                            *ref.get(),
+                            {.wheelbase = ref.get()->wheelbase},
+                            rig,
+                            STANDARD_GRAVITY);
     CHECK(specOf(world, truck.getId())->accel == planned.accel);
     // Its spec edited as the editor edits it, saved and read again in place:
     // the stand at a change of direction is re-derived too.
@@ -1237,7 +1270,9 @@ int main()
     // deadlock breaker would make the other a static obstacle.
     const double stood = 1.25 * world.navigation.fleet().settings().parkedAfter;
 
-    for (double t = 0.0; t < stood; t += FRAME)
+    for (double t = 0.0;
+         t < 10.0 && agentState(car)->standingFor < static_cast<float>(stood);
+         t += FRAME)
       world.step();
 
     CHECK(world.navigation.fleet().traffic().scheduleOf(id).why ==

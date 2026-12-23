@@ -336,6 +336,11 @@ struct NavAgentState
   bool towedReversingLogged = false;
   /** Whose way it went to a wait spot off. */
   nav::AgentId waitFrom = 0;
+  /**
+   * The costmap build its next plan waits for, by Fleet::awaitWorld(): what it
+   * has just taken on is still a solid in the one there is. 0 for none.
+   */
+  uint64_t worldAwaited = 0;
   /** Seconds it has stood held by another, by Traffic::waitsOn(). */
   float waitedFor = 0.0f;
   /** Whose reservation or zone it stands for. */

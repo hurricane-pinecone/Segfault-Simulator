@@ -64,7 +64,9 @@ is on a layer the agents use, and is static (no `RigidBody3DComponent`) or
 kinematic (`kinematic = true`). Dynamic bodies are left out, and so is every
 part of an agent: the agent, everything below it, and what it tows. A crate
 standing on the ground is solid; the same crate hitched to a forklift is the
-forklift's own part; set down again, it is solid again.
+forklift's own part; set down again, it is solid again. The costmap without it
+is built in the background, and the agent's own plans wait the frame or two that
+takes, so an order given as it hitches never finds the crate in its way.
 
 Each collider becomes a `nav::Shape` (`shape.h`, 64 bytes, plain data): a box,
 a sphere or a capsule placed in the world, with its height band over the
@@ -163,7 +165,7 @@ way. It reads the request's costmap and overlay only.
   there (the overhead layer counted up to the vehicle's top), the overlay's exact distance. Only a disc that can't be cleared that way goes
   on.
 - **Narrow phase.** The vehicle's boxes are stood on the ground at the pose,
-  yawed and tilted as the ground lies (`nav::stanceOf()`), grown along the ground by a 1 mm rounding tolerance (`nav::CONTACT_TOLERANCE`), and tested in 3D against each shape near
+  yawed and tilted as the ground lies under its wheels (`nav::stanceOf()`; under its corners for a body without any), grown along the ground by a 1 mm rounding tolerance (`nav::CONTACT_TOLERANCE`), and tested in 3D against each shape near
   them (`footprintCheck.h`): box against box by the separating-axis test on all
   15 axes, against a sphere or a capsule by the exact distance to its centre
   or middle line. Shapes that only meet are apart. A touch is named
@@ -523,7 +525,12 @@ scheduler (`nav::vehicle::submitPlan()`).
    `Tunables::areaBudget` (4096) nodes, enough for a yard manoeuvre.
 4. **The only fallback.** An area exhausted, or out of its own budget, grows
    to twice its reach, its budget scaled with its size, and is searched
-   again. Once it would be the plan's bounds, the whole trip is searched from
+   again. Once that area holds every goal, it is searched to the goals instead
+   of a pose along the route: that pose, such as a narrow gap's line-up, may
+   be what is hard to get to, with open ground beside it. A search to the
+   goals isn't grown bit by bit, as each would grow the last one's nodes
+   again: when its first area isn't enough it opens to the plan's bounds,
+   once, with what is left of the plan's budget. Once a stretch's area would be the plan's bounds, the whole trip is searched from
    the start (`PlanStats::wholeTrip`), within the plan's budget only.
 
 The pieces meet on exact poses; a change of gear at a join is priced as a
@@ -595,7 +602,11 @@ factor (below). Time comes after, from the speed profile.
   disk under `PlanningState::Settings::tableCache` (the navigation system's is
   the game's `.sfs/cache/navigation` folder), a file a table checked against
   what it's made from and its checksum. Getting it is off the plan's clock
-  (`PlanStats::tableMs`). Beyond its square it gives 0;
+  (`PlanStats::tableMs`). Beyond its square it gives 0. For a goal a
+  trailer must come to at an angle (`Goal::hitch`), the table leads to where the straight run in to it starts,
+  far enough out for the trailer to straighten, and only to the goals with a
+  clear one, if any has: led to the goal itself, the search would try every
+  angle beside it before going back out to line up;
 - the **obstacle heuristic** (Smac's, built as Silver's
   Reverse Resumable A\*): a 2D Dijkstra from the goals toward the start over
   the costmap, at `Tunables::heuristicCell` (0.5 m), 8-connected, each step
@@ -825,7 +836,8 @@ per meeting:
    named table of tasks (a crane above the lorry it loads, above other work,
    above travelling); the rank of a pair never flips while their tasks stand.
 2. **Reservations.** Each frame, in rank order, each moving agent reserves
-   the ground its body sweeps along its path, every `claimEvery` metres for
+   the ground its body sweeps along its path, every `claimEvery` metres
+   (`claimEveryNear` where the stretch it is about to drive bends) for
    `claimSeconds`, each sample in the time window its speed profile has it
    there; its body includes all its boxes and its **stopping stretch**
    (`AgentMotion::stoppingDistance()`). A lower agent checks its own samples
@@ -919,7 +931,10 @@ goal over an unchanged costmap cheap.
   path ends; `ahead(entity)` hands it over once it's finished.
 - `standsClear(entity, pose, ask)` and `standHit(entity, pose, ask)` are THE
   stand-here check of an agent over the scene's world as it stands now, with
-  every other agent that won't move (`StandAsk::others`, on by default).
+  every other agent that won't move (`StandAsk::others`, on by default), and
+  with `StandAsk::moving` those on the move too, where they are and over the
+  next seconds of their ways: ask it before a body changes shape where it
+  stands, such as raising a mast.
   `StandAsk` names its trailer's angle (none: the trailer isn't checked), its
   mode, solids to leave out (what it stands against) and, when it would stand
   as something else, the spec it would have.

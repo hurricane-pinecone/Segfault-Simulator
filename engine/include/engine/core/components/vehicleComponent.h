@@ -2,6 +2,8 @@
 
 #include "engine/core/assets/scriptableObject.h"
 
+#include <optional>
+
 namespace sfs
 {
 
@@ -24,6 +26,22 @@ struct [[sfs::component]] VehicleComponent
     float steer = 0.0f;
     /** How much of its engine's push it uses, -1 (backing up) to 1. */
     float throttle = 0.0f;
+  };
+
+  /**
+   * Where its wheels stand, metres along its +X from its fixed axle and out
+   * to either side of its middle line.
+   */
+  struct WheelSpan
+  {
+    bool operator==(const WheelSpan&) const = default;
+
+    /** Along to its hindmost wheels' middles. */
+    float back = 0.0f;
+    /** Along to its foremost wheels' middles. */
+    float front = 0.0f;
+    /** Out to its outermost wheels' middles. */
+    float half = 0.0f;
   };
 
   /**
@@ -51,6 +69,11 @@ struct [[sfs::component]] VehicleComponent
    * known, and navigation leaves it out till then.
    */
   [[sfs::hide]] float wheelbase = 0.0f;
+  /**
+   * Where its wheels stand, measured from them: what the ground leans it by.
+   * None till they're measured, and for a vehicle without wheels.
+   */
+  [[sfs::hide]] std::optional<WheelSpan> wheels;
 };
 
 } // namespace sfs

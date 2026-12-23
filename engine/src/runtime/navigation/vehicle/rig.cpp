@@ -115,6 +115,14 @@ RigCheck::RigCheck(const PlanRequest& request)
 
   costs = searchCosts(v, request.tunables);
   m_body = checkBodyOf(boxes, CONTACT_TOLERANCE);
+
+  if (v.wheels)
+  {
+    m_body.span.back = v.wheels->back;
+    m_body.span.front = v.wheels->front;
+    m_body.span.half = v.wheels->half;
+  }
+
   circumscribed = m_body.reach;
   top = m_body.top;
 

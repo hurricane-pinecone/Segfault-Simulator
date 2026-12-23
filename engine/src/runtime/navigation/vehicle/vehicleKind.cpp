@@ -277,7 +277,7 @@ std::string VehicleKind::paramsOf(const Entity& agent,
 
   Rig rig = provider ? provider(agent) : Rig{};
   rig.effort = component.effort;
-  applySpec(params.spec, *spec, vehicle->wheelbase, rig, params.gravity);
+  applySpec(params.spec, *spec, *vehicle, rig, params.gravity);
   params.axle = spec->axle != glm::vec3(0.0f)
                     ? spec->axle
                     : glm::vec3(vehicle->fixedAxle, 0.0f, 0.0f);
@@ -325,7 +325,7 @@ void addKind(PlanningState& state)
 
 void applySpec(AgentSpec& agent,
                const VehicleSpec& spec,
-               float wheelbase,
+               const VehicleComponent& vehicle,
                const Rig& rig,
                float gravity)
 {
@@ -335,7 +335,8 @@ void applySpec(AgentSpec& agent,
   const float effort = std::clamp(rig.effort, 0.01f, 1.0f);
   const float steer = glm::radians(std::clamp(spec.maxSteerAngle, 1.0f, 80.0f));
 
-  agent.wheelbase = glm::max(wheelbase, 0.05f);
+  agent.wheelbase = glm::max(vehicle.wheelbase, 0.05f);
+  agent.wheels = vehicle.wheels;
   agent.minRadius = radiusOf(steer, agent.wheelbase);
   agent.steerRate = glm::radians(std::max(spec.steerRate, 0.1f));
   agent.topSpeed =

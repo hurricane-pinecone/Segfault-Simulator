@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -264,6 +265,30 @@ VehicleSearch::Status HybridAStar::run(uint32_t budget)
 
 uint32_t HybridAStar::shots() const { return m_shots.walked(); }
 
+void HybridAStar::aim()
+{
+  m_aims.clear();
+
+  // A trailer must come in straight behind: guided to the goal itself the
+  // search would try every angle beside it before going back out to line up,
+  // so it's guided to where the straight in starts, and only to the goals that
+  // have one.
+  if (m_towing)
+    for (std::size_t i = 0; i < m_goals.size(); ++i)
+      if (const Goal& g = m_goals[i]; g.hitch)
+        if (const std::optional<Pose2> from =
+                m_shots.approach(g, &m_linedIn[2 * i]))
+          m_aims.push_back(
+              {.past = glm::distance(from->position, g.pose.position),
+               .pose = *from});
+
+  if (!m_aims.empty())
+    return;
+
+  for (const Goal& g : m_goals)
+    m_aims.push_back({.pose = g.pose});
+}
+
 uint64_t HybridAStar::binOf(const SearchNode& n) const
 {
   const int64_t ix =
@@ -340,8 +365,16 @@ float HybridAStar::hOf(Pose2 p)
   const StopwatchScope<8> timed(prof.heur, m_scratch.nodes.size());
   float table = NEVER;
 
-  for (const Goal& g : m_goals)
-    table = std::min(table, m_table ? m_table->at(p, g.pose) : 0.0f);
+  for (const Aim& a : m_aims)
+  {
+    // The table gives nothing beyond its square: the way on to a goal itself
+    // is the obstacle heuristic's there, but one to a lined-up pose is never
+    // less than the line to it.
+    const float line =
+        a.past > 0.0f ? glm::distance(p.position, a.pose.position) : 0.0f;
+    const float turning = m_table ? m_table->at(p, a.pose) : 0.0f;
+    table = std::min(table, a.past + std::max(turning, line));
+  }
 
   // The obstacle heuristic toward a pose along the route is its cost less
   // the cost there: a lower bound still, by the triangle inequality.
@@ -382,6 +415,7 @@ void HybridAStar::ready()
         folder);
   }
 
+  aim();
   SearchNode& root = m_scratch.nodes[0];
   root.h = hOf(root.pose);
   root.key = binOf(root);

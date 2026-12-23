@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/core/components/vehicleComponent.h"
 #include "engine/runtime/navigation/geometry.h"
 
 #include <optional>
@@ -104,6 +105,11 @@ struct VehicleParams
   std::optional<Towed> trailer;
   /** Metres from the reference point to the steered axle. */
   float wheelbase = 2.6f;
+  /**
+   * Where its wheels stand, which the ground leans it by; none to lean it by
+   * the ground under its boxes' corners.
+   */
+  std::optional<VehicleComponent::WheelSpan> wheels;
 };
 
 } // namespace sfs::nav
