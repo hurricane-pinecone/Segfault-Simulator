@@ -23,7 +23,9 @@
 #include "routedSearch.h"
 #include "searchScratch.h"
 #include "shots.h"
+#include "turningGuide.h"
 
+#include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
 
@@ -58,6 +60,8 @@ struct Ahead
   SearchEnd end = SearchEnd::Exhausted;
   /** The goal it reaches, an index into its request's; -1 for none. */
   int goal = -1;
+  /** The guide made for the rig at full lock (RoutedSearch::lockGuide()). */
+  std::shared_ptr<const TurningGuide> lockGuide;
   /** The way, smoothed; the clear way so far out of budget. */
   std::vector<Segment> segs;
 };
@@ -208,11 +212,13 @@ bool refused(const RigCheck& rig, const PlanRequest& q, PlanResult& r)
 /**
  * Searches a plan in two tiers (RoutedSearch) and smooths its way once.
  * @param rig the plan's rig
+ * @param guiding how it goes by a turning guide
  * @param partial called with each clear way so far; may be empty
  * @param stats the plan's stats, added to
  * @return what it came to
  */
 Ahead searchOnce(const RigCheck& rig,
+                 const Guiding& guiding,
                  const std::function<void(const Way&)>& partial,
                  PlanStats& stats)
 {
@@ -223,8 +229,9 @@ Ahead searchOnce(const RigCheck& rig,
   // The search's scratch and the agent's kept field are let go before the
   // way is smoothed.
   {
-    RoutedSearch search(rig, partial, stats);
+    RoutedSearch search(rig, guiding, partial, stats);
     out.end = search.run(found, out.blockers);
+    out.lockGuide = search.lockGuide();
   }
 
   if (out.end == SearchEnd::NoSearch || out.end == SearchEnd::Exhausted)
@@ -254,17 +261,50 @@ uint32_t firstBudget(const PlanRequest& q)
 }
 
 /**
+ * A plan with its nodes capped.
+ * @param q the plan
+ * @param cap the most nodes
+ * @return the plan
+ */
+PlanRequest capped(const PlanRequest& q, uint32_t cap)
+{
+  PlanRequest out = q;
+  out.budgetCap = glm::min(out.budgetCap, cap);
+  out.nodeBudget = glm::min(out.nodeBudget, out.budgetCap);
+  return out;
+}
+
+/**
+ * A plan's first try, turning no tighter than a radius.
+ * @param q the plan
+ * @param radius the radius
+ * @return the plan
+ */
+PlanRequest turningAt(const PlanRequest& q, float radius)
+{
+  PlanRequest out = capped(q, firstBudget(q));
+  out.vehicle.minRadius = glm::max(out.vehicle.minRadius, radius);
+
+  for (VehicleMode& mode : out.vehicle.modes)
+    mode.minRadius = glm::max(mode.minRadius, radius);
+
+  return out;
+}
+
+/**
  * Searches a plan as searchOnce() does. A towing rig that can turn tighter
  * than its trailer's limit lets it hold is searched for turning only as tight
- * as it can hold first, and at full lock when that finds nothing: at full
- * lock it's for ever up against the limit, which is slow to search and leaves
- * a way no room to be smoothed.
+ * as it can hold first, and at full lock when that finds nothing or goes much
+ * further round: at full lock it's for ever up against the limit, which is
+ * slow to search and leaves a way no room to be smoothed.
  * @param rig the plan's rig
+ * @param cap the most nodes at full lock
  * @param partial called with each clear way so far; may be empty
  * @param stats the plan's stats, added to
  * @return what it came to
  */
 Ahead searchAhead(const RigCheck& rig,
+                  uint32_t cap,
                   const std::function<void(const Way&)>& partial,
                   PlanStats& stats)
 {
@@ -272,23 +312,17 @@ Ahead searchAhead(const RigCheck& rig,
   const float held = heldRadius(q.vehicle);
 
   if (held <= rig.minRadius)
-    return searchOnce(rig, partial, stats);
+    return searchOnce(rig, {}, partial, stats);
 
-  PlanRequest gentle = q;
-  gentle.vehicle.minRadius = std::max(gentle.vehicle.minRadius, held);
-
-  for (VehicleMode& mode : gentle.vehicle.modes)
-    mode.minRadius = std::max(mode.minRadius, held);
-
-  gentle.budgetCap = firstBudget(q);
-  gentle.nodeBudget = std::min(gentle.nodeBudget, gentle.budgetCap);
-  Ahead found = searchOnce(RigCheck(gentle), {}, stats);
+  const PlanRequest gentle = turningAt(q, held);
+  Ahead found = searchOnce(RigCheck(gentle), {.lock = &rig}, {}, stats);
 
   if (found.end == SearchEnd::Found || found.end == SearchEnd::NoSearch ||
       (q.cancel && q.cancel->load(std::memory_order_relaxed)))
     return found;
 
-  return searchOnce(rig, partial, stats);
+  const PlanRequest tight = capped(q, cap);
+  return searchOnce(RigCheck(tight), {.made = found.lockGuide}, partial, stats);
 }
 
 /**
@@ -313,11 +347,9 @@ void lineUpAndBack(const RigCheck& rig,
   if (ways.empty())
     return;
 
-  PlanRequest ahead = rig.request;
+  PlanRequest ahead = capped(rig.request, budget);
   ahead.goals.clear();
   ahead.heuristicKeep.reset();
-  ahead.budgetCap = std::min(ahead.budgetCap, budget);
-  ahead.nodeBudget = std::min(ahead.nodeBudget, budget);
   ahead.vehicle.mayReverse = false;
   // Which way each goal is the line-up of.
   std::vector<std::size_t> left;
@@ -335,7 +367,7 @@ void lineUpAndBack(const RigCheck& rig,
   // the rest searched again.
   for (int tries = 0; tries < LINE_UP_TRIES && !left.empty(); ++tries)
   {
-    Ahead found = searchAhead(RigCheck(ahead), {}, stats);
+    Ahead found = searchAhead(RigCheck(ahead), budget, {}, stats);
 
     if (found.end != SearchEnd::Found)
     {
@@ -439,6 +471,73 @@ backedInto(const RigCheck& rig, std::span<const int> goals, PlanStats& stats)
 }
 
 /**
+ * Backs a trailer to where it can set off ahead from, no further than that
+ * takes, and drives on from there: for a rig with no way ahead found from
+ * where it stands. Turning gently first, as searchAhead() does.
+ * @param rig the plan's rig, which may back
+ * @param forward the plan, driving ahead only
+ * @param stats the plan's stats, added to
+ * @return the way, its goal an index into `forward`'s
+ */
+Backed
+backedOff(const RigCheck& rig, const PlanRequest& forward, PlanStats& stats)
+{
+  const PlanRequest& q = rig.request;
+  const BackIn back(rig);
+  const RigCheck::Walk from = rig.startWalk(q.from, q.hitch);
+  const float held = heldRadius(q.vehicle);
+  Backed best;
+  std::vector<Segment> segs;
+  std::vector<InWay> ways;
+
+  for (const float radius : {held, rig.minRadius})
+  {
+    // A trailer that holds the tightest turn has only that to try.
+    if (radius < rig.minRadius)
+      continue;
+
+    PlanRequest ahead = turningAt(forward, radius);
+    ahead.heuristicKeep.reset();
+    ahead.startIn.reset();
+    ahead.startSpeed = 0.0f;
+    const RigCheck aheadRig(ahead);
+    const auto guide = std::make_shared<const TurningGuide>(
+        aheadRig, RoutedSearch::boundsOf(aheadRig), ahead.goals, q.from);
+    stats.guidePoses += guide->grown();
+    ways.clear();
+    back.setOffs(from, *guide, ways);
+
+    for (const InWay& way : ways)
+    {
+      RigCheck::Walk end;
+
+      if (!back.lay(way, from, segs, end))
+        continue;
+
+      ahead.from = end.end;
+      ahead.hitch = end.hitch;
+      const Ahead on = searchOnce(RigCheck(ahead), {.made = guide}, {}, stats);
+
+      if (on.end != SearchEnd::Found)
+        continue;
+
+      segs.insert(segs.end(), on.segs.begin(), on.segs.end());
+      RigCheck::Walk whole = from;
+
+      if (!rig.walk(q.from, segs, true, whole))
+        continue;
+
+      best.cost = whole.cost;
+      best.goal = on.goal;
+      best.segs = std::move(segs);
+      return best;
+    }
+  }
+
+  return best;
+}
+
+/**
  * Whether a towing rig's goal has a clear straight run in, driving forward.
  * @param rig a forward-only check of the plan's rig
  * @param goal the goal
@@ -458,7 +557,9 @@ bool runsStraightIn(const RigCheck& rig, const Goal& goal)
  * One plan of planNow(): refused where it can't end, else searched and laid.
  * A towing rig drives ahead and backs its trailer only as its last move into a
  * goal: one it's asked to back into, at once where none of its goals has a
- * clear straight run in, else where no way ahead is found.
+ * clear straight run in, else where no way ahead is soon found. Where neither
+ * is, it backs to where it can set off from, and only then is a way ahead
+ * searched for with the whole budget, so it isn't kept waiting for one.
  * @param asked the plan
  * @param onPartial called with each clear way so far; may be empty
  * @return the plan's result
@@ -561,14 +662,46 @@ PlanResult planSearched(const PlanRequest& asked,
 
   Ahead found;
 
-  if (!towing || !goalIndex.empty() || asked.goalTest)
-    found = searchAhead(ahead, partial, r.stats);
+  const bool drivesAhead = !towing || !goalIndex.empty() || asked.goalTest;
+  const uint32_t before = r.stats.nodes;
 
-  const bool cancelled =
-      asked.cancel && asked.cancel->load(std::memory_order_relaxed);
+  // A way ahead that isn't soon found waits till backing has been tried.
+  const bool backsFirst = towing && !asked.goalTest;
 
-  if (found.end != SearchEnd::Found && !cancelled && runsIn && backed(backable))
+  if (drivesAhead)
+    found =
+        searchAhead(ahead,
+                    backsFirst ? firstBudget(asked) : asked.budgetCap,
+                    backsFirst ? std::function<void(const Way&)>() : partial,
+                    r.stats);
+
+  const auto isCancelled = [&]
+  { return asked.cancel && asked.cancel->load(std::memory_order_relaxed); };
+
+  if (found.end != SearchEnd::Found && !isCancelled() && runsIn &&
+      backed(backable))
     return r;
+
+  // With nothing grown it's shut in, and backing gets it no further.
+  if (mayBack && rig.mayDrive(-1) && drivesAhead &&
+      found.end != SearchEnd::Found && found.end != SearchEnd::NoSearch &&
+      r.stats.nodes > before && !isCancelled())
+  {
+    if (Backed way = backedOff(rig, *forward, r.stats); !way.segs.empty())
+    {
+      r.state = PlanState::Found;
+      r.goal = goalIndex[static_cast<std::size_t>(way.goal)];
+      finish(rig, asked, std::move(way.segs), r);
+      r.stats.ms = start.milliseconds();
+      return r;
+    }
+  }
+
+  if (backsFirst && drivesAhead && found.end == SearchEnd::Budget &&
+      !isCancelled())
+    found = searchOnce(ahead, {.make = false}, partial, r.stats);
+
+  const bool cancelled = isCancelled();
 
   if (found.end == SearchEnd::NoSearch ||
       (found.end == SearchEnd::Exhausted && !outOfBudget))

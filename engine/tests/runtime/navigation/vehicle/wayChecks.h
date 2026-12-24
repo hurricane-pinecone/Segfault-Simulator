@@ -66,13 +66,6 @@ struct Case
 };
 
 /**
- * The metres a way backs up.
- * @param segments the way
- * @return the metres
- */
-float backingOf(std::span<const sfs::nav::vehicle::Segment> segments);
-
-/**
  * Every way check on a plan's result: collision and trailer. A way not found
  * has nothing to check.
  * @param q the request

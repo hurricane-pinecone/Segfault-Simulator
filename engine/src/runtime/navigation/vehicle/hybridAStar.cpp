@@ -16,6 +16,7 @@
 #include "obstacleHeuristic.h"
 #include "primitives.h"
 #include "searchScratch.h"
+#include "turningGuide.h"
 
 #include <glm/glm/geometric.hpp>
 
@@ -64,8 +65,11 @@ constexpr std::size_t BLOCKER_FROM = 12;
 constexpr uint32_t CLOSED = 1u << 31;
 /** The most blockers handed back. */
 constexpr std::size_t BLOCKER_MOST = ObstacleHeuristic::BLOCKER_MOST;
-/** Turning radii a node's shot reaches at least (Smac's analytic expansion). */
-constexpr float SHOT_REACH_RADII = 5.0f;
+/**
+ * What a turning guide's cost is weighted by: near what the way will cost, it
+ * needs little to lead the search, and more makes it take a worse way.
+ */
+constexpr float GUIDED_WEIGHT = 1.1f;
 
 } // namespace
 
@@ -83,8 +87,9 @@ HybridAStar::HybridAStar(const SearchContext& context,
       m_goals(context.goals), m_obstacle(context.obstacle),
       m_obstacleBase(context.obstacleBase), m_open(scratch.open),
       m_owned(owned), m_request(context.rig.request), m_rig(context.rig),
-      m_scratch(scratch), m_shots(context.rig, scratch),
-      m_startIn(context.start.startIn), m_towing(context.rig.towed() != nullptr)
+      m_scratch(scratch), m_shots(context.rig, scratch), m_stall(context.stall),
+      m_startIn(context.start.startIn),
+      m_towing(context.rig.towed() != nullptr), m_turning(context.turning)
 {
   m_scratch.clearSearch();
   const Tunables& t = m_request.tunables;
@@ -93,7 +98,7 @@ HybridAStar::HybridAStar(const SearchContext& context,
       static_cast<int>(std::lround(TWO_PI / std::max(t.headingBin, 1e-3f))),
       8,
       127);
-  m_shotReach = std::max(SHOT_REACH_RADII * m_rig.minRadius, t.shotReach);
+  m_shotReach = m_shots.nodeReach();
   m_shotClosest = NEVER;
   m_linedIn.assign(2 * m_goals.size(), 0);
 
@@ -176,7 +181,7 @@ VehicleSearch::Status HybridAStar::run(uint32_t budget)
 
   while (!m_open.empty())
   {
-    if (m_grown >= budget)
+    if (m_grown >= budget || stalled())
       return Status::Budget;
 
     if (m_request.cancel && m_request.cancel->load(std::memory_order_relaxed))
@@ -197,7 +202,10 @@ VehicleSearch::Status HybridAStar::run(uint32_t budget)
     const SearchNode n = nodes[i];
 
     if (n.h < nodes[static_cast<std::size_t>(m_closest)].h)
+    {
       m_closest = static_cast<int32_t>(i);
+      m_closestGrown = m_grown;
+    }
 
     if (m_request.goalTest && n.escape <= 0.0f && m_request.goalTest(n.pose))
     {
@@ -264,6 +272,11 @@ VehicleSearch::Status HybridAStar::run(uint32_t budget)
 }
 
 uint32_t HybridAStar::shots() const { return m_shots.walked(); }
+
+bool HybridAStar::stalled() const
+{
+  return m_stall > 0 && m_grown - m_closestGrown > m_stall;
+}
 
 void HybridAStar::aim()
 {
@@ -381,7 +394,13 @@ float HybridAStar::hOf(Pose2 p)
   const float obstacle =
       m_obstacle ? std::max(m_obstacle->at(p.position) - m_obstacleBase, 0.0f)
                  : 0.0f;
-  return m_epsilon * std::max(table * m_rig.floor, obstacle);
+  const float least = std::max(table * m_rig.floor, obstacle);
+
+  if (!m_turning)
+    return m_epsilon * least;
+
+  return std::max(
+      least, GUIDED_WEIGHT * m_turning->at(p).value_or(m_turning->beyond()));
 }
 
 void HybridAStar::queue(uint32_t i)

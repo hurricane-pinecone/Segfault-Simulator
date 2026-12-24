@@ -76,7 +76,11 @@ class Game
 {
 public:
   /** A game with no window yet: init() starts it. */
-  Game() = default;
+  /**
+   * Made in the engine's own code, as it's destroyed there: on Windows a
+   * program's copy of the C++ library can't free what the engine's made.
+   */
+  Game();
   /** Puts the log's clock back to the wall clock if this game set it. */
   virtual ~Game();
 

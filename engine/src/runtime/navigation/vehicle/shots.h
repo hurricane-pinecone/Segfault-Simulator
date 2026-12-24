@@ -58,10 +58,19 @@ public:
   std::optional<Pose2> approach(const Goal& goal, int8_t* linedIn);
 
   /**
+   * Metres a shot from a search's node may reach, and any shoot() may back:
+   * five turning radii, or Tunables::shotReach when that's more.
+   * @return the metres
+   */
+  float nodeReach() const;
+
+  /**
    * The shot from where a walk stands to a goal: of the cheapest few words
    * at each steering level that arrive as the goal asks, no longer than
    * `reach` and within the bound, the clear one whose walk costs least
-   * (pick()); else, near a goal, its lined-up approach.
+   * (pick()); else, near a goal, its lined-up approach. None backs further
+   * than nodeReach(): a long way back is the search's to find, as it weighs it
+   * against backing out and driving ahead.
    * @param from the walk where the shot starts, carried on by it
    * @param at where it starts
    * @param goal the goal
@@ -170,6 +179,7 @@ private:
    * @param goal the goal
    * @param words the words, cheapest first by estimate()
    * @param most metres a word may be at most
+   * @param mostBacking metres of it that may be backing at most
    * @param in a straight laid after each word, the lined-up approach's;
    *   null for none
    * @param out given the word taken, and the straight after it
@@ -181,6 +191,7 @@ private:
             const Goal& goal,
             const WordList& words,
             float most,
+            float mostBacking,
             const Segment* in,
             std::vector<Segment>& out,
             RigCheck::Walk& end);

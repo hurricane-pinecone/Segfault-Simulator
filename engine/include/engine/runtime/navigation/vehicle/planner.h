@@ -335,9 +335,11 @@ float lastRun(std::span<const Segment> segments);
  * (Tunables::areaSpans), within a budget of its own (Tunables::areaBudget).
  * Each search is priced by distance times penalties (RigCheck::stepCost()),
  * guided by the max of the distance table and the obstacle heuristic, its
- * bins closed once grown, with shots on Smac's schedule. An area exhausted,
- * or out of its own budget, grows to twice its reach, searching to the goals
- * once that holds them; once it would be the
+ * bins closed once grown, with shots on Smac's schedule. Where an area
+ * finds no way, a coarse search back from the goals, the way the vehicle faces
+ * and its turning circle counted, leads one search over the plan's bounds;
+ * where that doesn't reach the vehicle the area grows to twice its reach,
+ * searching to the goals once that holds them; once it would be the
  * plan's bounds, the whole trip is searched from the start (a long trip's
  * downsampled first, then again at the fine cells). The way is smoothed to
  * curvature-continuous once over all of it, checked once more by THE check,
@@ -348,7 +350,8 @@ float lastRun(std::span<const Segment> segments);
  * when the obstacle heuristic finds no 2D way, or when the whole-trip search
  * is exhausted; never from a budget. A towing rig drives ahead, and backs its
  * trailer only as its last move into a goal: one it's asked to back into, one
- * with no clear straight run in, or one no way ahead is found to.
+ * with no clear straight run in, or one no way ahead is soon found to; or
+ * hemmed in, to where it can set off from, no further than that takes.
  * @param request the plan
  * @param onPartial called with each clear way so far; may be empty
  * @return the plan's result

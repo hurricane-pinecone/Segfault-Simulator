@@ -5,8 +5,11 @@
 #include "engine/runtime/navigation/vehicle/rig.h"
 #include "engine/runtime/navigation/vehicle/vehiclePath.h"
 
+#include <glm/glm/ext/vector_float2.hpp>
+
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -17,6 +20,8 @@
  */
 namespace sfs::nav::vehicle
 {
+
+class TurningGuide;
 
 /**
  * A way to back a trailer into a goal: from a pose the rig is lined up at,
@@ -66,7 +71,8 @@ struct InWay
  * way actually driven is then laid along it from where the rig stands, by
  * steering that answers what it's off by (a time-varying linear quadratic
  * regulator, within the lock and the wheel's rate): opposite lock first to
- * turn the trailer, then round after it.
+ * turn the trailer, then round after it. A rig hemmed in ahead backs the same
+ * way to where it can set off from.
  */
 class BackIn
 {
@@ -102,6 +108,18 @@ public:
            RigCheck::Walk& end) const;
 
   /**
+   * Ways to back from where the rig stands to a pose it has a way on ahead
+   * from, those that cost least in all first: no further than that takes, as
+   * backing costs more than driving ahead.
+   * @param from the walk where the rig stands
+   * @param guide what it costs to go on from a pose
+   * @param out the ways are added to this, each cost its way on included
+   */
+  void setOffs(const RigCheck::Walk& from,
+               const TurningGuide& guide,
+               std::vector<InWay>& out) const;
+
+  /**
    * The straight way in from as far ahead of the goal as the rig stands, for
    * a rig that may back in from there.
    * @param goal the goal
@@ -119,6 +137,19 @@ public:
   void straights(const Goal& goal, std::vector<InWay>& out) const;
 
 private:
+  /** A pose a search out of a pose has reached (spread()). */
+  struct Reached
+  {
+    /** The search cost to it. */
+    float cost = 0.0f;
+    /** The curvature it was come to by. */
+    float k = 0.0f;
+    /** The one before it, by its index; -1 for the first. */
+    int parent = -1;
+    /** The walk at it. */
+    RigCheck::Walk walk;
+  };
+
   /**
    * A way in from a way out: reversed, cut into steps, its steering's answers
    * worked out.
@@ -129,12 +160,42 @@ private:
   InWay along(const Goal& goal, std::span<const Segment> outWay) const;
 
   /**
+   * Whether a place is far enough from others to be worth trying too.
+   * @param at the place
+   * @param others the others
+   * @return true when it is
+   */
+  bool apart(glm::vec2 at, std::span<const glm::vec2> others) const;
+
+  /**
+   * The bin of a heading.
+   * @param heading the heading
+   * @return the bin
+   */
+  static int headingBin(float heading);
+
+  /**
    * Whether a way out ending at a pose has a straight run up to it as long as
    * the rig, so it comes to it in line.
    * @param at the pose
    * @return true when it's clear
    */
   bool runUp(Pose2 at) const;
+
+  /**
+   * Searches out of a pose in one gear, cheapest first, the trailer carried
+   * and some lock and some fold kept spare.
+   * @param first the pose
+   * @param gear the gear
+   * @param come told every pose reached so far and which one it has come to;
+   *   returns whether to go on
+   * @return every pose reached
+   */
+  std::vector<Reached>
+  spread(const Reached& first,
+         int gear,
+         const std::function<bool(const std::vector<Reached>&, std::size_t)>&
+             come) const;
 
   /**
    * Finds how far off its angle the trailer may be at a way's line-up.

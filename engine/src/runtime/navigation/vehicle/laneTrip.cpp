@@ -389,6 +389,7 @@ private:
 void add(PlanStats& to, const PlanStats& from)
 {
   to.areas += from.areas;
+  to.guidePoses += from.guidePoses;
   to.broadChecks += from.broadChecks;
   to.checkMs += from.checkMs;
   to.checks += from.checks;

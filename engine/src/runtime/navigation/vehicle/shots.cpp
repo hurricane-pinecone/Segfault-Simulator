@@ -12,6 +12,7 @@
 #include "planMemory.h"
 #include "searchScratch.h"
 
+#include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
 
@@ -43,6 +44,8 @@ constexpr float LINE_UP_RADII = 2.0f;
  * lined-up approach is tried: further off the search turns round on its own.
  */
 constexpr float NEAR_GOAL_RADII = 4.0f;
+/** Turning radii a node's shot reaches at least (Smac's analytic expansion). */
+constexpr float REACH_RADII = 5.0f;
 
 } // namespace
 
@@ -86,6 +89,12 @@ std::optional<Pose2> Shots::approach(const Goal& goal, int8_t* linedIn)
   return std::nullopt;
 }
 
+float Shots::nodeReach() const
+{
+  return glm::max(
+      REACH_RADII * m_rig.minRadius, m_rig.request.tunables.shotReach);
+}
+
 bool Shots::shoot(const RigCheck::Walk& from,
                   Pose2 at,
                   const Goal& goal,
@@ -102,7 +111,15 @@ bool Shots::shoot(const RigCheck::Walk& from,
   WordList& words = m_scratch.wordLists[0];
   wordsInto(at, goal.pose, close, 0, words);
 
-  if (pick(from, at, goal, words, std::min(reach, most), nullptr, out, end))
+  if (pick(from,
+           at,
+           goal,
+           words,
+           std::min(reach, most),
+           nodeReach(),
+           nullptr,
+           out,
+           end))
     return true;
 
   return close && linedIn && lineUp(from, at, goal, reach, linedIn, out, end);
@@ -120,7 +137,7 @@ bool Shots::shootIn(const RigCheck::Walk& from,
                      shortestBetween(at, goal.pose);
   WordList& words = m_scratch.wordLists[0];
   wordsInto(at, goal.pose, false, gear, words);
-  return pick(from, at, goal, words, most, nullptr, out, end);
+  return pick(from, at, goal, words, most, most, nullptr, out, end);
 }
 
 bool Shots::clearIn(const Goal& goal, const Segment& in, int8_t& clear) const
@@ -201,7 +218,15 @@ bool Shots::lineUp(const RigCheck::Walk& from,
     WordList& words = m_scratch.wordLists[1];
     wordsInto(at, lined, true, 0, words);
 
-    if (pick(from, at, goal, words, std::min(reach, most), &in, out, end))
+    if (pick(from,
+             at,
+             goal,
+             words,
+             std::min(reach, most),
+             nodeReach(),
+             &in,
+             out,
+             end))
       return true;
   }
 
@@ -213,6 +238,7 @@ bool Shots::pick(const RigCheck::Walk& from,
                  const Goal& goal,
                  const WordList& words,
                  float most,
+                 float mostBacking,
                  const Segment* in,
                  std::vector<Segment>& out,
                  RigCheck::Walk& end)
@@ -235,7 +261,7 @@ bool Shots::pick(const RigCheck::Walk& from,
 
     const std::span<const Segment> word = words.at(wi);
 
-    if (lengthOf(word) > most)
+    if (lengthOf(word) > most || backingOf(word) > mostBacking)
       continue;
 
     std::span<const Segment> laid = word;

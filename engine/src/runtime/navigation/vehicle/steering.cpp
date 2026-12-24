@@ -1285,6 +1285,17 @@ float hitchStep(const Towed& trailer, float hitch, float ds, float k)
   return math::wrapAngle(hitch);
 }
 
+float backingOf(std::span<const Segment> segments)
+{
+  float l = 0.0f;
+
+  for (const Segment& seg : segments)
+    if (seg.gear < 0)
+      l += seg.length;
+
+  return l;
+}
+
 float lengthOf(std::span<const Segment> segments)
 {
   float l = 0.0f;

@@ -92,17 +92,6 @@ Pose2 poseAt(const VehiclePath& way, float s)
 
 } // namespace
 
-float backingOf(std::span<const Segment> segments)
-{
-  float m = 0.0f;
-
-  for (const Segment& s : segments)
-    if (s.gear < 0)
-      m += s.length;
-
-  return m;
-}
-
 std::vector<Finding> checkWay(const PlanRequest& q, const PlanResult& r)
 {
   if (r.state != PlanState::Found)

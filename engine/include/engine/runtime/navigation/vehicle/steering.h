@@ -579,6 +579,13 @@ float hitchGrid(const Towed& trailer);
 float hitchStep(const Towed& trailer, float hitch, float ds, float k);
 
 /**
+ * How far the segments back up, all told.
+ * @param segments the segments
+ * @return metres
+ */
+float backingOf(std::span<const Segment> segments);
+
+/**
  * The segments' length all told.
  * @param segments the segments
  * @return metres

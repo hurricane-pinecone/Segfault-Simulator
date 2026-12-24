@@ -17,6 +17,7 @@
 #include "obstacleHeuristic.h"
 #include "searchScratch.h"
 #include "shots.h"
+#include "turningGuide.h"
 
 #include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
@@ -33,6 +34,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace sfs::nav::vehicle
@@ -45,18 +47,35 @@ namespace
 constexpr float BOUNDS_RADII = 4.0f;
 
 /**
+ * How much more the way may cost turning gently than at full lock: past it,
+ * the rig would go a long way round only to turn gently.
+ */
+constexpr float GENTLE_COST = 1.3f;
+
+/** Bounded searches' budgets (Tunables::areaBudget) a guided one may take. */
+constexpr uint32_t GUIDED_AREAS = 4;
+
+/**
  * Rounds of alternating projections between a passage's two sides, from the
  * stretch's tightest point: walls and posts settle in two.
  */
 constexpr int PASSAGE_ROUNDS = 4;
 
+/**
+ * The most nodes an area grows in a row without coming nearer its goal while a
+ * guide can still be made: ones that find a way seldom take 400.
+ */
+constexpr uint32_t STALL = 512;
+
 } // namespace
 
 RoutedSearch::RoutedSearch(const RigCheck& rig,
+                           Guiding guiding,
                            const std::function<void(const Way&)>& partial,
                            PlanStats& stats)
-    : m_partial(partial), m_rig(rig), m_scratch(*SearchScratch::take()),
-      m_shots(rig, m_scratch), m_stats(stats)
+    : m_guide(guiding.made), m_guiding(std::move(guiding)), m_partial(partial),
+      m_rig(rig), m_scratch(*SearchScratch::take()), m_shots(rig, m_scratch),
+      m_stats(stats)
 {
   const PlanRequest& q = rig.request;
   m_budget = std::max<uint32_t>(q.nodeBudget, 1);
@@ -68,6 +87,7 @@ RoutedSearch::RoutedSearch(const RigCheck& rig,
   cellsOf(rig, false, m_cell, m_heuristicCell);
   cellsOf(rig, m_longTrip, downsampled, m_heuristicCell);
   m_linedIn.assign(2 * q.goals.size(), 0);
+  m_nodesBefore = m_stats.nodes;
 
   // THE start of every walk of the plan: getting out of a touch it stands
   // in, the shapes it's let off shared by every walk.
@@ -119,11 +139,51 @@ RoutedSearch::RoutedSearch(const RigCheck& rig,
 
 RoutedSearch::~RoutedSearch() { SearchScratch::give(&m_scratch); }
 
+Rect RoutedSearch::boundsOf(const RigCheck& rig)
+{
+  const PlanRequest& q = rig.request;
+  // Kept to an area, it reaches no further than its start and goals.
+  const float reach =
+      q.within ? 0.0f : std::max({rig.length, rig.reachX, rig.reachY, 1.0f});
+  Rect area{q.from.position - reach, q.from.position + reach};
+
+  for (const Goal& g : q.goals)
+  {
+    area.lo = glm::min(area.lo, g.pose.position - reach);
+    area.hi = glm::max(area.hi, g.pose.position + reach);
+  }
+
+  if (q.within)
+  {
+    area.lo = glm::min(area.lo, q.within->lo);
+    area.hi = glm::max(area.hi, q.within->hi);
+    return area;
+  }
+
+  if (rig.map && rig.map->shapeCount() > 0)
+  {
+    const Rect& shapes = rig.map->bounds();
+    area.lo = glm::min(area.lo, shapes.lo);
+    area.hi = glm::max(area.hi, shapes.hi);
+  }
+
+  const float grow = BOUNDS_RADII * std::max(rig.minRadius, 1.0f);
+  area.lo -= grow;
+  area.hi += grow;
+  return area;
+}
+
+std::shared_ptr<const TurningGuide> RoutedSearch::lockGuide() const
+{
+  return m_lockGuide && m_lockGuide->from() == m_rig.request.from ? m_lockGuide
+                                                                  : nullptr;
+}
+
 SearchEnd RoutedSearch::run(Way& found, std::vector<Hit>& blockers)
 {
   const SearchEnd end = searchTiers(found, blockers);
   countSettled();
-  m_stats.shots = m_shots.walked() + m_searchShots;
+  m_stats.shots += m_shots.walked() + m_searchShots;
   return end;
 }
 
@@ -202,40 +262,6 @@ bool RoutedSearch::backInto(std::size_t k)
   m_way.goal = m_routed;
   m_next = k + 1;
   return true;
-}
-
-Rect RoutedSearch::boundsOf(const RigCheck& rig)
-{
-  const PlanRequest& q = rig.request;
-  // Kept to an area, it reaches no further than its start and goals.
-  const float reach =
-      q.within ? 0.0f : std::max({rig.length, rig.reachX, rig.reachY, 1.0f});
-  Rect area{q.from.position - reach, q.from.position + reach};
-
-  for (const Goal& g : q.goals)
-  {
-    area.lo = glm::min(area.lo, g.pose.position - reach);
-    area.hi = glm::max(area.hi, g.pose.position + reach);
-  }
-
-  if (q.within)
-  {
-    area.lo = glm::min(area.lo, q.within->lo);
-    area.hi = glm::max(area.hi, q.within->hi);
-    return area;
-  }
-
-  if (rig.map && rig.map->shapeCount() > 0)
-  {
-    const Rect& shapes = rig.map->bounds();
-    area.lo = glm::min(area.lo, shapes.lo);
-    area.hi = glm::max(area.hi, shapes.hi);
-  }
-
-  const float grow = BOUNDS_RADII * std::max(rig.minRadius, 1.0f);
-  area.lo -= grow;
-  area.hi += grow;
-  return area;
 }
 
 void RoutedSearch::cellsOf(const RigCheck& rig,
@@ -740,6 +766,33 @@ void RoutedSearch::linePassages()
   route.swap(lined);
 }
 
+void RoutedSearch::makeGuide()
+{
+  m_guideTried = true;
+  const std::span<const Goal> goals(m_rig.request.goals);
+  const auto made = [&](const RigCheck& rig, float most)
+  {
+    auto guide =
+        std::make_shared<const TurningGuide>(rig, m_bounds, goals, m_at, most);
+    m_stats.guidePoses += guide->grown();
+    return guide->startCost() ? guide : nullptr;
+  };
+
+  if (!m_guiding.lock)
+  {
+    m_guide = made(m_rig, FOREVER);
+    return;
+  }
+
+  m_lockGuide = made(*m_guiding.lock, FOREVER);
+
+  if (!m_lockGuide)
+    return;
+
+  m_guide = made(m_rig, GENTLE_COST * *m_lockGuide->startCost());
+  m_tooWide = !m_guide;
+}
+
 std::size_t RoutedSearch::nextThrough() const
 {
   const std::vector<RouteCorner>& route = m_scratch.route;
@@ -1014,7 +1067,7 @@ SearchEnd RoutedSearch::search(const SearchContext& context,
     const auto limit = static_cast<uint32_t>(
         std::min({ownBudget, planLeft, uint64_t{UINT32_MAX}}));
     const SearchBase::Status status = s->run(limit);
-    m_stats.nodes = m_spent + s->grown();
+    m_stats.nodes = m_nodesBefore + m_spent + s->grown();
 
     if (status == SearchBase::Status::Found)
     {
@@ -1024,7 +1077,8 @@ SearchEnd RoutedSearch::search(const SearchContext& context,
     }
 
     if (status == SearchBase::Status::Exhausted ||
-        (status == SearchBase::Status::Budget && s->grown() >= ownBudget))
+        (status == SearchBase::Status::Budget &&
+         (s->grown() >= ownBudget || s->stalled())))
     {
       blockers = s->blockers();
       spend();
@@ -1059,6 +1113,22 @@ SearchEnd RoutedSearch::searchArea(float spans,
                                    bool& whole,
                                    std::vector<Hit>& blockers)
 {
+  if (firstArea > 0.0f && m_guiding.make && !m_guideTried)
+  {
+    makeGuide();
+    whole = true;
+
+    if (m_tooWide)
+      return SearchEnd::Exhausted;
+
+    if (m_guide)
+      if (const SearchEnd end = searchGuided(blockers);
+          end != SearchEnd::Exhausted)
+        return end;
+
+    whole = false;
+  }
+
   const PlanRequest& q = m_rig.request;
   const std::vector<RouteCorner>& route = m_scratch.route;
   const float reach = spans * (m_rig.minRadius + m_rig.length);
@@ -1137,12 +1207,17 @@ SearchEnd RoutedSearch::searchArea(float spans,
   const uint64_t budget =
       opened ? std::numeric_limits<uint64_t>::max()
              : static_cast<uint64_t>(std::ceil(
-                   static_cast<double>(std::max(q.tunables.areaBudget, 1u)) *
+                   static_cast<double>(glm::max(q.tunables.areaBudget, 1u)) *
                    grown));
   const float base = rejoins ? m_field->at(m_rejoin.pose.position) : 0.0f;
+  SearchContext context = contextOf(area, m_cell, goals, base);
+
+  // Where it gets nowhere a guide is sooner made than more of it searched.
+  if (m_guiding.make && !m_guideTried)
+    context.stall = STALL;
+
   Way piece;
-  const SearchEnd end =
-      search(contextOf(area, m_cell, goals, base), budget, piece, blockers);
+  const SearchEnd end = search(context, budget, piece, blockers);
 
   // No way on from here, though there may be one from the start.
   if (opened && end == SearchEnd::Exhausted && m_way.poses.size() > 1)
@@ -1164,6 +1239,24 @@ SearchEnd RoutedSearch::searchArea(float spans,
 
   if (toLineUp)
     driveOn(through);
+
+  return end;
+}
+
+SearchEnd RoutedSearch::searchGuided(std::vector<Hit>& blockers)
+{
+  const PlanRequest& q = m_rig.request;
+  const uint32_t share = GUIDED_AREAS * glm::max(q.tunables.areaBudget, 1u);
+  SearchContext context = contextOf(m_bounds, m_cell, q.goals, 0.0f);
+  context.turning = m_guide.get();
+  Way piece;
+  const SearchEnd end = search(context, share, piece, blockers);
+
+  if (end == SearchEnd::Found)
+  {
+    append(piece);
+    m_way.goal = piece.goal;
+  }
 
   return end;
 }
@@ -1204,6 +1297,16 @@ SearchEnd RoutedSearch::searchTiers(Way& found, std::vector<Hit>& blockers)
       m_stats.routeMs += routing.milliseconds();
       return SearchEnd::Exhausted;
     }
+
+    // Given a guide, it needs a route only where the guide leads nowhere.
+    if (m_guide)
+      if (const SearchEnd end = searchGuided(blockers);
+          end != SearchEnd::Exhausted)
+      {
+        m_stats.routeMs += routing.milliseconds();
+        found = std::move(m_way);
+        return end;
+      }
 
     const int goal =
         m_field->routeInto(q.from, m_scratch.goalPoses, m_scratch.route);

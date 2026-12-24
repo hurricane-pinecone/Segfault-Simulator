@@ -123,6 +123,12 @@ public:
    */
   uint32_t shots() const override;
 
+  /**
+   * Whether it has grown as many nodes as it may without coming nearer a goal.
+   * @return true if it has
+   */
+  bool stalled() const override;
+
 private:
   /** A pose the guide leads to. */
   struct Aim
@@ -163,7 +169,7 @@ private:
   /**
    * The weighted heuristic of a pose: the larger of the distance table's
    * length on the cheapest ground and the obstacle heuristic, less its cost
-   * at the search's target.
+   * at the search's target; with a turning guide, its cost where that's more.
    * @param p the pose
    * @return cost; infinite where no 2D way reaches a goal
    */
@@ -221,6 +227,8 @@ private:
   float m_cell = 0.5f;
   /** The node nearest a goal by its heuristic. */
   int32_t m_closest = 0;
+  /** How many nodes had been grown when the nearest was. */
+  uint32_t m_closestGrown = 0;
   /** The heuristic's weight, at least 1. */
   float m_epsilon = 1.0f;
   /** The node the way found leaves from by its shot; -1 before. */
@@ -264,6 +272,8 @@ private:
   float m_shotReach = 0.0f;
   /** THE shots, over the scratch. */
   Shots m_shots;
+  /** The most nodes grown in a row coming no nearer a goal; 0 for no limit. */
+  uint32_t m_stall = 0;
   /** The shapes the plan's start stands touching, for its way out; null for
    * none. */
   std::shared_ptr<const std::vector<Overlap>> m_startIn;
@@ -271,6 +281,8 @@ private:
   std::shared_ptr<const DistanceTable> m_table;
   /** Whether the rig tows a trailer. */
   bool m_towing = false;
+  /** The turning guide it's led by; null for none. */
+  const TurningGuide* m_turning = nullptr;
 };
 
 /**

@@ -52,8 +52,10 @@
 
 PlayerApp::~PlayerApp()
 {
-  // If it stopped before destroy() (an error as it started): the scenes and
-  // scriptable objects go before the module their code is in.
+  // The module is unloaded after this, as m_module goes: once destroy() has
+  // stopped the job workers, whose threads' clean-up can be the module's code.
+  // The scenes and scriptable objects, whose code is the module's too, are
+  // still here if an error stopped it before destroy().
   sceneManager().destroyAll();
   scriptableObjects().clear();
   sfs::Logger::flush(); // a repeat count still held back
@@ -91,15 +93,6 @@ std::unique_ptr<sfs::IRenderBackend> PlayerApp::makeRenderBackend()
   backend->setVsync(m_manifest.vsync && m_options.fixedFrameRate <= 0.0 &&
                     !m_options.deterministic);
   return backend;
-}
-
-void PlayerApp::onDestroy()
-{
-  // The scene's code lives in the module, and so may the types of the
-  // scriptable objects it loaded: all gone before it's unloaded.
-  sceneManager().destroyAll();
-  scriptableObjects().clear();
-  m_module.unload();
 }
 
 void PlayerApp::onLoadScene(const std::filesystem::path& scene)

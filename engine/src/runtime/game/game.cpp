@@ -75,6 +75,8 @@ std::string_view exitCodes::name(int code)
   }
 }
 
+Game::Game() = default;
+
 Game::~Game()
 {
   if (m_logStamped)

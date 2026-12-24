@@ -3,6 +3,7 @@
 #include "engine/core/math/angles.h"
 #include "engine/runtime/navigation/vehicle/steering.h"
 #include "engine/runtime/navigation/vehicleParams.h"
+#include "turningGuide.h"
 
 #include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
@@ -12,7 +13,6 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <queue>
 #include <unordered_map>
 #include <unordered_set>
@@ -32,7 +32,8 @@ constexpr float SPARE_LOCK = 1.3f;
 constexpr float SPARE_FOLD = 0.9f;
 /** Rig lengths ahead of a goal a straight way in starts from. */
 constexpr std::array<float, 5> STRAIGHTS{0.5f, 1.0f, 1.5f, 2.0f, 3.0f};
-/** Poses the search out of a goal grows at most. */
+/** Poses a search out of a goal, or back from where a rig stands, grows at
+ * most. */
 constexpr std::size_t MOST_NODES = 20000;
 /** Metres across its position bins, and of each motion. */
 constexpr float CELL = 1.0f, MOTION = 1.5f;
@@ -40,7 +41,10 @@ constexpr float CELL = 1.0f, MOTION = 1.5f;
 constexpr int HEADINGS = 24;
 /** Ways round a corner kept: in all, and at any one heading. */
 constexpr std::size_t MOST_CORNERS = 12, MOST_PER_HEADING = 2;
-/** Rig lengths ways round a corner at one heading start apart. */
+/** Places to back to before setting off that are kept. */
+constexpr std::size_t MOST_SET_OFFS = 4;
+/** Rig lengths ways round a corner at one heading, and places to back to, are
+ * apart. */
 constexpr float APART = 0.25f;
 /** Radians a trailer may be at where a corner's way in starts. */
 constexpr float NEARLY_STRAIGHT = 0.1f;
@@ -61,19 +65,6 @@ constexpr double SIDE = 1.0, TURNED = 0.3, FOLDED = 0.01, BENT = 0.1,
 constexpr int N = 5;
 using Vec = std::array<double, N>;
 using Mat = std::array<Vec, N>;
-
-/** A pose the search out of a goal has reached. */
-struct Node
-{
-  /** The search cost to it. */
-  float cost = 0.0f;
-  /** The curvature it was come to by. */
-  float k = 0.0f;
-  /** The node before it; -1 for the goal. */
-  int parent = -1;
-  /** The walk at it. */
-  RigCheck::Walk walk;
-};
 
 /**
  * Two matrices multiplied.
@@ -111,95 +102,45 @@ BackIn::BackIn(const RigCheck& rig) : m_rig(rig)
 
 void BackIn::corners(const Goal& goal, std::vector<InWay>& out) const
 {
-  using Item = std::pair<float, int>;
-  const float lock = m_rig.request.vehicle.maxCurvature() / SPARE_LOCK;
-  const float fold = SPARE_FOLD * m_rig.hitchLimit(-1);
-  const std::array<float, 5> bends{
-      0.0f, 0.5f * lock, -0.5f * lock, lock, -lock};
-  std::vector<Node> nodes;
-  std::priority_queue<Item, std::vector<Item>, std::greater<>> open;
-  std::unordered_set<uint64_t> done;
   std::unordered_map<int, std::vector<glm::vec2>> kept;
-  std::vector<int> ends;
-  const auto headingBin = [](float heading)
-  {
-    const float turns = math::wrapAngle(heading) / (2.0f * PI) + 0.5f;
-    return static_cast<int>(turns * HEADINGS) % HEADINGS;
-  };
-  Node first;
+  std::vector<std::size_t> ends;
+  Reached first;
   first.walk.end = goal.pose;
   first.walk.hitch = goal.hitch.value_or(0.0f);
-  nodes.push_back(first);
-  open.emplace(0.0f, 0);
-
-  while (!open.empty() && nodes.size() < MOST_NODES &&
-         ends.size() < MOST_CORNERS)
-  {
-    const int at = open.top().second;
-    open.pop();
-    const Node node = nodes[static_cast<std::size_t>(at)];
-    const Pose2 pose = node.walk.end;
-    const glm::vec2 off = (pose.position - goal.pose.position) / CELL;
-    const auto x = static_cast<uint64_t>(std::lround(off.x) + (1 << 20));
-    const auto y = static_cast<uint64_t>(std::lround(off.y) + (1 << 20));
-    const int heading = headingBin(pose.heading);
-    // A pose a straight brought it to isn't one a bend did: the trailer's
-    // angle is another.
-    const uint64_t bent = node.k == 0.0f ? 0 : 1;
-    const uint64_t key =
-        (((x << 21 | y) << 5 | static_cast<uint64_t>(heading)) << 1) | bent;
-
-    if (!done.insert(key).second)
-      continue;
-
-    // In line again, having turned: a pose to back in from.
-    const bool turned =
-        std::abs(math::wrapAngle(pose.heading - goal.pose.heading)) > 0.1f;
-
-    if (turned && node.k == 0.0f &&
-        std::abs(node.walk.hitch) < NEARLY_STRAIGHT && runUp(pose))
-    {
-      std::vector<glm::vec2>& there = kept[heading];
-      const bool apart = std::ranges::none_of(
-          there,
-          [&](glm::vec2 at)
-          { return glm::distance(at, pose.position) < APART * m_rig.length; });
-
-      if (apart && there.size() < MOST_PER_HEADING)
+  // Those in line again, having turned: poses to back in from.
+  const std::vector<Reached> reached = spread(
+      first,
+      1,
+      [&](const std::vector<Reached>& all, std::size_t at)
       {
-        there.push_back(pose.position);
-        ends.push_back(at);
-      }
-    }
+        const Reached& node = all[at];
+        const Pose2 pose = node.walk.end;
+        const bool turned =
+            std::abs(math::wrapAngle(pose.heading - goal.pose.heading)) > 0.1f;
 
-    for (const float k : bends)
-    {
-      const Segment motion{1, MOTION, k, k};
-      Node next{.k = k, .parent = at, .walk = node.walk};
+        if (!turned || node.k != 0.0f ||
+            std::abs(node.walk.hitch) >= NEARLY_STRAIGHT || !runUp(pose))
+          return true;
 
-      if (!m_rig.walk(
-              pose, std::span<const Segment>(&motion, 1), true, next.walk) ||
-          std::abs(next.walk.hitch) > fold)
-        continue;
+        std::vector<glm::vec2>& there = kept[headingBin(pose.heading)];
 
-      next.cost = next.walk.cost;
-      open.emplace(next.cost, static_cast<int>(nodes.size()));
-      nodes.push_back(std::move(next));
-    }
-  }
+        if (there.size() < MOST_PER_HEADING && apart(pose.position, there))
+        {
+          there.push_back(pose.position);
+          ends.push_back(at);
+        }
 
+        return ends.size() < MOST_CORNERS;
+      });
   std::vector<Segment> outWay;
 
-  for (const int end : ends)
+  for (const std::size_t end : ends)
   {
     outWay.clear();
 
-    for (int i = end; nodes[static_cast<std::size_t>(i)].parent >= 0;
-         i = nodes[static_cast<std::size_t>(i)].parent)
-    {
-      const float k = nodes[static_cast<std::size_t>(i)].k;
-      outWay.push_back({1, MOTION, k, k});
-    }
+    for (std::size_t i = end; reached[i].parent >= 0;
+         i = static_cast<std::size_t>(reached[i].parent))
+      outWay.push_back({1, MOTION, reached[i].k, reached[i].k});
 
     std::ranges::reverse(outWay);
     InWay way = along(goal, outWay);
@@ -287,6 +228,65 @@ bool BackIn::lay(const InWay& way,
   return !out.empty() && m_rig.walk(from.end, out, true, end) &&
          arrives(end.end, way.goal.pose) && way.goal.hitchOk(end.hitch) &&
          arrivesAsAsked(way.goal, out, m_rig.length);
+}
+
+void BackIn::setOffs(const RigCheck::Walk& from,
+                     const TurningGuide& guide,
+                     std::vector<InWay>& out) const
+{
+  using Ranked = std::pair<float, std::size_t>;
+  std::vector<Ranked> ranked;
+  float least = FOREVER;
+  const std::vector<Reached> reached =
+      spread({.walk = from},
+             -1,
+             [&](const std::vector<Reached>& all, std::size_t at)
+             {
+               const Reached& node = all[at];
+
+               // Backing further than all of a way found costs is no better.
+               if (node.cost >= least)
+                 return false;
+
+               if (at == 0 || node.walk.escape > 0.0f ||
+                   std::abs(node.walk.hitch) > m_rig.hitchLimit(1))
+                 return true;
+
+               if (const std::optional<float> on = guide.at(node.walk.end))
+               {
+                 ranked.emplace_back(node.cost + *on, at);
+                 least = glm::min(least, ranked.back().first);
+               }
+
+               return true;
+             });
+  std::ranges::sort(ranked);
+  std::vector<glm::vec2> kept;
+  std::vector<Segment> ahead;
+
+  for (const auto& [cost, end] : ranked)
+  {
+    if (kept.size() == MOST_SET_OFFS)
+      return;
+
+    const Reached& node = reached[end];
+    const Pose2 pose = node.walk.end;
+
+    if (!apart(pose.position, kept))
+      continue;
+
+    // Driven forward it comes back to where the rig stands: the way from
+    // there, in the order that drives it.
+    kept.push_back(pose.position);
+    ahead.clear();
+
+    for (std::size_t i = end; reached[i].parent >= 0;
+         i = static_cast<std::size_t>(reached[i].parent))
+      ahead.push_back({1, MOTION, reached[i].k, reached[i].k});
+
+    out.push_back(along({.hitch = node.walk.hitch, .pose = pose}, ahead));
+    out.back().cost = cost;
+  }
 }
 
 std::optional<InWay> BackIn::straightFrom(const Goal& goal, Pose2 from) const
@@ -439,6 +439,20 @@ InWay BackIn::along(const Goal& goal, std::span<const Segment> outWay) const
   return way;
 }
 
+bool BackIn::apart(glm::vec2 at, std::span<const glm::vec2> others) const
+{
+  return std::ranges::none_of(
+      others,
+      [&](glm::vec2 other)
+      { return glm::distance(at, other) < APART * m_rig.length; });
+}
+
+int BackIn::headingBin(float heading)
+{
+  const float turns = math::wrapAngle(heading) / (2.0f * PI) + 0.5f;
+  return static_cast<int>(turns * HEADINGS) % HEADINGS;
+}
+
 bool BackIn::runUp(Pose2 at) const
 {
   const Segment run{1, m_rig.length, 0.0f, 0.0f};
@@ -446,6 +460,63 @@ bool BackIn::runUp(Pose2 at) const
   const Pose2 from{
       at.position - math::directionOf(at.heading) * run.length, at.heading};
   return m_rig.walk(from, std::span<const Segment>(&run, 1), true, w);
+}
+
+std::vector<BackIn::Reached> BackIn::spread(
+    const Reached& first,
+    int gear,
+    const std::function<bool(const std::vector<Reached>&, std::size_t)>& come)
+    const
+{
+  using Item = std::pair<float, int>;
+  const float lock = m_rig.request.vehicle.maxCurvature() / SPARE_LOCK;
+  const float fold = SPARE_FOLD * m_rig.hitchLimit(-1);
+  const std::array<float, 5> bends{
+      0.0f, 0.5f * lock, -0.5f * lock, lock, -lock};
+  const glm::vec2 middle = first.walk.end.position;
+  std::vector<Reached> reached{first};
+  std::priority_queue<Item, std::vector<Item>, std::greater<>> open;
+  std::unordered_set<uint64_t> done;
+  open.emplace(0.0f, 0);
+
+  while (!open.empty() && reached.size() < MOST_NODES)
+  {
+    const int at = open.top().second;
+    open.pop();
+    const Reached node = reached[static_cast<std::size_t>(at)];
+    const Pose2 pose = node.walk.end;
+    const glm::vec2 off = (pose.position - middle) / CELL;
+    const auto x = static_cast<uint64_t>(std::lround(off.x) + (1 << 20));
+    const auto y = static_cast<uint64_t>(std::lround(off.y) + (1 << 20));
+    const auto heading = static_cast<uint64_t>(headingBin(pose.heading));
+    // A pose a straight brought it to isn't one a bend did: the trailer's
+    // angle is another.
+    const uint64_t bent = node.k == 0.0f ? 0 : 1;
+    const uint64_t key = (((x << 21 | y) << 5 | heading) << 1) | bent;
+
+    if (!done.insert(key).second)
+      continue;
+
+    if (!come(reached, static_cast<std::size_t>(at)))
+      break;
+
+    for (const float k : bends)
+    {
+      const Segment motion{gear, MOTION, k, k};
+      Reached next{.k = k, .parent = at, .walk = node.walk};
+
+      if (!m_rig.walk(
+              pose, std::span<const Segment>(&motion, 1), true, next.walk) ||
+          std::abs(next.walk.hitch) > fold)
+        continue;
+
+      next.cost = next.walk.cost;
+      open.emplace(next.cost, static_cast<int>(reached.size()));
+      reached.push_back(std::move(next));
+    }
+  }
+
+  return reached;
 }
 
 bool BackIn::tolerated(InWay& way) const

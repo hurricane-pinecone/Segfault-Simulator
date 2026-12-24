@@ -2298,6 +2298,17 @@ int main()
     }
   }
 
+  TEST("a towing rig standing ahead of its goal in line should back straight "
+       "in")
+  {
+    const PlanRequest q = towingRequest(oneDoorShed(),
+                                        {{-25.0f, 0.1f}, PI},
+                                        {{-8.1f, 0.0f}, PI},
+                                        shapedTrailer(4.26f, 1.2f));
+    checkBacksIn("standing ahead", q);
+    CHECK(planNow(q).path.cusps() == 0);
+  }
+
   TEST("a trailer asked to be backed onto a spot should be, though it could "
        "drive on")
   {
@@ -2383,6 +2394,92 @@ int main()
     r = planNow(q);
     CHECK(r.state != PlanState::Found);
     CHECK(!backs(r.path.segments));
+  }
+
+  TEST("a towing rig hemmed in ahead should back only as far as it needs and "
+       "drive on, and one that may not back should have no way")
+  {
+    // Nose to the end of a lane 3.6 m wide, its trailer still in it, the goal
+    // away behind.
+    for (const float bar : {3.0f, 4.26f, 6.0f})
+    {
+      const std::vector<Shape> shapes{
+          box({-6.0f, 1.9f}, {8.0f, 0.1f}, 1, 4.0f),
+          box({-6.0f, -1.9f}, {8.0f, 0.1f}, 2, 4.0f),
+          box({2.1f, 0.0f}, {0.1f, 2.0f}, 3, 4.0f)};
+      PlanRequest q = towingRequest(shapes,
+                                    {{-3.0f, 0.0f}, 0.0f},
+                                    {{-60.0f, 20.0f}, PI},
+                                    shapedTrailer(bar, 1.2f));
+      const PlanResult r = planNow(q);
+      float backed = 0.0f;
+      bool ahead = false;
+      bool backsAgain = false;
+
+      for (const Segment& s : r.path.segments)
+      {
+        backed += s.gear < 0 ? s.length : 0.0f;
+        backsAgain |= s.gear < 0 && ahead;
+        ahead |= s.gear > 0;
+      }
+
+      std::printf("    (%.1f m drawbar: state %d, %u nodes, %.0f ms, backs "
+                  "%.1f m of %.1f, %d cusps)\n",
+                  bar,
+                  static_cast<int>(r.state),
+                  r.stats.nodes,
+                  r.stats.ms,
+                  backed,
+                  r.path.length(),
+                  r.path.cusps());
+      CHECK(r.state == PlanState::Found);
+      CHECK(ahead && !backsAgain);
+      CHECK(r.path.cusps() == 1);
+      // Out of the lane, and not on across the open ground behind it.
+      CHECK(backed > 5.0f && backed < 35.0f);
+
+      if (r.state == PlanState::Found)
+        CHECK(!touchesAlong(q, q.from, q.hitch, r.path.segments));
+
+      q.vehicle.mayReverse = false;
+      CHECK(planNow(q).state != PlanState::Found);
+    }
+  }
+
+  TEST("a vehicle with no trailer hemmed in ahead should back out and drive "
+       "on")
+  {
+    // Nose to the end of a lane 3.6 m wide, the goal away behind.
+    const std::vector<Shape> shapes{box({-6.0f, 1.9f}, {8.0f, 0.1f}, 1, 4.0f),
+                                    box({-6.0f, -1.9f}, {8.0f, 0.1f}, 2, 4.0f),
+                                    box({2.1f, 0.0f}, {0.1f, 2.0f}, 3, 4.0f)};
+    PlanRequest q = towingRequest(shapes,
+                                  {{-3.0f, 0.0f}, 0.0f},
+                                  {{-60.0f, 20.0f}, PI},
+                                  shapedTrailer(3.0f, 1.2f));
+    q.vehicle.trailer.reset();
+    const PlanResult r = planNow(q);
+    std::printf("    (state %d, %u nodes, %.0f ms, backs %.1f m of %.1f, %d "
+                "cusps)\n",
+                static_cast<int>(r.state),
+                r.stats.nodes,
+                r.stats.ms,
+                backingOf(r.path.segments),
+                r.path.length(),
+                r.path.cusps());
+    CHECK(r.state == PlanState::Found);
+    // Out of the lane and round, not backing all the way there.
+    CHECK(backs(r.path.segments));
+    CHECK(backingOf(r.path.segments) < 35.0f);
+
+    if (r.state == PlanState::Found)
+    {
+      CHECK(r.path.segments.back().gear > 0);
+      CHECK(!touchesAlong(q, q.from, q.hitch, r.path.segments));
+    }
+
+    q.vehicle.mayReverse = false;
+    CHECK(planNow(q).state != PlanState::Found);
   }
 
   return testing::report("plannerTests");

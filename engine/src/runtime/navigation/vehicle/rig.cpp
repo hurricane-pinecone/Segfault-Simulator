@@ -448,6 +448,7 @@ RigCheck::startOf(Pose2 from,
 RigCheck::Walk RigCheck::startWalk(Pose2 from, float hitch) const
 {
   Walk w;
+  w.end = from;
   w.hitch = hitch;
   w.escape = touches(from, hitch) ? ESCAPE_REACH : 0.0f;
   return w;

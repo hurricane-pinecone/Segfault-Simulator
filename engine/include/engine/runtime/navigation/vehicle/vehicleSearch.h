@@ -23,6 +23,7 @@ namespace sfs::nav::vehicle
 {
 
 class ObstacleHeuristic;
+class TurningGuide;
 struct SearchScratch;
 
 /**
@@ -114,10 +115,21 @@ struct SearchContext
    */
   SearchScratch* scratch = nullptr;
   /**
+   * The most nodes the built-in search grows in a row without coming nearer a
+   * goal by its heuristic before it says it's stalled(); 0 for no limit.
+   */
+  uint32_t stall = 0;
+  /**
    * The walk as it stands at `from`: the trailer's angle, the gear it came
    * in and what's left of a way out of a touch the plan started in.
    */
   RigCheck::Walk start;
+  /**
+   * The costs to the goals with the way the rig faces counted, which the
+   * built-in search is led by where a search without them got nowhere; null
+   * for none.
+   */
+  const TurningGuide* turning = nullptr;
 };
 
 /**
@@ -139,6 +151,13 @@ public:
    * @return the way, to its goal
    */
   virtual Way found() const = 0;
+
+  /**
+   * Whether run() stopped for coming no nearer a goal
+   * (SearchContext::stall), when a bigger budget won't soon help.
+   * @return true if it did
+   */
+  virtual bool stalled() const { return false; }
 };
 
 /** Makes a search for a plan. */

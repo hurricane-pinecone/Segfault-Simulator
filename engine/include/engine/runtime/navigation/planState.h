@@ -32,6 +32,8 @@ struct PlanStats
   uint32_t areas = 0;
   /** Whether the plan fell back to one search over the whole trip. */
   bool wholeTrip = false;
+  /** Poses the turning guides settled; 0 where none was made. */
+  uint32_t guidePoses = 0;
   /** Cells the obstacle heuristic settled. */
   uint32_t heuristicCells = 0;
   /** Metres of the way driven along lanes; 0 off them. */

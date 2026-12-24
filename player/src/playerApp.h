@@ -64,7 +64,7 @@ public:
 protected:
   inline std::filesystem::path gameFolder() const override { return m_folder; }
   std::unique_ptr<sfs::IRenderBackend> makeRenderBackend() override;
-  void onDestroy() override;
+  inline void onDestroy() override {}
   inline void onFatalError(const std::string& message) override
   {
     fail(message, sfs::exitCodes::CRASHED);

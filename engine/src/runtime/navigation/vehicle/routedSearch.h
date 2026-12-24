@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <vector>
@@ -41,6 +42,21 @@ enum class SearchEnd
   Budget,
   /** No search of the request's name. */
   NoSearch,
+};
+
+/** How a plan's search goes by a turning guide (turningGuide.h). */
+struct Guiding
+{
+  /**
+   * The plan's rig turning as tight as it can, for a search that turns
+   * gentler: one whose guide goes much further round than this rig's is given
+   * up. Null for a search at full lock.
+   */
+  const RigCheck* lock = nullptr;
+  /** A guide to search by from the start on; null for none. */
+  std::shared_ptr<const TurningGuide> made;
+  /** Whether it makes one where a bounded search finds no way. */
+  bool make = true;
 };
 
 /**
@@ -80,6 +96,8 @@ struct NarrowPassage
  * bounded area round a stretch no curve gets past, from where the way so far
  * ends to a pose further along the route, within a budget of nodes of its
  * own (Tunables::areaBudget). An area exhausted, or out of its own budget,
+ * is searched to the goals led by a turning guide, over the plan's bounds;
+ * where there's no guide to be had it
  * grows to twice its reach, its budget scaled with its size; one that
  * searches to the goals opens to the plan's bounds instead, once, with all of
  * the plan's budget left; once a stretch's area would be the plan's bounds,
@@ -98,18 +116,35 @@ public:
    * A plan's search, its scratch taken and the agent's kept field held when
    * no other plan holds it.
    * @param rig the plan's rig; kept by reference
+   * @param guiding how it goes by a turning guide
    * @param partial called with the clear way so far each time the budget is
    *   doubled; may be empty; kept by reference
    * @param stats the plan's stats, its nodes, shots, areas, cells settled and
    *   route time added to; kept by reference
    */
   RoutedSearch(const RigCheck& rig,
+               Guiding guiding,
                const std::function<void(const Way&)>& partial,
                PlanStats& stats);
   RoutedSearch(const RoutedSearch&) = delete;
   /** Gives the scratch back to its thread and lets the kept field go. */
   ~RoutedSearch();
   RoutedSearch& operator=(const RoutedSearch&) = delete;
+
+  /**
+   * The plan's bounds, which its field and its whole-trip search keep within:
+   * the costmap's, and the start's and the goals' reach, the rig's length
+   * round each, all grown by four turning radii.
+   * @param rig the plan's rig
+   * @return the bounds
+   */
+  static Rect boundsOf(const RigCheck& rig);
+
+  /**
+   * The guide it made for Guiding::lock, to search by at full lock.
+   * @return the guide; null when it made none, or not from the plan's start
+   */
+  std::shared_ptr<const TurningGuide> lockGuide() const;
 
   /**
    * Searches the plan to its end.
@@ -154,15 +189,6 @@ private:
    * @return true when it's backed into
    */
   bool backInto(std::size_t k);
-
-  /**
-   * The plan's bounds, which its field and its whole-trip search keep within:
-   * the costmap's, and the start's and the goals' reach, the rig's length
-   * round each, all grown by four turning radii.
-   * @param rig the plan's rig
-   * @return the bounds
-   */
-  static Rect boundsOf(const RigCheck& rig);
 
   /**
    * The search's and the field's cells for a plan (Tunables::cell's rules):
@@ -339,6 +365,14 @@ private:
   void linePassages();
 
   /**
+   * Makes the guide from where the way so far ends to the goals, once a plan:
+   * m_guide, null when it doesn't get there. A gentler search than the rig's
+   * lock (Guiding::lock) is given up, m_tooWide, where only the lock's gets
+   * there, or gets there much cheaper.
+   */
+  void makeGuide();
+
+  /**
    * The first of the route's line-up poses (RouteCorner::through) or its
    * back-in pose (RouteCorner::backIn) at or after the next corner.
    * @return its index; the route's size for none
@@ -413,7 +447,9 @@ private:
    * stretch from the next corner on, its reach `spans` rig spans: to the
    * pose it rejoins the route at, or to the goals when the route ends first,
    * or to the next narrow passage's line-up pose or the back-in pose when
-   * it would rejoin past it, going on from there (driveOn()). Once it's grown
+   * it would rejoin past it, going on from there (driveOn()). Where its first
+   * area wasn't enough it searches to the goals by a guide (searchGuided()),
+   * when one can be made. Once it's grown
    * to hold every goal, it searches to the goals. A search to the goals its
    * first area wasn't enough for is over the plan's bounds, once, within the
    * plan's budget only: `whole` then, as there's nothing larger to try.
@@ -431,6 +467,14 @@ private:
                        float& firstArea,
                        bool& whole,
                        std::vector<Hit>& blockers);
+
+  /**
+   * Searches from where the way so far ends to the goals over the plan's
+   * bounds, led by the guide, within a budget of its own.
+   * @param blockers given what hems it in when exhausted
+   * @return how it ended; Exhausted also when out of its own budget
+   */
+  SearchEnd searchGuided(std::vector<Hit>& blockers);
 
   /**
    * The tiers, run() without the field's cells counted.
@@ -470,6 +514,12 @@ private:
   ObstacleHeuristic* m_field = nullptr;
   /** Whether the field has been set up for the plan. */
   bool m_fieldUp = false;
+  /** The turning guide the plan is searched by; null for none. */
+  std::shared_ptr<const TurningGuide> m_guide;
+  /** Whether making a guide has been tried. */
+  bool m_guideTried = false;
+  /** How it goes by a turning guide. */
+  Guiding m_guiding;
   /** The field's cells. */
   float m_heuristicCell = 0.5f;
   /** Held while the plan uses the agent's kept field. */
@@ -481,12 +531,16 @@ private:
    * clear (Shots::shoot()).
    */
   std::vector<int8_t> m_linedIn;
+  /** The guide made for Guiding::lock. */
+  std::shared_ptr<const TurningGuide> m_lockGuide;
   /** Whether the plan is a long trip. */
   bool m_longTrip = false;
   /** The next corner of the route ahead of where the way so far ends. */
   std::size_t m_next = 1;
   /** Called with the clear way so far each time the budget is doubled. */
   const std::function<void(const Way&)>& m_partial;
+  /** The nodes the plan's earlier searches grew. */
+  uint32_t m_nodesBefore = 0;
   /** The pose a bounded search rejoins the route at. */
   Goal m_rejoin;
   /** The plan's rig. */
@@ -510,6 +564,8 @@ private:
   RigCheck::Walk m_start;
   /** The plan's stats. */
   PlanStats& m_stats;
+  /** Whether turning this gently goes too far round (makeGuide()). */
+  bool m_tooWide = false;
   /** The walk where the way so far ends. */
   RigCheck::Walk m_walk;
   /** The way so far. */

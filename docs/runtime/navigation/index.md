@@ -403,9 +403,10 @@ navigation().requestGoal(car, bay);
 **Towed rigs back in last.** A vehicle towing a trailer drives forward, its
 trailer's angle carried exactly: it swings wide past a post on the inside of a
 turn, and a gate it fits through towing is found. It backs only as its last
-move into a goal, and only when `mayReverse` is on: a goal that asks for it
+move into a goal or to get out of where it's hemmed in, and only when `mayReverse` is on: a goal that asks for it
 (`arriveGear` -1), a garage with one door that faces the wrong way to drive
-into, or a spot no way forward leads to. It drives past, pulls up in line and
+into, or a spot no way forward leads to. Hemmed in where it stands, it backs
+just far enough to drive off. Into a goal, it drives past, pulls up in line and
 backs in, steering the opposite way first to turn the trailer and then round
 after it, straight or round a corner (see [Backing a trailer
 in](#backing-a-trailer-in)).
@@ -535,7 +536,19 @@ scheduler (`nav::vehicle::submitPlan()`).
    the distance table to its target and the field less the field's cost
    there (a differential heuristic: still a lower bound); its own budget is
    `Tunables::areaBudget` (4096) nodes, enough for a yard manoeuvre.
-4. **The only fallback.** An area exhausted, or out of its own budget, grows
+4. **Turning round.** A goal behind the vehicle, or round the back of what it
+   stands beside, defeats an area: the field knows where a pose is but not
+   which way it faces, so every pose of the way round looks worse than standing
+   still. So where an area finds no way, or comes no nearer its goal in 512
+   nodes, a **turning guide** is made
+   (`PlanStats::guidePoses`): a coarse search *back* from the goals to where
+   the way stands (1.5 m cells, 15 degree headings), over the same solids and
+   ground, for the vehicle alone at its turning circle, led by the 2D field
+   from where the way stands. It gives the cost to
+   the goals from a pose and its heading, and one hybrid A\* over the plan's
+   bounds, its trailer carried, is led by it straight to the goals.
+5. **Where there's no guide.** Where the guide doesn't reach the vehicle, or
+   the search it leads finds no way in four areas' budgets, an area grows
    to twice its reach, its budget scaled with its size, and is searched
    again. Once that area holds every goal, it is searched to the goals instead
    of a pose along the route: that pose, such as a narrow gap's line-up, may
@@ -549,8 +562,8 @@ The pieces meet on exact poses; a change of gear at a join is priced as a
 cusp, and a rejoin heads along the route, so a join adds neither. A goal test
 (a region, no goal poses) has no route: it's that whole-trip search. A towing
 rig goes through the same tiers forward only, its trailer's angle carried
-exactly, and backs in at the end where it must (below). Every search of a plan grows into one scratch, reads one field and
-counts its nodes against the plan's budget (`PlanStats::areas` counts the
+exactly, and backs in at the end where it must (below). Every search of a plan
+grows into one scratch, reads one field and counts its nodes against the plan's budget (`PlanStats::areas` counts the
 areas).
 
 ### Backing a trailer in
@@ -581,9 +594,19 @@ cap of poses, apart from the plan's budget. Lining up is tried with
 plan's budget cap for them all. A rig pulls forward once, to a line-up, and
 backs once: it doesn't shunt to and fro.
 
+**Backing to set off.** A rig hemmed in ahead backs to where it can drive off
+from. Its turning guide knows which poses behind it have a way on, so the
+places it can back to are searched cheapest first, the metres backed at
+`reversePenalty` and the way on together, and it goes no further back than
+that takes. The backing is steered as a way in is. It's tried once a way ahead
+hasn't been found within an eighth of the plan's budget cap, turning gently and
+at full lock; only when neither works is the rest of the budget spent looking
+for a way ahead.
+
 Driving ahead, a towing rig is searched for turning only as tight as its
 trailer's limit lets it hold (`heldRadius()`), then at full lock where that
-finds nothing.
+finds nothing, or where its turning guide goes over 1.3 times as far round as
+the one at full lock.
 
 ### The search
 
@@ -693,7 +716,9 @@ between its ends (Dubins' for a forward-only rig), the shortest any way there
 can be, is never taken, a lined-up approach's word to its lined-up pose
 likewise by its own ends: the steering can't lay a turn smaller than its
 clothoids, so such a word is a loop standing in for a short shunt, which the
-search lays instead.
+search lays instead. Nor does any back further than a node's shot reaches, the
+start's and the tiers' curves too: otherwise a vehicle hemmed in ahead would
+back all the way to its goal, where the search backs it out and drives it on.
 
 **Long trips.** Past `Tunables::longTrip` (150 m) between start and goal, the
 field's cells double (Smac's `downsample_costmap`), but never past the width at
