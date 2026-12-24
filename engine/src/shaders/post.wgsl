@@ -1,9 +1,8 @@
 // The renderer's passes after the lit scene: bloom, then the composite
 // into the target. Each draws one full-screen triangle.
 //
-// Bloom, as a lens scatters a little of all the light through it: the light
-// that blooms (the scene x each material's Bloom, which the lit pass writes
-// beside it) is halved (a lone bright pixel counted for less, see karis()) and
+// Bloom, as a lens scatters a little of all the light through it: the
+// scene is halved (a lone bright pixel counted for less, see karis()) and
 // halved again and again (a 13-tap filter, so the result doesn't shimmer);
 // each level is then mixed, by a tent filter, into the one above it, back up to
 // the first: the picture spread wide, no brighter than it was. The composite

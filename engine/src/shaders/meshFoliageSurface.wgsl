@@ -107,7 +107,6 @@ fn surface(in: SurfaceIn) -> Surface {
   result.normal = normalize(vec3f(bump.xy * material.params.x, max(bump.z, 0.0001)));
   result.emission = vec3f(0.0);
   result.alphaClip = material.params.w;
-  result.bloom = 1.0;
   result.translucency = material.foliage.x * thinRough.r;
   return result;
 }

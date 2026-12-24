@@ -230,6 +230,7 @@ private:
     glm::vec4 ground{0.0f};
     glm::ivec4 groundSize{0};
     glm::vec4 maps{0.0f};
+    glm::vec4 patches{0.0f};
   };
   // A lattice's tiles over the ground: `size` a side from tile `from`
   // (`side` world units). For each, the ground's lowest and highest under

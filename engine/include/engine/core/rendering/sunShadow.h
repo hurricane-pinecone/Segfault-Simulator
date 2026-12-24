@@ -68,9 +68,16 @@ struct SunCascade
   glm::vec3 center{0.0f}; // the sphere it covers
   float radius = 0.0f;
   float depthRange = 0.0f; // the world distance its depth 0..1 spans
+  float towardSun = 0.0f;  // how much of it is before the centre
   float splitNear = 0.0f;  // the slice of the view it's for
   float splitFar = 0.0f;
 };
+
+/**
+ * How much of a cascade's half size, in from its edge, it's blended into the
+ * next over.
+ */
+inline constexpr float CASCADE_BLEND = 0.1f;
 
 /** A frame's cascades (count 0: none, the single shadow map as ever). */
 struct SunCascades
@@ -83,12 +90,14 @@ struct SunCascades
  * Light view-projection for one cascade: the sphere of `radius` around
  * `center`, as fitSunShadow (snapped to whole texels, so its shadows don't
  * shimmer as the camera moves), but reaching `casterReach` further toward the
- * sun, so things that far beyond it still cast into it.
+ * sun, so things that far beyond it still cast into it, and `receiverReach`
+ * away from it, so shadows still land that far on.
  */
 SunCascade fitSunCascade(const glm::vec3& sunDirection,
                          const glm::vec3& center,
                          float radius,
                          float casterReach,
+                         float receiverReach,
                          uint32_t resolution);
 
 /**

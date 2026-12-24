@@ -76,10 +76,39 @@ inline std::string litPass(std::string_view vertex)
          std::string(vertex);
 }
 
-/** Grass's lit vertex stage (for litPass()): its blades, and its ground. */
-inline std::string grassPass()
+/**
+ * Whether a surface can be found at a vertex as well as at a fragment: it
+ * samples no textures by their derivatives and cuts nothing out.
+ * @param surface the surface's WGSL
+ */
+inline bool surfaceFitsVertices(std::string_view surface)
 {
-  return std::string(grassBladeWgsl) + std::string(meshGrassWgsl);
+  for (const std::string_view needsFragment : {"textureSample(",
+                                               "textureSampleBias(",
+                                               "textureSampleCompare(",
+                                               "dpdx",
+                                               "dpdy",
+                                               "fwidth",
+                                               "discard"})
+    if (surface.find(needsFragment) != std::string_view::npos)
+      return false;
+
+  return true;
+}
+
+/**
+ * Grass's lit vertex stage (for litPass()): its blades, and its ground; and
+ * its blades lit at their vertices, for a surface that can be.
+ * @param surface the surface's WGSL
+ */
+inline std::string grassPass(std::string_view surface)
+{
+  std::string source = std::string(grassBladeWgsl) + std::string(meshGrassWgsl);
+
+  if (surfaceFitsVertices(surface))
+    source += meshGrassVertexLitWgsl;
+
+  return source;
 }
 
 /**

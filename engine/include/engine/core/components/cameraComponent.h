@@ -29,8 +29,7 @@ namespace sfs
  *                              many
  * @param bool bloom - a little of the light spreads past its edges, as
  *                     through a real lens (see BloomSettings), so bright
- *                     things glow; how much an object blooms is x its
- *                     material's Bloom
+ *                     things glow, the more the brighter they are
  * @param float bloomIntensity - how much of the light spreads, 0..1
  * @param float bloomRadius - how far it spreads (1 = normal)
  * @param bool depthOfField - what's nearer or farther than focusDistance

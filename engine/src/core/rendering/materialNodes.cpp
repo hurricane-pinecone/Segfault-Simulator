@@ -296,7 +296,6 @@ std::vector<NodeType> makeNodeTypes()
         input("Normal", V3, glm::vec4(0.0f, 0.0f, 1.0f, 0.0f)),
         colorInput("Emission", glm::vec4(0.0f)),
         unitInput("Alpha Clip", 0.5f),
-        input("Bloom", F, glm::vec4(1.0f)),
     };
     // Read by the compiler itself.
     type.emit = [](const EmitArgs&) { return std::vector<std::string>{}; };

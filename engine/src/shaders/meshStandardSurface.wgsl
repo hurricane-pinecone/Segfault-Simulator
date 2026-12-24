@@ -40,7 +40,6 @@ fn surface(in: SurfaceIn) -> Surface {
   if (material.mode.x == ALPHA_MASK && cameraFaded(in, bitcast<f32>(material.mode.z))) {
     result.alpha = 0.0;
   }
-  result.bloom = 1.0;
   return result;
 }
 

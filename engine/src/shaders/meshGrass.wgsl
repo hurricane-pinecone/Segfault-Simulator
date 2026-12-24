@@ -22,7 +22,9 @@
 // What barely changes along a blade is found at its vertices, not at each of
 // its points, where it pays (GRASS_AT_VERTICES): the rain always; the air
 // and the clouds' shadow on the nearest blades, the clouds' shadow on the
-// rest, and the sun's shadows on the far ones.
+// rest, and the sun's shadows on the far ones. All but the nearest
+// list's are lit at their vertices altogether, where their material can be
+// (meshGrassVertexLit.wgsl).
 
 // GrownBlade, Grass and the blade's shape: grassBlade.wgsl (before this).
 
@@ -54,9 +56,19 @@ fn deepIn(height: f32, t: f32) -> f32 {
 // meets (Beer's law): those above it (they taper, so most are low down), and
 // more the lower the sun, as it comes through more of the field.
 fn sunThroughBlades(height: f32, t: f32) -> f32 {
+  return exp(-bladesOverRoot(height) * bladesAbove(t));
+}
+
+// How much of blades `height` tall the sun's light would cross to a root, if
+// they didn't taper...
+fn bladesOverRoot(height: f32) -> f32 {
   let up = clamp(normalize(frame.sunDirection.xyz).z, 0.1, 1.0);
-  let above = 2.0 / 3.0 - t + t * t * t / 3.0;
-  return exp(-grass.vertexSun.z * height * above * sqrt(1.0 - up * up) / up);
+  return grass.vertexSun.z * height * sqrt(1.0 - up * up) / up;
+}
+
+// ...and what share of that is above a point `t` up them.
+fn bladesAbove(t: f32) -> f32 {
+  return 2.0 / 3.0 - t + t * t * t / 3.0;
 }
 
 // How much of blades' shadows is in the shadow maps so far away: all of it
@@ -90,6 +102,7 @@ struct BladeOut {
   @location(5) @interpolate(perspective, centroid) air: vec4f,
   @location(6) @interpolate(perspective, centroid) clouds: f32,
   @location(7) @interpolate(perspective, centroid) sun: f32,
+  @location(8) @interpolate(flat) tone: f32, // how light it is, of its tuft's
 }
 
 @group(2) @binding(0) var<storage, read> blades: array<GrownBlade>;
@@ -113,36 +126,50 @@ struct BladeOut {
 // The field it grows by (vigour; its ground's, at its vertices).
 @group(2) @binding(10) var vigourMap: texture_2d<f32>;
 
-// A blade's vertex as placed (bladePoint()): the blade, how far up it, which
-// side, where, which way along it, and how shut in.
+// A blade's vertex as placed (bladePoint()): the blade, how far up the
+// grass round it (upAmong()), which side, where, which way along it, and how shut in.
 struct BladePoint {
   b: Blade,
-  t: f32,
+  up: f32,
   side: f32,
   position: vec3f,
   along: vec3f,
   deep: f32,
+  one: TuftBlade, // which of its tuft's blades
+  at: u32,        // where it (or its tuft) is in `blades`
 }
 
 // Where a blade's vertex is: vs_main's and vs_depth's, the same sums.
 fn bladePoint(index: u32, instance: u32) -> BladePoint {
-  let grown = blades[grassList.x + instance];
+  let perTuft = u32(grass.blade.z);
+  let at = grassList.x + instance / perTuft;
+  let grown = blades[at];
   let pressed = textureSampleLevel(trampleMap, trampleSampler,
                                    (grown.root.xy - grass.trample.xy) * grass.trample.zw, 0.0);
   let b = bladeAt(grown, grass.blade.x, pressed);
   let height = b.height;
   let segments = b.segments;
 
+  // Which of its tuft's (a single one: in its middle, as tall as it is).
+  var one = TuftBlade(grass.blade.z * 0.5, 1.0, 0.0, 1.0);
+  if (perTuft > 1u) {
+    one = tuftBlade(grown.look.z, instance % perTuft);
+    if (!tuftBladeStands(grown.look.z, instance % perTuft)) {
+      one.tall = 0.0;
+    }
+  }
+
   // Where up the blade this vertex is: a row's left or right, or the tip.
   let row = min(index / 2u, segments);
   let t = f32(row) / f32(segments);
   let side = select(f32(index % 2u) * 2.0 - 1.0, 0.0, index >= 2u * segments);
 
-  var center = bladeCenter(b, t);
-  var along = bladeAlong(b, t);
+  var center = bladeMiddle(b, one, t);
+  var along = bladeAlong(b, t * one.tall);
   // Full width low down, narrowing to a point.
   var half = b.width * 0.5 * (1.0 - t * t);
-  var deep = deepIn(height, t);
+  var up = upAmong(b, one, t);
+  var deep = deepIn(height, up);
   // Toward the coarser blade's shape: on the straight line between the rows
   // either side that it has, as wide as it is there, and shaded as it is.
   if (b.morph > 0.0 && segments > 1u) {
@@ -150,13 +177,32 @@ fn bladePoint(index: u32, instance: u32) -> BladePoint {
     let low = min(floor(t * coarse) / coarse, 1.0 - 1.0 / coarse);
     let high = low + 1.0 / coarse;
     let s = (t - low) * coarse;
-    center = mix(center, mix(bladeCenter(b, low), bladeCenter(b, high), s), b.morph);
-    along = normalize(mix(along, mix(bladeAlong(b, low), bladeAlong(b, high), s), b.morph));
+    center = mix(center, mix(bladeMiddle(b, one, low), bladeMiddle(b, one, high), s), b.morph);
+    along = normalize(mix(along, mix(bladeAlong(b, low * one.tall), bladeAlong(b, high * one.tall), s), b.morph));
     let narrows = mix(1.0 - low * low, 1.0 - high * high, s);
     half = mix(half, b.width * 0.5 * narrows, b.morph);
-    deep = mix(deep, mix(deepIn(height, low), deepIn(height, high), s), b.morph);
+    let lowUp = upAmong(b, one, low);
+    let highUp = upAmong(b, one, high);
+    up = mix(up, mix(lowUp, highUp, s), b.morph);
+    deep = mix(deep, mix(deepIn(height, lowUp), deepIn(height, highUp), s), b.morph);
   }
-  return BladePoint(b, t, side, center + b.across * (side * half), along, deep);
+  if (one.tall == 0.0) {
+    half = 0.0;
+  }
+  return BladePoint(b, up, side, center + b.across * (side * half), along, deep, one, at);
+}
+
+// How far up the grass round it a point `t` up a blade is, to be shaded by (1:
+// its height on average, and over): a short one's tip is down among the
+// others, not as bright as theirs, by grass.vertexSun.w of the way to that.
+fn upAmong(b: Blade, one: TuftBlade, t: f32) -> f32 {
+  let among = select(b.shape.w * 2.0, one.tall, grass.blade.z > 1.5);
+  return min(t * mix(1.0, among, grass.vertexSun.w), 1.0);
+}
+
+// The middle of a blade `t` up it: along its tuft's curve, at its place across it.
+fn bladeMiddle(b: Blade, one: TuftBlade, t: f32) -> vec3f {
+  return bladeCenter(b, t * one.tall) + b.across * tuftAcross(one.middle + one.drift * t * t, b.width);
 }
 
 // The depth pre-pass: a blade's vertex, its position only (as vs_main's), so
@@ -170,12 +216,16 @@ fn vs_depth(@builtin(vertex_index) index: u32, @builtin(instance_index) instance
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> BladeOut {
-  let point = bladePoint(index, instance);
+  return bladeOut(bladePoint(index, instance));
+}
+
+// A blade's vertex, with what it finds there (GRASS_AT_VERTICES).
+fn bladeOut(point: BladePoint) -> BladeOut {
   let b = point.b;
   let shape = b.shape;
   let across = b.across;
   let ground = b.ground;
-  let t = point.t;
+  let t = point.up;
   let side = point.side;
   let along = point.along;
   let deep = point.deep;
@@ -188,7 +238,7 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
   if (turned) {
     normal = -normal;
   }
-  normal = normalize(normal + across * side * 0.3 + ground * 0.6);
+  normal = normalize(normal + across * (side + point.one.drift / 0.7) * 0.3 + ground * 0.6);
 
   var out: BladeOut;
   out.clip = frame.viewProjection * vec4f(position, 1.0);
@@ -197,7 +247,8 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
   // How wet it is in the rain, here rather than at each of its points.
   out.along = vec4f(t, side * 0.5 + 0.5, deep, surfaceWetness(position, normal));
   out.dripped = dripLineWetness(position, normal);
-  out.blade = grassList.x + instance;
+  out.blade = point.at;
+  out.tone = point.one.tone;
   if ((GRASS_AT_VERTICES & 1u) != 0u) {
     let air = airAt(position);
     out.air = vec4f(air.added, dot(air.through, vec3f(0.2126, 0.7152, 0.0722)));
@@ -208,7 +259,7 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
   out.sun = -1.0;
   if ((GRASS_AT_VERTICES & 4u) != 0u) {
     let away = distance(b.root, frame.cameraPosition.xyz);
-    if (away > grass.vertexSun.x + grass.vertexSun.y * fract(shape.z * 113.17 + shape.w * 37.31)) {
+    if (away > grass.vertexSun.x + grass.vertexSun.y * fract(shape.z * 151.31 + shape.x * 37.31)) {
       // (Off the side its fragments light: the one the rasterizer finds
       // facing the camera, which isn't the one turned to it.)
       out.sun = sunVisibility(position, normal * select(1.0, -1.0, turned));
@@ -219,9 +270,18 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
 
 // A blade's fragment, lit as any surface (a back face lit as seen, as fs_main
 // does).
-fn shadeBlade(in: BladeOut, front: bool) -> LitOut {
+fn shadeBlade(in: BladeOut, front: bool) -> vec4f {
   var seen = bladeVertexOut(in);
   seen.normal = select(-seen.normal, seen.normal, front);
+  var found = bladeFound(in, seen.normal);
+  found.sun *= bladeSunShare(in);
+  return shadeSeen(seen, found);
+}
+
+// What a blade's light takes that was found at its vertices, and what's found
+// here (`normal` the side that's lit); the sun's before the share of it the
+// blades over it leave (bladeSunShare()).
+fn bladeFound(in: BladeOut, normal: vec3f) -> Found {
   var air = Air(vec3f(0.0), vec3f(-1.0));
   if ((GRASS_AT_VERTICES & 1u) != 0u) {
     air = Air(in.air.rgb, vec3f(in.air.w));
@@ -229,15 +289,20 @@ fn shadeBlade(in: BladeOut, front: bool) -> LitOut {
   let clouds = select(-1.0, in.clouds, (GRASS_AT_VERTICES & 2u) != 0u);
   var sun = select(-1.0, in.sun, (GRASS_AT_VERTICES & 4u) != 0u);
   if (sun < 0.0) {
-    sun = sunVisibility(in.worldPosition, normalize(seen.normal));
+    sun = sunVisibility(in.worldPosition, normalize(normal));
   }
-  // Past the reach of the blades' shadows, what they'd take on average: so the
-  // field is as bright either side of it.
+  return Found(air, clouds, sun, false);
+}
+
+// How much of the sun's light the blades over a blade's point leave it, where
+// their shadows aren't in the maps: what they'd take on average, so the field
+// is as bright either side of their reach.
+fn bladeSunShare(in: BladeOut) -> f32 {
   let shadowed = bladeShadowsAt(distance(in.worldPosition, frame.cameraPosition.xyz));
-  if (shadowed < 1.0) {
-    sun *= mix(sunThroughBlades(blades[in.blade].root.w, in.along.x), 1.0, shadowed);
+  if (shadowed >= 1.0) {
+    return 1.0;
   }
-  return shadeSeen(seen, Found(air, clouds, sun, false));
+  return mix(sunThroughBlades(blades[in.blade].root.w, in.along.x), 1.0, shadowed);
 }
 
 // A blade's point as the lit pass's fragment stage takes it (meshLit.wgsl):
@@ -252,7 +317,8 @@ fn bladeVertexOut(in: BladeOut) -> VertexOut {
   out.normal = in.normal;
   // Lighter or darker, a little yellower or bluer: no two alike; and darker
   // down in the grass, where less light gets in.
-  let light = 0.82 + shape.w * 0.3;
+  let tone = fract(shape.z * 113.17);
+  let light = (0.82 + tone * 0.3) * in.tone;
   let shift = (fract(shape.z * 7.31) - 0.5) * 0.16;
   out.vertexColor = vec3f(light * (1.0 + shift), light, light * (1.0 - shift)) * mix(0.55, 1.0, t);
   out.uv = vec2f(in.along.y, 1.0 - t);
@@ -477,10 +543,25 @@ fn grassShape(uv: vec2f) -> vec4f {
                smoothstep(0.15, 0.6, density));
 }
 
-@fragment
-fn fs_ground(in: GroundOut) -> LitOut {
-  // How many metres a pixel spans here (in uniform control flow).
-  let pixel = min(length(dpdx(in.worldPosition)), length(dpdy(in.worldPosition)));
+// From how much grass on it the ground counts as wholly covered (less counts
+// for as much more, so there's no line where it starts): what lies under isn't
+// drawn there (see fs_covered()). Grass is a little sparse over most of a
+// field, and the little of the soil that would show costs as much as all of it.
+const kGroundCovered = 0.85;
+
+// Below how much there's none to see.
+const kGroundBare = 0.002;
+
+// How grass covers a point of its ground.
+struct GroundCover {
+  amount: f32, // how much of what's under it it hides
+  tall: f32,   // how long it is (the maps' length)
+  short: f32,  // how much it's short (mown), sitting on its own turf
+  dense: f32,  // its density
+  data: vec4f, // the maps' data, as its blades see them
+}
+
+fn groundCover(in: GroundOut) -> GroundCover {
   // Its maps here: how much grass covers it, and (for the material, as the
   // blades see them) how long it is and its data.
   let local = (grass.inverseModel * vec4f(in.worldPosition, 1.0)).xy;
@@ -524,7 +605,40 @@ fn fs_ground(in: GroundOut) -> LitOut {
   // coverage) shows the soil again.
   let short = (1.0 - smoothstep(0.15, 0.55, tall)) * grass.far.w;
 
+  // As much as grass covers it, where it faces up enough to grow any (out
+  // to the horizon: past the maps, as much as its terrain's layers are
+  // meadow, see meshTerrainSurface.wgsl).
+  // Short grass's turf: right under the blades' bases, as much as it covers (worn: browner, and gaps of soil).
+  let up = smoothstep(0.45, 0.55, normalize(in.normal).z);
+  let turf = mix(coverage, max(coverage, turfCover), short) * up;
+  let amount = max(coverage * up, turf * short);
+  return GroundCover(min(amount / kGroundCovered, 1.0), tall, short, maps.w, data);
+}
+
+// The depth alone of what's wholly covered, before the terrain it lies on (at
+// the same depth): the terrain isn't shaded where none of it would show.
+// Apart from the ground's light, as what cuts itself out while writing depth
+// is shaded even where it's hidden.
+@fragment
+fn fs_covered(in: GroundOut) {
+  if (groundCover(in).amount < 1.0) {
+    discard;
+  }
+}
+
+// The ground, blended by how much grass covers it, over what's under it.
+@fragment
+fn fs_ground(in: GroundOut) -> @location(0) vec4f {
+  // How many metres a pixel spans here (in uniform control flow).
+  let pixel = min(length(dpdx(in.worldPosition)), length(dpdy(in.worldPosition)));
+  let cover = groundCover(in);
+  if (cover.amount < kGroundBare) {
+    discard;
+  }
+  let tall = cover.tall;
+  let short = cover.short;
   let normal = normalize(in.normal);
+
   let toCamera = frame.cameraPosition.xyz - in.worldPosition;
   let distanceAway = length(toCamera);
   // It looks as the blades do together at any distance: as bright as they are
@@ -579,42 +693,32 @@ fn fs_ground(in: GroundOut) -> LitOut {
   here.uv = vec2f(0.5, 0.95);
   here.tint = vec4f(1.0);
   here.grass = vec4f(tall, 0.05, 0.5, 0.0);
-  here.grassData = data;
+  here.grassData = cover.data;
   here.rain = vec2f(-1.0, 0.0);
   // (The shadows on it: at the blades' tops, clear of their own.)
   let sun = sunVisibility(in.worldPosition + normal * height, facing) * sunShare;
   let lit = shadeSeen(here, Found(airAt(in.worldPosition), -1.0, sun, true));
-  // As much as grass covers it, where it faces up enough to grow any (out
-  // to the horizon: past the maps, as much as its terrain's layers are
-  // meadow, see meshTerrainSurface.wgsl); under the blades a little of the
-  // ground's own material shows through, but none once they're gone (it'd
-  // keep its own colour, not the grass's, through the seasons).
-  let up = smoothstep(0.45, 0.55, normal.z);
-  var amount = coverage * up * mix(grass.blade.z, 1.0, gone);
-  // Short grass's turf: right under the blades' bases, as much as it covers (worn: browner, and gaps of soil).
-  var colour = lit.color.rgb;
-  let turf = mix(coverage, max(coverage, turfCover), short) * up;
+  var colour = lit.rgb;
   if (short > 0.0) {
-    let worn = clamp(1.0 - maps.w, 0.0, 1.0) * short;
+    let worn = clamp(1.0 - cover.dense, 0.0, 1.0) * short;
     colour = mix(colour, colour * vec3f(1.25, 1.0, 0.55), worn * 0.8);
-    amount = max(amount, turf * short);
   }
-  return LitOut(vec4f(colour, amount), vec4f(lit.glow.rgb, amount));
+  return vec4f(colour, cover.amount);
 }
 
 // The depth pre-pass's fragments (vs_depth): depth only, nothing written.
 @fragment
 fn fs_depth() {}
 
-// The blades' fragments (shadeBlade(): see meshGrassVertexLit.wgsl).
+// The blades' fragments.
 @fragment
-fn fs_blade(in: BladeOut, @builtin(front_facing) front: bool) -> LitOut {
+fn fs_blade(in: BladeOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   return shadeBlade(in, front);
 }
 
 // The same, counted at their pixels.
 @fragment
-fn fs_counted(in: BladeOut, @builtin(front_facing) front: bool) -> LitOut {
+fn fs_counted(in: BladeOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let pixel = vec2u(in.clip.xy);
   atomicAdd(&fragmentCounts[pixel.y * u32(grass.shadow.w) + pixel.x], 1u);
   return shadeBlade(in, front);

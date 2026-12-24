@@ -329,16 +329,14 @@ struct Compiler
                                              "normal",
                                              "emission",
                                              "alphaClip",
-                                             "alpha",
-                                             "bloom"};
+                                             "alpha"};
     static constexpr uint32_t FIELD_INPUTS[] = {kBaseColor,
                                                 kMetallic,
                                                 kRoughness,
                                                 kNormal,
                                                 kEmission,
                                                 kAlphaClip,
-                                                kAlpha,
-                                                kBloom};
+                                                kAlpha};
     body += "  var result: Surface;\n";
 
     for (std::size_t i = 0; i < std::size(FIELDS); ++i)
@@ -425,7 +423,6 @@ SurfaceValues MaterialShader::evaluate(
   surface.normal = glm::vec3(value(kNormal));
   surface.emission = glm::vec3(value(kEmission));
   surface.alphaClip = value(kAlphaClip).x;
-  surface.bloom = value(kBloom).x;
   return surface;
 }
 

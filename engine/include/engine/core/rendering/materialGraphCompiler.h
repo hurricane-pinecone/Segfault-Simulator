@@ -35,7 +35,6 @@ struct SurfaceValues
   glm::vec3 normal{0.0f, 0.0f, 1.0f};
   glm::vec3 emission{0.0f}; // light the surface gives off, added after lighting
   float alphaClip = 0.5f;   // cut-out materials drop points below this alpha
-  float bloom = 1.0f;       // how much of its light blooms
 };
 
 /**
@@ -80,7 +79,7 @@ public:
   std::size_t parameterCount() const { return m_parameterCount; }
 
   /**
-   * What the Material Output's input `output` (kBaseColor..kBloom)
+   * What the Material Output's input `output` (kBaseColor..kAlphaClip)
    * depends on of the point, through every node that feeds it. None: the
    * same everywhere (for given parameters and textures), so evaluating it at
    * any one point gives it.

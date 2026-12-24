@@ -50,6 +50,11 @@ struct TerrainDeformation
   /** Half the patch's size (world units). */
   float patchHalf = 0.0f;
   /**
+   * How much of the patch's displacement shows, 0..1: the rest is parallax, as
+   * past its edge.
+   */
+  float patchShown = 1.0f;
+  /**
    * Each window's texels each way (a multiple of GroundMarks::BLOCK),
    * wrapping: its texel t of the world is at t mod size.
    */

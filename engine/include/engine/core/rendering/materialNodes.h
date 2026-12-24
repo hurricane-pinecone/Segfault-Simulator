@@ -226,11 +226,10 @@ enum OutputInput : uint32_t
   kNormal, // tangent space: (0, 0, 1) is the mesh's own
   kEmission,
   kAlphaClip,
-  kBloom, // how much of its light blooms (x its brightness), 1 normally
 };
 
 /** How many inputs the Material Output has. */
-inline constexpr uint32_t kOutputInputCount = kBloom + 1;
+inline constexpr uint32_t kOutputInputCount = kAlphaClip + 1;
 
 /** Every node type, the Material Output first, then by category. */
 const std::vector<NodeType>& nodeTypes();

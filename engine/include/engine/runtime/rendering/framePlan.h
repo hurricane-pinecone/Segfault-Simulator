@@ -254,8 +254,8 @@ struct FaceUniforms
 struct GrassUniforms
 {
   glm::vec4 trample; // the trample map's world min, 1 / its world size
-  glm::vec4 blade;   // stiffness, draw distance, how much the ground's tinted,
-                     // full height
+  glm::vec4 blade;   // stiffness, draw distance, blades a tuft (1: single
+                     // ones), full height
   glm::vec4 maps;    // the maps' grid min, 1 / its size (0: unpainted)
   glm::vec4 shadow;  // self-shadow strength, how far blades cast the sun's
                      // shadow (0: none), how much wider than a blade, 0
@@ -265,7 +265,8 @@ struct GrassUniforms
   glm::vec4 vertexSun; // where blades start finding the sun's shadow at their
                        // vertices, over how far (see meshGrass.wgsl), how much
                        // of the sun's light they take (0: they cast no
-                       // shadows), 0
+                       // shadows), how much darker blades shorter than the
+                       // grass round them are
   // Its ground past the maps (grassFarGround()): how much its terrain's
   // first layer is meadow, 1 with a terrain, where the blades start thinning
   // out to none (world units), 0; and how much each of the terrain's splat
@@ -274,7 +275,8 @@ struct GrassUniforms
   glm::vec4 farMeadow{0.0f};
   // The ground's deformation (its terrain's, DeformationModule), which blades
   // stand on, pressed in, over its patch: 1 if it's deformed, a texel (m),
-  // the windows' size (texels), 0; each window's valid part, the finest
+  // the windows' size (texels), how much of its
+  // patch shows; each window's valid part, the finest
   // first (its corner and size, world); the patch's centre, half its size and
   // the band it hands over in (see meshTerrainSurface.wgsl).
   glm::vec4 deform{0.0f};
@@ -320,8 +322,14 @@ struct GrassGrowUniforms
   glm::vec4 vigour{0.0f, 1.0f, 1.0f, 1.0f};
   glm::vec4 vigourRect{0.0f};
   glm::vec4 vigourDetail{0.0f, 8.0f, 0.0f, 0.5f};
+  // Blades a tuft (1: single ones), how far a tuft reaches either side of its
+  // root, for how wide its blades are, and the most it does (world units).
+  glm::vec4 tufts{1.0f, 0.0f, 0.0f, 0.0f};
+  // How much of how its heights vary is by patches of the ground, and how big
+  // they are (world units).
+  glm::vec4 patches{0.0f, 1.0f, 0.0f, 0.0f};
 };
-static_assert(sizeof(GrassGrowUniforms) == 608,
+static_assert(sizeof(GrassGrowUniforms) == 640,
               "GrassGrowUniforms must match meshGrassGrow.wgsl's Grow");
 
 /** A grown blade (meshGrassGrow.wgsl's `GrownBlade`), in bytes. */
@@ -369,7 +377,8 @@ struct FocusUniforms
   glm::vec4 focus; // the distance focused on, the radius the lens blurs an
                    // infinitely far point to and the most any is (half-size
                    // texels), a tile's size (half-size texels)
-  glm::vec4 texel; // a half-size texel (uv)
+  glm::vec4 texel; // a half-size texel (uv), the least radius worth drawing
+                   // (half-size texels)
 };
 
 /**
@@ -442,7 +451,8 @@ struct TerrainUniforms
   glm::vec4 puddleParams{0.0f};
   std::array<glm::vec4, 2> puddleLayers{};
   // Its deformation (setTerrainDeformation()): x 0 none, 1 the ground, 2
-  // its patch; y the finest window's texel, z 0, w the marks' deepest. Then
+  // its patch; y the finest window's texel, z how much of the patch's
+  // displacement shows, w the marks' deepest. Then
   // each window's valid corner (xy, world) and size (zw), the finest first; the
   // patch's centre (xy), half size and band; the ground under it: its
   // corner (xy) and texel (z).

@@ -15,8 +15,8 @@
 // - fs_near gathers a disc as wide as the near blur around each pixel, each tap
 //   spread as thinly as its own disc is wide: how much of the pixel it covers
 //   is in alpha;
-// - fs_combine lays the far blur, then the near, over the full-size scene,
-//   leaving what's blurred by less than about a pixel as it is.
+// - fs_combine lays the far blur, then the near, over the full-size scene in
+//   place (blended), leaving what's blurred by less than about a pixel as it is.
 // Each draws one full-screen triangle. Blurred colours are held x their alpha.
 
 struct Focus {
@@ -24,10 +24,11 @@ struct Focus {
                 // reaches over
   focus: vec4f, // x the distance focused on, y the radius the lens blurs an infinitely far point to,
                 // z the most any is (half-size texels), w a tile's size (half-size texels)
-  texel: vec4f, // xy a half-size texel (uv)
+  texel: vec4f, // xy a half-size texel (uv), z the radius (half-size texels) below which a blur isn't
+                // worth drawing
 }
 
-@group(0) @binding(0) var source: texture_2d<f32>; // the scene, its half, or the tiles
+@group(0) @binding(0) var source: texture_2d<f32>; // the scene, its half, or the tiles (fs_combine's: fs_spread's)
 @group(0) @binding(1) var linearClamp: sampler;
 @group(0) @binding(2) var<uniform> focus: Focus;
 @group(0) @binding(3) var depthMap: texture_depth_multisampled_2d; // the lit pass's
@@ -50,10 +51,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> Varyings {
 }
 
 const TAPS: i32 = 48;
-// A blur's radius (half-size texels) below which it isn't worth drawing: a disc
-// a full-size pixel across.
-const LEAST: f32 = 0.25;
-// And from which only the blurred picture shows.
+// A blur's radius (half-size texels) from which only the blurred picture shows.
 const WHOLE: f32 = 1.0;
 
 // The radius a full-size pixel is blurred to (half-size texels), below 0 nearer
@@ -129,7 +127,7 @@ fn fs_spread(in: Varyings) -> @location(0) vec4f {
 fn fs_far(in: Varyings) -> @location(0) vec4f {
   let center = textureLoad(source, vec2i(in.position.xy), 0);
   let radius = center.a;
-  if (radius < LEAST) {
+  if (radius < focus.texel.z) {
     return vec4f(0.0);
   }
   var sum = center.rgb;
@@ -138,7 +136,7 @@ fn fs_far(in: Varyings) -> @location(0) vec4f {
     let tap = tapAt(i);
     let there = textureSampleLevel(source, linearClamp, in.uv + tap.xy * radius * focus.texel.xy, 0.0);
     // Only far taps blurred enough to reach here.
-    let weight = clamp(there.a - tap.z * radius + 1.0, 0.0, 1.0) * step(LEAST, there.a);
+    let weight = clamp(there.a - tap.z * radius + 1.0, 0.0, 1.0) * step(focus.texel.z, there.a);
     sum += there.rgb * weight;
     total += weight;
   }
@@ -149,7 +147,7 @@ fn fs_far(in: Varyings) -> @location(0) vec4f {
 fn fs_near(in: Varyings) -> @location(0) vec4f {
   let tile = vec2i(in.position.xy) / i32(focus.focus.w);
   let radius = textureLoad(farBlur, min(tile, vec2i(textureDimensions(farBlur)) - 1), 0).r;
-  if (radius < LEAST) {
+  if (radius < focus.texel.z) {
     return vec4f(0.0);
   }
   var sum = vec3f(0.0);
@@ -158,7 +156,7 @@ fn fs_near(in: Varyings) -> @location(0) vec4f {
     let tap = tapAt(i);
     let there = textureSampleLevel(source, linearClamp, in.uv + tap.xy * radius * focus.texel.xy, 0.0);
     let own = -there.a;
-    if (own < LEAST) {
+    if (own < focus.texel.z) {
       continue;
     }
     // Its light spread over its own disc, which this pixel is in or not: the
@@ -182,22 +180,37 @@ fn filled(blur: texture_2d<f32>, uv: vec2f) -> vec4f {
           textureSampleLevel(blur, linearClamp, uv + vec2f(t.x, t.y), 0.0)) * 0.25;
 }
 
+// The scene's own light is kept by 1 - alpha.
 @fragment
 fn fs_combine(in: Varyings) -> @location(0) vec4f {
-  let pixel = vec2i(in.position.xy);
-  let blur = blurAt(pixel);
-  var color = textureLoad(source, pixel, 0).rgb;
+  // Nothing blurred here, as in most of most views: found from the tiles alone.
+  let tile = vec2i(in.position.xy) / (2 * i32(focus.focus.w));
+  let near = textureLoad(source, min(tile, vec2i(textureDimensions(source)) - 1), 0).r >= focus.texel.z;
+  let far = focus.focus.y >= focus.texel.z;
+  if (!near && !far) {
+    discard;
+  }
 
-  let behind = filled(farBlur, in.uv);
-  if (blur > LEAST && behind.a > 0.0) {
-    color = mix(color, behind.rgb / behind.a, smoothstep(LEAST, WHOLE, blur));
+  let blur = blurAt(vec2i(in.position.xy));
+  var color = vec3f(0.0);
+  var kept = 1.0;
+  if (far && blur > focus.texel.z) {
+    let behind = filled(farBlur, in.uv);
+    if (behind.a > 0.0) {
+      let amount = smoothstep(focus.texel.z, WHOLE, blur);
+      color = behind.rgb / behind.a * amount;
+      kept = 1.0 - amount;
+    }
   }
 
   // A near pixel itself is all blur, however little its disc covers it.
-  let before = filled(nearBlur, in.uv);
-  if (before.a > 0.0) {
-    let covered = max(before.a, smoothstep(LEAST, WHOLE, -blur));
-    color = mix(color, before.rgb / before.a, covered);
+  if (near) {
+    let before = filled(nearBlur, in.uv);
+    if (before.a > 0.0) {
+      let covered = max(before.a, smoothstep(focus.texel.z, WHOLE, -blur));
+      color = mix(color, before.rgb / before.a, covered);
+      kept *= 1.0 - covered;
+    }
   }
-  return vec4f(color, 1.0);
+  return vec4f(color, 1.0 - kept);
 }

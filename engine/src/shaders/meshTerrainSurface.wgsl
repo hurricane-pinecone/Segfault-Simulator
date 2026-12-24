@@ -21,7 +21,8 @@ struct Terrain {
   puddleParams: vec4f,      // x has puddles (0/1), y the deepest water its map holds (m)
   puddleLayers: array<vec4f, 2>, // each layer's puddles: layers 1-4, then 5
   deformMap: vec4f,         // x 0 not deformed, 1 the ground, 2 its patch; y the finest window's
-                            // texel (m), z 0, w the deepest it's pressed (m, <= 0)
+                            // texel (m), z how much of the patch's displacement shows (0..1),
+                            // w the deepest it's pressed (m, <= 0)
   deformWindows: array<vec4f, 4>, // each window's valid part, the finest first: xy its corner
                             // (world), zw its size
   deformPatch: vec4f,       // the patch: xy its centre, z half its size, w the band it hands over in
@@ -40,10 +41,19 @@ struct Terrain {
 @group(1) @binding(9) var deformGround: texture_2d<f32>; // data: height, uv, 1 on the mesh (loaded)
 @group(1) @binding(10) var paintMap: texture_2d<f32>;   // data: rgba layers 2-5's weights a game paints
 
-// A point's random 2D offset (0..1) for a hex-grid vertex.
-fn terrainHash(p: vec2f) -> vec2f {
-  let q = vec2f(dot(p, vec2f(127.1, 311.7)), dot(p, vec2f(269.5, 183.3)));
-  return fract(sin(q) * 43758.5453);
+// Two random numbers (0..1) for a cell of a grid (whole numbers), after
+// Jarzynski and Olano's pcg2d. In integers, so a cell's are the same whichever
+// of its neighbours asks: one of sines, rounded differently in each, left seams
+// between the hex grid's triangles.
+fn terrainHash(cell: vec2f) -> vec2f {
+  var v = bitcast<vec2u>(vec2i(cell)) * 1664525u + 1013904223u;
+  v.x += v.y * 1664525u;
+  v.y += v.x * 1664525u;
+  v ^= v >> vec2u(16u);
+  v.x += v.y * 1664525u;
+  v.y += v.x * 1664525u;
+  v ^= v >> vec2u(16u);
+  return vec2f(v >> vec2u(8u)) / 16777216.0;
 }
 
 // Smooth value noise, 0..1.
@@ -91,6 +101,18 @@ fn terrainTap(layer: i32, st: vec2f, dx: vec2f, dy: vec2f, turn: vec2f, shift: v
   return out;
 }
 
+// The copy of a layer's textures at a hex-grid vertex: turned and shifted its
+// own way.
+fn terrainCopy(layer: i32, st: vec2f, dx: vec2f, dy: vec2f, vertex: vec2f) -> LayerSample {
+  let random = terrainHash(vertex);
+  let angle = random.x * 6.2831853;
+  return terrainTap(layer, st, dx, dy, vec2f(cos(angle), sin(angle)), random * 7.0);
+}
+
+// Where the hex grid's copies are blended: one this much less near than the
+// nearest shows under a hundredth of itself, and isn't sampled.
+const kHexLeast = 0.35;
+
 // A layer at a point on its plane (the world's xy from above), tiled (and,
 // with anti-tiling, hex-tiled).
 fn terrainLayer(layer: i32, world: vec2f, dx: vec2f, dy: vec2f) -> LayerSample {
@@ -124,12 +146,19 @@ fn terrainLayer(layer: i32, world: vec2f, dx: vec2f, dy: vec2f) -> LayerSample {
     v2 = base + vec2f(1.0, 0.0);
     v3 = base + vec2f(0.0, 1.0);
   }
-  let h1 = terrainHash(v1);
-  let h2 = terrainHash(v2);
-  let h3 = terrainHash(v3);
-  let a = terrainTap(layer, st, sdx, sdy, vec2f(cos(h1.x * 6.2831853), sin(h1.x * 6.2831853)), h1 * 7.0);
-  let b = terrainTap(layer, st, sdx, sdy, vec2f(cos(h2.x * 6.2831853), sin(h2.x * 6.2831853)), h2 * 7.0);
-  let c = terrainTap(layer, st, sdx, sdy, vec2f(cos(h3.x * 6.2831853), sin(h3.x * 6.2831853)), h3 * 7.0);
+  w *= step(vec3f(max(w.x, max(w.y, w.z)) * kHexLeast), w);
+  var a: LayerSample;
+  var b: LayerSample;
+  var c: LayerSample;
+  if (w.x > 0.0) {
+    a = terrainCopy(layer, st, sdx, sdy, v1);
+  }
+  if (w.y > 0.0) {
+    b = terrainCopy(layer, st, sdx, sdy, v2);
+  }
+  if (w.z > 0.0) {
+    c = terrainCopy(layer, st, sdx, sdy, v3);
+  }
   // Sharpened toward the nearest copy, by brightness (Mikkelsen's
   // contrast-keeping blend), so the mix doesn't wash out.
   let luma = vec3f(dot(a.color.rgb, vec3f(0.3, 0.59, 0.11)), dot(b.color.rgb, vec3f(0.3, 0.59, 0.11)),
@@ -283,39 +312,55 @@ fn deformFade(p: vec2f, level: i32) -> f32 {
   return clamp(edge / (0.2 * window.z), 0.0, 1.0);
 }
 
-// The ground's offset at a world point (m; negative where it's pressed in).
-fn deformAt(p: vec2f) -> f32 {
-  var offset = 0.0;
-  var left = 1.0;
+// The windows a point reads: the finest that reaches it (none: past them
+// all), how much of that shows, and how much of the next where it hands over.
+struct DeformWindow {
+  level: i32,
+  share: f32,
+  next: f32,
+}
+
+fn deformWindowAt(p: vec2f) -> DeformWindow {
   for (var level = 0; level < DEFORM_LEVELS; level++) {
-    let shown = left * deformFade(p, level);
-    if (shown > 0.0) {
-      let uv = p / terrain.deformWindows[level].z;
-      offset += shown * textureSampleLevel(deformMap, layerSampler, uv, level, 0.0).r;
-      left -= shown;
+    let share = deformFade(p, level);
+    if (share > 0.0) {
+      var next = 0.0;
+      if (share < 1.0 && level + 1 < DEFORM_LEVELS) {
+        next = (1.0 - share) * deformFade(p, level + 1);
+      }
+      return DeformWindow(level, share, next);
     }
-    if (left <= 0.0) {
-      break;
-    }
+  }
+  return DeformWindow(DEFORM_LEVELS - 1, 0.0, 0.0);
+}
+
+// The offset at a world point (m), in the windows found for it or for a point
+// near it: finding them costs more than reading them.
+fn deformIn(window: DeformWindow, p: vec2f) -> f32 {
+  if (window.share <= 0.0) {
+    return 0.0;
+  }
+  let level = window.level;
+  var offset = window.share * textureSampleLevel(deformMap, layerSampler, p / terrain.deformWindows[level].z, level, 0.0).r;
+  if (window.next > 0.0) {
+    offset += window.next *
+              textureSampleLevel(deformMap, layerSampler, p / terrain.deformWindows[level + 1].z, level + 1, 0.0).r;
   }
   return offset;
 }
 
-// How far apart the texels read at a world point are (m), changing over a
-// window's edge as its marks do, so their slopes show no line there.
-fn deformTexelAt(p: vec2f) -> f32 {
-  let across = f32(textureDimensions(deformMap).x);
-  var texel = 0.0;
-  var left = 1.0;
-  for (var level = 0; level < DEFORM_LEVELS - 1; level++) {
-    let shown = left * deformFade(p, level);
-    texel += shown * terrain.deformWindows[level].z / across;
-    left -= shown;
-    if (left <= 0.0) {
-      return texel;
-    }
-  }
-  return texel + left * terrain.deformWindows[DEFORM_LEVELS - 1].z / across;
+// The ground's offset at a world point (m; negative where it's pressed in).
+fn deformAt(p: vec2f) -> f32 {
+  return deformIn(deformWindowAt(p), p);
+}
+
+// How far apart the texels read in the windows found for a point are (m),
+// changing over a window's edge as its marks do, so their slopes show no line
+// there.
+fn deformTexelIn(window: DeformWindow) -> f32 {
+  let next = min(window.level + 1, DEFORM_LEVELS - 1);
+  return mix(terrain.deformWindows[next].z, terrain.deformWindows[window.level].z, window.share) /
+         f32(textureDimensions(deformMap).x);
 }
 
 // The offset smoothed over about `spacing` (m): what a patch vertex that far
@@ -336,10 +381,12 @@ fn deformAtSmoothed(p: vec2f, spacing: f32) -> f32 {
 }
 
 // How much of the offset the patch's geometry shows at a point: all of it,
-// fading out over the band inside its edge.
+// fading out over the band inside its edge, and all over as the camera draws
+// back to where its triangles would be too small to draw.
 fn deformPatchWeight(p: vec2f) -> f32 {
   let away = max(abs(p.x - terrain.deformPatch.x), abs(p.y - terrain.deformPatch.y));
-  return 1.0 - smoothstep(terrain.deformPatch.z - terrain.deformPatch.w, terrain.deformPatch.z, away);
+  return terrain.deformMap.z *
+         (1.0 - smoothstep(terrain.deformPatch.z - terrain.deformPatch.w, terrain.deformPatch.z, away));
 }
 
 // The ground under the patch at a point (bilinear): height, uv, and 1 on
@@ -420,7 +467,8 @@ fn terrainDeformed(in: SurfaceIn) -> Deformed {
     // on below the surface drawn, in a few steps, to where it meets the
     // pressed ground.
     let shown = select(0.0, deformPatchWeight(p.xy), mode > 1.5);
-    let d0 = deformAt(p.xy);
+    let window = deformWindowAt(p.xy);
+    let d0 = deformIn(window, p.xy);
     var hit = p;
     let ray = -in.toView;
     let down = -dot(ray, in.normal);
@@ -430,31 +478,74 @@ fn terrainDeformed(in: SurfaceIn) -> Deformed {
       let reach = min((top - bottom) / down, 3.0);
       var t0 = 0.0;
       var gap0 = top - d0;
-      var found = false;
       var at = reach;
       for (var i = 1; i <= 12; i++) {
         let t = reach * f32(i) / 12.0;
         let q = p + ray * t;
-        let gap = top - down * t - deformAt(q.xy);
-        if (!found && gap <= 0.0) {
+        let gap = top - down * t - deformIn(window, q.xy);
+        if (gap <= 0.0) {
           at = t0 + (t - t0) * gap0 / max(gap0 - gap, 1e-6);
-          found = true;
+          break;
         }
-        if (!found) {
-          t0 = t;
-          gap0 = gap;
-        }
+        t0 = t;
+        gap0 = gap;
       }
       hit = p + ray * at;
     }
     out.position = hit;
     // Its slope, across a texel (or a pixel, further off, so it doesn't
-    // shimmer).
-    let e = max(deformTexelAt(hit.xy), pixel);
-    let slope = vec2f(deformAt(hit.xy + vec2f(e, 0.0)) - deformAt(hit.xy - vec2f(e, 0.0)),
-                      deformAt(hit.xy + vec2f(0.0, e)) - deformAt(hit.xy - vec2f(0.0, e)));
-    out.tilt = vec3f(-slope / (2.0 * e), 0.0);
+    // shimmer); none where nothing's pressed it.
+    if (d0 != 0.0) {
+      let e = max(deformTexelIn(window), pixel);
+      let slope = vec2f(deformIn(window, hit.xy + vec2f(e, 0.0)) - deformIn(window, hit.xy - vec2f(e, 0.0)),
+                        deformIn(window, hit.xy + vec2f(0.0, e)) - deformIn(window, hit.xy - vec2f(0.0, e)));
+      out.tilt = vec3f(-slope / (2.0 * e), 0.0);
+    }
   }
+  return out;
+}
+
+// A layer weighing less than this isn't sampled.
+const kLeastWeight = 0.002;
+
+// A layer at a point, its height (the colour's alpha) raised by its weight
+// there: what the layers blend by. Far below them all where it has none.
+fn terrainWeighed(layer: i32, weight: f32, world: vec3f, dx: vec3f, dy: vec3f,
+                  projections: Projections) -> LayerSample {
+  var out: LayerSample;
+  if (weight <= kLeastWeight) {
+    out.color.a = -1.0;
+    return out;
+  }
+  out = terrainLayerAt(layer, world, dx, dy, projections);
+  out.color.a += weight;
+  return out;
+}
+
+// The layers added up, each by how much of it shows.
+struct LayerBlend {
+  color: vec3f,
+  roughness: f32,
+  tilt: vec3f,
+  total: f32,
+  meadow: f32,
+  pooling: f32,
+}
+
+// `sum` with a layer (terrainWeighed()) added: as much of it as it rises over
+// `least`.
+fn terrainBlended(sum: LayerBlend, layer: i32, at: LayerSample, weight: f32, least: f32) -> LayerBlend {
+  if (weight <= kLeastWeight) {
+    return sum;
+  }
+  let shows = max(at.color.a - least, 0.0) * weight;
+  var out = sum;
+  out.color += at.color.rgb * terrain.layers[layer].rgb * shows;
+  out.tilt += at.detail.xyz * terrain.detail[layer].y * shows;
+  out.roughness += at.detail.w * terrain.detail[layer].x * shows;
+  out.meadow += terrain.detail[layer].z * shows;
+  out.pooling += terrain.puddleLayers[layer / 4][layer % 4] * shows;
+  out.total += shows;
   return out;
 }
 
@@ -483,52 +574,40 @@ fn surface(in: SurfaceIn) -> Surface {
   let projections = terrainProjections(pressedNormal);
 
   // Each layer's weight: the splat map's four (giving way to what the game
-  // paints over them) over the first, sharing past 1.
+  // paints over them) over the first, sharing past 1. A channel with no layer
+  // shows the first.
   let byGame = clamp(paint, vec4f(0.0), vec4f(1.0));
   let given = min(byGame.x + byGame.y + byGame.z + byGame.w, 1.0);
   let painted = clamp(splat, vec4f(0.0), vec4f(1.0)) * (1.0 - given) + byGame;
   let sum = painted.x + painted.y + painted.z + painted.w;
-  let normalized = select(painted, painted / sum, sum > 1.0);
-  var weights = array<f32, 5>(max(1.0 - min(sum, 1.0), 0.0), normalized.x, normalized.y, normalized.z, normalized.w);
-  let count = i32(terrain.params.x);
+  let has = step(vec4f(2.0, 3.0, 4.0, 5.0), vec4f(terrain.params.x));
+  let weights = select(painted, painted / sum, sum > 1.0) * has;
+  let first = max(1.0 - (weights.x + weights.y + weights.z + weights.w), 0.0);
 
   // The layers there, and by height: the higher layer shows through (toward
-  // a crisp edge at full sharpness).
-  var samples: array<LayerSample, 5>;
-  var tallest = -1.0;
-  for (var i = 0; i < 5; i++) {
-    let layer = select(0, i, i < count); // a channel with no layer: the first's
-    if (weights[i] > 0.002) {
-      samples[i] = terrainLayerAt(layer, deformed.position, dx3, dy3, projections);
-      tallest = max(tallest, samples[i].color.a + weights[i]);
-    }
-  }
+  // a crisp edge at full sharpness). Each named, not looped over: an array of
+  // them indexed as it's drawn is kept in memory, not registers, and makes the
+  // whole surface slow.
+  let at = deformed.position;
+  let s0 = terrainWeighed(0, first, at, dx3, dy3, projections);
+  let s1 = terrainWeighed(1, weights.x, at, dx3, dy3, projections);
+  let s2 = terrainWeighed(2, weights.y, at, dx3, dy3, projections);
+  let s3 = terrainWeighed(3, weights.z, at, dx3, dy3, projections);
+  let s4 = terrainWeighed(4, weights.w, at, dx3, dy3, projections);
   let band = mix(1.0, 0.04, clamp(terrain.params.y, 0.0, 1.0));
-  var color = vec3f(0.0);
-  var tilt = vec3f(0.0);
-  var roughness = 0.0;
-  var meadow = 0.0;
-  var pooling = 0.0;
-  var total = 0.0;
-  for (var i = 0; i < 5; i++) {
-    if (weights[i] <= 0.002) {
-      continue;
-    }
-    let layer = select(0, i, i < count);
-    let blend = max(samples[i].color.a + weights[i] - tallest + band, 0.0) * weights[i];
-    color += samples[i].color.rgb * terrain.layers[layer].rgb * blend;
-    tilt += samples[i].detail.xyz * terrain.detail[layer].y * blend;
-    roughness += samples[i].detail.w * terrain.detail[layer].x * blend;
-    meadow += terrain.detail[layer].z * blend;
-    pooling += terrain.puddleLayers[layer / 4][layer % 4] * blend;
-    total += blend;
-  }
-  let share = 1.0 / max(total, 1e-5);
-  color *= share;
-  tilt *= share;
-  roughness *= share;
-  meadow *= share;
-  pooling *= share;
+  let least = max(max(max(s0.color.a, s1.color.a), max(s2.color.a, s3.color.a)), s4.color.a) - band;
+  var blended: LayerBlend;
+  blended = terrainBlended(blended, 0, s0, first, least);
+  blended = terrainBlended(blended, 1, s1, weights.x, least);
+  blended = terrainBlended(blended, 2, s2, weights.y, least);
+  blended = terrainBlended(blended, 3, s3, weights.z, least);
+  blended = terrainBlended(blended, 4, s4, weights.w, least);
+  let share = 1.0 / max(blended.total, 1e-5);
+  var color = blended.color * share;
+  var tilt = blended.tilt * share;
+  let roughness = blended.roughness * share;
+  let meadow = blended.meadow * share;
+  let pooling = blended.pooling * share;
 
   // Brightness drifting gently over tens of metres, so a field isn't uniform.
   let drift = terrainNoise(world * 0.04) * 0.65 + terrainNoise(world * 0.13) * 0.35;
@@ -562,12 +641,15 @@ fn surface(in: SurfaceIn) -> Surface {
   result.normal = normalize(vec3f(dot(bent, in.tangent), dot(bent, in.bitangent), dot(bent, up)));
   result.emission = vec3f(0.0);
   result.alphaClip = 0.5;
-  result.bloom = 1.0;
   result.water = puddle.x;
   // Soaked by the puddles' rims, and where the tint says the ground's wet:
   // the more so down in a rut (its walls and floor wet mud).
-  let pressedIn = select(0.0, clamp(-deformAt(world) * 5.0, 0.0, 1.0), terrain.deformMap.x > 0.5);
-  result.soak = max(puddle.z, min((1.0 - tintTexel.a) * (1.0 + 0.4 * pressedIn), 1.0));
+  let soaked = 1.0 - tintTexel.a;
+  var pressedIn = 0.0;
+  if (soaked > 0.0 && terrain.deformMap.x > 0.5) {
+    pressedIn = clamp(-deformAt(world) * 5.0, 0.0, 1.0);
+  }
+  result.soak = max(puddle.z, min(soaked * (1.0 + 0.4 * pressedIn), 1.0));
   return result;
 }
 

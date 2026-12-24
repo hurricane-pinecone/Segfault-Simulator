@@ -1,11 +1,13 @@
 #include "../testHarness.h"
 #include "engine/core/animation/animation.h"
 #include "engine/core/logger/logger.h"
+#include "engine/core/rendering/groundMarks.h"
 #include "engine/core/rendering/materialGraphCompiler.h"
 #include "engine/core/rendering/meshPrimitives.h"
 #include "engine/core/rendering/sky.h"
 #include "engine/core/rendering/sunShadow.h"
 #include "engine/core/rendering/terrain.h"
+#include "engine/core/rendering/terrainDeformation.h"
 #include "engine/core/util/debugFeatures.h"
 #include "engine/webgpu/webGpuContext.h"
 #include "engine/webgpu/webGpuRenderer.h"
@@ -26,6 +28,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace sfs;
@@ -738,39 +741,6 @@ int main()
       CHECK(red(withBloom, outside, middle) > 10);
       CHECK(red(withBloom, middle, middle) == 255);
       CHECK(red(without, middle, middle) == 255);
-
-      // The material's Bloom: 0, as bright but no glow around it; 3, more.
-      const auto withAmount = [&](float amount)
-      {
-        graph::Graph tuned = g;
-        tuned.find(out)->inputs[graph::kBloom] = glm::vec4(amount);
-        const MaterialHandle material = harness.renderer.createMaterial(
-            graphMaterial(tuned, AlphaMode::Opaque));
-        const std::vector<uint8_t> pixels = drawPlane(
-            harness,
-            plane,
-            material,
-            0.0f,
-            [](FrameParams& frame)
-            {
-              frame.lighting.skyColor = glm::vec3(0.0f);
-              frame.bloom.intensity = 0.3f;
-            },
-            patch);
-        harness.renderer.destroyMaterial(material);
-        return pixels;
-      };
-      const std::vector<uint8_t> none = withAmount(0.0f),
-                                 more = withAmount(3.0f);
-      CHECK(!none.empty() && !more.empty());
-
-      if (!none.empty() && !more.empty())
-      {
-        CHECK(red(none, outside, middle) == 0);
-        CHECK(red(none, middle, middle) == 255);
-        CHECK(red(more, outside, middle) >
-              red(withBloom, outside, middle) + 10);
-      }
     }
 
     harness.renderer.destroyMaterial(glowing);
@@ -796,58 +766,6 @@ int main()
           std::abs(spread.g - still.g) <= 6 &&
           std::abs(spread.b - still.b) <= 6);
     harness.renderer.destroyMaterial(plain);
-    CHECK(reportErrors());
-  }
-
-  TEST("with SFS_BLOOM_FROM_SCENE, bloom should spread the scene's light, "
-       "drawn without a glow target")
-  if (debugFeatures::compiled())
-  {
-    Harness fromScene(context);
-    const bool made = initializeWith(fromScene, "SFS_BLOOM_FROM_SCENE", "1");
-    CHECK(made);
-
-    if (made)
-    {
-      // As the bloom test's patch, glowing at 4 x white, but with the
-      // material's Bloom 0: the scene's light blooms whatever it says.
-      const MeshHandle plane =
-          fromScene.renderer.createMesh(meshes::plane({2.0f, 2.0f}));
-      graph::Graph g;
-      const graph::NodeId out = g.add(std::string(graph::kOutputType), {});
-      g.find(out)->inputs[graph::kBaseColor] = glm::vec4(0.0f);
-      g.find(out)->inputs[graph::kEmission] = glm::vec4(4.0f);
-      g.find(out)->inputs[graph::kBloom] = glm::vec4(0.0f);
-      const MaterialHandle glowing = fromScene.renderer.createMaterial(
-          graphMaterial(g, AlphaMode::Opaque));
-      MeshInstance patch;
-      patch.model = glm::scale(glm::mat4(1.0f), glm::vec3(0.15f));
-      const std::vector<uint8_t> pixels = drawPlane(
-          fromScene,
-          plane,
-          glowing,
-          0.0f,
-          [](FrameParams& frame)
-          {
-            frame.lighting.skyColor = glm::vec3(0.0f);
-            frame.bloom.intensity = 0.3f; // a strong glow
-          },
-          patch);
-      CHECK(!pixels.empty());
-
-      if (!pixels.empty())
-      {
-        const int middle = SIZE.x / 2, outside = middle + SIZE.x * 15 / 100;
-        const auto red = [&](int x, int y)
-        { return int(pixels[(std::size_t(y) * SIZE.x + x) * 4]); };
-        CHECK(red(middle, middle) == 255);
-        CHECK(red(outside, middle) > 10);
-      }
-
-      fromScene.renderer.destroyMaterial(glowing);
-      fromScene.renderer.destroyMesh(plane);
-    }
-
     CHECK(reportErrors());
   }
 
@@ -947,6 +865,16 @@ int main()
     CHECK(shown(0.045f, true, 0.0f) < shown(0.045f, true, 0.5f));
     // Past its limit, still dark.
     CHECK(shown(0.002f, true) < grey18 / 2);
+
+    // Each frame meters its own picture: nothing of the ones before is left in
+    // its counts, however many there were.
+    int strayed = 0;
+
+    for (int frame = 0; frame < 20; ++frame)
+      if (std::abs(shown(frame % 2 == 0 ? 1.44f : 0.045f, true) - grey18) >= 8)
+        ++strayed;
+
+    CHECK(strayed == 0);
     CHECK(reportErrors());
   }
 
@@ -1307,7 +1235,9 @@ int main()
   }
 
   TEST("grass should stand up, sway in the wind, lie flat where trampled, and "
-       "stop at its distance")
+       "stop at its distance, one by one, in tufts and in patches")
+  for (const auto& [perTuft, patches] :
+       {std::pair(1, 0.0f), std::pair(8, 0.0f), std::pair(1, 0.3f)})
   {
     // A 2 x 2 lawn seen from the side, low down, against a black sky.
     const MeshData lawn = meshes::plane({2.0f, 2.0f});
@@ -1326,6 +1256,7 @@ int main()
     const MaterialHandle material = harness.renderer.createMaterial(green);
 
     glm::mat4 viewProjection(1.0f);
+    float heightShading = 0.5f;
     // `box`: the view's left, right, bottom and top.
     const auto draw = [&](float wind,
                           float drawDistance,
@@ -1336,7 +1267,11 @@ int main()
                              look,
                              plane,
                              glm::mat4(1.0f),
-                             {.density = 300.0f, .height = 0.3f},
+                             {.density = 300.0f,
+                              .height = 0.3f,
+                              .heightPatches = patches,
+                              .heightShading = heightShading,
+                              .bladesPerTuft = perTuft},
                              0.0f,
                              drawDistance};
       return drawPlane(harness,
@@ -1388,6 +1323,28 @@ int main()
 
     const int upright = standing(still);
     CHECK(upright > 200);
+
+    // Blades are shaded by how far up the grass round them they are: the tips
+    // standing over its average height are lighter for it.
+    if (perTuft == 1)
+    {
+      const auto lightOver = [&](float shading)
+      {
+        heightShading = shading;
+        const std::vector<uint8_t> pixels = draw(0.0f, 40.0f, material);
+        const glm::vec4 clip =
+            viewProjection * glm::vec4(0.0f, 0.0f, 0.3f, 1.0f);
+        const int rowAt = int((0.5f - clip.y / clip.w * 0.5f) * SIZE.y);
+        int64_t sum = 0;
+
+        for (std::size_t i = 1; i < std::size_t(rowAt) * SIZE.x * 4; i += 4)
+          sum += pixels[i];
+
+        return sum;
+      };
+      CHECK(lightOver(1.0f) > lightOver(0.0f));
+      heightShading = 0.5f;
+    }
 
     // In a gale: blades lean over, a different picture.
     const std::vector<uint8_t> windy = draw(1.0f, 40.0f, material);
@@ -1480,6 +1437,85 @@ int main()
     harness.renderer.destroyGrass(grass);
     harness.renderer.destroyMaterial(graphLook);
     harness.renderer.destroyMaterial(material);
+    CHECK(reportErrors());
+  }
+
+  TEST("tufts of grass should keep off ground their maps keep bare, to the "
+       "blade")
+  {
+    // A 4 x 4 lawn from above, bare but for its left half, its blades wide
+    // (so their tufts are over a unit across), against a black sky.
+    const MeshData lawn = meshes::plane({4.0f, 4.0f});
+    std::vector<glm::vec3> positions;
+
+    for (const MeshVertex& vertex : lawn.vertices)
+      positions.push_back(vertex.position);
+
+    const GrassHandle grass = harness.renderer.createGrass(
+        GrassGround::build(positions, lawn.indices, glm::mat4(1.0f)));
+    const MeshHandle plane = harness.renderer.createMesh(lawn);
+    MeshMaterial black;
+    black.baseColor = {0.0f, 0.0f, 0.0f, 1.0f};
+    MeshMaterial green;
+    green.baseColor = {0.3f, 0.7f, 0.2f, 1.0f};
+    const MaterialHandle blackLook = harness.renderer.createMaterial(black);
+    const MaterialHandle greenLook = harness.renderer.createMaterial(green);
+    GrassMaps maps(
+        GrassGrid::over(glm::vec2(-2.0f), glm::vec2(2.0f), 0.05f, 1024));
+
+    for (int y = 0; y < maps.grid().size.y; ++y)
+      for (int x = maps.grid().size.x / 2; x < maps.grid().size.x; ++x)
+        maps.set(GrassMaps::Bounds, x, y, 0.0f);
+
+    std::vector<uint8_t> shape, data;
+    maps.pixels({0, 0}, maps.grid().size, shape, data);
+    harness.renderer.updateGrassMaps(
+        grass,
+        GrassMapsImage{maps.grid(), {0, 0}, maps.grid().size, shape, data});
+    const GrassBatch batch{grass,
+                           greenLook,
+                           plane,
+                           glm::mat4(1.0f),
+                           {.density = 300.0f,
+                            .height = 0.05f,
+                            .width = 0.12f,
+                            .bladesPerTuft = 8},
+                           1.0f,
+                           40.0f};
+    const std::vector<uint8_t> pixels =
+        drawPlane(harness,
+                  plane,
+                  blackLook,
+                  0.0f,
+                  [](FrameParams& frame) { frame.bloom.enabled = false; },
+                  {},
+                  {},
+                  {&batch, 1});
+    CHECK(!pixels.empty());
+
+    if (!pixels.empty())
+    {
+      int grown = 0;
+      int over = 0;
+
+      for (int y = 0; y < SIZE.y; ++y)
+        for (int x = 0; x < SIZE.x; ++x)
+        {
+          const glm::ivec3 pixel = pixelAt(pixels, x, y);
+          const bool green = pixel.g > pixel.r + 15;
+          grown += green && x < SIZE.x / 2;
+          // (A blade is as wide as a few pixels, and leans.)
+          over += green && x > SIZE.x * 5 / 8;
+        }
+
+      CHECK(grown > 200);
+      CHECK(over == 0);
+    }
+
+    harness.renderer.destroyGrass(grass);
+    harness.renderer.destroyMaterial(blackLook);
+    harness.renderer.destroyMaterial(greenLook);
+    harness.renderer.destroyMesh(plane);
     CHECK(reportErrors());
   }
 
@@ -1742,6 +1778,66 @@ int main()
     harness.renderer.destroyGrass(grass);
     harness.renderer.destroyMaterial(greyLook);
     harness.renderer.destroyMaterial(dataLook);
+    CHECK(reportErrors());
+  }
+
+  TEST("grass lit at its blades' vertices should be as bright as lit at each "
+       "point")
+  {
+    // Short grass (so none of it's in the nearest list) over a plane, in the
+    // same colour: opaque, lit at its vertices; masked, at each point.
+    const MeshData lawn = meshes::plane({2.0f, 2.0f});
+    std::vector<glm::vec3> positions;
+
+    for (const MeshVertex& vertex : lawn.vertices)
+      positions.push_back(vertex.position);
+
+    const GrassHandle grass = harness.renderer.createGrass(
+        GrassGround::build(positions, lawn.indices, glm::mat4(1.0f)));
+    const MeshHandle plane = harness.renderer.createMesh(lawn);
+    MeshMaterial grey;
+    grey.baseColor = {0.5f, 0.5f, 0.5f, 1.0f};
+    const MaterialHandle greyLook = harness.renderer.createMaterial(grey);
+    graph::Graph g;
+    const graph::NodeId out = g.add(std::string(graph::kOutputType), {});
+    const graph::NodeId color = g.add("vertexColor", {});
+    g.connect(color, 0, out, graph::kBaseColor);
+
+    const auto brightness = [&](AlphaMode mode)
+    {
+      const MaterialHandle look =
+          harness.renderer.createMaterial(graphMaterial(g, mode));
+      const GrassBatch batch{grass,
+                             look,
+                             plane,
+                             glm::mat4(1.0f),
+                             {.density = 400.0f, .height = 0.15f},
+                             0.4f,
+                             40.0f};
+      const std::vector<uint8_t> pixels =
+          drawPlane(harness,
+                    plane,
+                    greyLook,
+                    0.0f,
+                    [](FrameParams& frame) { frame.bloom.enabled = false; },
+                    {},
+                    {},
+                    {&batch, 1});
+      double sum = 0.0;
+
+      for (std::size_t i = 1; i < pixels.size(); i += 4)
+        sum += pixels[i];
+
+      harness.renderer.destroyMaterial(look);
+      return sum / glm::max(double(pixels.size() / 4), 1.0);
+    };
+
+    const double atVertices = brightness(AlphaMode::Opaque);
+    const double atPoints = brightness(AlphaMode::Mask);
+    CHECK(atPoints > 5.0);
+    CHECK(std::abs(atVertices - atPoints) < 0.03 * atPoints);
+    harness.renderer.destroyGrass(grass);
+    harness.renderer.destroyMaterial(greyLook);
     CHECK(reportErrors());
   }
 
@@ -2959,6 +3055,103 @@ int main()
       harness.renderer.destroyMaterial(material);
     }
 
+    harness.renderer.destroyMesh(plane);
+    CHECK(reportErrors());
+  }
+
+  TEST("a deformed terrain should be cut out under its patch, and hidden by "
+       "the grass that covers it")
+  {
+    // A red 2 x 2 terrain seen from above against black: grass too short to
+    // see covers its left half (a little sparsely over part of it), and its
+    // patch (not drawn) cuts a hole in its right.
+    const MeshData lawn = meshes::plane({2.0f, 2.0f});
+    std::vector<glm::vec3> positions;
+
+    for (const MeshVertex& vertex : lawn.vertices)
+      positions.push_back(vertex.position);
+
+    const GrassGround ground =
+        GrassGround::build(positions, lawn.indices, glm::mat4(1.0f));
+    const GrassHandle grass = harness.renderer.createGrass(ground);
+    const MeshHandle plane = harness.renderer.createMesh(lawn);
+    auto red = std::make_shared<TextureData>();
+    red->width = red->height = 8;
+
+    for (int i = 0; i < 64; ++i)
+      red->rgba.insert(red->rgba.end(), {255, 0, 0, 255});
+
+    auto terrain = std::make_shared<TerrainMaterial>();
+    terrain->splat = blankSplat(16);
+    terrain->variation = 0.0f;
+    terrain->deformable = true;
+    terrain->layers.push_back({.baseTexture = red});
+    MeshMaterial look;
+    look.terrain = terrain;
+    MeshMaterial green;
+    green.baseColor = {0.1f, 0.8f, 0.1f, 1.0f};
+    const MaterialHandle terrainLook = harness.renderer.createMaterial(look);
+    const MaterialHandle greenLook = harness.renderer.createMaterial(green);
+    GrassMaps maps(ground.grid());
+
+    for (int y = 0; y < maps.grid().size.y; ++y)
+      for (int x = maps.grid().size.x / 2; x < maps.grid().size.x; ++x)
+        maps.set(GrassMaps::Coverage, x, y, 0.0f);
+
+    for (int y = maps.grid().size.y / 2; y < maps.grid().size.y; ++y)
+      for (int x = 0; x < maps.grid().size.x / 2; ++x)
+        maps.set(GrassMaps::Coverage, x, y, 0.96f);
+
+    std::vector<uint8_t> shape, data;
+    maps.pixels({0, 0}, maps.grid().size, shape, data);
+    harness.renderer.updateGrassMaps(
+        grass,
+        GrassMapsImage{maps.grid(), {0, 0}, maps.grid().size, shape, data});
+    TerrainDeformation deformation;
+    deformation.size = GroundMarks::WINDOW;
+    deformation.patchCenter = {0.5f, 0.0f};
+    deformation.patchHalf = 0.2f;
+    harness.renderer.setTerrainDeformation(terrainLook, deformation);
+    const GrassBatch batch{grass,
+                           greenLook,
+                           plane,
+                           glm::mat4(1.0f),
+                           {.density = 50.0f, .height = 0.001f},
+                           0.4f,
+                           40.0f};
+    const std::vector<uint8_t> pixels =
+        drawPlane(harness,
+                  plane,
+                  terrainLook,
+                  0.0f,
+                  [](FrameParams& frame)
+                  {
+                    frame.bloom.enabled = false;
+                    frame.lighting.ambient = 1.0f;
+                    frame.lighting.skyColor = glm::vec3(0.0f);
+                  },
+                  {},
+                  {},
+                  {&batch, 1});
+    CHECK(!pixels.empty());
+
+    if (!pixels.empty())
+    {
+      const glm::ivec3 covered = pixelAt(pixels, SIZE.x / 4, SIZE.y / 4);
+      const glm::ivec3 across = pixelAt(pixels, SIZE.x / 4, SIZE.y * 3 / 4);
+      const glm::ivec3 hole = pixelAt(pixels, SIZE.x * 3 / 4, SIZE.y / 2);
+      const glm::ivec3 bare = pixelAt(pixels, SIZE.x * 15 / 16, SIZE.y / 2);
+      CHECK(covered.g > covered.r + 40);
+      // None of the terrain shows through the sparser grass either.
+      CHECK(std::abs(across.r - covered.r) <= 2);
+      CHECK(std::abs(across.g - covered.g) <= 2);
+      CHECK(hole.r < 10 && hole.g < 10);
+      CHECK(bare.r > bare.g + 40);
+    }
+
+    harness.renderer.destroyGrass(grass);
+    harness.renderer.destroyMaterial(terrainLook);
+    harness.renderer.destroyMaterial(greenLook);
     harness.renderer.destroyMesh(plane);
     CHECK(reportErrors());
   }

@@ -13,9 +13,7 @@
 //
 // It writes the scene's HDR colour: lit surfaces stay within 0..1, but
 // emission and bright glints can go above, which is what blooms (see
-// post.wgsl, whose composite clamps to the target). And beside it, the light
-// that blooms: the colour x the material's Bloom, so a material can bloom more
-// or less than its brightness alone would.
+// post.wgsl, whose composite clamps to the target).
 
 struct VertexOut {
   // Invariant: grass's ground (meshGrass.wgsl's vs_ground) is the same mesh
@@ -556,12 +554,12 @@ fn shadePhysical(in: VertexOut, s: Surface, normal: vec3f, geometryNormal: vec3f
   let flash = lightningCloudsToward(in.worldPosition, normalize(mix(reflected, normal, roughness * roughness)));
   let reflection = (skyReflection(reflected, roughness) * ambient + flash) * (f0 * brdf.x + brdf.y) *
                    (horizon * horizon) * occlusion;
-  let glint = min(ggxSpecular(normal, toView, toSun, f0, roughness), vec3f(8.0)) * sun * (PI * visibility) +
-              pointLit.specular * lamp + strike.specular;
+  let sunGlint = min(ggxSpecular(normal, toView, toSun, f0, roughness), vec3f(8.0)) * sun * (PI * visibility);
+  let glint = sunGlint + pointLit.specular * lamp + strike.specular;
 
   let lightColor = albedo * (1.0 - metallic) * diffuse + reflection + glint +
                    max(s.emission, vec3f(0.0)) * (in.tint.rgb * lamp);
-  return Lit(lightColor, alpha, s.bloom);
+  return Lit(lightColor, alpha, albedo * (1.0 - metallic) * min(direct, diffuse) + sunGlint);
 }
 
 // How much of the sun's light a translucent surface (a leaf) lets through to
@@ -579,30 +577,22 @@ fn translucentLight(s: Surface, normal: vec3f, toView: vec3f) -> f32 {
   return s.translucency * (0.45 * behind + 1.6 * towardSun);
 }
 
-// The lit colour, and the light of it that blooms: the same, x the
-// material's Bloom (post.wgsl's prefilter reads it).
-struct LitOut {
-  @location(0) color: vec4f,
-  @location(1) glow: vec4f,
-}
-
-// A point's light, before the air between it and the camera: its colour,
-// alpha and the material's Bloom.
+// A point's light, before the air between it and the camera: its colour and
+// alpha, and how much of its colour is the sun's under a physical sky (none
+// told apart under a flat one).
 struct Lit {
   color: vec3f,
   alpha: f32,
-  bloom: f32,
+  sunlit: vec3f,
 }
 
-// A point's light seen through the air (airAt()), and the light of it that
-// blooms (glowing less, the more it's hidden).
-fn seenThrough(lit: Lit, air: Air) -> LitOut {
-  return LitOut(vec4f(lit.color * air.through + air.added, lit.alpha),
-                vec4f(lit.color * air.through * max(lit.bloom, 0.0), lit.alpha));
+// A point's light seen through the air (airAt()).
+fn seenThrough(lit: Lit, air: Air) -> vec4f {
+  return vec4f(lit.color * air.through + air.added, lit.alpha);
 }
 
 @fragment
-fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> LitOut {
+fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   // A back face (drawn only for a double-sided material) is lit as seen.
   // (Unless the surface's normals mean the same from either side.)
   var seen = in;
@@ -612,7 +602,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> LitOut {
 
 // A surface lit, as the lit pass's fragment stage (others build on it, as
 // grass's ground does).
-fn shade(in: VertexOut) -> LitOut {
+fn shade(in: VertexOut) -> vec4f {
   return shadeSeen(in, Found(airAt(in.worldPosition), -1.0, -1.0, true));
 }
 
@@ -637,7 +627,7 @@ fn sunAt(worldPosition: vec3f, geometryNormal: vec3f, found: Found) -> f32 {
 }
 
 // The same (shade()), with what was `found` elsewhere.
-fn shadeSeen(in: VertexOut, found: Found) -> LitOut {
+fn shadeSeen(in: VertexOut, found: Found) -> vec4f {
   // The surface first, where control flow is still uniform (it may sample
   // textures).
   var here = surfaceInput(in.uv, in.worldPosition, normalize(in.normal), in.vertexColor);
@@ -675,7 +665,15 @@ fn shadeSeen(in: VertexOut, found: Found) -> LitOut {
   if (air.through.x < 0.0) {
     air = airAt(in.worldPosition);
   }
+  return seenThrough(shadeSurface(in, s, geometryNormal, bumped, alpha, found), air);
+}
 
+// A surface (`s`, its normal `bumped` in the world), lit, as shadeSeen() has
+// it before the air: all it takes from its material is in `s`, and nothing here needs a
+// fragment's neighbours, so a vertex can be lit by it too (in.clip.xy its
+// pixel).
+fn shadeSurface(in: VertexOut, s: Surface, geometryNormal: vec3f, bumped: vec3f, alpha: f32,
+                found: Found) -> Lit {
   let metallic = clamp(s.metallic, 0.0, 1.0);
   // Wet from the rain: darker, glossier, and where water stands on it
   // smooth and rippled.
@@ -706,9 +704,8 @@ fn shadeSeen(in: VertexOut, found: Found) -> LitOut {
   let occlusion = screen.x * (1.0 - shut);
   let sunShut = 1.0 - shut * 0.5;
   if (frame.skyMode.x > 0.5) {
-    return seenThrough(shadePhysical(in, s, normal, geometryNormal, albedo, metallic, roughness, alpha,
-                                     occlusion, screen.y * sunShut, found),
-                       air);
+    return shadePhysical(in, s, normal, geometryNormal, albedo, metallic, roughness, alpha, occlusion,
+                         screen.y * sunShut, found);
   }
 
   let toSun = frame.sunDirection.xyz;
@@ -782,5 +779,5 @@ fn shadeSeen(in: VertexOut, found: Found) -> LitOut {
 
   // Emission is light of its own: unaffected by the scene's.
   let lightColor = albedo * (1.0 - metallic) * total + reflection + glint + max(s.emission, vec3f(0.0)) * in.tint.rgb;
-  return seenThrough(Lit(lightColor, alpha, s.bloom), air);
+  return Lit(lightColor, alpha, vec3f(0.0));
 }

@@ -203,8 +203,8 @@ private:
     // parts out by it: their shadows change every frame).
     bool timed = false;
     // (One for each GrassDraw.)
-    mutable std::array<wgpu::RenderPipeline, 6> grass;
-    mutable std::array<bool, 6> grassBroken{};
+    mutable std::array<wgpu::RenderPipeline, 8> grass;
+    mutable std::array<bool, 8> grassBroken{};
     // Its depth and normals, for ambient occlusion: built the first time a
     // frame has it.
     mutable wgpu::RenderPipeline depthNormals;
@@ -303,8 +303,9 @@ private:
     bool placed = false; // this frame: its draw's uniforms (for its ground)
     bool groundPlaced = false; // likewise, kept for a camera feed's ground
     std::unique_ptr<Feed> feed;
-    bool casts = false;    // this frame: its blades into the sun's shadow
-    uint32_t castInto = 0; // the cascades they're drawn into so far (bits)
+    bool casts = false;      // this frame: its blades into the sun's shadow
+    uint32_t castInto = 0;   // the cascades they're drawn into so far (bits)
+    uint8_t groundDrawn = 0; // which of its ground is (a bit a GrassDraw)
   };
 
   // A material on the GPU: its surface, its parameters, and the bind group
@@ -312,6 +313,9 @@ private:
   struct GpuMaterial
   {
     AlphaMode alphaMode = AlphaMode::Opaque;
+    // Whether an opaque one has holes (a deformed terrain, where its patch is
+    // drawn instead): lit as masked sections are (see cutOutPipeline()).
+    bool cutOut = false;
     bool doubleSided = false; // back faces drawn too
     std::shared_ptr<const Surface> surface;
     wgpu::Buffer uniforms;
@@ -552,8 +556,8 @@ private:
                       WGPUBindGroup bindings,
                       bool blend);
   void encodeBloom();
-  // Depth of field, if the frame has it: whether it ran.
-  bool encodeDepthOfField();
+  // Depth of field, if the frame has it, laid over the scene in place.
+  void encodeDepthOfField();
   // Grass: its bindings (after a texture or the blades change), the
   // pipeline a surface draws it with (null if it doesn't build), growing the
   // frame's blades (a compute pass, before the lit pass), and drawing them.
@@ -589,16 +593,26 @@ private:
   // What a grass pipeline draws: the ground under it, its nearest list of
   // blades (which find the air at their vertices, see meshGrass.wgsl), or
   // the others; the blades' depth alone (their pre-pass), and the two lists
-  // again lit only where their depth is that (equal, writing none).
+  // again lit only where their depth is that (equal, writing none);
+  // the others lit at their vertices (meshGrassVertexLit.wgsl).
+  // The ground's drawn after the terrain under it; the lit pass first draws
+  // the depth of what's wholly covered (see meshGrass.wgsl's fs_covered()).
   enum class GrassDraw
   {
     Ground,
+    CoveredGround,
     NearBlades,
     Blades,
     Depth,
     NearBladesEqual,
     BladesEqual,
+    VertexLitBlades,
   };
+  // How a list of blades is lit with a material: the nearest at each point, the
+  // others at their vertices, where the material can be (`equal`: after a
+  // depth pre-pass, at each point).
+  GrassDraw
+  bladesDraw(const GpuMaterial& material, std::size_t list, bool equal) const;
   WGPURenderPipeline grassPipeline(const Surface& surface, GrassDraw draw);
   // Ambient occlusion (and contact shadows, worked out with it): whether this
   // frame has it (its passes and targets made, the lit bindings pointed at
@@ -632,7 +646,11 @@ private:
   std::optional<GpuMaterial> makeStainMaterial(const MeshMaterial& material);
   // The pipeline stamping stains (built the first time; null if it doesn't).
   WGPURenderPipeline stainStampPipeline();
-  void encodeGrass(WGPURenderPassEncoder pass);
+  void encodeGrassBlades(WGPURenderPassEncoder pass);
+  void encodeGrassGround(WGPURenderPassEncoder pass, GrassDraw part);
+  // Whether a lit draw is a terrain's: drawn last of the opaque things, as
+  // they and its grass hide most of it and it's the dearest to shade.
+  bool drawsTerrain(const Draw& draw) const;
   // The frame's grass into the sun's shadow map being drawn (group 0 bound at
   // `offset`, the map's).
   void encodeGrassShadows(WGPURenderPassEncoder pass,
@@ -746,16 +764,10 @@ private:
   // anti-aliasing is on whatever the frame says (SFS_SCENE_SAMPLES=1).
   uint32_t m_sampleCount = 4;
   bool m_taaForced = false;
-  // Whether the lit pass draws the light that blooms beside the scene (its
-  // second target); without it (SFS_BLOOM_FROM_SCENE) bloom takes the scene's
-  // light, whatever its materials say.
-  bool m_glowTarget = true;
   // The meshes SFS_RAIN_MAP_EXCLUDE and SFS_FAR_CASCADES_EXCLUDE leave out
   // (globs of their names).
   std::vector<std::string> m_rainMapExcluded;
   std::vector<std::string> m_farCascadesExcluded;
-  // The lit pass's colour targets: the scene, and the glow while it has one.
-  uint32_t litTargets() const { return m_glowTarget ? 2u : 1u; }
   // Whether the device can draw the lit pass's colour and depth formats with
   // `samples` samples a pixel.
   bool sampleCountWorks(uint32_t samples) const;
@@ -1060,17 +1072,12 @@ private:
   // The lit scene, HDR (emission and glints can go above 1).
   wgpu::Texture m_scene;
   wgpu::TextureView m_sceneView;
-  // The light of it that blooms: the scene x each material's Bloom.
-  wgpu::Texture m_glowSource;
-  wgpu::TextureView m_glowSourceView;
-  // The lit pass's multisampled targets, resolved into the two above.
+  // The lit pass's multisampled target, resolved into it.
   wgpu::Texture m_sceneSamples;
   wgpu::TextureView m_sceneSamplesView;
-  wgpu::Texture m_glowSamples;
-  wgpu::TextureView m_glowSamplesView;
 
   // Bloom: level 0 half the viewport, each next half again. A level's `down`
-  // bindings read the one above (level 0's, the light that blooms); its `up`
+  // bindings read the one above (level 0's, the scene); its `up`
   // ones read the one below, to add onto it.
   struct BloomLevel
   {
@@ -1116,8 +1123,7 @@ private:
   std::size_t m_uiCapacity = 0;
 
   // Depth of field (postFocus.wgsl): its passes, in the order they're drawn,
-  // each into its own target; the last's is the scene with the blur laid over
-  // it (what the composite reads then, by m_compositeFocusBindings).
+  // each into its own target but the last, which lays the blur over the scene.
   enum FocusStep : std::size_t
   {
     FocusPrepare,
@@ -1137,13 +1143,12 @@ private:
   };
   std::array<FocusPass, FocusStepCount> m_focus;
   wgpu::Buffer m_focusParams;
-  wgpu::BindGroup m_compositeFocusBindings;
   // Auto exposure: its correction (one pixel, what the composite reads), and
   // last frame's (what metering eases from).
   std::array<wgpu::Texture, 2> m_exposure;
   std::array<wgpu::TextureView, 2> m_exposureView;
   wgpu::BindGroupLayout m_exposureLayout;
-  wgpu::RenderPipeline m_exposurePipeline;
+  wgpu::ComputePipeline m_exposurePipeline;
   wgpu::Buffer m_exposureParams;
   wgpu::BindGroup m_exposureBindings;
   std::optional<std::chrono::steady_clock::time_point> m_exposureTime;
@@ -1161,7 +1166,6 @@ private:
   std::optional<glm::mat4> m_taaPrevious;
   glm::mat4 m_jitteredViewProjection{1.0f};
   wgpu::BindGroupLayout m_focusLayout;
-  bool m_focused = false; // this frame went through depth of field
 
   // Ambient occlusion (meshDepthNormals.wgsl, ambientOcclusion.wgsl), at half
   // the viewport's size: what's drawn opaque (normals and depth, and a depth
@@ -1387,7 +1391,7 @@ private:
 
   // This frame's camera feed (beginFeed()): its view, its picture (id, size)
   // and its draws; its targets (multisampled as the lit pass's pipelines
-  // are; the glow's only drawn into), uniforms, instances, light clusters
+  // are), uniforms, instances, light clusters
   // and bindings (the lit pass's, but for these).
   std::optional<FeedView> m_feed;
   uint32_t m_feedInto = 0;
@@ -1399,8 +1403,6 @@ private:
     wgpu::TextureView depthView;
     wgpu::Texture samples; // the scene's, multisampled (none with one sample)
     wgpu::TextureView samplesView;
-    wgpu::Texture glow;
-    wgpu::TextureView glowView;
     wgpu::Texture scene; // resolved, what the composite reads
     wgpu::TextureView sceneView;
   };

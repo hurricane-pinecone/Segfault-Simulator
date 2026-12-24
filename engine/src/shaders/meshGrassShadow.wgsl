@@ -26,7 +26,8 @@ struct SunCascade {
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4f {
-  let grown = blades[casters[instance]];
+  let perTuft = u32(grass.blade.z);
+  let grown = blades[casters[instance / perTuft]];
   let pressed = textureSampleLevel(trampleMap, trampleSampler,
                                    (grown.root.xy - grass.trample.xy) * grass.trample.zw, 0.0);
   let b = bladeAt(grown, grass.blade.x, pressed);
@@ -35,8 +36,16 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
   let row = min(index / 2u, 2u);
   let t = f32(row) * 0.5;
   let side = select(f32(index % 2u) * 2.0 - 1.0, 0.0, index >= 4u);
-  let center = bladeCenter(b, t);
-  let along = bladeAlong(b, t);
+  // Which of its tuft's it is.
+  var up = t;
+  var aside = 0.0;
+  if (perTuft > 1u) {
+    let one = tuftBlade(grown.look.z, instance % perTuft);
+    up = t * one.tall * select(0.0, 1.0, tuftBladeStands(grown.look.z, instance % perTuft));
+    aside = tuftAcross(one.middle + one.drift * t * t, b.width);
+  }
+  let center = bladeCenter(b, up) + b.across * aside;
+  let along = bladeAlong(b, up);
 
   // Across it, square to the sun (its own across, where it points at it).
   let toSun = frame.sunDirection.xyz;

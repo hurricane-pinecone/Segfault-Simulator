@@ -81,6 +81,16 @@ public:
   /** The band inside its edge where it hands over to parallax, world units. */
   static constexpr float PATCH_BAND = 4.0f;
   /**
+   * The patch is drawn while its finest triangles are this many pixels across
+   * or more: smaller ones cost far more than they show.
+   */
+  static constexpr float PATCH_LEAST_PIXELS = 3.0f;
+  /**
+   * And shows all its displacement from this many: between the two it hands
+   * over to parallax.
+   */
+  static constexpr float PATCH_FULL_PIXELS = 6.0f;
+  /**
    * The farthest its centre goes from the camera, world units, besides how
    * high up the camera is.
    */
@@ -169,6 +179,11 @@ private:
   // Where the patch goes this frame (world XY), from the camera over `ground`.
   static glm::vec2 patchCenterFor(const Camera& camera,
                                   const GroundSurface& ground);
+  // How much of the patch's displacement shows (0..1), by how many pixels
+  // across its finest triangles are from the camera: 0, and it isn't drawn.
+  static float patchShownFrom(const RenderContext& context,
+                              const GroundSurface& ground,
+                              glm::vec2 patchCenter);
   // Adds a vertex of the patch to `mesh`: at `at`, its stitch (uv), and the
   // spacing it's smoothed over (its normal's length; down for the skirt).
   static uint32_t patchVertex(MeshData& mesh,

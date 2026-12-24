@@ -25,11 +25,6 @@ fn vs_main(@builtin(vertex_index) index: u32) -> BackgroundOut {
   return out;
 }
 
-struct SkyOut {
-  @location(0) color: vec4f,
-  @location(1) glow: vec4f,
-}
-
 // A hash of a cell, 0..1.
 fn cellHash(cell: vec2f) -> f32 {
   let p = fract(cell * vec2f(0.1031, 0.1030));
@@ -38,7 +33,7 @@ fn cellHash(cell: vec2f) -> f32 {
 }
 
 @fragment
-fn fs_main(in: BackgroundOut) -> SkyOut {
+fn fs_main(in: BackgroundOut) -> @location(0) vec4f {
   // The view ray through this pixel.
   let near = frame.inverseViewProjection * vec4f(in.ndc, 0.0, 1.0);
   let far = frame.inverseViewProjection * vec4f(in.ndc, 1.0, 1.0);
@@ -131,5 +126,5 @@ fn fs_main(in: BackgroundOut) -> SkyOut {
   // the sky already).
   let fog = fogTo(frame.cameraPosition.xyz + direction * frame.fogLight.w);
   color = color * fog.a + fog.rgb;
-  return SkyOut(vec4f(color, 1.0), vec4f(color, 1.0));
+  return vec4f(color, 1.0);
 }

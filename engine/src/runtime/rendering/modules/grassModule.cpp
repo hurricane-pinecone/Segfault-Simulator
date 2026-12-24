@@ -135,20 +135,27 @@ void GrassModule::computeCommands(const RenderContext& /*context*/)
     if (!material.valid())
       material = m_defaultMaterial;
 
-    m_commands.push_back(GrassDrawCommand{
-        patch->gpu,
-        material,
-        MeshHandle{patch->mesh},
-        patch->model,
-        {grass.density, grass.height, grass.heightVariation, grass.width},
-        grass.stiffness,
-        grass.drawDistance,
-        grass.castsShadows,
-        grass.selfShadow,
-        meshRenderer.materials.empty()
-            ? MaterialHandle{}
-            : m_meshes->material(meshRenderer.materials[0]),
-        patch->vigour});
+    m_commands.push_back(
+        GrassDrawCommand{patch->gpu,
+                         material,
+                         MeshHandle{patch->mesh},
+                         patch->model,
+                         {.density = grass.density,
+                          .height = grass.height,
+                          .heightVariation = grass.heightVariation,
+                          .heightPatches = grass.heightPatches,
+                          .heightPatchSize = grass.heightPatchSize,
+                          .heightShading = grass.heightShading,
+                          .width = grass.width,
+                          .bladesPerTuft = grass.bladesPerTuft},
+                         grass.stiffness,
+                         grass.drawDistance,
+                         grass.castsShadows,
+                         grass.selfShadow,
+                         meshRenderer.materials.empty()
+                             ? MaterialHandle{}
+                             : m_meshes->material(meshRenderer.materials[0]),
+                         patch->vigour});
   }
 }
 

@@ -231,7 +231,8 @@ GrassTileCache::plan(const GrassGrowUniforms& grow, uint64_t frame, bool debug)
                   glm::vec4(grow.shape.x, grow.shape.y, 0.0f, grow.shape.w),
                   grow.ground,
                   grow.groundSize,
-                  grow.maps};
+                  grow.maps,
+                  grow.patches};
 
   if (now != m_for)
   {
@@ -312,8 +313,8 @@ GrassTileCache::plan(const GrassGrowUniforms& grow, uint64_t frame, bool debug)
       {
         const glm::vec3 bladesMiddle =
             middle + glm::vec3(0, 0, tallest * 0.25f);
-        const glm::vec3 bladesHalf =
-            half + glm::vec3(0, 0, tallest * 0.25f) + 1.2f * tallest;
+        const glm::vec3 bladesHalf = half + glm::vec3(0, 0, tallest * 0.25f) +
+                                     1.2f * tallest + grow.tufts.z;
         bool all = true;
 
         for (std::size_t p = 0; p < planes.size(); ++p)

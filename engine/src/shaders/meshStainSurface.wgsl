@@ -57,7 +57,6 @@ fn surface(in: SurfaceIn) -> Surface {
   result.normal = normalize(vec3f(-slopeU * height, slopeV * height, 1.0));
   result.emission = vec3f(0.0);
   result.alphaClip = 0.0;
-  result.bloom = 1.0;
   return result;
 }
 

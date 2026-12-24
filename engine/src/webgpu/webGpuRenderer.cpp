@@ -229,8 +229,10 @@ wgpu::BindGroupLayout graphMaterialLayout(WGPUDevice device,
                                           std::size_t textureCount)
 {
   std::vector<WGPUBindGroupLayoutEntry> entries;
-  entries.push_back(wgpu::storageEntry(
-      0, WGPUShaderStage_Fragment, WGPUBufferBindingType_Uniform));
+  entries.push_back(
+      wgpu::storageEntry(0,
+                         WGPUShaderStage_Vertex | WGPUShaderStage_Fragment,
+                         WGPUBufferBindingType_Uniform));
 
   for (std::size_t i = 0; i < textureCount; ++i)
   {
@@ -499,12 +501,6 @@ bool WebGpuRenderer::initialize()
   }
 
   m_capabilities.antiAliasing = m_sampleCount > 1;
-  m_glowTarget = !debugFeatures::flag("SFS_BLOOM_FROM_SCENE");
-
-  if (!m_glowTarget)
-    LOG_INFO("Drawing no glow target: bloom takes the scene's light "
-             "(SFS_BLOOM_FROM_SCENE)");
-
   m_rainMapExcluded =
       meshPatterns(debugFeatures::environment("SFS_RAIN_MAP_EXCLUDE"));
   m_farCascadesExcluded =
@@ -2649,6 +2645,24 @@ void WebGpuRenderer::drawGrass(const GrassBatch& batch)
   }
 }
 
+WebGpuRenderer::GrassDraw
+WebGpuRenderer::bladesDraw(const GpuMaterial& material,
+                           std::size_t list,
+                           bool equal) const
+{
+  if (list == 0)
+    return equal ? GrassDraw::NearBladesEqual : GrassDraw::NearBlades;
+
+  if (equal)
+    return GrassDraw::BladesEqual;
+
+  // (Counting the fragments shaded needs them shaded.)
+  const bool counted = m_grassStats && m_grassStats->pixels;
+  const bool atVertices = !counted && material.alphaMode == AlphaMode::Opaque &&
+                          shaders::surfaceFitsVertices(material.surface->wgsl);
+  return atVertices ? GrassDraw::VertexLitBlades : GrassDraw::Blades;
+}
+
 WGPURenderPipeline WebGpuRenderer::grassPipeline(const Surface& surface,
                                                  GrassDraw draw)
 {
@@ -2658,24 +2672,28 @@ WGPURenderPipeline WebGpuRenderer::grassPipeline(const Surface& surface,
   if (built || broken)
     return built.get();
 
-  const bool ground = draw == GrassDraw::Ground;
+  const bool covered = draw == GrassDraw::CoveredGround;
+  const bool ground = covered || draw == GrassDraw::Ground;
   const bool depthOnly = draw == GrassDraw::Depth;
   const bool equal =
       draw == GrassDraw::NearBladesEqual || draw == GrassDraw::BladesEqual;
   const WGPUDevice device = m_context.device();
-  static constexpr std::array<const char*, 6> DRAWS = {"ground",
+  static constexpr std::array<const char*, 8> DRAWS = {"ground",
+                                                       "covered ground",
                                                        "near blades",
                                                        "blades",
                                                        "depth",
                                                        "near blades (equal)",
-                                                       "blades (equal)"};
+                                                       "blades (equal)",
+                                                       "vertex-lit blades"};
   const std::string label =
       surface.name + " surface: grass " + DRAWS[std::size_t(draw)];
   ValidationScope scope(m_context);
 
   const wgpu::ShaderModule module(wgpu::makeShader(
       device,
-      shaders::meshPass(surface.wgsl, shaders::litPass(shaders::grassPass()))
+      shaders::meshPass(
+          surface.wgsl, shaders::litPass(shaders::grassPass(surface.wgsl)))
           .c_str(),
       (surface.name + " surface: grass").c_str()));
   const std::array<WGPUBindGroupLayout, 3> groups = {
@@ -2694,46 +2712,69 @@ WGPURenderPipeline WebGpuRenderer::grassPipeline(const Surface& surface,
   // their depth pre-pass (depth only, no fragment stage), blades are lit
   // only where their depth is equal to it (both invariant: see BladeOut),
   // so each pixel shades just the nearest.
-  const WGPUDepthStencilState depth =
-      ground  ? depthState(false, WGPUCompareFunction_LessEqual)
-      : equal ? depthState(false, WGPUCompareFunction_Equal)
-              : depthState(true, WGPUCompareFunction_Less);
+  // Ground wholly covered writes its depth, alone: drawn before a terrain, it
+  // hides it there.
+  WGPUDepthStencilState depth = depthState(true, WGPUCompareFunction_Less);
+
+  if (ground)
+    depth = depthState(covered, WGPUCompareFunction_LessEqual);
+  else if (equal)
+    depth = depthState(false, WGPUCompareFunction_Equal);
+
   WGPUBlendState blending = {};
   blending.color = {WGPUBlendOperation_Add,
                     WGPUBlendFactor_SrcAlpha,
                     WGPUBlendFactor_OneMinusSrcAlpha};
   blending.alpha = {
       WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One};
-  std::array<WGPUColorTargetState, 2> colors{};
-
-  for (WGPUColorTargetState& color : colors)
-  {
-    color.format = SCENE_FORMAT;
-    color.writeMask =
-        depthOnly ? WGPUColorWriteMask_None : WGPUColorWriteMask_All;
-    color.blend = ground ? &blending : nullptr;
-  }
+  WGPUColorTargetState color = {};
+  color.format = SCENE_FORMAT;
+  color.writeMask =
+      depthOnly || covered ? WGPUColorWriteMask_None : WGPUColorWriteMask_All;
+  color.blend = ground && !covered ? &blending : nullptr;
 
   WGPUFragmentState fragment = {};
   fragment.module = module.get();
   // (Counting the fragments each pixel shades, when counting.)
   const bool counted = m_grassStats && m_grassStats->pixels;
-  fragment.entryPoint = wgpu::sv(ground      ? "fs_ground"
-                                 : depthOnly ? "fs_depth"
-                                 : counted   ? "fs_counted"
-                                             : "fs_blade");
-  fragment.targetCount = litTargets();
-  fragment.targets = colors.data();
+  const bool atItsVertices = draw == GrassDraw::VertexLitBlades;
+  const char* fragmentEntry = counted ? "fs_counted" : "fs_blade";
+  const char* vertexEntry = "vs_main";
+
+  if (ground)
+  {
+    fragmentEntry = covered ? "fs_covered" : "fs_ground";
+    vertexEntry = "vs_ground";
+  }
+  else if (depthOnly)
+  {
+    fragmentEntry = "fs_depth";
+    vertexEntry = "vs_depth";
+  }
+  else if (atItsVertices)
+  {
+    fragmentEntry = "fs_lit";
+    vertexEntry = "vs_lit";
+  }
+
+  fragment.entryPoint = wgpu::sv(fragmentEntry);
+  fragment.targetCount = 1;
+  fragment.targets = &color;
   // What its blades find at their vertices (GRASS_AT_VERTICES in
   // meshGrass.wgsl): the nearest the air and the clouds' shadow, the rest
   // the clouds' and, far off, the sun's.
+  const bool nearest =
+      draw == GrassDraw::NearBlades || draw == GrassDraw::NearBladesEqual;
   WGPUConstantEntry atVertices = {};
   atVertices.key = wgpu::sv("GRASS_AT_VERTICES");
-  atVertices.value =
-      draw == GrassDraw::NearBlades || draw == GrassDraw::NearBladesEqual ? 3.0
-                                                                          : 6.0;
+  atVertices.value = 6.0;
 
-  if (!ground && !depthOnly)
+  if (nearest)
+    atVertices.value = 3.0;
+  else if (atItsVertices)
+    atVertices.value = 7.0;
+
+  if (!ground && !depthOnly && !atItsVertices)
   {
     fragment.constantCount = 1;
     fragment.constants = &atVertices;
@@ -2743,16 +2784,17 @@ WGPURenderPipeline WebGpuRenderer::grassPipeline(const Surface& surface,
   WGPURenderPipelineDescriptor desc = {};
   desc.layout = layout.get();
   desc.vertex.module = module.get();
-  desc.vertex.entryPoint = wgpu::sv(ground      ? "vs_ground"
-                                    : depthOnly ? "vs_depth"
-                                                : "vs_main");
-  desc.vertex.constantCount = fragment.constantCount;
-  desc.vertex.constants = fragment.constants;
+  desc.vertex.entryPoint = wgpu::sv(vertexEntry);
 
   if (ground)
   {
     desc.vertex.bufferCount = 1; // the mesh's vertices, no instances
     desc.vertex.buffers = layouts.buffers.data();
+  }
+  else
+  {
+    desc.vertex.constantCount = depthOnly ? 0 : 1;
+    desc.vertex.constants = depthOnly ? nullptr : &atVertices;
   }
 
   desc.primitive.topology = ground ? WGPUPrimitiveTopology_TriangleList
@@ -2784,6 +2826,7 @@ void WebGpuRenderer::growGrass()
       grass->grown = grass->placed = grass->casts = false;
       grass->groundPlaced = false;
       grass->castInto = 0;
+      grass->groundDrawn = 0;
       grass->fromTiles = false;
       grass->builds = grass->tilesDrawn = 0;
     }
@@ -3584,17 +3627,16 @@ void WebGpuRenderer::findPuddles()
   wgpuComputePassEncoderRelease(pass);
 }
 
-void WebGpuRenderer::encodeGrass(WGPURenderPassEncoder pass)
+void WebGpuRenderer::encodeGrassBlades(WGPURenderPassEncoder pass)
 {
   for (const GrassBatch& batch : m_plan.grassDraws())
   {
     GpuGrass& grass = *m_grass[batch.grass.id - 1];
 
-    if (!grass.placed)
+    if (!grass.grown || m_grassGroundOnly)
       continue;
 
-    const bool grown = grass.grown;
-    grass.placed = grass.grown = false; // drawn once, though queued twice
+    grass.grown = false; // drawn once, though queued twice
     const uint32_t id = batch.material.id;
     const GpuMaterial* material =
         id > 0 && id <= m_materials.size() && m_materials[id - 1]
@@ -3612,7 +3654,6 @@ void WebGpuRenderer::encodeGrass(WGPURenderPassEncoder pass)
     // (m_grassPrepassLists), where blades are big enough on the screen that
     // shading them costs more than placing them again.
     const bool prepass =
-        grown && !m_grassGroundOnly &&
         material->alphaMode == AlphaMode::Opaque &&
         (m_grassPrepass > 0 || (m_grassPrepass < 0 && (m_grassFrame / 2) % 2));
     std::size_t depthLists = prepass ? m_grassPrepassLists : 0;
@@ -3622,14 +3663,11 @@ void WebGpuRenderer::encodeGrass(WGPURenderPassEncoder pass)
     // Each list's lit pipeline: equal to its depth, or as without it.
     std::array<WGPURenderPipeline, 3> lit = {};
 
-    for (std::size_t list = 0; list < lit.size() && grown; ++list)
+    for (std::size_t list = 0; list < lit.size(); ++list)
     {
       const bool equal = depthOnly && list < depthLists;
-      lit[list] = grassPipeline(
-          *material->surface,
-          list == 0
-              ? (equal ? GrassDraw::NearBladesEqual : GrassDraw::NearBlades)
-              : (equal ? GrassDraw::BladesEqual : GrassDraw::Blades));
+      lit[list] =
+          grassPipeline(*material->surface, bladesDraw(*material, list, equal));
 
       if (!lit[list] && equal) // (without it, as they're lit)
         depthLists = list;
@@ -3652,32 +3690,8 @@ void WebGpuRenderer::encodeGrass(WGPURenderPassEncoder pass)
       }
     }
 
-    // The ground, tinted where grass covers it.
-    const GpuMesh* mesh = findMesh(batch.mesh);
-    beginTimedSpan(pass, "lit: grass's ground");
-
-    if (const WGPURenderPipeline ground =
-            mesh ? grassPipeline(*material->surface, GrassDraw::Ground)
-                 : nullptr)
-    {
-      wgpuRenderPassEncoderSetPipeline(pass, ground);
-      wgpuRenderPassEncoderSetBindGroup(
-          pass, 1, material->bindings.get(), 0, nullptr);
-      wgpuRenderPassEncoderSetBindGroup(
-          pass, 2, grass.drawBindings[0].get(), 0, nullptr);
-      wgpuRenderPassEncoderSetVertexBuffer(
-          pass, 0, mesh->vertices.get(), 0, WGPU_WHOLE_SIZE);
-      wgpuRenderPassEncoderSetIndexBuffer(pass,
-                                          mesh->indices.get(),
-                                          WGPUIndexFormat_Uint32,
-                                          0,
-                                          WGPU_WHOLE_SIZE);
-      ++m_drawsEncoded;
-      wgpuRenderPassEncoderDrawIndexed(pass, mesh->indexCount, 1, 0, 0, 0);
-    }
-
     // The blades: the nearest list's finding the air at their vertices.
-    if (!lit[0] || !lit[1] || !lit[2] || m_grassGroundOnly)
+    if (!lit[0] || !lit[1] || !lit[2])
       continue;
 
     beginTimedSpan(pass, "lit: grass blades");
@@ -3710,6 +3724,59 @@ void WebGpuRenderer::encodeGrass(WGPURenderPassEncoder pass)
     }
 #endif
   }
+}
+
+void WebGpuRenderer::encodeGrassGround(WGPURenderPassEncoder pass,
+                                       GrassDraw part)
+{
+  beginTimedSpan(pass,
+                 part == GrassDraw::CoveredGround ? "lit: grass's ground depth"
+                                                  : "lit: grass's ground");
+
+  for (const GrassBatch& batch : m_plan.grassDraws())
+  {
+    GpuGrass& grass = *m_grass[batch.grass.id - 1];
+    const auto bit = static_cast<uint8_t>(1u << std::size_t(part));
+
+    if (!grass.placed || (grass.groundDrawn & bit))
+      continue;
+
+    grass.groundDrawn |= bit; // drawn once, though queued twice
+    const uint32_t id = batch.material.id;
+    const GpuMaterial* material =
+        id > 0 && id <= m_materials.size() && m_materials[id - 1]
+            ? &*m_materials[id - 1]
+            : nullptr;
+    const GpuMesh* mesh = findMesh(batch.mesh);
+
+    if (!mesh || !material || !material->surface)
+      continue;
+
+    const WGPURenderPipeline pipeline = grassPipeline(*material->surface, part);
+
+    if (!pipeline)
+      continue;
+
+    forgetBound(); // the mesh draws need their state setting again after
+    wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+    wgpuRenderPassEncoderSetBindGroup(
+        pass, 1, material->bindings.get(), 0, nullptr);
+    wgpuRenderPassEncoderSetBindGroup(
+        pass, 2, grass.drawBindings[0].get(), 0, nullptr);
+    wgpuRenderPassEncoderSetVertexBuffer(
+        pass, 0, mesh->vertices.get(), 0, WGPU_WHOLE_SIZE);
+    wgpuRenderPassEncoderSetIndexBuffer(
+        pass, mesh->indices.get(), WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+    ++m_drawsEncoded;
+    wgpuRenderPassEncoderDrawIndexed(pass, mesh->indexCount, 1, 0, 0, 0);
+  }
+}
+
+bool WebGpuRenderer::drawsTerrain(const Draw& draw) const
+{
+  const std::optional<GpuMesh>& mesh = m_meshes[draw.meshSlot];
+  return mesh && !mesh->sections->empty() &&
+         materialFor(*mesh, 0, draw).terrain != nullptr;
 }
 
 void WebGpuRenderer::encodeGrassShadows(WGPURenderPassEncoder pass,
@@ -3939,7 +4006,7 @@ void WebGpuRenderer::endFrame()
 
   step("gpu/lit", [&] { encodeLitPass(); });
   step("gpu/taa", [&] { encodeTaa(); });
-  step("gpu/depth of field", [&] { m_focused = encodeDepthOfField(); });
+  step("gpu/depth of field", [&] { encodeDepthOfField(); });
 
   if (m_plan.frame().bloom.enabled && !m_bloom.empty())
     step("gpu/bloom", [&] { encodeBloom(); });
@@ -4721,6 +4788,7 @@ WebGpuRenderer::makeTerrainMaterial(const MeshMaterial& material, uint32_t id)
                   std::move(deformGround),
                   std::move(paint)};
   gpu.terrain = material.terrain;
+  gpu.cutOut = terrain.deformable && deformationOf(id) != nullptr;
   return gpu;
 }
 
@@ -4914,45 +4982,42 @@ bool WebGpuRenderer::createPipelines()
     // placed), and its heights.
     // And the projected decals, and their atlas's images and normal maps
     // (read with the sky's sampler).
-    // And the grid of lit air (grass blades' vertices read it too).
+    // And the grid of lit air. All but the decals are read at vertices too:
+    // grass's far blades are lit there.
     std::array<WGPUBindGroupLayoutEntry, 18> entries{};
     entries[0] = uniformEntry;
-    // (Grass blades' vertices far off read the sun's shadow too.)
     entries[1].binding = 1;
     entries[1].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
     entries[1].texture.sampleType = WGPUTextureSampleType_Depth;
     entries[1].texture.viewDimension = WGPUTextureViewDimension_2D;
     entries[2].binding = 2;
-    // (Grass blades' vertices read the rain's overhead map with it too.)
     entries[2].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
     entries[2].sampler.type = WGPUSamplerBindingType_Comparison;
     entries[6].binding = 6;
-    entries[6].visibility = WGPUShaderStage_Fragment;
+    entries[6].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
     entries[6].texture.sampleType = WGPUTextureSampleType_Depth;
     entries[6].texture.viewDimension = WGPUTextureViewDimension_CubeArray;
 
     for (uint32_t binding = 3; binding <= 5; ++binding)
       entries[binding] =
           wgpu::storageEntry(binding,
-                             WGPUShaderStage_Fragment,
+                             WGPUShaderStage_Vertex | WGPUShaderStage_Fragment,
                              WGPUBufferBindingType_ReadOnlyStorage);
 
     for (const uint32_t binding : {7u, 9u, 10u})
     {
       entries[binding].binding = binding;
       entries[binding].visibility =
-          binding == 9 ? WGPUShaderStage_Vertex | WGPUShaderStage_Fragment
-                       : WGPUShaderStage_Fragment;
+          WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
       entries[binding].texture.sampleType = WGPUTextureSampleType_Float;
       entries[binding].texture.viewDimension = WGPUTextureViewDimension_2D;
     }
 
-    // (Grass blades' vertices read the sky with them too, for the air.)
     entries[8].binding = 8;
     entries[8].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
     entries[8].sampler.type = WGPUSamplerBindingType_Filtering;
     entries[11].binding = 11;
-    entries[11].visibility = WGPUShaderStage_Fragment;
+    entries[11].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
     entries[11].texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
     entries[11].texture.viewDimension = WGPUTextureViewDimension_2D;
     entries[12].binding = 12;
@@ -5632,21 +5697,16 @@ WebGpuRenderer::buildSurface(std::string name,
       blending.alpha = {
           WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One};
 
-      // The scene, and the light that blooms (see ensureTargets()).
-      std::array<WGPUColorTargetState, 2> colors{};
-
-      for (WGPUColorTargetState& color : colors)
-      {
-        color.format = SCENE_FORMAT;
-        color.writeMask = WGPUColorWriteMask_All;
-        color.blend = blend ? &blending : nullptr;
-      }
+      WGPUColorTargetState color = {};
+      color.format = SCENE_FORMAT;
+      color.writeMask = WGPUColorWriteMask_All;
+      color.blend = blend ? &blending : nullptr;
 
       WGPUFragmentState fragment = {};
       fragment.module = module.get();
       fragment.entryPoint = wgpu::sv("fs_main");
-      fragment.targetCount = litTargets();
-      fragment.targets = colors.data();
+      fragment.targetCount = 1;
+      fragment.targets = &color;
 
       WGPURenderPipelineDescriptor desc = {};
       desc.layout = layout.get();
@@ -5757,9 +5817,7 @@ void WebGpuRenderer::ensureTargets()
     return wgpu::TextureView(wgpuTextureCreateView(texture.get(), nullptr));
   };
   m_sceneView = colorTexture(m_sceneSize, m_scene);
-  m_glowSourceView = m_glowTarget ? colorTexture(m_sceneSize, m_glowSource)
-                                  : wgpu::TextureView();
-  // What the lit pass draws into, a few samples a pixel, resolved into those.
+  // What the lit pass draws into, a few samples a pixel, resolved into that.
   const auto multisampled = [&](wgpu::Texture& texture)
   {
     WGPUTextureDescriptor desc = {};
@@ -5775,8 +5833,6 @@ void WebGpuRenderer::ensureTargets()
     return wgpu::TextureView(wgpuTextureCreateView(texture.get(), nullptr));
   };
   m_sceneSamplesView = multisampled(m_sceneSamples);
-  m_glowSamplesView =
-      m_glowTarget ? multisampled(m_glowSamples) : wgpu::TextureView();
 
   // Bloom's levels, each half the last.
   m_bloom.clear();
@@ -5823,16 +5879,13 @@ void WebGpuRenderer::ensureTargets()
     return wgpu::BindGroup(wgpuDeviceCreateBindGroup(device, &desc));
   };
 
-  // Level 0 from the light that blooms, or without its target the scene.
-  const WGPUTextureView blooming =
-      m_glowTarget ? m_glowSourceView.get() : m_sceneView.get();
-
   for (std::size_t i = 0; i < m_bloom.size(); ++i)
   {
     BloomLevel& level = m_bloom[i];
-    level.down = bindings(i == 0 ? blooming : m_bloom[i - 1].view.get(),
-                          level.downParams,
-                          black->view.get());
+    level.down =
+        bindings(i == 0 ? m_sceneView.get() : m_bloom[i - 1].view.get(),
+                 level.downParams,
+                 black->view.get());
 
     if (i + 1 < m_bloom.size())
       level.up = bindings(
@@ -5850,10 +5903,11 @@ void WebGpuRenderer::ensureTargets()
   const glm::ivec2 half = glm::max(m_sceneSize / 2, glm::ivec2(1));
   const int tile = focusTileSize(m_sceneSize);
   const glm::ivec2 tiles = (half + tile - 1) / tile;
-  const std::array<glm::ivec2, FocusStepCount> focusSizes = {
-      half, tiles, tiles, half, half, m_sceneSize};
+  // (The last lays them over the scene itself.)
+  const std::array<glm::ivec2, FocusCombine> focusSizes = {
+      half, tiles, tiles, half, half};
 
-  for (std::size_t i = 0; i < m_focus.size(); ++i)
+  for (std::size_t i = 0; i < focusSizes.size(); ++i)
     m_focus[i].view = colorTexture(focusSizes[i], m_focus[i].target);
 
   m_focusParams = makeBuffer(device,
@@ -5897,35 +5951,14 @@ void WebGpuRenderer::ensureTargets()
     m_focus[FocusNear].bindings =
         focusBindings(halved, m_focus[FocusSpread].view.get(), none);
     m_focus[FocusCombine].bindings =
-        focusBindings(m_sceneView.get(),
+        focusBindings(m_focus[FocusSpread].view.get(),
                       m_focus[FocusFar].view.get(),
                       m_focus[FocusNear].view.get());
   }
 
-  // The composite of the scene through it: as the plain one, from its output.
-  {
-    std::array<WGPUBindGroupEntry, 5> entries{};
-    entries[4].binding = 4;
-    entries[4].textureView = m_exposureView[0].get();
-    entries[0].binding = 0;
-    entries[0].textureView = m_focus[FocusCombine].view.get();
-    entries[1].binding = 1;
-    entries[1].sampler = m_clampSampler.get();
-    entries[2].binding = 2;
-    entries[2].buffer = m_compositeParams.get();
-    entries[2].size = sizeof(PostUniforms);
-    entries[3].binding = 3;
-    entries[3].textureView =
-        m_bloom.empty() ? black->view.get() : m_bloom[0].view.get();
-    WGPUBindGroupDescriptor desc = {};
-    desc.layout = m_postLayout.get();
-    desc.entryCount = entries.size();
-    desc.entries = entries.data();
-    m_compositeFocusBindings.reset(wgpuDeviceCreateBindGroup(device, &desc));
-  }
   // Auto exposure's metering: the scene, and last frame's correction.
   {
-    std::array<WGPUBindGroupEntry, 3> entries{};
+    std::array<WGPUBindGroupEntry, 4> entries{};
     entries[0].binding = 0;
     entries[0].textureView = m_sceneView.get();
     entries[1].binding = 1;
@@ -5933,6 +5966,8 @@ void WebGpuRenderer::ensureTargets()
     entries[2].binding = 2;
     entries[2].buffer = m_exposureParams.get();
     entries[2].size = sizeof(ExposureUniforms);
+    entries[3].binding = 3;
+    entries[3].textureView = m_exposureView[0].get();
     WGPUBindGroupDescriptor desc = {};
     desc.layout = m_exposureLayout.get();
     desc.entryCount = entries.size();
@@ -6674,7 +6709,7 @@ bool WebGpuRenderer::createPostPipelines()
   for (std::size_t i = 0; i < m_exposure.size(); ++i)
   {
     WGPUTextureDescriptor desc = {};
-    desc.usage = WGPUTextureUsage_RenderAttachment |
+    desc.usage = WGPUTextureUsage_StorageBinding |
                  WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc |
                  WGPUTextureUsage_CopyDst;
     desc.dimension = WGPUTextureDimension_2D;
@@ -6688,15 +6723,20 @@ bool WebGpuRenderer::createPostPipelines()
   }
 
   {
-    std::array<WGPUBindGroupLayoutEntry, 3> meter{};
+    std::array<WGPUBindGroupLayoutEntry, 4> meter{};
     meter[0].binding = 0;
-    meter[0].visibility = WGPUShaderStage_Fragment;
+    meter[0].visibility = WGPUShaderStage_Compute;
     meter[0].texture.sampleType = WGPUTextureSampleType_Float;
     meter[0].texture.viewDimension = WGPUTextureViewDimension_2D;
     meter[1] = meter[0];
     meter[1].binding = 1;
     meter[2] = wgpu::storageEntry(
-        2, WGPUShaderStage_Fragment, WGPUBufferBindingType_Uniform);
+        2, WGPUShaderStage_Compute, WGPUBufferBindingType_Uniform);
+    meter[3].binding = 3;
+    meter[3].visibility = WGPUShaderStage_Compute;
+    meter[3].storageTexture.access = WGPUStorageTextureAccess_WriteOnly;
+    meter[3].storageTexture.format = SCENE_FORMAT;
+    meter[3].storageTexture.viewDimension = WGPUTextureViewDimension_2D;
     WGPUBindGroupLayoutDescriptor meterDesc = {};
     meterDesc.entryCount = meter.size();
     meterDesc.entries = meter.data();
@@ -6710,25 +6750,12 @@ bool WebGpuRenderer::createPostPipelines()
         wgpuDeviceCreatePipelineLayout(device, &meterLayoutDesc));
     const wgpu::ShaderModule meterModule(wgpu::makeShader(
         device, std::string(shaders::exposureWgsl).c_str(), "auto exposure"));
-    WGPUColorTargetState color = {};
-    color.format = SCENE_FORMAT;
-    color.writeMask = WGPUColorWriteMask_All;
-    WGPUFragmentState fragment = {};
-    fragment.module = meterModule.get();
-    fragment.entryPoint = wgpu::sv("fs_meter");
-    fragment.targetCount = 1;
-    fragment.targets = &color;
-    WGPURenderPipelineDescriptor desc = {};
+    WGPUComputePipelineDescriptor desc = {};
     desc.layout = meterLayout.get();
-    desc.vertex.module = meterModule.get();
-    desc.vertex.entryPoint = wgpu::sv("vs_main");
-    desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
-    desc.primitive.cullMode = WGPUCullMode_None;
-    desc.multisample.count = 1;
-    desc.multisample.mask = 0xFFFFFFFFu;
-    desc.fragment = &fragment;
+    desc.compute.module = meterModule.get();
+    desc.compute.entryPoint = wgpu::sv("cs_meter");
     desc.label = wgpu::sv("auto exposure");
-    m_exposurePipeline.reset(wgpuDeviceCreateRenderPipeline(device, &desc));
+    m_exposurePipeline.reset(wgpuDeviceCreateComputePipeline(device, &desc));
 
     if (const std::optional<std::string> error = meterScope.end())
     {
@@ -6845,11 +6872,19 @@ bool WebGpuRenderer::createPostPipelines()
         wgpu::makeShader(device,
                          withSceneDepth(shaders::postFocusWgsl).c_str(),
                          "depth of field"));
-    const auto focusPipeline = [&](const char* entry)
+    // The last is laid over the scene, the light it holds already x its alpha.
+    WGPUBlendState over = {};
+    over.color = {WGPUBlendOperation_Add,
+                  WGPUBlendFactor_One,
+                  WGPUBlendFactor_OneMinusSrcAlpha};
+    over.alpha = {
+        WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One};
+    const auto focusPipeline = [&](const char* entry, bool blended)
     {
       WGPUColorTargetState color = {};
       color.format = SCENE_FORMAT;
       color.writeMask = WGPUColorWriteMask_All;
+      color.blend = blended ? &over : nullptr;
       WGPUFragmentState fragment = {};
       fragment.module = focusModule.get();
       fragment.entryPoint = wgpu::sv(entry);
@@ -6877,7 +6912,7 @@ bool WebGpuRenderer::createPostPipelines()
                                                                  "fs_combine"};
 
     for (std::size_t i = 0; i < m_focus.size(); ++i)
-      m_focus[i].pipeline = focusPipeline(ENTRIES[i]);
+      m_focus[i].pipeline = focusPipeline(ENTRIES[i], i == FocusCombine);
 
     if (const std::optional<std::string> error = focusScope.end())
     {
@@ -7060,10 +7095,16 @@ void WebGpuRenderer::encodeExposure()
                        0,
                        &uniforms,
                        sizeof(uniforms));
-  drawFullscreen(m_exposureView[0].get(),
-                 m_exposurePipeline.get(),
-                 m_exposureBindings.get(),
-                 false);
+  WGPUComputePassDescriptor passDesc = {};
+  passDesc.timestampWrites = timedComputePass();
+  const WGPUComputePassEncoder pass =
+      wgpuCommandEncoderBeginComputePass(m_encoder, &passDesc);
+  wgpuComputePassEncoderSetPipeline(pass, m_exposurePipeline.get());
+  wgpuComputePassEncoderSetBindGroup(
+      pass, 0, m_exposureBindings.get(), 0, nullptr);
+  wgpuComputePassEncoderDispatchWorkgroups(pass, 1, 1, 1);
+  wgpuComputePassEncoderEnd(pass);
+  wgpuComputePassEncoderRelease(pass);
   WGPUTexelCopyTextureInfo from = {};
   from.texture = m_exposure[0].get();
   WGPUTexelCopyTextureInfo to = {};
@@ -7083,10 +7124,7 @@ void WebGpuRenderer::encodeComposite()
                        &uniforms,
                        sizeof(uniforms));
   drawFullscreen(
-      m_target,
-      m_compositePipeline.get(),
-      m_focused ? m_compositeFocusBindings.get() : m_compositeBindings.get(),
-      false);
+      m_target, m_compositePipeline.get(), m_compositeBindings.get(), false);
 }
 
 // --- camera feeds and GPU-drawn textures ---------------------------------
@@ -7260,10 +7298,6 @@ void WebGpuRenderer::ensureFeedTargets(glm::ivec2 size)
   if (m_sampleCount > 1)
     targets.samplesView = color(
         targets.samples, m_sampleCount, WGPUTextureUsage_RenderAttachment);
-
-  if (m_glowTarget)
-    targets.glowView =
-        color(targets.glow, m_sampleCount, WGPUTextureUsage_RenderAttachment);
 
   if (!m_feedCompositeParams)
     m_feedCompositeParams =
@@ -7557,12 +7591,13 @@ void WebGpuRenderer::encodeFeedGrass(WGPURenderPassEncoder pass)
     if (!feed)
       continue;
 
-    const WGPURenderPipeline nearBlades =
-        grassPipeline(*material->surface, GrassDraw::NearBlades);
-    const WGPURenderPipeline blades =
-        grassPipeline(*material->surface, GrassDraw::Blades);
+    std::array<WGPURenderPipeline, 3> blades = {};
 
-    if (!nearBlades || !blades)
+    for (std::size_t list = 0; list < blades.size(); ++list)
+      blades[list] =
+          grassPipeline(*material->surface, bladesDraw(*material, list, false));
+
+    if (!blades[0] || !blades[1] || !blades[2])
       continue;
 
     wgpuRenderPassEncoderSetBindGroup(
@@ -7570,8 +7605,8 @@ void WebGpuRenderer::encodeFeedGrass(WGPURenderPassEncoder pass)
 
     for (std::size_t list = 0; list < bindings.size(); ++list)
     {
-      if (list <= 1)
-        wgpuRenderPassEncoderSetPipeline(pass, list == 0 ? nearBlades : blades);
+      if (list == 0 || blades[list] != blades[list - 1])
+        wgpuRenderPassEncoderSetPipeline(pass, blades[list]);
 
       wgpuRenderPassEncoderSetBindGroup(
           pass, 2, bindings[list].get(), 0, nullptr);
@@ -7601,8 +7636,7 @@ void WebGpuRenderer::encodeFeed()
   const WGPUQueue queue = m_context.queue();
   ensureFeedTargets(size);
 
-  if (!m_feedTargets.sceneView || !m_feedTargets.depthView ||
-      (m_glowTarget && !m_feedTargets.glowView) || !m_feedUniforms)
+  if (!m_feedTargets.sceneView || !m_feedTargets.depthView || !m_feedUniforms)
     return;
 
   // Its uniforms: its camera's, with the frame's sky reflections, and rain's
@@ -7702,38 +7736,33 @@ void WebGpuRenderer::encodeFeed()
     growFeedGrass();
 
   // Lit, a few samples a pixel (as the lit pass's pipelines draw), resolved
-  // into its scene; the glow's only drawn into.
+  // into its scene.
   const glm::vec3& sky = m_plan.frame().lighting.skyColor;
-  std::array<WGPURenderPassColorAttachment, 2> colors{};
-
-  for (WGPURenderPassColorAttachment& color : colors)
-  {
-    color.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
-    color.loadOp = WGPULoadOp_Clear;
-    color.storeOp = WGPUStoreOp_Discard;
-    color.clearValue = WGPUColor{sky.r, sky.g, sky.b, 1.0};
-  }
+  WGPURenderPassColorAttachment color = {};
+  color.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+  color.loadOp = WGPULoadOp_Clear;
+  color.clearValue = WGPUColor{sky.r, sky.g, sky.b, 1.0};
 
   if (m_sampleCount > 1)
   {
-    colors[0].view = m_feedTargets.samplesView.get();
-    colors[0].resolveTarget = m_feedTargets.sceneView.get();
+    color.view = m_feedTargets.samplesView.get();
+    color.resolveTarget = m_feedTargets.sceneView.get();
+    color.storeOp = WGPUStoreOp_Discard;
   }
   else
   {
-    colors[0].view = m_feedTargets.sceneView.get();
-    colors[0].storeOp = WGPUStoreOp_Store;
+    color.view = m_feedTargets.sceneView.get();
+    color.storeOp = WGPUStoreOp_Store;
   }
 
-  colors[1].view = m_feedTargets.glowView.get();
   WGPURenderPassDepthStencilAttachment depth = {};
   depth.view = m_feedTargets.depthView.get();
   depth.depthLoadOp = WGPULoadOp_Clear;
   depth.depthStoreOp = WGPUStoreOp_Discard;
   depth.depthClearValue = 1.0f;
   WGPURenderPassDescriptor desc = {};
-  desc.colorAttachmentCount = litTargets();
-  desc.colorAttachments = colors.data();
+  desc.colorAttachmentCount = 1;
+  desc.colorAttachments = &color;
   desc.depthStencilAttachment = &depth;
   desc.timestampWrites = timedRenderPass();
   WGPURenderPassEncoder pass =
@@ -8010,19 +8039,15 @@ bool WebGpuRenderer::createSkyResources()
         wgpuDeviceCreatePipelineLayout(device, &pipelineLayout));
     const wgpu::ShaderModule module(wgpu::makeShader(
         device, shaders::skyBackground().c_str(), "sky background"));
-    std::array<WGPUColorTargetState, 2> colors{};
-
-    for (WGPUColorTargetState& color : colors)
-    {
-      color.format = SCENE_FORMAT;
-      color.writeMask = WGPUColorWriteMask_All;
-    }
+    WGPUColorTargetState color = {};
+    color.format = SCENE_FORMAT;
+    color.writeMask = WGPUColorWriteMask_All;
 
     WGPUFragmentState fragment = {};
     fragment.module = module.get();
     fragment.entryPoint = wgpu::sv("fs_main");
-    fragment.targetCount = litTargets();
-    fragment.targets = colors.data();
+    fragment.targetCount = 1;
+    fragment.targets = &color;
     const WGPUDepthStencilState depth =
         depthState(false, WGPUCompareFunction_LessEqual);
     WGPURenderPipelineDescriptor desc = {};
@@ -8393,22 +8418,32 @@ void WebGpuRenderer::encodeUi()
     m_uiBindings.clear();
 }
 
-bool WebGpuRenderer::encodeDepthOfField()
+void WebGpuRenderer::encodeDepthOfField()
 {
   const std::optional<FocusUniforms> uniforms =
       m_plan.focusUniforms(m_sceneSize);
 
   if (!uniforms || !m_capabilities.depthOfField)
-    return false;
+    return;
 
   wgpuQueueWriteBuffer(
       m_context.queue(), m_focusParams.get(), 0, &*uniforms, sizeof(*uniforms));
 
-  for (const FocusPass& pass : m_focus)
-    drawFullscreen(
-        pass.view.get(), pass.pipeline.get(), pass.bindings.get(), false);
+  // How far the lens blurs what's farthest, against the least worth drawing.
+  const bool blursFar = uniforms->focus.y >= uniforms->texel.z;
 
-  return true;
+  for (std::size_t i = 0; i < m_focus.size(); ++i)
+  {
+    if (i == FocusFar && !blursFar)
+      continue;
+
+    const FocusPass& pass = m_focus[i];
+    const bool over = i == FocusCombine;
+    drawFullscreen(over ? m_sceneView.get() : pass.view.get(),
+                   pass.pipeline.get(),
+                   pass.bindings.get(),
+                   over);
+  }
 }
 
 void WebGpuRenderer::ensureInstanceCapacity(std::size_t instanceCount)
@@ -8752,34 +8787,24 @@ void WebGpuRenderer::encodeLitPass()
 {
   const glm::vec3& sky = m_plan.frame().lighting.skyColor;
 
-  // The scene and the light that blooms (while it has a target of its own),
-  // both cleared to the sky: drawn a few samples a pixel, and resolved
-  // (averaged) into the scene's textures.
-  std::array<WGPURenderPassColorAttachment, 2> colors{};
-
-  for (WGPURenderPassColorAttachment& color : colors)
-  {
-    color.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
-    color.loadOp = WGPULoadOp_Clear;
-    color.storeOp = WGPUStoreOp_Discard; // the resolve keeps what's needed
-    color.clearValue = WGPUColor{sky.r, sky.g, sky.b, 1.0};
-  }
+  // The scene, cleared to the sky: drawn a few samples a pixel, and resolved
+  // (averaged) into its texture.
+  WGPURenderPassColorAttachment color = {};
+  color.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+  color.loadOp = WGPULoadOp_Clear;
+  color.clearValue = WGPUColor{sky.r, sky.g, sky.b, 1.0};
 
   if (m_sampleCount > 1)
   {
-    colors[0].view = m_sceneSamplesView.get();
-    colors[0].resolveTarget = m_sceneView.get();
-    colors[1].view = m_glowSamplesView.get();
-    colors[1].resolveTarget = m_glowSourceView.get();
+    color.view = m_sceneSamplesView.get();
+    color.resolveTarget = m_sceneView.get();
+    color.storeOp = WGPUStoreOp_Discard; // the resolve keeps what's needed
   }
   else
   {
-    // One sample: drawn straight into the scene's textures, kept.
-    colors[0].view = m_sceneView.get();
-    colors[1].view = m_glowSourceView.get();
-
-    for (WGPURenderPassColorAttachment& color : colors)
-      color.storeOp = WGPUStoreOp_Store;
+    // One sample: drawn straight into the scene's texture, kept.
+    color.view = m_sceneView.get();
+    color.storeOp = WGPUStoreOp_Store;
   }
 
   WGPURenderPassDepthStencilAttachment depth = {};
@@ -8792,8 +8817,8 @@ void WebGpuRenderer::encodeLitPass()
   depth.depthClearValue = 1.0f;
 
   WGPURenderPassDescriptor desc = {};
-  desc.colorAttachmentCount = litTargets();
-  desc.colorAttachments = colors.data();
+  desc.colorAttachmentCount = 1;
+  desc.colorAttachments = &color;
   desc.depthStencilAttachment = &depth;
   desc.timestampWrites = timedRenderPass();
 
@@ -8812,44 +8837,64 @@ void WebGpuRenderer::encodeLitPass()
   // between them together.
   const bool timeDraws = m_timing && m_context.hasPassTimestamps();
 
-  // Masked sections' depth first (leaves: see cutOutPipeline()).
-  if (timeDraws)
-    beginTimedSpan(pass, "lit: cut-out depth");
-
-  for (const Draw& draw : m_plan.litDraws())
-    encodeDraw(pass, draw, Sections::CutOutDepth);
-
-  bool inSmall = false;
-
-  for (const Draw& draw : m_plan.litDraws())
+  // Masked sections' depth first (leaves: see cutOutPipeline()); a terrain's
+  // once what hides it is drawn.
+  const auto drawCutOutDepth = [&](bool terrain)
   {
     if (timeDraws)
+      beginTimedSpan(
+          pass, terrain ? "lit: terrain depth" : "lit: cut-out depth");
+
+    for (const Draw& draw : m_plan.litDraws())
+      if (drawsTerrain(draw) == terrain)
+        encodeDraw(pass, draw, Sections::CutOutDepth);
+  };
+  drawCutOutDepth(false);
+
+  // Nearest first, as near as can be told: what hides the ground, then grass's
+  // blades, the depth of the ground they wholly cover, the terrain under it
+  // all (what's left of it to see), and last the grass's ground over that.
+  const auto drawOpaque = [&](bool terrain)
+  {
+    bool inSmall = false;
+
+    for (const Draw& draw : m_plan.litDraws())
     {
-      std::optional<GpuMesh>& mesh = m_meshes[draw.meshSlot];
-      const uint64_t triangles =
-          mesh ? uint64_t(mesh->indexCount / 3) * draw.instanceCount : 0;
+      if (drawsTerrain(draw) != terrain)
+        continue;
 
-      // A big draw on its own, under its mesh's label: the same every frame
-      // however many instances it draws (RenderStats counts those).
-      if (triangles >= 20000)
+      if (timeDraws)
       {
-        if (!mesh->litLabel)
-          mesh->litLabel = litLabel(mesh->name, mesh->indexCount / 3);
+        std::optional<GpuMesh>& mesh = m_meshes[draw.meshSlot];
+        const uint64_t triangles =
+            mesh ? uint64_t(mesh->indexCount / 3) * draw.instanceCount : 0;
 
-        beginTimedSpan(pass, mesh->litLabel);
-        inSmall = false;
+        // A big draw on its own, under its mesh's label: the same every frame
+        // however many instances it draws (RenderStats counts those).
+        if (triangles >= 20000)
+        {
+          if (!mesh->litLabel)
+            mesh->litLabel = litLabel(mesh->name, mesh->indexCount / 3);
+
+          beginTimedSpan(pass, mesh->litLabel);
+          inSmall = false;
+        }
+        else if (!inSmall)
+        {
+          beginTimedSpan(pass, "lit: small draws");
+          inSmall = true;
+        }
       }
-      else if (!inSmall)
-      {
-        beginTimedSpan(pass, "lit: small draws");
-        inSmall = true;
-      }
+
+      encodeDraw(pass, draw, Sections::Opaque);
     }
-
-    encodeDraw(pass, draw, Sections::Opaque);
-  }
-
-  encodeGrass(pass);
+  };
+  drawOpaque(false);
+  encodeGrassBlades(pass);
+  encodeGrassGround(pass, GrassDraw::CoveredGround);
+  drawCutOutDepth(true);
+  drawOpaque(true);
+  encodeGrassGround(pass, GrassDraw::Ground);
   beginTimedSpan(pass, "lit: sky");
   encodeSkyBackground(pass);
 
@@ -8980,20 +9025,16 @@ WGPURenderPipeline WebGpuRenderer::rainPipeline()
   blending.alpha = {WGPUBlendOperation_Add,
                     WGPUBlendFactor_Zero,
                     WGPUBlendFactor_OneMinusSrcAlpha};
-  std::array<WGPUColorTargetState, 2> colors{};
-
-  for (WGPUColorTargetState& color : colors)
-  {
-    color.format = SCENE_FORMAT;
-    color.writeMask = WGPUColorWriteMask_All;
-    color.blend = &blending;
-  }
+  WGPUColorTargetState color = {};
+  color.format = SCENE_FORMAT;
+  color.writeMask = WGPUColorWriteMask_All;
+  color.blend = &blending;
 
   WGPUFragmentState fragment = {};
   fragment.module = module.get();
   fragment.entryPoint = wgpu::sv("fs_rain");
-  fragment.targetCount = litTargets();
-  fragment.targets = colors.data();
+  fragment.targetCount = 1;
+  fragment.targets = &color;
   const WGPUDepthStencilState depth =
       depthState(false, WGPUCompareFunction_Less);
   WGPURenderPipelineDescriptor desc = {};
@@ -9152,7 +9193,7 @@ WGPURenderPipeline WebGpuRenderer::debugLinePipeline()
   vertices.attributes = attributes.data();
 
   // Over what's there by alpha; the target's alpha keeps 1 - the line over
-  // it (temporal anti-aliasing's cue, as rain's). Nothing into the glow.
+  // it (temporal anti-aliasing's cue, as rain's).
   WGPUBlendState blending = {};
   blending.color = {WGPUBlendOperation_Add,
                     WGPUBlendFactor_SrcAlpha,
@@ -9160,19 +9201,15 @@ WGPURenderPipeline WebGpuRenderer::debugLinePipeline()
   blending.alpha = {WGPUBlendOperation_Add,
                     WGPUBlendFactor_Zero,
                     WGPUBlendFactor_OneMinusSrcAlpha};
-  std::array<WGPUColorTargetState, 2> colors{};
-
-  for (WGPUColorTargetState& color : colors)
-    color.format = SCENE_FORMAT;
-
-  colors[0].writeMask = WGPUColorWriteMask_All;
-  colors[0].blend = &blending;
-  colors[1].writeMask = WGPUColorWriteMask_None;
+  WGPUColorTargetState color = {};
+  color.format = SCENE_FORMAT;
+  color.writeMask = WGPUColorWriteMask_All;
+  color.blend = &blending;
   WGPUFragmentState fragment = {};
   fragment.module = module.get();
   fragment.entryPoint = wgpu::sv("fs_debugLine");
-  fragment.targetCount = litTargets();
-  fragment.targets = colors.data();
+  fragment.targetCount = 1;
+  fragment.targets = &color;
   const WGPUDepthStencilState depth =
       depthState(false, WGPUCompareFunction_LessEqual);
   WGPURenderPipelineDescriptor desc = {};
@@ -9240,7 +9277,8 @@ void WebGpuRenderer::encodeDraw(WGPURenderPassEncoder pass,
     const bool opaque = which == Sections::Opaque ||
                         which == Sections::DepthNormals ||
                         which == Sections::CutOutDepth;
-    const bool cutOut = material.alphaMode == AlphaMode::Mask;
+    const bool cutOut =
+        material.alphaMode == AlphaMode::Mask || material.cutOut;
 
     if (which == Sections::CutOutDepth && !cutOut)
       continue;
@@ -9922,23 +9960,26 @@ WGPURenderPipeline WebGpuRenderer::cutOutPipeline(const Surface& surface,
   // The lit pass's targets (the scene, and the light that blooms), written
   // only when lit.
   const MeshVertexLayouts layouts;
-  const WGPUDepthStencilState depth =
+  WGPUDepthStencilState depth =
       depthOnly ? depthState(true, WGPUCompareFunction_Less)
                 : depthState(false, WGPUCompareFunction_Equal);
-  std::array<WGPUColorTargetState, 2> colors{};
 
-  for (WGPUColorTargetState& color : colors)
-  {
-    color.format = SCENE_FORMAT;
-    color.writeMask =
-        depthOnly ? WGPUColorWriteMask_None : WGPUColorWriteMask_All;
-  }
+  // A terrain goes the least step behind its own depth, so the ground grass
+  // wholly covers, drawn first at that very depth, isn't equal to it and
+  // stays (see encodeGrassGround()).
+  if (&surface == m_terrain.get())
+    depth.depthBias = 1;
+
+  WGPUColorTargetState color = {};
+  color.format = SCENE_FORMAT;
+  color.writeMask =
+      depthOnly ? WGPUColorWriteMask_None : WGPUColorWriteMask_All;
 
   WGPUFragmentState fragment = {};
   fragment.module = module.get();
   fragment.entryPoint = wgpu::sv("fs_main");
-  fragment.targetCount = litTargets();
-  fragment.targets = colors.data();
+  fragment.targetCount = 1;
+  fragment.targets = &color;
   WGPURenderPipelineDescriptor desc = {};
   desc.layout = layout.get();
   desc.vertex.module = module.get();

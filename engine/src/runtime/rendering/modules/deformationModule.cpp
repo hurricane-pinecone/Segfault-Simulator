@@ -254,10 +254,15 @@ void DeformationModule::draw(const RenderContext& context,
       !readyPatchMaterial(look, drawn))
     return;
 
-  // Its patch only where there are marks near enough to need it, and without
-  // it nothing's cut out of the ground: parallax shows them all over.
-  const bool patched = drawn.shown.near && !m_noPatch;
+  // Its patch only where there are marks near enough to need it, and the
+  // camera's near enough to see its shape; without it nothing's cut out of the
+  // ground: parallax shows them all over.
   const glm::vec2 patchCenter = patchCenterFor(*context.camera, *drawn.surface);
+  const float patchShown =
+      drawn.shown.near && !m_noPatch
+          ? patchShownFrom(context, *drawn.surface, patchCenter)
+          : 0.0f;
+  const bool patched = patchShown > 0.0f;
 
   if (patched)
     layGroundUnder(*drawn.surface, patchCenter, drawn);
@@ -275,6 +280,7 @@ void DeformationModule::draw(const RenderContext& context,
   deformation.patchCenter = patched ? patchCenter : glm::vec2(0.0f);
   deformation.patchHalf = patched ? PATCH_HALF : 0.0f;
   deformation.patchBand = PATCH_BAND;
+  deformation.patchShown = patchShown;
   deformation.deepest = drawn.shown.deepest;
 
   if (deformation != drawn.sent)
@@ -493,6 +499,25 @@ glm::vec2 DeformationModule::patchCenterFor(const Camera& camera,
       ground.at(glm::vec2(camera.position()));
   const glm::vec2 center = viewOnGround(camera, under ? under->height : 0.0f);
   return glm::round(center / PATCH_STEP) * PATCH_STEP;
+}
+
+float DeformationModule::patchShownFrom(const RenderContext& context,
+                                        const GroundSurface& ground,
+                                        glm::vec2 patchCenter)
+{
+  // How many pixels across its finest triangles are, where it's centred.
+  const Camera& camera = *context.camera;
+  const glm::vec2 viewport(glm::max(context.viewportSize, glm::ivec2(1)));
+  const std::optional<GroundSurface::Point> under = ground.at(patchCenter);
+  const float away = glm::distance(
+      camera.position(), glm::vec3(patchCenter, under ? under->height : 0.0f));
+  const float scale =
+      std::abs(camera.projectionMatrix(viewport.x / viewport.y)[1][1]);
+  const float depth = camera.projection == Camera::Projection::Perspective
+                          ? glm::max(away, 1e-3f)
+                          : 1.0f;
+  const float pixels = PATCH_SPACING * scale * 0.5f * viewport.y / depth;
+  return glm::smoothstep(PATCH_LEAST_PIXELS, PATCH_FULL_PIXELS, pixels);
 }
 
 uint32_t DeformationModule::patchVertex(MeshData& mesh,

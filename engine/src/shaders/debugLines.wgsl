@@ -2,9 +2,8 @@
 // one draw, last in the lit pass, a pixel wide, behind what's in front (depth
 // tested, not written). Not lit: each in its colour as seen, divided by the
 // frame's exposure (the grading's, and auto exposure's correction as last
-// metered) so the composite gives it back about as given. Nothing in the
-// glow (it doesn't bloom). (meshCommon and skyCommon are prefixed: the
-// frame's view.)
+// metered) so the composite gives it back about as given. (meshCommon and
+// skyCommon are prefixed: the frame's view.)
 //
 // Each pixel's alpha takes how much a line covers it (1 - that), which
 // temporal anti-aliasing reads: lines stay sharp, not smeared by its history.
@@ -29,17 +28,9 @@ fn vs_debugLine(@location(0) position: vec3f, @location(1) color: vec4f) -> Debu
   return out;
 }
 
-struct DebugLineTargets {
-  @location(0) color: vec4f,
-  @location(1) glow: vec4f,
-}
-
 @fragment
-fn fs_debugLine(in: DebugLineOut) -> DebugLineTargets {
+fn fs_debugLine(in: DebugLineOut) -> @location(0) vec4f {
   let metered = exp2(textureLoad(debugLineExposure, vec2i(0), 0).r);
   let correction = select(1.0, metered, debugLine.scale.y > 0.5);
-  var out: DebugLineTargets;
-  out.color = vec4f(in.color.rgb * debugLine.scale.x / correction, in.color.a);
-  out.glow = vec4f(0.0);
-  return out;
+  return vec4f(in.color.rgb * debugLine.scale.x / correction, in.color.a);
 }

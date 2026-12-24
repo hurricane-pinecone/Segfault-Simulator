@@ -385,6 +385,14 @@ int main()
     const glm::vec3 ndc = project(cascades.cascades[0].viewProjection, caster);
     CHECK(ndc.z > 0.0f);
 
+    // Whatever's in the last, away from the sun, is within the depth of every
+    // finer one whose box it's under.
+    const SunCascade& last = cascades.cascades[3];
+    const glm::vec3 deepest = last.center - sun * last.radius;
+
+    for (uint32_t i = 0; i < cascades.count; ++i)
+      CHECK(project(cascades.cascades[i].viewProjection, deepest).z < 1.0f);
+
     // One view-projection around them all.
     const glm::mat4 bounds = cascadeBounds(sun, cascades);
 

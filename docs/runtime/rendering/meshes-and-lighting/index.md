@@ -469,7 +469,8 @@ Near the camera the marks are real geometry: a patch of fine rings (4 cm
 between vertices at its middle, 20 m either side) round where the view meets
 the ground, displaced on the GPU. It casts and takes shadows, so ruts shade
 themselves. Past the patch the ground is parallax-mapped, cross-fading with it
-so there's no line.
+so there's no line. As the camera draws back the whole patch fades to parallax
+too, and it isn't drawn once its finest triangles are under 3 pixels across.
 
 Marks show for about 245 m each way, in four windows round the camera, each
 coarser and wider than the last, blended where they meet:
@@ -774,10 +775,8 @@ freely. A scene without a camera entity uses `setBloomSettings(BloomSettings)`.
 | `bloomIntensity` | How much of the light spreads, 0..1 (0.04, about a clean lens's; a tenth or more is a strong glow) |
 | `bloomRadius` | How far it spreads (1) |
 
-How much each object blooms is up to the object: how bright its emission is,
-times its material's **Bloom** (the Material Output's input, 1 by default). At
-0 a material never blooms, however bright; above 1 it blooms more than its
-brightness alone would.
+How much each object blooms is up to how bright it is: to make a lamp glow
+more, raise its emission.
 
 The scene draws with 4x multisampled anti-aliasing (except on wgpu's OpenGL
 fallback): each pixel's coverage is
@@ -786,8 +785,7 @@ rather than stair-stepped. The samples are averaged (resolved) as the lit pass
 ends, and everything after it works on the resolved picture. Depth of field
 reads each pixel's first depth sample.
 
-The scene draws into an HDR texture, and beside it the light that blooms (its
-colour x each material's Bloom). Bloom halves that down a chain of textures, up
+The scene draws into an HDR texture. Bloom halves that down a chain of textures, up
 to six, then mixes each one back into the next size up, which spreads the light
 wide and soft without brightening it. Finally the scene takes `bloomIntensity` of
 its light from there and is
@@ -841,8 +839,10 @@ size:
    front of it.
 4. It gathers the near blur, over the tile's widest, with how much of each pixel
    it covers: what's in front does spread over what's behind it.
-5. It lays the two over the full-size scene. What's blurred by less than about a
-   pixel is left exactly as it was drawn.
+5. It lays the two over the full-size scene, in place. What's blurred by less than
+   about a pixel is left exactly as it was drawn, and a tile with nothing near and
+   blurred is passed over (as is step 3 when even the horizon is sharp), so a view
+   that's all in focus costs little.
 
 A very wide `maxBlur` (a tenth or more) shows the taps it's made of.
 
@@ -1104,7 +1104,9 @@ work them out.
 - Each cascade's depth bias and normal offset scale with its texel size, and
   `softness` is in each cascade's own texels (the same look, wider far away).
 - Things beyond a cascade toward the sun (a tree up the hill at sunset) still
-  cast into it, and each cascade draws only the casters that reach into it.
+  cast into it, and each cascade draws only the casters that reach into it,
+  leaving out those whose whole shadow a finer cascade already shows (most of
+  what's near the camera).
 
 A cascaded atlas is twice the map's size across (a 2048 map: 4096 x 4096 for
 3 or 4 cascades). A device that can't make a texture that big (some WebGL-class
@@ -1199,7 +1201,16 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
     nearly full (from 0.75): smooth and fixed to the ground, so it never
     shimmers as the camera moves, and never green on part-worn ground where
     blades are few (the terrain's own there: a game paints it as worn
-    soil).
+    soil). Where grass covers the ground (from 0.85 of it, once its vigour
+    has thinned it, which counts as whole: `kGroundCovered` in
+    `meshGrass.wgsl`), its depth is drawn before the terrain under it, which
+    is then never shaded there: a terrain's layers cost as much to show a
+    little of as all. The green ground is then blended over the terrain,
+    after it, and lit once; where there's none of it, it isn't lit at all.
+    A deformed terrain has
+    holes (where its patch is drawn instead), and a surface that cuts holes
+    as it's lit can't be skipped where it's hidden, so its depth is drawn
+    first, cut out, and it's then lit only where it's seen.
   - **To the blade, where `Bounds` falls below a half** (a road, a yard, a
     wall): it's read between texels and cut at a half, with no band. Written
     as a distance from the edge (`GrassMaps::boundsValue(distance, texel)`: a
@@ -1356,6 +1367,15 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
     stretch before each step in detail a blade takes on the coarser blade's
     shape (its vertices slide onto the coarser strip's), so the step doesn't
     show. The cost follows what's on screen, not how big the field is.
+- **Tufts:** `GrassComponent::bladesPerTuft` above 1 (up to 8) grows blades in
+  tufts, that many side by side in a row, as many blades in all. A tuft bends
+  as one blade does (its lean, the wind, trampling, rolled grass) and lies
+  along a slope; its blades differ in height, lean and tone, so grass looks
+  fuller and clumpier. Each blade stands only where the maps grow one at its
+  own root, so a tuft doesn't reach over a road's edge or a mown swath, and
+  casts its own shadow. Each is a strip, as a single one is, not cut out of a
+  flat card: seen from low down, cards' empty gaps lie many deep, and cost far
+  more than the triangles they save.
 - **The ground:** before its blades, the grass draws its mesh again in the
   grass material's colour, blended over the ground by `Coverage`, so the gaps
   between blades look like grass while a bare path shows the ground's own
@@ -1401,6 +1421,14 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
   shadows' reach if farther) the sun's shadows too, a blade at a time over
   the 10 m past it (by a number of its own, so it doesn't swim). Out there
   neither the blades' shadows nor anything else's change much along one.
+  All but the nearest list's blades are lit at their vertices altogether
+  (`meshGrassVertexLit.wgsl`), by the same function that lights every surface:
+  a triangle a pixel or two wide is shaded a 2 x 2 block at a time, so its
+  fragments cost several times what they show. Their fragments find only how
+  much of the sun the blades over them take, which falls off in a curve. On an
+  RTX 3070 at 3440 x 1440 a million blades went from 4.7 to 1.8 ms. It's for
+  opaque materials that sample no textures; blades of others are lit at each
+  point, so a grass material without textures is much the cheapest.
   A depth pre-pass for the blades can be turned on (`SFS_GRASS_PREPASS=<1-3>`,
   the nearest lists it covers, or `alternate`: two frames on and two off, for
   comparing screenshots). Their depth is drawn first, before the grass's
@@ -1450,6 +1478,11 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
   the blades is shaded as they are together, at any distance. So a
   field reads as deep at any distance, past the reach of its shadows.
   `GrassComponent::selfShadow` sets how strong it is.
+  A blade is shaded by how far up the grass round it each point is, not up
+  itself, so where heights vary (`heightVariation`) the short blades are
+  darker, down among the others (`heightShading`: how much). Blade by blade that evens out from a few
+  metres off; with `heightPatches`, heights also rise and fall over patches
+  of the ground (`heightPatchSize`), which show as soft light and shade.
 
 - **Measuring:** with `SFS_GRASS_STATS=1` (natively), the grow pass counts
   its blades at each step (looked at, kept by distance, covered, in view,
@@ -1507,7 +1540,6 @@ read them as they start.
 | Variable | What changes |
 | --- | --- |
 | `SFS_SCENE_SAMPLES=1`, `2` or `4` | The samples a pixel the lit pass draws with (4 by default). At 1 the lit pass draws straight into the scene's textures, and temporal anti-aliasing is on whatever the frame says, to smooth the edges instead; Other counts than 1 and 4 need the adapter's own format features (natively, the device is made with them), and the renderer checks as it starts that the device can draw the scene's formats with that many: where it can't (many devices offer 1, 4 and 8 only), the switch is ignored and logged. Ignored on OpenGL, which always draws one. |
-| `SFS_BLOOM_FROM_SCENE=1` | The lit pass draws no second target for the light that blooms (each material's Bloom), only the scene; bloom takes the scene's own light, so everything blooms alike, whatever its material's Bloom. |
 | `SFS_RAIN_MAP_EXCLUDE=<names>` | The meshes named (comma separated globs of their names, e.g. `props:bush*,props:reed`) are left out of rain's overhead map: rain falls through them as through grass, and lands on what's under them. |
 | `SFS_FAR_CASCADES_EXCLUDE=<names>` | The meshes named (as above) cast no shadow into the far half of the sun's cascades (cascades 2 and 3 of 4; cascade 1 of 2), only the near ones. |
 | `SFS_DEFORMATION_NO_PATCH=1` | Deformed ground is drawn without its patch (the fine mesh displaced around the camera): the ground isn't cut away under it, and its parallax shows the ruts all over. |

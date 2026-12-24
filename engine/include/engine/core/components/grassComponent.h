@@ -27,7 +27,17 @@ namespace sfs
  * @param float density - blades per square world unit
  * @param float height - a blade's height, in world units
  * @param float heightVariation - how much heights vary (0: all the same)
+ * @param float heightPatches - how much of that is by patches of the ground,
+ *        taller here and shorter there (0: all of it blade by blade): light
+ *        and shade in soft patches
+ * @param float heightPatchSize - about how big those patches are, in world
+ *        units
+ * @param float heightShading - how much darker shorter blades are, down among
+ *        the others (0: shaded as if each stood alone)
  * @param float width - a blade's width at its root
+ * @param int bladesPerTuft - 1: each blade grows by itself; more (up to 8):
+ *        blades grow in tufts of that many, side by side, standing and
+ *        bending together: fuller and clumpier
  * @param float stiffness - how little it sways in the wind (1: hardly)
  * @param float recovery - seconds flattened grass takes to stand back up
  * @param float drawDistance - how far from the camera grass is drawn; it
@@ -47,7 +57,11 @@ struct [[sfs::component]] GrassComponent
   [[sfs::range(0, 2000)]] float density = 250.0f;
   [[sfs::range(0.02, 3)]] float height = 0.35f;
   [[sfs::range(0, 1)]] float heightVariation = 0.4f;
+  [[sfs::range(0, 1)]] float heightPatches = 0.0f;
+  [[sfs::range(0.05, 10)]] float heightPatchSize = 0.5f;
+  [[sfs::range(0, 1)]] float heightShading = 0.5f;
   [[sfs::range(0.002, 0.2)]] float width = 0.03f;
+  [[sfs::range(1, 8)]] int bladesPerTuft = 1;
   [[sfs::range(0, 1)]] float stiffness = 0.4f;
   [[sfs::range(0.1, 20)]] float recovery = 3.0f;
   [[sfs::range(5, 200)]] float drawDistance = 40.0f;

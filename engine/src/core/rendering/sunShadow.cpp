@@ -105,14 +105,15 @@ SunCascade fitSunCascade(const glm::vec3& sunDirection,
                          const glm::vec3& center,
                          float radius,
                          float casterReach,
+                         float receiverReach,
                          uint32_t resolution)
 {
   const glm::vec3 toSun = glm::normalize(sunDirection);
   const glm::vec3 up = std::abs(toSun.z) > 0.99f ? glm::vec3(0.0f, 1.0f, 0.0f)
                                                  : glm::vec3(0.0f, 0.0f, 1.0f);
-  const float reach = glm::max(casterReach, radius);
-  const glm::vec3 eye = center + toSun * (radius + reach);
-  const float depth = 2.0f * radius + reach;
+  const float towardSun = radius + glm::max(casterReach, radius);
+  const glm::vec3 eye = center + toSun * towardSun;
+  const float depth = towardSun + glm::max(receiverReach, radius);
   const glm::mat4 view = glm::lookAtRH(eye, center, up);
   glm::mat4 projection =
       glm::orthoRH_ZO(-radius, radius, -radius, radius, 0.0f, depth);
@@ -135,6 +136,7 @@ SunCascade fitSunCascade(const glm::vec3& sunDirection,
   cascade.center = center;
   cascade.radius = radius;
   cascade.depthRange = depth;
+  cascade.towardSun = towardSun;
   return cascade;
 }
 
@@ -154,6 +156,11 @@ SunCascades fitSunCascades(const glm::vec3& sunDirection,
   // Casters as far toward the sun as the shadows reach still cast into the
   // nearest cascades.
   const float reach = glm::max(farPlane * 0.5f, 20.0f);
+  // Each reaches as far away from the sun as the last does, so a point is in
+  // it wherever along the light's way it is: then what casts inside it needn't
+  // be drawn into the coarser ones as well (see FramePlan).
+  const glm::vec2 last =
+      cascadeSphere(view, splits[out.count - 1], splits[out.count]);
 
   for (uint32_t i = 0; i < out.count; ++i)
   {
@@ -166,6 +173,7 @@ SunCascades fitSunCascades(const glm::vec3& sunDirection,
                             view.position + view.forward * sphere.x,
                             radius,
                             reach,
+                            last.x - sphere.x + last.y + 1.0f,
                             resolution);
     cascade.splitNear = splits[i];
     cascade.splitFar = splits[i + 1];
@@ -185,7 +193,7 @@ glm::mat4 cascadeBounds(const glm::vec3& sunDirection,
                                                  : glm::vec3(0.0f, 0.0f, 1.0f);
   // In the light's view from the last cascade's eye: each box's extent.
   const SunCascade& last = cascades.cascades[cascades.count - 1];
-  const glm::vec3 eye = last.center + toSun * (last.depthRange - last.radius);
+  const glm::vec3 eye = last.center + toSun * last.towardSun;
   const glm::mat4 view = glm::lookAtRH(eye, last.center, up);
   glm::vec2 low(std::numeric_limits<float>::max());
   glm::vec2 high(std::numeric_limits<float>::lowest());
@@ -198,11 +206,11 @@ glm::mat4 cascadeBounds(const glm::vec3& sunDirection,
     const glm::vec3 center(view * glm::vec4(cascade.center, 1.0f));
     low = glm::min(low, glm::vec2(center) - cascade.radius);
     high = glm::max(high, glm::vec2(center) + cascade.radius);
-    // Its eye is depthRange - radius before its centre; its far side,
-    // radius past it (the view looks down -z).
-    nearest =
-        glm::min(nearest, -center.z - (cascade.depthRange - cascade.radius));
-    farthest = glm::max(farthest, -center.z + cascade.radius);
+    // Its eye is towardSun before its centre, and its depth from there (the
+    // view looks down -z).
+    const float start = -center.z - cascade.towardSun;
+    nearest = glm::min(nearest, start);
+    farthest = glm::max(farthest, start + cascade.depthRange);
   }
 
   return glm::orthoRH_ZO(low.x, high.x, low.y, high.y, nearest, farthest) *

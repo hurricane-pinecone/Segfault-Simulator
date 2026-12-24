@@ -75,6 +75,10 @@ struct Grow {
   vigour: vec4f,
   vigourRect: vec4f,
   vigourDetail: vec4f,
+  tufts: vec4f, // x blades a tuft (1: single ones), y how far a tuft reaches either side of its
+                // root, for how wide its blades are (0: single ones), z the most it does (world)
+  patches: vec4f, // x how much of how its heights vary is by patches of the ground, y how big
+                  // they are (world)
 }
 
 // A tile to build, or to grow blades from (GrassTileEntry).
@@ -123,7 +127,9 @@ fn grassFull(away: f32) -> f32 {
 //   look.x: its ground's world normal, xy (snorm16 x 2; z up, from them)
 //   look.y: width, and segments plus how far it's taken on the coarser
 //           shape (0..1) (float16 x 2)
-//   look.z: facing (of a turn), lean, random, tone (unorm8 x 4)
+//   look.z: facing (of a turn), lean, random (unorm8 x 3), and how tall it is among the
+//           grass round it, of twice its height on average (unorm8; a tuft's: which of its
+//           blades stand, a bit each)
 //   look.w: the maps' data where it grows (unorm8 x 4)
 struct GrownBlade {
   root: vec4f,
@@ -330,6 +336,23 @@ fn laidAt(uv: vec2f) -> vec4f {
   return vec4f(sum.gb * (255.0 / 127.5) - 1.0, sum.a, sum.r);
 }
 
+// How tall a blade grows among its field's, of its height on average (`tall`:
+// its random number), at `root` (world XY): taller and shorter blade by blade,
+// and by patches of the ground (smooth noise, evened out over its range).
+fn tallAmong(root: vec2f, tall: f32) -> f32 {
+  var stands = tall;
+  if (grow.patches.x > 0.0) {
+    stands = mix(tall, smoothstep(0.15, 0.85, shapeNoise(root / grow.patches.y)), grow.patches.x);
+  }
+  return max(1.0 + grow.shape.y * (stands * 2.0 - 1.0) * 0.5, 0.05);
+}
+
+// The same as it is now, of what the grass round it stands `length` tall (its
+// maps') on average: mown grass is level.
+fn standsAmong(height: f32, length: f32, laid: vec4f) -> f32 {
+  return height / max(mownHeight(grow.shape.x * length, length, 0.5, laid), 1e-4);
+}
+
 // A blade's height over mown grass: cut level (a little either way), not as
 // tall or short as it grows of itself, till it's grown back past the cut.
 fn mownHeight(full: f32, length: f32, tall: f32, laid: vec4f) -> f32 {
@@ -456,8 +479,9 @@ fn cs_main(@builtin(global_invocation_id) id: vec3u) {
   }
   count(2u);
   let laid = laidAt(uv);
-  var height = mownHeight(grow.shape.x * max(1.0 + grow.shape.y * (tall * 2.0 - 1.0) * 0.5, 0.05) * maps.g,
+  var height = mownHeight(grow.shape.x * tallAmong(root.xy, tall) * maps.g,
                           maps.g, tall, laid);
+  let among = standsAmong(height, maps.g, laid);
   var width = grow.shape.z * stubby(height);
   if (stable) {
     // Growing in; and wider where fewer are kept, so the field still reads
@@ -478,7 +502,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3u) {
     width *= min(pow(max(left, 1.0 / 64.0), -0.4), 4.0);
   }
   let normal = normalize((grow.normalMatrix * vec4f(ground.xyz, 0.0)).xyz);
-  place(root, height, width, away, pack2x16snorm(normal.xy), uv, lattice, seed, 0u, vigour, laid.xy);
+  place(root, height, width, away, pack2x16snorm(normal.xy), uv, lattice, seed, 0u, vigour, laid.xy, among);
 }
 
 // A blade grown this frame (`seed` its cell's, past its place, rank and
@@ -486,8 +510,8 @@ fn cs_main(@builtin(global_invocation_id) id: vec3u) {
 // (and as a shadow caster, if near enough). `marks`: TileEntry::lattice's 4
 // and 8 (debug view), shown by its width's and segments' signs.
 fn place(root: vec3f, height: f32, width: f32, away: f32, normal: u32, uv: vec2f,
-         lattice: u32, seedAfter: u32, marks: u32, vigour: f32, lean: vec2f) {
-  if (!shown(root, height)) {
+         lattice: u32, seedAfter: u32, marks: u32, vigour: f32, lean: vec2f, among: f32) {
+  if (!shown(root, height, width)) {
     return;
   }
   // Short grass near the camera goes in a coarser list while it has room,
@@ -496,15 +520,17 @@ fn place(root: vec3f, height: f32, width: f32, away: f32, normal: u32, uv: vec2f
   let far = min(u32(detail.x), 2u);
   var level = detail.y;
   var list = min(u32(level), 2u);
-  var index = atomicAdd(&draws[list * 4u + 1u], 1u);
+  // (Drawn a blade an instance: a tuft counts as many as it has.)
+  let each = u32(grow.tufts.x);
+  var index = atomicAdd(&draws[list * 4u + 1u], each) / each;
   if (index >= grow.capacity[list] && list != far) {
-    atomicSub(&draws[list * 4u + 1u], 1u);
+    atomicSub(&draws[list * 4u + 1u], each);
     list = far;
     level = detail.x;
-    index = atomicAdd(&draws[list * 4u + 1u], 1u);
+    index = atomicAdd(&draws[list * 4u + 1u], each) / each;
   }
   if (index >= grow.capacity[list]) {
-    atomicSub(&draws[list * 4u + 1u], 1u); // out of room: one fewer
+    atomicSub(&draws[list * 4u + 1u], each); // out of room: one fewer
     count(9u);
     return;
   }
@@ -513,19 +539,19 @@ fn place(root: vec3f, height: f32, width: f32, away: f32, normal: u32, uv: vec2f
     first += grow.capacity[l];
   }
   put(first + index, list, level, root, height, width, away, normal, uv, lattice, seedAfter, marks,
-      vigour, lean);
+      vigour, lean, among, true);
 }
 
 // Whether a blade's tall enough to draw, and in view: a sphere round it,
-// with room to lean.
-fn shown(root: vec3f, height: f32) -> bool {
+// with room to lean (and for a tuft's width).
+fn shown(root: vec3f, height: f32, width: f32) -> bool {
   if (height < 0.004) {
     return false;
   }
   count(3u);
   let middle = root + vec3f(0.0, 0.0, height * 0.5);
   for (var p = 0; p < 6; p++) {
-    if (dot(grow.planes[p].xyz, middle) + grow.planes[p].w < -height * 1.2) {
+    if (dot(grow.planes[p].xyz, middle) + grow.planes[p].w < -height * 1.2 - width * grow.tufts.y) {
       return false;
     }
   }
@@ -547,7 +573,7 @@ fn detailOf(away: f32, height: f32) -> vec2f {
 // A blade listed, at `at` of `blades`, in `list` (its detail `level`).
 fn put(at: u32, list: u32, level: f32, root: vec3f, height: f32, width: f32, away: f32,
        normal: u32, uv: vec2f, lattice: u32, seedAfter: u32, marks: u32, vigour: f32,
-       laid: vec2f) {
+       laid: vec2f, among: f32, growing: bool) {
   let segments = select(select(1.0, 2.0, list == 1u), 4.0, list == 0u);
   let morph = select(min(level - f32(list), 0.99), 0.0, list == 2u); // (float16: below 1)
 
@@ -556,7 +582,7 @@ fn put(at: u32, list: u32, level: f32, root: vec3f, height: f32, width: f32, awa
   // (Its own lean: grassBlade.wgsl bends it lean^2 x 1.2 radians, up to 0.6.)
   var lean = random(&seed) * 0.7071;
   let blade = random(&seed);
-  let tone = random(&seed);
+  var last = clamp(among * 0.5, 0.0, 1.0);
   // Mown grass laid over (a roller's stripes): facing the way it was rolled,
   // give or take, and leaning over that way by how hard (to about 65 degrees,
   // where rolled grass lies).
@@ -566,6 +592,9 @@ fn put(at: u32, list: u32, level: f32, root: vec3f, height: f32, width: f32, awa
     let own = facing;
     facing = fract(mix(own, toward, smoothstep(0.02, 0.3, pressed)) + 1.0);
     lean = max(lean, sqrt(min(pressed, 1.0) * 0.95));
+  }
+  if (grow.tufts.x > 1.5) {
+    last = f32(tuftStands(root, facing * 6.2831853, width, uv, seed, growing)) / 255.0;
   }
   let sizes = vec2f(width, segments + morph) *
               select(vec2f(1.0), vec2f(-1.0), vec2<bool>((marks & 4u) != 0u, (marks & 8u) != 0u));
@@ -579,22 +608,59 @@ fn put(at: u32, list: u32, level: f32, root: vec3f, height: f32, width: f32, awa
       vec4f(root, height),
       vec4u(normal,
             pack2x16float(sizes),
-            pack4x8unorm(vec4f(facing, lean, blade, tone)),
+            pack4x8unorm(vec4f(facing, lean, blade, last)),
             pack4x8unorm(data)));
   count(5u + list);
   count(10u + lattice);
 
   // Near enough that its shadow shows: listed for the shadow pass too.
   if (away < grow.detail.z) {
-    let caster = atomicAdd(&draws[13], 1u);
+    let each = u32(grow.tufts.x);
+    let caster = atomicAdd(&draws[13], each) / each;
     if (caster < grow.capacity.w) {
       casters[caster] = at;
       count(8u);
     } else {
-      atomicSub(&draws[13], 1u);
+      atomicSub(&draws[13], each);
     }
   }
 }
+
+// Which of a tuft's blades stand, a bit each: as single ones would, each by the
+// maps at its own root, so a tuft doesn't reach over what they keep bare (a
+// road's edge), nor long grass over a swath that's cut. `growing`: over maps
+// that are (see grownFrom()).
+fn tuftStands(root: vec3f, facing: f32, width: f32, uv: vec2f, seedAfter: u32, growing: bool) -> u32 {
+  var seed = seedAfter;
+  let count = u32(grow.tufts.x);
+  let here = tuftShape(uv, growing);
+  // Its width over the maps: the world's across, in the ground's own space.
+  let a = grow.model[0].xy;
+  let b = grow.model[1].xy;
+  let across = vec2f(-sin(facing), cos(facing)) * width * TUFT_STEP;
+  let local = vec2f(across.x * b.y - across.y * b.x, across.y * a.x - across.x * a.y) / (a.x * b.y - a.y * b.x);
+  let step1 = local * grow.maps.zw;
+  var stands = 0u;
+  for (var i = 0u; i < count; i++) {
+    let there = tuftShape(uv + step1 * (f32(i) + 0.5 - grow.tufts.x * 0.5), growing);
+    if (random(&seed) * here.r < there.r * step(0.5, there.b) && there.g > here.g * 0.6) {
+      stands |= 1u << i;
+    }
+  }
+  return stands;
+}
+
+// How the maps grow a tuft's blade at `uv`: as they are now where they're
+// growing, else as they grow to.
+fn tuftShape(uv: vec2f, growing: bool) -> vec4f {
+  if (growing) {
+    return grassShapeNow(uv, 1.0);
+  }
+  return grassShape(uv);
+}
+
+// How far apart a tuft's blades stand, for how wide they are (grassBlade.wgsl's).
+const TUFT_STEP = 1.125;
 
 // --- Kept in tiles -----------------------------------------------------------
 
@@ -662,7 +728,8 @@ fn buildCell(tile: TileEntry, i: u32) {
   if (keep >= maps.r * step(0.5, maps.b)) {
     return;
   }
-  let full = grow.shape.x * max(1.0 + grow.shape.y * (tall * 2.0 - 1.0) * 0.5, 0.05) * maps.g;
+  let world = (grow.model * vec4f(local, height, 1.0)).xy;
+  let full = grow.shape.x * tallAmong(world, tall) * maps.g;
   if (full < 0.004) {
     return; // never tall enough to draw
   }
@@ -674,7 +741,6 @@ fn buildCell(tile: TileEntry, i: u32) {
   count(15u);
   let normal = normalize((grow.normalMatrix * vec4f(ground.xyz, 0.0)).xyz);
   let tall12 = u32(round(clamp(full / tallest(), 0.0, 1.0) * 4095.0));
-  let world = (grow.model * vec4f(local, height, 1.0)).xy;
   let detail = u32(round(clamp(vigourDetailAt(world), 0.0, 1.0) * 255.0));
   cache[tile.first + index] = vec4u(i | (tall12 << 12u) | (detail << 24u), bitcast<u32>(height),
                                     bitcast<u32>(ground.w), pack2x16snorm(normal.xy));
@@ -722,7 +788,7 @@ fn cs_count(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index
     var list = 0u;
     if (!hidden) {
       if (grownFrom(tile, i, &b, false)) {
-        if (shown(b.root, b.height)) {
+        if (shown(b.root, b.height, b.width)) {
           list = min(u32(detailOf(b.away, b.height).y), 2u) + 1u;
           atomicAdd(&listed[list - 1u], 1u);
         }
@@ -750,7 +816,12 @@ fn hiddenTile(tile: TileEntry) -> bool {
   let lattice = tile.lattice & 3u;
   let size = grow.shape.w * f32(1u << lattice);
   let lean = tallest() * 1.2;
-  var spread = lean;
+  // (Tufts as wide as any on it: those farthest off.)
+  let middle = (grow.model * vec4f(vec2f(tile.origin + i32(kTileCells / 2u)) * size, tile.heights.x, 1.0)).xyz;
+  let farthestOff = distance(middle, grow.camera.xyz) +
+                    f32(kTileCells) * size * max(length(grow.model[0].xyz), length(grow.model[1].xyz));
+  let widest = grow.shape.z * stubby(0.0) * min(pow(grassFull(farthestOff), -kWiden), kMostWider);
+  var spread = lean + widest * grow.tufts.y;
   if (grow.detail.z > 0.0 && grow.forward.w >= 0.0) {
     spread += lean * grow.forward.w;
   }
@@ -847,7 +918,7 @@ fn cs_order(@builtin(local_invocation_index) lane: u32) {
     let room = grow.capacity.x + grow.capacity.y + grow.capacity.z;
     for (var l = 0u; l < 3u; l++) {
       let first = min(starts[l], room);
-      atomicStore(&draws[l * 4u + 1u], min(totals[l], room - first));
+      atomicStore(&draws[l * 4u + 1u], min(totals[l], room - first) * u32(grow.tufts.x));
       atomicStore(&draws[64u * (l + 1u)], first);
     }
   }
@@ -888,7 +959,8 @@ fn cs_grow(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index)
     var b: Grown;
     _ = grownFrom(tile, i, &b, true);
     put(at, list - 1u, detailOf(b.away, b.height).y, b.root, b.height, b.width, b.away,
-        b.normal, b.uv, tile.lattice & 3u, b.seed, tile.lattice & 12u, b.vigour, b.lean);
+        b.normal, b.uv, tile.lattice & 3u, b.seed, tile.lattice & 12u, b.vigour, b.lean, b.among,
+        (tile.lattice & 32u) != 0u);
   }
 }
 
@@ -903,6 +975,7 @@ struct Grown {
   seed: u32,   // its cell's, past its place, rank and maps' randoms
   vigour: f32,
   lean: vec2f, // how it's laid (laidAt(): mown grass rolled)
+  among: f32,  // how tall it is among the grass round it (standsAmong())
 }
 
 // Grows a tile's kept blade `i` as cs_main would have it: whether it's kept
@@ -953,11 +1026,14 @@ fn grownFrom(tile: TileEntry, i: u32, b: ptr<function, Grown>, found: bool) -> b
       return false;
     }
     let laid = laidAt((*b).uv);
-    (*b).height = mownHeight(grow.shape.x * max(1.0 + grow.shape.y * (tall * 2.0 - 1.0) * 0.5, 0.05) * maps.g,
-                             maps.g, tall, laid) * grown;
+    let height = mownHeight(grow.shape.x * tallAmong((*b).root.xy, tall) * maps.g,
+                             maps.g, tall, laid);
+    (*b).height = height * grown;
+    (*b).among = standsAmong(height, maps.g, laid);
     (*b).lean = laid.xy;
   } else {
     (*b).lean = vec2f(0.0);
+    (*b).among = tallAmong((*b).root.xy, tall);
     (*b).height = f32((kept.x >> 12u) & 4095u) / 4095.0 * tallest() * most * grown;
   }
   (*b).width = grow.shape.z * min(pow(grassFull(away), -kWiden), kMostWider) * mix(0.4, 1.0, grown) *

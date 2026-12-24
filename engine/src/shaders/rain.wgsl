@@ -395,7 +395,7 @@ fn rainLight(worldPosition: vec3f, pixel: vec2f) -> vec3f {
 }
 
 @fragment
-fn fs_rain(in: RainOut) -> LitOut {
+fn fs_rain(in: RainOut) -> @location(0) vec4f {
   var coverage = 0.0;
   if (in.params.y < 0.5) {
     // A streak: soft across, tapering at its ends.
@@ -440,5 +440,5 @@ fn fs_rain(in: RainOut) -> LitOut {
   let air = airAt(in.worldPosition);
   color = color * air.through + air.added;
   // The scene's alpha keeps 1 - the rain over it (the pipeline blends it so).
-  return LitOut(vec4f(color, alpha), vec4f(vec3f(0.0), alpha));
+  return vec4f(color, alpha);
 }

@@ -737,7 +737,16 @@ struct GrassShape
       400.0f;           // blades per square world unit, where coverage is full
   float height = 0.35f; // full length, where the Length map is 1
   float heightVariation = 0.4f; // how much lengths vary (0: all the same)
-  float width = 0.02f;          // at the root
+  // How much of that is by patches of the ground (0: all blade by blade), and
+  // how big they are (world units).
+  float heightPatches = 0.0f;
+  float heightPatchSize = 0.5f;
+  // How much darker shorter blades are than those round them (1: wholly as
+  // far down among them as they are).
+  float heightShading = 0.5f;
+  float width = 0.02f; // at the root
+  // Blades side by side in each tuft (up to 8); 1: each by itself.
+  int bladesPerTuft = 1;
 };
 
 /**

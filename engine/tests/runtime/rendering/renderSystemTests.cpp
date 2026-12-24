@@ -255,7 +255,7 @@ int main()
   }
 
   TEST("each shadow cascade should get the casters whose bounds reach it, in "
-       "order")
+       "order, but not those a finer one shows whole")
   {
     // Cascade 0 sees x and y within 5 of the origin, cascade 1 within 20;
     // casters' bounds are a unit sphere at their middle, scaled with them.
@@ -271,6 +271,7 @@ int main()
               glm::mat4(1.0f), glm::vec3(1.0f / radius, 1.0f / radius, 0.05f));
       c.radius = radius;
       c.depthRange = 20.0f;
+      c.towardSun = 10.0f;
       return c;
     };
     frame.cascades.cascades[0] = cascade(5.0f);
@@ -317,7 +318,9 @@ int main()
       return xs;
     };
     CHECK((drawnX(0) == std::vector<float>{0.0f, 6.5f}));
-    CHECK((drawnX(1) == std::vector<float>{0.0f, 8.0f, 6.5f}));
+    // The one at the origin is well inside cascade 0, so its shadow is only
+    // ever looked up there.
+    CHECK((drawnX(1) == std::vector<float>{8.0f, 6.5f}));
     CHECK(plan.shadowDraws().size() == 2u);
   }
 

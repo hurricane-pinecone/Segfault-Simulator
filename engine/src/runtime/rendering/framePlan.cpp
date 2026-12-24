@@ -85,8 +85,17 @@ constexpr float GRASS_GROW_IN = 0.2f;
 // cells a side of a lattice.
 constexpr double GRASS_MOST_BLADES = 4.0e6;
 constexpr int GRASS_MOST_CELLS = 3072;
-// How much grass's colour covers the ground it grows on, where it's full.
-constexpr float GRASS_GROUND_TINT = 0.9f;
+// The radius (half-size texels) below which depth of field draws no blur: a
+// disc a full-size pixel across.
+constexpr float FOCUS_LEAST_BLUR = 0.25f;
+
+// How far apart a tuft's blades stand, for how wide they are (TUFT_STEP in
+// grassBlade.wgsl), and the widest blades are drawn for their width (far off,
+// where few are kept, and mown short: kMostWider and stubby() in
+// meshGrassGrow.wgsl).
+constexpr float GRASS_TUFT_STEP = 1.125f;
+constexpr float GRASS_MOST_WIDER = 4.0f * 1.8f;
+
 // How much wider a blade's shadow is than the blade: a little, so a field's
 // shadows hold together at the shadow map's resolution rather than flicker.
 constexpr float GRASS_SHADOW_WIDTH = 1.6f;
@@ -189,6 +198,21 @@ void placeSpheres(std::span<const MeshInstance> instances,
                                       mesh->boundsCenter,
                                       mesh->boundsRadius)
                        : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f));
+}
+
+// Whether every point a caster (`sphere`: its centre, w its radius) shadows
+// is shown by this cascade alone, never the next: its shadow falls straight
+// away from the sun, so where the caster's inside the cascade, short of where
+// it blends into the next, so is all of it. `taps` is how far round a point
+// the next one looks.
+bool holdsShadow(const SunCascade& cascade, const glm::vec4& sphere, float taps)
+{
+  const float radius = glm::max(cascade.radius, 1e-4f);
+  const glm::vec4 center =
+      cascade.viewProjection * glm::vec4(glm::vec3(sphere), 1.0f);
+  const float across = 1.0f - CASCADE_BLEND - (sphere.w + taps) / radius;
+  return std::abs(center.x) < across && std::abs(center.y) < across &&
+         center.z * cascade.depthRange > sphere.w + taps;
 }
 } // namespace
 
@@ -561,8 +585,15 @@ void FramePlan::finish(
     }
   }
 
+  // Under cloud the sun's light comes from more of the sky around it: its
+  // shadows soften (up to x3 overcast).
+  const float softness =
+      m_frame.shadows.softness *
+      (1.0f + 2.0f * glm::clamp(m_frame.lighting.cloudCover, 0.0f, 1.0f));
+
   // Each sun shadow cascade's casters: those whose bounding sphere, placed,
-  // reaches into its box (or beyond it toward the sun, within its depth).
+  // reaches into its box (or beyond it toward the sun, within its depth), but
+  // for those whose whole shadow a finer cascade shows.
   const SunCascades& cascades = m_frame.cascades;
 
   if (m_frame.shadows.enabled && cascades.count > 1)
@@ -580,6 +611,18 @@ void FramePlan::finish(
       const SunCascade& cascade = cascades.cascades[c];
       const float toClip = 1.0f / glm::max(cascade.radius, 1e-4f);
       const float toDepth = 1.0f / glm::max(cascade.depthRange, 1e-4f);
+      // As far out as this one's taps look round a point: the filter's, a
+      // texel of its own, and the nudge off the surface.
+      const float taps = (softness + 3.0f) * 2.0f * cascade.radius /
+                         static_cast<float>(glm::max(shadowMapResolution, 1u));
+      const auto shownFiner = [&](const glm::vec4& world)
+      {
+        for (uint32_t finer = 0; finer < c; ++finer)
+          if (holdsShadow(cascades.cascades[finer], world, taps))
+            return true;
+
+        return false;
+      };
       std::size_t sphere = 0;
 
       for (const Draw& shadow : m_shadowDraws)
@@ -604,7 +647,7 @@ void FramePlan::finish(
           const float deep = radius * toDepth;
 
           if (std::abs(center.x) > across || std::abs(center.y) > across ||
-              center.z < -deep || center.z > 1.0f + deep)
+              center.z < -deep || center.z > 1.0f + deep || shownFiner(world))
             continue;
 
           // push_back copes with an element of the vector itself.
@@ -649,11 +692,6 @@ void FramePlan::finish(
   m_uniforms.cameraPosition = glm::vec4(m_frame.cameraPosition, 1.0f);
   m_uniforms.sunDirection = glm::vec4(toSun, lighting.sun.diffuseStrength);
   m_uniforms.sunColor = glm::vec4(lighting.sun.color, lighting.ambient);
-  // Under cloud the sun's light comes from more of the sky around it: its
-  // shadows soften (up to x3 overcast).
-  const float softness =
-      shadows.softness *
-      (1.0f + 2.0f * glm::clamp(lighting.cloudCover, 0.0f, 1.0f));
   m_uniforms.shadow = glm::vec4(shadows.enabled ? 1.0f : 0.0f,
                                 shadows.depthBias,
                                 softness / resolution,
@@ -740,7 +778,7 @@ void FramePlan::finish(
     const SunCascade& last = cascades.cascades[count - 1];
     m_uniforms.cascadeInfo =
         glm::vec4(static_cast<float>(count),
-                  0.1f,
+                  CASCADE_BLEND,
                   last.splitNear + (last.splitFar - last.splitNear) * 0.8f,
                   last.splitFar);
   }
@@ -980,7 +1018,7 @@ std::optional<FocusUniforms> FramePlan::focusUniforms(glm::ivec2 viewport) const
       glm::vec4(
           projection[2][2], projection[3][2], std::ceil(most / tile), 0.0f),
       glm::vec4(focus, farRadius, most, tile),
-      glm::vec4(1.0f / glm::vec2(half), 0.0f, 0.0f)};
+      glm::vec4(1.0f / glm::vec2(half), FOCUS_LEAST_BLUR, 0.0f)};
 }
 
 OcclusionUniforms FramePlan::occlusionUniforms(glm::ivec2 size,
@@ -1125,8 +1163,10 @@ windowsOf(const TerrainDeformation& deformation)
 void grassDeformation(GrassUniforms& draw,
                       const TerrainDeformation& deformation)
 {
-  draw.deform = glm::vec4(
-      1.0f, deformation.texel, static_cast<float>(deformation.size), 0.0f);
+  draw.deform = glm::vec4(1.0f,
+                          deformation.texel,
+                          static_cast<float>(deformation.size),
+                          deformation.patchShown);
   draw.deformWindows = windowsOf(deformation);
   draw.deformPatch = glm::vec4(deformation.patchCenter,
                                deformation.patchHalf,
@@ -1180,7 +1220,7 @@ TerrainUniforms terrainMaterialUniforms(const TerrainMaterial& terrain,
   {
     out.deformMap = glm::vec4(patch ? 2.0f : 1.0f,
                               deformation->texel,
-                              0.0f,
+                              deformation->patchShown,
                               glm::min(deformation->deepest, 0.0f));
     out.deformWindows = windowsOf(*deformation);
     out.deformPatch = glm::vec4(deformation->patchCenter,
@@ -1340,7 +1380,11 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
   const float least =
       glm::max(glm::min(glm::length(acrossX), glm::length(acrossY)), 1e-6f);
   const float density = glm::min(shape.density, 20000.0f);
-  const float cell = 1.0f / std::sqrt(density * area);
+  // What's grown is a tuft, if its blades are on them: as many fewer.
+  const float perTuft =
+      static_cast<float>(glm::clamp(shape.bladesPerTuft, 1, 8));
+  const float grownDensity = density / perTuft;
+  const float cell = 1.0f / std::sqrt(grownDensity * area);
   const float distance = glm::max(batch.drawDistance, 1.0f);
   const glm::mat4 normalMatrix(glm::transpose(glm::inverse(glm::mat3(model))));
   const glm::vec4 maps =
@@ -1358,7 +1402,7 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
       field.trampleBounds,
       glm::vec4(glm::clamp(batch.stiffness, 0.0f, 1.0f),
                 distance,
-                GRASS_GROUND_TINT,
+                perTuft,
                 shape.height),
       maps,
       glm::vec4(glm::clamp(batch.selfShadow, 0.0f, 1.0f),
@@ -1374,7 +1418,7 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
                     shadowReach}),
           GRASS_VERTEX_SUN_BAND,
           shadowReach > 0.0f ? density * shape.width * GRASS_BLADE_SHADE : 0.0f,
-          0.0f)};
+          glm::clamp(shape.heightShading, 0.0f, 1.0f))};
   // Short grass's turf under it (meshGrass.wgsl; for a before and after,
   // SFS_GRASS_NO_TURF=1: none).
   static const bool noTurf = std::getenv("SFS_GRASS_NO_TURF") != nullptr;
@@ -1417,6 +1461,20 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
                               distance * GRASS_MID_DETAIL,
                               shadowReach,
                               0.0f);
+
+  uniforms.patches = glm::vec4(glm::clamp(shape.heightPatches, 0.0f, 1.0f),
+                               glm::max(shape.heightPatchSize, 0.01f),
+                               0.0f,
+                               0.0f);
+
+  if (perTuft > 1.0f)
+  {
+    // Its blades and a step's room at each side.
+    const float half = (perTuft * 0.5f + 1.0f) * GRASS_TUFT_STEP;
+    uniforms.tufts =
+        glm::vec4(perTuft, half, half * shape.width * GRASS_MOST_WIDER, 0.0f);
+  }
+
   const bool legacy = grassLegacyThinning();
   uniforms.thinning = glm::vec4(glm::min(GRASS_FULL_CELLS / std::sqrt(density),
                                          GRASS_MOST_FULL * distance),
@@ -1521,7 +1579,7 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
       for (int k = 0; k < 4; ++k)
       {
         const double reach = glm::min(radius, uniforms.reach[k]);
-        count += density * (k < 3 ? 0.75 : 1.0) / double(1 << (2 * k)) *
+        count += grownDensity * (k < 3 ? 0.75 : 1.0) / double(1 << (2 * k)) *
                  glm::pi<double>() * reach * reach;
       }
     else
@@ -1537,13 +1595,13 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
             glm::min(grassKeptShare(uniforms, static_cast<float>(middle)) *
                          (1.0 + GRASS_GROW_IN),
                      1.0);
-        count += density * kept * 2.0 * glm::pi<double>() * middle * step;
+        count += grownDensity * kept * 2.0 * glm::pi<double>() * middle * step;
       }
     }
 
     return count;
   };
-  const double whole = double(field.groundArea) * area * density;
+  const double whole = double(field.groundArea) * area * grownDensity;
   const std::array<double, 4> bands = {0.0,
                                        within(uniforms.detail.x),
                                        within(uniforms.detail.y),
