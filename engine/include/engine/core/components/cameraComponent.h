@@ -27,23 +27,21 @@ namespace sfs
  *                              sun's shadows are sharpest there, and the point
  *                              lights nearest it are kept when there are too
  *                              many
- * @param bool bloom - light brighter than white glows past its edges, as
- *                     through a real lens (see BloomSettings); how much an
- *                     object blooms is its emission's brightness, x its
+ * @param bool bloom - a little of the light spreads past its edges, as
+ *                     through a real lens (see BloomSettings), so bright
+ *                     things glow; how much an object blooms is x its
  *                     material's Bloom
- * @param float bloomIntensity - how strong the glow is
- * @param float bloomThreshold - how bright light must be to bloom (1: white)
- * @param float bloomSoftness - how gently it eases in above the threshold
- * @param float bloomRadius - how far the glow spreads (1 = normal)
+ * @param float bloomIntensity - how much of the light spreads, 0..1
+ * @param float bloomRadius - how far it spreads (1 = normal)
  * @param bool depthOfField - what's nearer or farther than focusDistance
  *                            blurs, as through a real lens (see
- *                            DepthOfFieldSettings)
- * @param float focusRange - how deep the sharp part around the focus is
- * @param float focusBlur - how blurred the farthest things get (1 = normal)
- * @param float focusHyperfocal - the lens's hyperfocal distance: focused this
- *                                far or farther, everything beyond the focus
- *                                is sharp; the sharp part deepens toward it
- *                                as the focus moves off (0: only focusRange)
+ *                            DepthOfFieldSettings; not orthographic)
+ * @param float fStop - how wide the lens opens, its f-number: the lower, the
+ *                      more blur
+ * @param float sensorHeight - how high its sensor is, mm (24 a full-frame
+ *                             camera's): the smaller, the less blur
+ * @param float maxBlur - the widest anything is blurred, across, as a share of
+ *                        the view's height
  */
 struct [[sfs::component]] CameraComponent
 {
@@ -58,15 +56,13 @@ struct [[sfs::component]] CameraComponent
   float farPlane = 500.0f;
   [[sfs::range(1, 200)]] float focusDistance = 20.0f;
   bool bloom = true;
-  [[sfs::range(0, 3)]] [[sfs::showIf(bloom)]] float bloomIntensity = 0.6f;
-  [[sfs::range(0, 4)]] [[sfs::showIf(bloom)]] float bloomThreshold = 1.0f;
-  [[sfs::range(0, 2)]] [[sfs::showIf(bloom)]] float bloomSoftness = 0.5f;
+  [[sfs::range(0, 0.5)]] [[sfs::showIf(bloom)]] float bloomIntensity = 0.04f;
   [[sfs::range(0.25, 3)]] [[sfs::showIf(bloom)]] float bloomRadius = 1.0f;
   bool depthOfField = false;
-  [[sfs::range(0, 200)]] [[sfs::showIf(depthOfField)]] float focusRange = 10.0f;
-  [[sfs::range(0, 3)]] [[sfs::showIf(depthOfField)]] float focusBlur = 1.0f;
-  [[sfs::range(0, 500)]] [[sfs::showIf(depthOfField)]] float focusHyperfocal =
-      80.0f;
+  [[sfs::range(0.7, 22)]] [[sfs::showIf(depthOfField)]] float fStop = 2.8f;
+  [[sfs::range(1, 100)]] [[sfs::showIf(depthOfField)]] float sensorHeight =
+      24.0f;
+  [[sfs::range(0, 0.25)]] [[sfs::showIf(depthOfField)]] float maxBlur = 0.067f;
 };
 
 } // namespace sfs

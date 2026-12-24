@@ -93,7 +93,9 @@ SunCascade fitSunCascade(const glm::vec3& sunDirection,
 
 /**
  * `count` cascades (at most kMaxShadowCascades) over the view up to
- * `maxDistance` (or its far plane, if nearer), split by cascadeSplits().
+ * `maxDistance` (or its far plane, if nearer), split by cascadeSplits(). The
+ * splits don't depend on what the camera looks at, so shadows keep their
+ * sharpness as it zooms.
  */
 SunCascades fitSunCascades(const glm::vec3& sunDirection,
                            const CascadeView& view,

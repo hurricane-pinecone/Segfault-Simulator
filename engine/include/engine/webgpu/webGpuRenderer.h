@@ -545,8 +545,8 @@ private:
                                   uint64_t indexBytes,
                                   WGPUTextureView occlusion);
   void uploadLights();
-  // A post pass: one full-screen triangle into `target`, added onto what's
-  // there with `blend`.
+  // A post pass: one full-screen triangle into `target`, over what's there if
+  // its pipeline blends (`blend`).
   void drawFullscreen(WGPUTextureView target,
                       WGPURenderPipeline pipeline,
                       WGPUBindGroup bindings,
@@ -606,6 +606,13 @@ private:
   // pipeline (null if it doesn't build).
   bool prepareOcclusion();
   void encodeOcclusion();
+  // The grid of lit air near the camera (airVolume.wgsl): its passes and
+  // textures, made the first time there's fog or rain to light; false if this
+  // frame has none (or it can't be made). Then the bindings of what lights it
+  // (again whenever the lit pass's are), and its passes.
+  bool prepareAir();
+  void bindAirLight();
+  void encodeAir();
   WGPURenderPipeline depthNormalsPipeline(const Surface& surface,
                                           bool twoSided);
   // Grass tiles hidden behind what's drawn opaque left out: from ambient
@@ -741,7 +748,7 @@ private:
   bool m_taaForced = false;
   // Whether the lit pass draws the light that blooms beside the scene (its
   // second target); without it (SFS_BLOOM_FROM_SCENE) bloom takes the scene's
-  // light above the threshold.
+  // light, whatever its materials say.
   bool m_glowTarget = true;
   // The meshes SFS_RAIN_MAP_EXCLUDE and SFS_FAR_CASCADES_EXCLUDE leave out
   // (globs of their names).
@@ -1012,10 +1019,10 @@ private:
   wgpu::BindGroup m_debugLineBindings;
   bool m_debugLineBroken = false;
 
-  // A physical sky (sky.wgsl): its transmittance table (from the CPU's
-  // PhysicalSky), the sky rendered octahedrally (the background and haze
-  // read it), the same with its clouds (what its reflections are blurred
-  // from), its reflections (mip 0 sharp to the last, roughest), and the
+  // A physical sky (sky.wgsl): its transmittance and multiple scattering tables
+  // (from the CPU's PhysicalSky), the sky rendered octahedrally (the background
+  // and the air read it), the same with its clouds (what its reflections are
+  // blurred from), its reflections (mip 0 sharp to the last, roughest), and the
   // split-sum BRDF table. Always there (small), so the lit pass's bindings
   // are the same with a flat sky.
   struct SkyTarget
@@ -1026,6 +1033,8 @@ private:
   };
   wgpu::Texture m_skyTable;
   wgpu::TextureView m_skyTableView;
+  wgpu::Texture m_skyMultiple;
+  wgpu::TextureView m_skyMultipleView;
   SkyTarget m_skyRadiance;
   SkyTarget m_skyCloudy;
   SkyTarget m_skyReflections;
@@ -1106,21 +1115,28 @@ private:
   wgpu::Buffer m_uiInstances;
   std::size_t m_uiCapacity = 0;
 
-  // Depth of field (postFocus.wgsl): the scene halved with each pixel's
-  // blur, that blurred, and the scene with it mixed in (what the composite
-  // reads then, by m_compositeFocusBindings).
-  struct FocusTarget
+  // Depth of field (postFocus.wgsl): its passes, in the order they're drawn,
+  // each into its own target; the last's is the scene with the blur laid over
+  // it (what the composite reads then, by m_compositeFocusBindings).
+  enum FocusStep : std::size_t
   {
-    wgpu::Texture texture;
+    FocusPrepare,
+    FocusTiles,
+    FocusSpread,
+    FocusFar,
+    FocusNear,
+    FocusCombine,
+    FocusStepCount,
+  };
+  struct FocusPass
+  {
+    wgpu::BindGroup bindings;
+    wgpu::RenderPipeline pipeline;
+    wgpu::Texture target;
     wgpu::TextureView view;
   };
-  FocusTarget m_focusHalf;
-  FocusTarget m_focusBlur;
-  FocusTarget m_focusOut;
+  std::array<FocusPass, FocusStepCount> m_focus;
   wgpu::Buffer m_focusParams;
-  wgpu::BindGroup m_focusPrepareBindings;
-  wgpu::BindGroup m_focusBlurBindings;
-  wgpu::BindGroup m_focusCombineBindings;
   wgpu::BindGroup m_compositeFocusBindings;
   // Auto exposure: its correction (one pixel, what the composite reads), and
   // last frame's (what metering eases from).
@@ -1145,9 +1161,6 @@ private:
   std::optional<glm::mat4> m_taaPrevious;
   glm::mat4 m_jitteredViewProjection{1.0f};
   wgpu::BindGroupLayout m_focusLayout;
-  wgpu::RenderPipeline m_focusPreparePipeline;
-  wgpu::RenderPipeline m_focusBlurPipeline;
-  wgpu::RenderPipeline m_focusCombinePipeline;
   bool m_focused = false; // this frame went through depth of field
 
   // Ambient occlusion (meshDepthNormals.wgsl, ambientOcclusion.wgsl), at half
@@ -1202,6 +1215,40 @@ private:
   // nearest lists.
   int m_grassPrepass = 1;
   uint32_t m_grassPrepassLists = 1;
+  // The grid of lit air near the camera (see prepareAir()): the light in its
+  // cells, this frame's and the last's by turns; what's between the camera and
+  // each (the lit pass reads it: a 1 x 1 x 1 stand-in till there's a grid);
+  // its two passes' bindings, each way round.
+  struct AirGrid
+  {
+    std::array<wgpu::Texture, 2> light;
+    std::array<wgpu::TextureView, 2> lightViews;
+    wgpu::Texture gathered;
+    wgpu::TextureView gatheredView;
+    wgpu::Buffer params;
+    std::array<wgpu::BindGroup, 2> lightPass;
+    std::array<wgpu::BindGroup, 2> gatherPass;
+  };
+  // The view the last frame's grid was found from.
+  struct AirView
+  {
+    glm::mat4 viewProjection{1.0f};
+    glm::vec3 camera{0.0f};
+    glm::vec3 forward{0.0f};
+    float reach = 0.0f;
+  };
+  AirGrid m_air;
+  std::optional<AirView> m_airPrevious; // none: its light starts afresh
+  wgpu::BindGroupLayout m_airLightLayout;
+  wgpu::BindGroup m_airLightBindings;
+  wgpu::BindGroupLayout m_airLayout;
+  wgpu::ComputePipeline m_airLightPipeline;
+  wgpu::ComputePipeline m_airGatherPipeline;
+  uint32_t m_airFrame = 0;  // which way round, and where in the cells to look
+  bool m_airBroken = false; // its passes didn't build (logged)
+  bool m_aired = false;     // this frame's lit pass reads it
+  wgpu::Texture m_noAir;
+  wgpu::TextureView m_noAirView;
   wgpu::Texture m_noOcclusion;
   wgpu::TextureView m_noOcclusionView;
   wgpu::BindGroupLayout m_occlusionLayout;

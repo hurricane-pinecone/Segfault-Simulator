@@ -22,7 +22,8 @@ struct Grass {
   normalMatrix: mat4x4f,
   inverseModel: mat4x4f,
   vertexSun: vec4f, // x where blades start finding the sun's shadow at their vertices, y over
-                    // how far (see meshGrass.wgsl)
+                    // how far, z how much of the sun's light its blades take per metre of their
+                    // height, straight up (0: they cast no shadows; see meshGrass.wgsl)
   // Its ground past the maps (see meshGrass.wgsl's fs_ground): x how much its
   // terrain's first layer is meadow, y 1 with a terrain (0: no grass past
   // them), z where the blades start thinning out to none (world units)

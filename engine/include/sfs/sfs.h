@@ -47,6 +47,7 @@
 #include "engine/core/sceneData/celestialBodies.h"
 #include "engine/core/sceneData/clouds.h"
 #include "engine/core/sceneData/directionalLighting.h"
+#include "engine/core/sceneData/fog.h"
 #include "engine/core/sceneData/physicsLayers3D.h"
 #include "engine/core/sceneData/rain.h"
 #include "engine/core/sceneData/shaderGlobals.h"

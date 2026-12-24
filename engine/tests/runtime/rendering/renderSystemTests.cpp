@@ -29,6 +29,7 @@
 #include "engine/core/sceneData/celestialBodies.h"
 #include "engine/core/sceneData/clouds.h"
 #include "engine/core/sceneData/directionalLighting.h"
+#include "engine/core/sceneData/fog.h"
 #include "engine/core/sceneData/rain.h"
 #include "engine/core/sceneData/shaderGlobals.h"
 #include "engine/core/sceneData/wind.h"
@@ -829,14 +830,14 @@ int main()
     Entity camera = h.scene.createEntity();
     camera.addComponent<TransformComponent>();
     CameraComponent lens;
-    lens.bloomIntensity = 1.7f;
-    lens.bloomThreshold = 2.5f;
+    lens.bloomIntensity = 0.3f;
+    lens.bloomRadius = 2.5f;
     camera.addComponent<CameraComponent>(lens);
     h.system.setFollowSceneCamera(false); // as the editor, looking around
     h.frame();
     CHECK(h.renderer.frame.bloom.enabled);
-    CHECK(testing::approx(h.renderer.frame.bloom.intensity, 1.7f));
-    CHECK(testing::approx(h.renderer.frame.bloom.threshold, 2.5f));
+    CHECK(testing::approx(h.renderer.frame.bloom.intensity, 0.3f));
+    CHECK(testing::approx(h.renderer.frame.bloom.radius, 2.5f));
   }
 
   TEST("many objects sharing a glowing material should each light their own "
@@ -1039,7 +1040,7 @@ int main()
           shadowed.push_back(light.position.x);
 
       std::sort(shadowed.begin(), shadowed.end());
-      return std::make_pair(shadowed, h.renderer.frame.sky.lampScale);
+      return std::make_pair(shadowed, h.renderer.frame.sky.lampContrast);
     };
     const auto [day, dayLamps] = shadowedAt({0.3f, 0.2f, 0.9f});
     CHECK(dayLamps < 0.2f);
@@ -1304,10 +1305,21 @@ int main()
     if (!plan)
       break;
 
-    // Where the blades start thinning out to none: the ground's look hands
-    // over to theirs from afar from there.
-    CHECK(plan->draw.far.z == plan->grow.thinning.z);
+    // Where the blades start thinning: the ground's look hands over to theirs
+    // from afar from there.
+    CHECK(plan->draw.far.z == plan->grow.thinning.x);
     CHECK(plan->draw.far.z > 0.0f && plan->draw.far.z < 120.0f);
+
+    // Its blades take some of the sun's light past the reach of their shadows
+    // too, the more the denser; none if they cast none.
+    CHECK(plan->draw.vertexSun.z > 0.0f);
+    GrassBatch other = batch;
+    other.shape.density = 200.0f;
+    const std::optional<GrassPlan> sparse = planGrass(other, field, frame);
+    CHECK(sparse && sparse->draw.vertexSun.z < plan->draw.vertexSun.z);
+    other.castsShadows = false;
+    const std::optional<GrassPlan> unshaded = planGrass(other, field, frame);
+    CHECK(unshaded && unshaded->draw.vertexSun.z == 0.0f);
 
     // Without a terrain, none past the maps.
     GrassUniforms draw = plan->draw;
@@ -1773,14 +1785,11 @@ int main()
     CHECK(testing::approx(h.renderer.frame.sway, 0.14f));
   }
 
-  TEST("the scene's haze, and its camera's depth of field focused where the "
-       "view is, should reach the renderer")
+  TEST("the scene camera's depth of field, focused where the view is, should "
+       "reach the renderer")
   {
     Harness h;
-    h.system.setHazeSettings({.strength = 0.6f, .distance = 80.0f});
     h.frame();
-    CHECK(testing::approx(h.renderer.frame.haze.strength, 0.6f));
-    CHECK(testing::approx(h.renderer.frame.haze.distance, 80.0f));
     CHECK(!h.renderer.frame.depthOfField.enabled); // no camera: none
     CHECK(testing::approx(
         h.renderer.frame.focusDistance, h.system.camera().distance));
@@ -1790,13 +1799,15 @@ int main()
     CameraComponent lens;
     lens.depthOfField = true;
     lens.focusDistance = 7.0f;
-    lens.focusRange = 3.0f;
-    lens.focusBlur = 2.0f;
+    lens.fStop = 1.4f;
+    lens.sensorHeight = 15.0f;
+    lens.maxBlur = 0.1f;
     eye.addComponent<CameraComponent>(lens);
     h.frame();
     CHECK(h.renderer.frame.depthOfField.enabled);
-    CHECK(testing::approx(h.renderer.frame.depthOfField.range, 3.0f));
-    CHECK(testing::approx(h.renderer.frame.depthOfField.blur, 2.0f));
+    CHECK(testing::approx(h.renderer.frame.depthOfField.fStop, 1.4f));
+    CHECK(testing::approx(h.renderer.frame.depthOfField.sensorHeight, 15.0f));
+    CHECK(testing::approx(h.renderer.frame.depthOfField.maxBlur, 0.1f));
     CHECK(testing::approx(h.renderer.frame.focusDistance, 7.0f));
 
     // Looking around freely (the editor), focused on its own target.
@@ -1805,6 +1816,18 @@ int main()
     h.frame();
     CHECK(h.renderer.frame.depthOfField.enabled);
     CHECK(testing::approx(h.renderer.frame.focusDistance, 12.0f));
+  }
+
+  TEST("how thick the scene's fog is should be its Fog's, live")
+  {
+    Harness h;
+    h.scene.requireSceneData<Fog>().density = 0.003f;
+    h.system.setFogSettings({.enabled = true});
+    h.frame();
+    CHECK(testing::approx(h.renderer.frame.fogDensity, 0.003f));
+    h.scene.requireSceneData<Fog>().density = 0.03f;
+    h.frame();
+    CHECK(testing::approx(h.renderer.frame.fogDensity, 0.03f));
   }
 
   TEST("a zero-size viewport should skip the frame")
@@ -2012,7 +2035,7 @@ int main()
     style.sunIntensity = 2.0f;
     style.ambientTint = {0.5f, 1.0f, 1.0f};
     style.skyIntensity = 0.5f;
-    style.bloom = BloomSettings{.intensity = 0.1f, .threshold = 2.0f};
+    style.bloom = BloomSettings{.intensity = 0.1f, .radius = 2.0f};
     style.shadowSoftness = 3.0f;
     h.system.setStyleSource(
         [&](std::string_view name) -> std::optional<VisualStyle>
@@ -2027,7 +2050,7 @@ int main()
 
     AmbientLighting& ambient = h.ambient();
     ambient.skyColor = {0.4f, 0.6f, 0.8f};
-    h.system.setHazeSettings({.strength = 0.3f, .distance = 90.0f});
+    h.system.setFogSettings({.enabled = true, .maxOpacity = 0.3f});
     ColorGrading own;
     own.saturation = 1.5f;
     h.system.setColorGrading(own);
@@ -2037,17 +2060,18 @@ int main()
     CHECK(h.renderer.frame.grading == own);
     CHECK(h.renderer.frame.lightBalance.neutral());
     CHECK(testing::approx(h.renderer.frame.lighting.skyColor.g, 0.6f));
-    CHECK(testing::approx(h.renderer.frame.bloom.intensity, 0.6f));
+    CHECK(testing::approx(
+        h.renderer.frame.bloom.intensity, BloomSettings{}.intensity));
 
-    // On: its grading, bloom and shadow softness; the haze it leaves alone
+    // On: its grading, bloom and shadow softness; the fog it leaves alone
     // stays the scene's; the sun doubled, ambient tinted, the sky halved.
     CHECK(h.system.setVisualStyle("asset:real"));
     CHECK(h.system.visualStyle() != nullptr);
     h.frame();
     CHECK(h.renderer.frame.grading == style.grading);
-    CHECK(testing::approx(h.renderer.frame.bloom.threshold, 2.0f));
+    CHECK(testing::approx(h.renderer.frame.bloom.radius, 2.0f));
     CHECK(testing::approx(h.renderer.frame.shadows.softness, 3.0f));
-    CHECK(testing::approx(h.renderer.frame.haze.strength, 0.3f));
+    CHECK(testing::approx(h.renderer.frame.fog.maxOpacity, 0.3f));
     CHECK(h.renderer.frame.lightBalance.sun == glm::vec3(2.0f));
     CHECK(h.renderer.frame.lightBalance.ambient == style.ambientTint);
     CHECK(testing::approx(h.renderer.frame.lighting.skyColor.g, 0.3f));
@@ -2123,12 +2147,11 @@ int main()
     h.scene.render();
     CHECK(std::abs(h.renderer.frame.cloudDrift.x - before.x - 1.0f) < 1e-3f);
 
-    // Under a physical sky, clouds have their light; overcast, eyes don't
-    // adapt to the dull day (the clouds' dimming isn't made up).
+    // Under a physical sky, clouds have their light; and lamps stand out more
+    // against an overcast day.
     h.light().direction = {0.5f, -0.2f, 0.8f};
     SkySettings physical;
     physical.model = SkyModel::Physical;
-    physical.adaptation = 1.0f;
     h.system.setSkySettings(physical);
     h.frame();
     const FrameSky clear = h.renderer.frame.sky;
@@ -2149,7 +2172,7 @@ int main()
     const glm::vec3 overcastSky = overcast.irradiance.at({0, 0, 1});
     const glm::vec3 clearSky = clear.irradiance.at({0, 0, 1});
     CHECK(overcastSky.b / overcastSky.r < clearSky.b / clearSky.r);
-    CHECK(testing::approx(overcast.adaptation, clear.adaptation));
+    CHECK(overcast.lampContrast > clear.lampContrast);
   }
 
   TEST("rain should drift on the wind it's had, its slant eased toward "
@@ -2386,6 +2409,33 @@ int main()
     h.system.setSpace2D(Space2D{});
     h.frame();
     CHECK(!h.renderer.frame.sky.physical);
+  }
+
+  TEST("shadow cascades should keep their sizes as the camera zooms (no "
+       "popping)")
+  {
+    Harness h;
+    ShadowSettings shadows;
+    shadows.cascades = 4;
+    shadows.cascadeDistance = 700.0f;
+    h.system.setShadowSettings(shadows);
+    h.system.camera().distance = 10.0f;
+    h.frame();
+    const SunCascades close = h.renderer.frame.cascades;
+    CHECK(close.count > 1);
+
+    for (const float distance : {11.0f, 40.0f, 150.0f})
+    {
+      h.system.camera().distance = distance;
+      h.frame();
+
+      for (uint32_t i = 0; i < close.count; ++i)
+      {
+        const SunCascade& cascade = h.renderer.frame.cascades.cascades[i];
+        CHECK(cascade.radius == close.cascades[i].radius);
+        CHECK(cascade.splitFar == close.cascades[i].splitFar);
+      }
+    }
   }
 
   TEST("shadow cascades should reach along the view when asked for, and the "

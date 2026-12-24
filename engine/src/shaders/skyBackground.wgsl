@@ -3,7 +3,7 @@
 // plane, so it only fills what nothing covered. The sky as sky.wgsl's
 // fs_radiance rendered it, the sun's and the moon's disks, and stars at night, its clouds
 // over them (drawn here per pixel, as they drift); scaled by a
-// visual style's sky balance; into height fog toward the horizon. It writes
+// visual style's sky balance; through the fog and rain. It writes
 // the light that blooms too (all of it: the sun's disk is what's bright
 // enough).
 
@@ -74,10 +74,8 @@ fn fs_main(in: BackgroundOut) -> SkyOut {
     let mu = sqrt(max(1.0 - fromSun * fromSun, 0.0));
     let limb = 1.0 - 0.6 * (1.0 - mu);
     let coverage = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, fromSun);
-    // (The sun's light is already adapted, as the sky is below: once only;
-    // and faded near the horizon, which its disk isn't.)
-    color += frame.sunLight.rgb *
-             (frame.skyScale.w * limb * coverage / (max(frame.skyLight.x, 1e-4) * max(frame.skyLight.y, 1e-4)));
+    // (The sun's light is faded near the horizon, which its disk isn't.)
+    color += frame.sunLight.rgb * (frame.skyScale.w * limb * coverage / max(frame.skyLight.y, 1e-4));
   }
 
   // The moon: lit on the sun's side, as much of it as its phase says (the
@@ -96,7 +94,6 @@ fn fs_main(in: BackgroundOut) -> SkyOut {
     let mu = sqrt(max(1.0 - fromMoon * fromMoon, 0.0));
     let limb = 1.0 - 0.3 * (1.0 - mu);
     let coverage = 1.0 - smoothstep(1.0 - moonEdge, 1.0 + moonEdge, fromMoon);
-    // (Not adapted yet, unlike the sun's: the sky's scale below does it.)
     let moonDisk = frame.moonLight.rgb * (mix(0.015, 1.0, lit) * limb);
     color += moonDisk * (coverage * smoothstep(0.0, 0.01, direction.z));
   }
@@ -126,19 +123,13 @@ fn fs_main(in: BackgroundOut) -> SkyOut {
 
   color *= frame.skyScale.rgb;
 
-  // Lightning lighting the cloud base up from inside (already adapted).
+  // Lightning lighting the cloud base up from inside.
   color += lightningCloudsToward(frame.cameraPosition.xyz, direction) *
            select(0.25, 1.0, frame.cloudBase.w > 0.0);
 
-  // Height fog (fog.wgsl), as far off as the far plane: toward the horizon,
-  // the fog's colour (the sky's there, glowing toward the sun).
-  if (frame.fogLight.z > 0.5) {
-    let fogged = fogAt(frame.cameraPosition.xyz + direction * frame.fogLight.w);
-    let horizon = normalize(vec3f(direction.xy, max(direction.z, 0.0) + 0.05 * length(direction.xy) + 1e-4));
-    let fog = overcastHaze(textureSampleLevel(skyRadiance, skySampler, octEncode(horizon), 0.0).rgb) *
-                  frame.skyScale.rgb +
-              fogSunGlow(direction) + lightningGlowAt(frame.cameraPosition.xyz + direction * 500.0) * 0.3;
-    color = mix(color, fog, fogged);
-  }
+  // Through the fog and rain out to the far plane (the clear air's part is in
+  // the sky already).
+  let fog = fogTo(frame.cameraPosition.xyz + direction * frame.fogLight.w);
+  color = color * fog.a + fog.rgb;
   return SkyOut(vec4f(color, 1.0), vec4f(color, 1.0));
 }

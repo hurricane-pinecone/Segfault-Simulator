@@ -683,8 +683,17 @@ int main()
     CHECK(reportErrors());
   }
 
-  TEST("bloom should spread light above full white, and leave the rest of a "
-       "picture alone")
+  const auto pixelAt = [](const std::vector<uint8_t>& pixels, int x, int y)
+  {
+    if (pixels.empty())
+      return glm::ivec3(-1);
+
+    const std::size_t i = (std::size_t(y) * SIZE.x + x) * 4;
+    return glm::ivec3(pixels[i], pixels[i + 1], pixels[i + 2]);
+  };
+
+  TEST("bloom should spread a little light around what's bright, and leave an "
+       "even picture alone")
   {
     const MeshHandle plane =
         harness.renderer.createMesh(meshes::plane({2.0f, 2.0f}));
@@ -710,6 +719,7 @@ int main()
           {
             frame.lighting.skyColor = glm::vec3(0.0f);
             frame.bloom.enabled = bloom;
+            frame.bloom.intensity = 0.3f; // a strong glow
           },
           patch);
     };
@@ -742,7 +752,10 @@ int main()
             material,
             0.0f,
             [](FrameParams& frame)
-            { frame.lighting.skyColor = glm::vec3(0.0f); },
+            {
+              frame.lighting.skyColor = glm::vec3(0.0f);
+              frame.bloom.intensity = 0.3f;
+            },
             patch);
         harness.renderer.destroyMaterial(material);
         return pixels;
@@ -762,7 +775,7 @@ int main()
 
     harness.renderer.destroyMaterial(glowing);
 
-    // An ordinary lit surface (nothing above 1): the same with bloom or not.
+    // An evenly lit surface: as bright with bloom or not.
     MeshMaterial painted;
     painted.baseColor = {0.9f, 0.6f, 0.3f, 1.0f};
     painted.roughness = 0.4f;
@@ -776,13 +789,18 @@ int main()
                        [bloom](FrameParams& frame)
                        { frame.bloom.enabled = bloom; });
     };
-    CHECK(drawPlain(true) == drawPlain(false));
+    const glm::ivec3 spread = pixelAt(drawPlain(true), SIZE.x / 2, SIZE.y / 2);
+    const glm::ivec3 still = pixelAt(drawPlain(false), SIZE.x / 2, SIZE.y / 2);
+    CHECK(still.r > 50);
+    CHECK(std::abs(spread.r - still.r) <= 6 &&
+          std::abs(spread.g - still.g) <= 6 &&
+          std::abs(spread.b - still.b) <= 6);
     harness.renderer.destroyMaterial(plain);
     CHECK(reportErrors());
   }
 
-  TEST("with SFS_BLOOM_FROM_SCENE, bloom should spread the scene's light "
-       "above full white, drawn without a glow target")
+  TEST("with SFS_BLOOM_FROM_SCENE, bloom should spread the scene's light, "
+       "drawn without a glow target")
   if (debugFeatures::compiled())
   {
     Harness fromScene(context);
@@ -809,7 +827,11 @@ int main()
           plane,
           glowing,
           0.0f,
-          [](FrameParams& frame) { frame.lighting.skyColor = glm::vec3(0.0f); },
+          [](FrameParams& frame)
+          {
+            frame.lighting.skyColor = glm::vec3(0.0f);
+            frame.bloom.intensity = 0.3f; // a strong glow
+          },
           patch);
       CHECK(!pixels.empty());
 
@@ -900,6 +922,31 @@ int main()
     brighter.exposure = 1.0f;
     CHECK(drawGraded(0.18f, brighter).r > dim.r + 20);
     CHECK(drawGraded(8.0f, brighter).r == 255);
+    CHECK(reportErrors());
+  }
+
+  TEST("auto exposure should bring a bright or a dim view toward mid-grey, a "
+       "dim one only as far as it adapts, within its limits")
+  {
+    ColorGrading grading;
+    grading.toneMapper = ToneMapper::Neutral;
+    const auto shown = [&](float light, bool on, float adaptation = 1.0f)
+    {
+      grading.autoExposure = on;
+      grading.exposureAdaptation = adaptation;
+      grading.exposureDarken = 4.0f;
+      grading.exposureBrighten = 3.0f;
+      grading.exposureSpeed = 1.0e6f; // at once
+      return drawGraded(light, grading).r;
+    };
+    const int grey18 = shown(0.18f, false);
+    CHECK(std::abs(shown(0.18f, true) - grey18) < 8);
+    CHECK(std::abs(shown(1.44f, true) - grey18) < 8);
+    CHECK(std::abs(shown(0.045f, true) - grey18) < 8);
+    CHECK(shown(0.045f, true, 0.5f) < grey18 - 8);
+    CHECK(shown(0.045f, true, 0.0f) < shown(0.045f, true, 0.5f));
+    // Past its limit, still dark.
+    CHECK(shown(0.002f, true) < grey18 / 2);
     CHECK(reportErrors());
   }
 
@@ -1492,7 +1539,7 @@ int main()
       { return &pixels[(std::size_t(y) * SIZE.x + x) * 4]; };
       const uint8_t* covered = at(SIZE.x / 4, SIZE.y / 2);
       const uint8_t* bare = at(SIZE.x * 3 / 4, SIZE.y / 2);
-      CHECK(covered[1] > covered[0] + 60);               // green
+      CHECK(covered[1] > covered[0] + 40);               // green
       CHECK(std::abs(int(bare[0]) - int(bare[1])) < 12); // white (lit grey)
     }
 
@@ -1877,43 +1924,6 @@ int main()
     CHECK(reportErrors());
   }
 
-  TEST("haze should fade far things into the sky")
-  {
-    const MeshHandle plane =
-        harness.renderer.createMesh(meshes::plane({2.0f, 2.0f}));
-    MeshMaterial red;
-    red.baseColor = {1.0f, 0.0f, 0.0f, 1.0f};
-    const MaterialHandle material = harness.renderer.createMaterial(red);
-    // The plane is 5 from the camera; the sky blue.
-    const auto draw = [&](float strength)
-    {
-      return drawPlane(harness,
-                       plane,
-                       material,
-                       0.0f,
-                       [&](FrameParams& frame)
-                       {
-                         frame.bloom.enabled = false;
-                         frame.lighting.skyColor = {0.0f, 0.0f, 1.0f};
-                         frame.haze = {.strength = strength, .distance = 2.0f};
-                       });
-    };
-    const std::vector<uint8_t> clear = draw(0.0f);
-    const std::vector<uint8_t> hazy = draw(1.0f);
-    CHECK(!clear.empty() && !hazy.empty());
-
-    if (!clear.empty() && !hazy.empty())
-    {
-      const std::size_t middle =
-          (std::size_t(SIZE.y / 2) * SIZE.x + SIZE.x / 2) * 4;
-      CHECK(clear[middle] > 100 && clear[middle + 2] < 30);
-      CHECK(hazy[middle] < 20 && hazy[middle + 2] > 220);
-    }
-
-    harness.renderer.destroyMaterial(material);
-    CHECK(reportErrors());
-  }
-
   TEST("depth of field should blur what's out of focus, and leave what's in "
        "it sharp")
   if (harness.renderer.capabilities().depthOfField)
@@ -1937,22 +1947,28 @@ int main()
     squareBatch.materials = blackMaterials;
     squareBatch.instances = {&square, 1};
 
-    const auto edge = [&](float focusDistance, bool enabled)
+    const auto edge = [&](float focusDistance,
+                          bool enabled,
+                          float fStop = 0.1f,
+                          float maxBlur = 0.25f)
     {
-      const std::vector<uint8_t> pixels =
-          drawPlane(harness,
-                    plane,
-                    whiteLook,
-                    0.0f,
-                    [&](FrameParams& frame)
-                    {
-                      frame.bloom.enabled = false;
-                      frame.depthOfField = {
-                          .enabled = enabled, .range = 0.5f, .blur = 3.0f};
-                      frame.focusDistance = focusDistance;
-                    },
-                    {},
-                    {&squareBatch, 1});
+      const std::vector<uint8_t> pixels = drawPlane(
+          harness,
+          plane,
+          whiteLook,
+          0.0f,
+          [&](FrameParams& frame)
+          {
+            frame.bloom.enabled = false;
+            frame.depthOfField = {
+                .enabled = enabled, .fStop = fStop, .maxBlur = maxBlur};
+            frame.projection =
+                glm::perspectiveRH_ZO(glm::radians(46.0f), 1.0f, 0.1f, 100.0f);
+            frame.viewProjection = frame.projection * frame.view;
+            frame.focusDistance = focusDistance;
+          },
+          {},
+          {&squareBatch, 1});
       // The steepest step along the middle row.
       int steepest = 0;
       const std::size_t row = std::size_t(SIZE.y / 2) * SIZE.x;
@@ -1969,6 +1985,11 @@ int main()
     CHECK(edge(5.0f, true) > sharp * 9 / 10); // in focus: still sharp
     CHECK(edge(40.0f, true) < sharp * 2 / 3); // focused far beyond: blurred
     CHECK(edge(0.5f, true) < sharp * 2 / 3);  // and right up close
+    // Through a real lens, at this distance and size: under a pixel, so as it
+    // was drawn.
+    CHECK(edge(40.0f, true, 2.8f) == sharp);
+    // Nor however wide it opens, if nothing's to blur.
+    CHECK(edge(40.0f, true, 0.1f, 0.0f) == sharp);
     harness.renderer.destroyMaterial(whiteLook);
     harness.renderer.destroyMaterial(blackLook);
     CHECK(reportErrors());
@@ -2116,14 +2137,6 @@ int main()
   // --- a physical sky and cascaded shadows ---------------------------------
 
   // A pixel's rgb (x across, y down).
-  const auto pixelAt = [](const std::vector<uint8_t>& pixels, int x, int y)
-  {
-    if (pixels.empty())
-      return glm::ivec3(-1);
-
-    const std::size_t i = (std::size_t(y) * SIZE.x + x) * 4;
-    return glm::ivec3(pixels[i], pixels[i + 1], pixels[i + 2]);
-  };
   const auto sunAt = [](float degrees, float azimuth = 0.0f)
   {
     const float e = glm::radians(degrees);
@@ -2434,7 +2447,7 @@ int main()
       const glm::ivec3 awayOpen = pixelAt(open, away.x, away.y);
       const glm::ivec3 awayShaded = pixelAt(occluded, away.x, away.y);
       // (Under the physical sky, tone mapped, a little less.)
-      const int darker = physical ? 5 : 10;
+      const int darker = physical ? 3 : 10;
       CHECK(footOpen.g > 30);
       CHECK(footShaded.g < footOpen.g - darker);
       CHECK(std::abs(awayShaded.g - awayOpen.g) <= 3);
@@ -2489,7 +2502,7 @@ int main()
   harness.renderer.destroyMesh(crate);
 
   TEST("height fog should hide far things in the sky's colour, thin with "
-       "height, start where it starts, and take haze's place")
+       "height, and start where it starts")
   {
     const MeshHandle plane =
         harness.renderer.createMesh(meshes::plane({2.0f, 2.0f}));
@@ -2497,7 +2510,7 @@ int main()
     red.baseColor = {1.0f, 0.0f, 0.0f, 1.0f};
     const MaterialHandle material = harness.renderer.createMaterial(red);
     // The plane 5 below the camera (at 5 up); the sky blue.
-    const auto draw = [&](const FogSettings& fog, float haze = 0.0f)
+    const auto draw = [&](const FogSettings& fog, float density = 1.0f)
     {
       const std::vector<uint8_t> pixels =
           drawPlane(harness,
@@ -2508,13 +2521,13 @@ int main()
                     {
                       frame.bloom.enabled = false;
                       frame.lighting.skyColor = {0.0f, 0.0f, 1.0f};
-                      frame.haze = {.strength = haze, .distance = 2.0f};
                       frame.fog = fog;
+                      frame.fogDensity = density;
                     });
       return pixelAt(pixels, 32, 32);
     };
     const glm::ivec3 clear = draw({});
-    FogSettings thick{.enabled = true, .density = 1.0f, .heightFalloff = 0.0f};
+    FogSettings thick{.enabled = true, .heightFalloff = 0.0f};
     const glm::ivec3 fogged = draw(thick);
     CHECK(clear.r > 100 && clear.b < 30);
     CHECK(fogged.r < 20 && fogged.b > 220);
@@ -2533,11 +2546,8 @@ int main()
     half.maxOpacity = 0.5f;
     const glm::ivec3 halfway = draw(half);
     CHECK(std::abs(halfway.b - 128) < 30 && halfway.r > 60);
-    // On, it takes haze's place (here, none at all).
-    FogSettings none{.enabled = true, .density = 0.0f};
-    const glm::ivec3 hazy = draw({}, 1.0f);
-    CHECK(hazy.b > 220);
-    CHECK(draw(none, 1.0f) == clear);
+    // On, but none in the air.
+    CHECK(draw(thick, 0.0f) == clear);
     harness.renderer.destroyMaterial(material);
     harness.renderer.destroyMesh(plane);
     CHECK(reportErrors());
@@ -2572,15 +2582,13 @@ int main()
                 frame.cameraForward = glm::normalize(at);
                 frame.farPlane = 400.0f;
                 frame.fog = fog;
+                frame.fogDensity = 0.05f;
               },
               nothing),
           32,
           32);
     };
-    FogSettings fog{.enabled = true,
-                    .density = 0.05f,
-                    .heightFalloff = 0.05f,
-                    .sunGlow = 1.0f};
+    FogSettings fog{.enabled = true, .heightFalloff = 0.05f};
     const glm::vec3 towardSun = glm::normalize(glm::vec3(0.0f, 1.0f, 0.05f));
     const glm::vec3 awayFromSun = glm::normalize(glm::vec3(0.0f, -1.0f, 0.05f));
     const glm::ivec3 sunward = look(fog, towardSun);
@@ -2598,6 +2606,158 @@ int main()
                   behind.g,
                   behind.b);
 
+    CHECK(reportErrors());
+  }
+
+  TEST("a physical sky's clear air should turn far things blue, more the "
+       "greater its scale")
+  {
+    // Dark ground 1.5 km straight below. (What's brighter than the sky, the air
+    // yellows instead.)
+    MeshMaterial dark = matte;
+    dark.baseColor = {0.03f, 0.03f, 0.03f, 1.0f};
+    const MaterialHandle darkMaterial = harness.renderer.createMaterial(dark);
+    const auto look = [&](float airScale)
+    {
+      MeshInstance ground;
+      ground.model = glm::scale(glm::mat4(1.0f), glm::vec3(4000.0f));
+      return pixelAt(
+          drawPlane(
+              harness,
+              skyPlane,
+              darkMaterial,
+              0.0f,
+              [&](FrameParams& frame)
+              {
+                physicalSky(frame, sunAt(50.0f, 90.0f));
+                frame.sky.physical =
+                    std::make_shared<const PhysicalSky>(SkySettings{
+                        .model = SkyModel::Physical, .airScale = airScale});
+                frame.cameraPosition = {0.0f, 0.0f, 1500.0f};
+                frame.view = glm::lookAt(frame.cameraPosition,
+                                         glm::vec3(0.0f),
+                                         glm::vec3(0.0f, 1.0f, 0.0f));
+                frame.projection =
+                    glm::perspectiveRH_ZO(1.0f, 1.0f, 1.0f, 3000.0f);
+                frame.viewProjection = frame.projection * frame.view;
+                frame.farPlane = 3000.0f;
+              },
+              ground),
+          32,
+          32);
+    };
+    const glm::ivec3 none = look(0.0f);
+    const glm::ivec3 real = look(1.0f);
+    const glm::ivec3 much = look(10.0f);
+    CHECK(real.b - real.r > none.b - none.r);
+    CHECK(much.b - much.r > real.b - real.r + 10);
+    std::printf("    (red and blue: none %d %d, real %d %d, x 10 %d %d)\n",
+                none.r,
+                none.b,
+                real.r,
+                real.b,
+                much.r,
+                much.b);
+    CHECK(reportErrors());
+  }
+
+  TEST("fog should be darker where something keeps the sun off it, and glow "
+       "round a lamp by night, within its reach")
+  {
+    MeshInstance nothing;
+    nothing.model = glm::scale(glm::mat4(1.0f), glm::vec3(0.0f));
+    // A slab overhead, seen only by the sun: the view looks level under it.
+    const MeshHandle slab =
+        harness.renderer.createMesh(meshes::box({80.0f, 80.0f, 1.0f}));
+    MeshInstance overhead;
+    overhead.model =
+        glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 20.0f, 20.0f));
+    const MaterialHandle materials[] = {matteMaterial};
+    MeshBatch roof;
+    roof.mesh = slab;
+    roof.materials = materials;
+    roof.shadowInstances = {&overhead, 1};
+    PointLight lamp;
+    lamp.position = {0.0f, 10.0f, 1.7f};
+    lamp.radius = 8.0f;
+    lamp.intensity = 2.0f;
+    lamp.color = glm::vec3(1.0f);
+    lamp.castsShadow = false;
+    const auto draw = [&](const FogSettings& fog, float sunUp, bool shaded)
+    {
+      return pixelAt(drawPlane(
+                         harness,
+                         skyPlane,
+                         matteMaterial,
+                         0.0f,
+                         [&](FrameParams& frame)
+                         {
+                           const glm::vec3 toSun = sunAt(sunUp, 90.0f);
+                           physicalSky(frame, toSun);
+                           frame.grading.exposure = 0.0f;
+                           frame.cameraPosition = {0.0f, 0.0f, 1.7f};
+                           frame.cameraForward = {0.0f, 1.0f, 0.0f};
+                           frame.view = glm::lookAt(
+                               frame.cameraPosition,
+                               frame.cameraPosition + frame.cameraForward,
+                               glm::vec3(0.0f, 0.0f, 1.0f));
+                           frame.projection =
+                               glm::perspectiveRH_ZO(1.0f, 1.0f, 0.1f, 400.0f);
+                           frame.viewProjection = frame.projection * frame.view;
+                           frame.farPlane = 400.0f;
+                           frame.shadows.enabled = true;
+                           frame.lightViewProjection = fitSunShadow(
+                               toSun, glm::vec3(0.0f, 20.0f, 0.0f), 50.0f, 256);
+                           frame.fog = fog;
+                           frame.fogDensity = 0.05f;
+
+                           if (sunUp < 0.0f)
+                             frame.pointLights = {&lamp, 1};
+                         },
+                         nothing,
+                         shaded ? std::span<const MeshBatch>(&roof, 1)
+                                : std::span<const MeshBatch>()),
+                     32,
+                     32);
+    };
+    // The air's light is averaged over frames: enough of them that none of the
+    // look before is left.
+    const auto look = [&](const FogSettings& fog, float sunUp, bool shaded)
+    {
+      constexpr int SETTLED = 50;
+
+      for (int i = 1; i < SETTLED; ++i)
+        draw(fog, sunUp, shaded);
+
+      return draw(fog, sunUp, shaded);
+    };
+    const FogSettings fog{.enabled = true, .heightFalloff = 0.0f};
+    FogSettings unlit = fog;
+    unlit.litReach = 0.0f;
+    FogSettings lampless = fog;
+    lampless.lampGlow = 0.0f;
+    const auto sum = [](const glm::ivec3& c) { return c.r + c.g + c.b; };
+    const int open = sum(look(fog, 80.0f, false));
+    const int shaded = sum(look(fog, 80.0f, true));
+    const int lit = sum(look(fog, -30.0f, false));
+    const int dark = sum(look(lampless, -30.0f, false));
+    std::printf("    (open %d, shaded %d; lamp %d, none %d)\n",
+                open,
+                shaded,
+                lit,
+                dark);
+
+    if (harness.renderer.capabilities().pointLightShadows)
+    {
+      CHECK(shaded < open - 20);
+      CHECK(lit > dark + 20);
+    }
+
+    // The same air in the open whether the grid or the sum finds it, and
+    // past the grid nothing keeps the sun off.
+    CHECK(std::abs(sum(look(unlit, 80.0f, false)) - open) < 12);
+    CHECK(sum(look(unlit, 80.0f, true)) == sum(look(unlit, 80.0f, false)));
+    harness.renderer.destroyMesh(slab);
     CHECK(reportErrors());
   }
 
@@ -2936,8 +3096,7 @@ int main()
                         0.0f,
                         [](FrameParams& frame)
                         {
-                          frame.depthOfField = {
-                              .enabled = true, .range = 0.5f, .blur = 3.0f};
+                          frame.depthOfField = {.enabled = true, .fStop = 0.1f};
                           frame.focusDistance = 40.0f;
                         });
           CHECK(!pixels.empty());

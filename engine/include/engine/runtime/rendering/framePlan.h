@@ -53,12 +53,13 @@ struct FrameUniforms
   glm::vec4 sunColor;
   glm::vec4 shadow;
   glm::vec4 sky;
-  glm::vec4 time;           // x seconds
-  glm::vec4 cameraForward;  // xyz
-  glm::uvec4 clusterSize;   // tiles across, down, slices; lights
-  glm::vec4 clusterDepth;   // near, far, slices per log(depth / near), tile px
-  glm::vec4 wind;           // which way it blows (unit xy), sway, gustiness
-  glm::vec4 haze;           // strength, 1 / its half distance
+  glm::vec4 time;          // x seconds
+  glm::vec4 cameraForward; // xyz
+  glm::uvec4 clusterSize;  // tiles across, down, slices; lights
+  glm::vec4 clusterDepth;  // near, far, slices per log(depth / near), tile px
+  glm::vec4 wind;          // which way it blows (unit xy), sway, gustiness
+  glm::vec4 air; // rgb how much light a metre of a physical sky's clear air
+                 // takes; w how far the grid of lit fog reaches (m; 0: none)
   glm::vec4 sunBalance;     // the sun's share x rgb; w 1 if re-balanced
   glm::vec4 ambientBalance; // ambient's share x rgb; w the brightest light
                             // gets (1 unless tone mapped)
@@ -76,22 +77,21 @@ struct FrameUniforms
   glm::vec4 sunLight;    // rgb the physical sun's light; w its disk's radius
   glm::vec4 skyScale; // rgb a style's scale on the sky; w the disk's brightness
   std::array<glm::vec4, 9> skyIrradiance; // SH9 (SkyIrradiance)
-  glm::vec4 skyLight; // x what eyes adapted to dusk and night scale the sky's
-                      // light by (its reflections'; the rest is scaled), y
-                      // how much of the sun's light clears the horizon, z
-                      // what they scale lamps by (point lights, emission:
-                      // PhysicalSky::lampScale)
+  glm::vec4 skyLight; // x how a lamp of intensity 1 compares with the light
+                      // around it (PhysicalSky::lampContrast), y how much of
+                      // the sun's light clears the horizon, z how bright that
+                      // lamp is in the sky's units (SkySettings::lampLight)
   // Ambient occlusion: x on (0/1; its map is read, for it or contact
   // shadows), y how near in depth (of a pixel's) the map's must be to count,
   // z contact shadows on (0/1; the map's b holds them).
   glm::vec4 ambientOcclusion;
   glm::vec4 fog;      // height fog: density, height falloff, base height,
                       // start distance
-  glm::vec4 fogLight; // x the most it hides, y its glow toward the sun, z on
-                      // (0/1), w how far away the background is
+  glm::vec4 fogLight; // x the most it hides, y how far forward it scatters
+                      // light, w how far away the background is
   // A physical sky's moon: xyz toward it, w its disk's radius (0: none
   // drawn); xyz toward the sun (its lit side), w how much of it is lit;
-  // rgb its disk's light (not adapted), w 1 if it's the frame's light (in
+  // rgb its disk's light, w 1 if it's the frame's light (in
   // the sun's place: sunDirection, sunLight).
   glm::vec4 moon;
   glm::vec4 moonSun;
@@ -103,7 +103,7 @@ struct FrameUniforms
   glm::vec4 windDrift;
   // A physical sky's clouds (none drawn while cloudBase.w is 0): rgb the
   // light on their tops (the sun's at their height, or the moon's), w how
-  // dark they are; rgb their undersides lit through (both not adapted), w
+  // dark they are; rgb their undersides lit through, w
   // 1 / the share of the sun's light they let through on average (sunLight
   // is dimmed by it; their shadows put it back where they aren't).
   glm::vec4 cloudLight;
@@ -129,8 +129,7 @@ struct FrameUniforms
   // channel's bottom (xyz), w the point light casting its shadow (-1:
   // none); its top, where the cloud base glows (xyz), w 1 if the channel
   // lights; rgb a metre of the channel's light, w how wide the glow is (m);
-  // rgb the cloud base's glow at its middle, w 1 while it flashes. Its light
-  // adapted, as the sky's.
+  // rgb the cloud base's glow at its middle, w 1 while it flashes.
   glm::vec4 lightningLow;
   glm::vec4 lightningHigh;
   glm::vec4 lightningLight;
@@ -151,6 +150,18 @@ static_assert(sizeof(FrameUniforms) ==
 // meshCommon.wgsl's Frame holds `globals: array<vec4f, 16>`: change both.
 static_assert(kMaxShaderGlobals == 16,
               "the global shader parameters' slots must match meshCommon.wgsl");
+
+/** `AirVolume` in airVolume.wgsl. */
+struct AirVolumeUniforms
+{
+  glm::mat4 previous{1.0f};       // the last frame's view-projection
+  glm::vec4 previousCamera{0.0f}; // xyz its camera; w how much of its light is
+                                  // kept (0: none)
+  glm::vec4 previousForward{
+      0.0f};              // xyz which way it looked; w its grid's reach
+  glm::vec4 params{0.0f}; // x where in each cell to look (0..1), y how
+                          // much lamps light the air
+};
 
 /**
  * `Sky` in sky.wgsl: a physical sky's atmosphere (PhysicalSky), for the
@@ -182,7 +193,10 @@ struct ExposureUniforms
   glm::vec4 params; // the target (log2 of the average brightness it aims
                     // for), the most it darkens and brightens (stops), how
                     // far toward what it wants it eases this frame (0..1)
-  glm::vec4 source; // the scene's size (texels), on (0/1)
+  glm::vec4 source; // the scene's size (texels), on (0/1), how much of a dim
+                    // view's darkness it makes up for (0..1)
+  glm::vec4 meter;  // the shares of the view, darkest first, counted from and
+                    // up to (0..1)
 };
 
 /** `Taa` in taa.wgsl: temporal anti-aliasing's resolve. */
@@ -249,7 +263,9 @@ struct GrassUniforms
   glm::mat4 normalMatrix;
   glm::mat4 inverseModel;
   glm::vec4 vertexSun; // where blades start finding the sun's shadow at their
-                       // vertices, over how far (see meshGrass.wgsl), 0, 0
+                       // vertices, over how far (see meshGrass.wgsl), how much
+                       // of the sun's light they take (0: they cast no
+                       // shadows), 0
   // Its ground past the maps (grassFarGround()): how much its terrain's
   // first layer is meadow, 1 with a terrain, where the blades start thinning
   // out to none (world units), 0; and how much each of the terrain's splat
@@ -348,17 +364,30 @@ static_assert(sizeof(OcclusionUniforms) == 64 * 2 + 16 * 7,
 /** `Focus` in postFocus.wgsl. */
 struct FocusUniforms
 {
-  glm::vec4 depth; // projection[2][2], projection[3][2], perspective (1/0)
-  glm::vec4 focus; // distance, half the sharp range, blur radius (texels),
-                   // the lens's hyperfocal distance (0: none)
+  glm::vec4 depth; // projection[2][2], projection[3][2], how many tiles the
+                   // most any is blurred reaches over
+  glm::vec4 focus; // the distance focused on, the radius the lens blurs an
+                   // infinitely far point to and the most any is (half-size
+                   // texels), a tile's size (half-size texels)
   glm::vec4 texel; // a half-size texel (uv)
 };
+
+/**
+ * How wide depth of field's square tiles are for a `viewport`, half-size
+ * texels. A near blur wider than one is looked for that many tiles further off.
+ */
+inline int focusTileSize(glm::ivec2 viewport)
+{
+  return glm::max(viewport.y / 60, 8);
+}
 
 /** `Post` in post.wgsl. */
 struct PostUniforms
 {
   glm::vec4 texel; // xy the source's texel size
-  glm::vec4 bloom; // threshold, softness, radius, intensity
+  glm::vec4 bloom; // how much of each wider level the next takes in (0..1),
+                   // yz unused, how much of the picture's light spreads
+                   // (0..1)
   // The composite's grading (see ColorGrading):
   glm::vec4 tone;  // tone mapper (ToneMapper), exposure (x), contrast,
                    // saturation
@@ -523,6 +552,16 @@ public:
                const PlannedMesh& mesh,
                bool hasBlend);
   void addUi(const UiDrawList& list);
+  /**
+   * Whether the air near the camera is lit in a grid (airVolume.wgsl): there's
+   * fog or rain in it, a physical sky lights it, and the view's a perspective.
+   */
+  bool airGridOn() const;
+  /**
+   * That grid's settings, from the frame's fog: what a renderer adds of the
+   * frame before is left empty.
+   */
+  AirVolumeUniforms airVolumeUniforms() const;
   /** Start a frame: forget the last one's draws. */
   void begin(const FrameParams& frame);
   /** Farthest first (after finish()). */

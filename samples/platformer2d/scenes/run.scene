@@ -179,9 +179,7 @@
     "nearPlane": 1.0,
     "farPlane": 100000.0,
     "bloom": true,
-    "bloomIntensity": 0.9,
-    "bloomThreshold": 0.85,
-    "bloomSoftness": 0.5,
+    "bloomIntensity": 0.2,
     "bloomRadius": 1.0,
     "depthOfField": false
    },

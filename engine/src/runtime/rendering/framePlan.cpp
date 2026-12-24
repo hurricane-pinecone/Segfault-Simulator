@@ -20,6 +20,7 @@
 #include "engine/core/rendering/terrain.h"
 #include "engine/core/sceneData/shaderGlobals.h"
 #include "engine/core/sceneData/wind.h"
+#include "engine/core/util/clamp.h"
 #include "engine/runtime/rendering/frame.h"
 #include "engine/runtime/rendering/uiDraw.h"
 
@@ -89,9 +90,26 @@ constexpr float GRASS_GROUND_TINT = 0.9f;
 // How much wider a blade's shadow is than the blade: a little, so a field's
 // shadows hold together at the shadow map's resolution rather than flicker.
 constexpr float GRASS_SHADOW_WIDTH = 1.6f;
+// How much of the sun's light crossing a field its blades take, for the area
+// of blade it meets (meshGrass.wgsl's sunThroughBlades()): upright ones turned
+// every way are hit by 2 / pi of theirs, and some light still gets past.
+constexpr float GRASS_BLADE_SHADE = 0.24f;
 // How much brighter a physical sky's moon's disk is than its light on a
 // surface facing it.
 constexpr float MOON_DISK_GLOW = 120.0f;
+
+// A terrain's `index`th layer: one it doesn't have, as the first (or plain
+// white).
+const TerrainLayer& terrainLayer(const TerrainMaterial& terrain,
+                                 std::size_t index)
+{
+  static const TerrainLayer PLAIN;
+
+  if (index < terrain.layers.size())
+    return terrain.layers[index];
+
+  return terrain.layers.empty() ? PLAIN : terrain.layers.front();
+}
 
 // A projected decal as the lit pass reads it, and its box's bounding sphere.
 std::pair<GpuDecal, glm::vec4> gpuDecal(const ProjectedDecal& decal)
@@ -147,7 +165,7 @@ std::optional<glm::vec2> viewBearings(const FrameParams& frame,
 
     float off = std::atan2(ray.y, ray.x) - middle;
     off = std::remainder(off, glm::two_pi<float>());
-    span = glm::vec2(std::min(span.x, off), std::max(span.y, off));
+    span = glm::vec2(glm::min(span.x, off), glm::max(span.y, off));
   }
 
   // (A little more, for blades leaning in from either side.)
@@ -191,7 +209,7 @@ void FramePlan::addMesh(const MeshBatch& batch,
   // The batch's materials, shared by its draws.
   const auto firstMaterial = static_cast<uint32_t>(m_drawMaterials.size());
   const std::size_t materialCount =
-      std::min(batch.materials.size(), mesh.sections);
+      glm::min(batch.materials.size(), mesh.sections);
 
   for (std::size_t i = 0; i < materialCount; ++i)
     m_drawMaterials.push_back(batch.materials[i].id);
@@ -325,6 +343,24 @@ void FramePlan::addUi(const UiDrawList& list)
   m_uiQuads.insert(m_uiQuads.end(), list.quads.begin(), list.quads.end());
 }
 
+bool FramePlan::airGridOn() const
+{
+  const FogSettings& fog = m_frame.fog;
+  const bool fogged = fog.enabled && m_frame.fogDensity > 0.0f;
+  const bool perspective = m_frame.projection[3][3] == 0.0f;
+  return m_frame.sky.physical != nullptr && perspective &&
+         fog.litReach > 0.0f &&
+         (fogged || rainVeilDensity(m_frame.rain, m_frame.rainfall) > 0.0f);
+}
+
+AirVolumeUniforms FramePlan::airVolumeUniforms() const
+{
+  AirVolumeUniforms out;
+  out.params =
+      glm::vec4(0.5f, glm::max(m_frame.fog.lampGlow, 0.0f), 0.0f, 0.0f);
+  return out;
+}
+
 void FramePlan::begin(const FrameParams& frame)
 {
   m_frame = frame;
@@ -333,7 +369,7 @@ void FramePlan::begin(const FrameParams& frame)
 
   // The decals, as the lit pass reads them (a camera feed's plan the same
   // ones, which it bins for its own view).
-  const std::size_t decals = std::min(frame.decals.size(), kMaxProjectedDecals);
+  const std::size_t decals = glm::min(frame.decals.size(), kMaxProjectedDecals);
   m_gpuDecals.resize(decals);
   m_decalSpheres.resize(decals);
 
@@ -362,11 +398,12 @@ void FramePlan::begin(const FrameParams& frame)
 PostUniforms FramePlan::bloomUniforms(glm::ivec2 sourceSize) const
 {
   const BloomSettings& bloom = m_frame.bloom;
+  // Two thirds of each level's from the wider ones at a radius of 1, nearing
+  // all of it as the radius grows.
+  const float radius = glm::max(bloom.radius, 0.0f);
+  const float spread = radius / (radius + 0.5f);
   return {glm::vec4(1.0f / glm::vec2(sourceSize), 0.0f, 0.0f),
-          glm::vec4(std::max(bloom.threshold, 0.0f),
-                    std::max(bloom.softness, 0.0f),
-                    std::max(bloom.radius, 0.0f),
-                    std::max(bloom.intensity, 0.0f))};
+          glm::vec4(spread, 0.0f, 0.0f, unitInterval(bloom.intensity))};
 }
 
 PostUniforms FramePlan::compositeUniforms(glm::ivec2 source,
@@ -382,18 +419,18 @@ PostUniforms FramePlan::compositeUniforms(glm::ivec2 source,
   out.texel =
       glm::vec4(1.0f / glm::vec2(glm::max(viewport, glm::ivec2(1))),
                 kFireflies ? 1.0f : 0.0f,
-                kFireflies ? std::max(std::atof(kFireflies), 0.0) : 0.0);
+                kFireflies ? glm::max(std::atof(kFireflies), 0.0) : 0.0);
   out.bloom = glm::vec4(
-      0.0f, 0.0f, 0.0f, bloom.enabled ? std::max(bloom.intensity, 0.0f) : 0.0f);
+      0.0f, 0.0f, 0.0f, bloom.enabled ? unitInterval(bloom.intensity) : 0.0f);
   out.tone = glm::vec4(static_cast<float>(grading.toneMapper),
                        std::exp2(grading.exposure),
-                       std::max(grading.contrast, 0.0f),
-                       std::max(grading.saturation, 0.0f));
+                       glm::max(grading.contrast, 0.0f),
+                       glm::max(grading.saturation, 0.0f));
   out.grade = glm::vec4(grading.neutral() ? 0.0f : 1.0f,
-                        std::clamp(grading.vignette, 0.0f, 1.0f),
-                        std::clamp(grading.vignetteSoftness, 0.0f, 1.0f),
-                        static_cast<float>(std::max(viewport.x, 1)) /
-                            static_cast<float>(std::max(viewport.y, 1)));
+                        glm::clamp(grading.vignette, 0.0f, 1.0f),
+                        glm::clamp(grading.vignetteSoftness, 0.0f, 1.0f),
+                        static_cast<float>(glm::max(viewport.x, 1)) /
+                            static_cast<float>(glm::max(viewport.y, 1)));
   out.scale = glm::vec4(
       glm::vec2(glm::max(output, glm::ivec2(1))) / glm::vec2(viewport),
       0.0f,
@@ -424,10 +461,10 @@ ExposureUniforms FramePlan::exposureUniforms(glm::ivec2 viewport,
   ExposureUniforms out{};
   out.params =
       glm::vec4(std::log2(0.18f) + grading.exposureTarget,
-                std::max(grading.exposureDarken, 0.0f),
-                std::max(grading.exposureBrighten, 0.0f),
-                1.0f - std::exp(-std::max(seconds, 0.0f) *
-                                std::max(grading.exposureSpeed, 0.0f)));
+                glm::max(grading.exposureDarken, 0.0f),
+                glm::max(grading.exposureBrighten, 0.0f),
+                1.0f - std::exp(-glm::max(seconds, 0.0f) *
+                                glm::max(grading.exposureSpeed, 0.0f)));
 
   // While lightning flashes it holds: the flash brightens the scene, and the
   // dark between strikes stays as dark as it was.
@@ -436,7 +473,11 @@ ExposureUniforms FramePlan::exposureUniforms(glm::ivec2 viewport,
 
   out.source = glm::vec4(glm::vec2(glm::max(viewport, glm::ivec2(1))),
                          grading.autoExposure ? 1.0f : 0.0f,
-                         0.0f);
+                         unitInterval(grading.exposureAdaptation));
+  const float from = glm::clamp(grading.exposureIgnoreDark, 0.0f, 0.95f);
+  const float to = 1.0f - unitInterval(grading.exposureIgnoreBright);
+  // Always some of the view, however much of it isn't to count.
+  out.meter = glm::vec4(from, glm::clamp(to, from + 0.05f, 1.0f), 0.0f, 0.0f);
   return out;
 }
 
@@ -461,7 +502,7 @@ void FramePlan::finish(
   // The lights casting shadows, up to the budget, each with the casters
   // within its reach (a caster's bounding sphere, placed, touching the
   // light's), copied into the frame's instances.
-  const std::size_t count = std::min(m_pointLights.size(), kMaxPointLights);
+  const std::size_t count = glm::min(m_pointLights.size(), kMaxPointLights);
   const std::size_t budget = std::min<std::size_t>(
       m_frame.shadows.pointLights, kMaxShadowedPointLights);
   // (A lightning strike's first: it's what the scene's lit by while it
@@ -537,8 +578,8 @@ void FramePlan::finish(
     for (uint32_t c = 0; c < cascades.count && c < kMaxShadowCascades; ++c)
     {
       const SunCascade& cascade = cascades.cascades[c];
-      const float toClip = 1.0f / std::max(cascade.radius, 1e-4f);
-      const float toDepth = 1.0f / std::max(cascade.depthRange, 1e-4f);
+      const float toClip = 1.0f / glm::max(cascade.radius, 1e-4f);
+      const float toDepth = 1.0f / glm::max(cascade.depthRange, 1e-4f);
       std::size_t sphere = 0;
 
       for (const Draw& shadow : m_shadowDraws)
@@ -583,8 +624,8 @@ void FramePlan::finish(
   for (const ShadowedLight& shadowed : m_shadowedLights)
   {
     const PointLight& light = m_pointLights[shadowed.light];
-    const float reach = std::max(light.radius, 1e-3f);
-    const float near = std::clamp(light.shadowNear, 0.01f, reach * 0.5f);
+    const float reach = glm::max(light.radius, 1e-3f);
+    const float near = glm::clamp(light.shadowNear, 0.01f, reach * 0.5f);
     const glm::mat4 projection =
         glm::perspectiveRH_ZO(glm::half_pi<float>(), 1.0f, near, reach);
 
@@ -597,7 +638,7 @@ void FramePlan::finish(
   const SceneLighting& lighting = m_frame.lighting;
   const ShadowSettings& shadows = m_frame.shadows;
   const float resolution =
-      static_cast<float>(std::max(shadowMapResolution, 1u));
+      static_cast<float>(glm::max(shadowMapResolution, 1u));
   const float sunLength = glm::length(lighting.sun.direction);
   const glm::vec3 toSun = sunLength > 1.0e-4f
                               ? lighting.sun.direction / sunLength
@@ -612,7 +653,7 @@ void FramePlan::finish(
   // shadows soften (up to x3 overcast).
   const float softness =
       shadows.softness *
-      (1.0f + 2.0f * std::clamp(lighting.cloudCover, 0.0f, 1.0f));
+      (1.0f + 2.0f * glm::clamp(lighting.cloudCover, 0.0f, 1.0f));
   m_uniforms.shadow = glm::vec4(shadows.enabled ? 1.0f : 0.0f,
                                 shadows.depthBias,
                                 softness / resolution,
@@ -621,30 +662,33 @@ void FramePlan::finish(
   m_uniforms.time = glm::vec4(m_frame.time, 0.0f, 0.0f, 0.0f);
   m_uniforms.cameraForward = glm::vec4(m_frame.cameraForward, 0.0f);
   m_uniforms.cameraTarget =
-      glm::vec4(m_frame.cameraTarget, std::max(m_frame.lineOfSight, 0.0f));
+      glm::vec4(m_frame.cameraTarget, glm::max(m_frame.lineOfSight, 0.0f));
   const float windAngle = glm::radians(m_frame.wind.direction);
   m_uniforms.wind = glm::vec4(std::cos(windAngle),
                               std::sin(windAngle),
-                              std::max(m_frame.sway, 0.0f),
-                              std::max(m_frame.wind.gustiness, 0.0f));
-  m_uniforms.haze = glm::vec4(std::clamp(m_frame.haze.strength, 0.0f, 1.0f),
-                              1.0f / std::max(m_frame.haze.distance, 1e-3f),
-                              0.0f,
-                              0.0f);
-  // Height fog, which (on) takes haze's place.
+                              glm::max(m_frame.sway, 0.0f),
+                              glm::max(m_frame.wind.gustiness, 0.0f));
+  // The air: height fog, and a physical sky's clear air.
   const FogSettings& fog = m_frame.fog;
+  m_uniforms.fog =
+      glm::vec4(fog.enabled ? glm::max(m_frame.fogDensity, 0.0f) : 0.0f,
+                glm::max(fog.heightFalloff, 0.0f),
+                fog.baseHeight,
+                glm::max(fog.startDistance, 0.0f));
+  m_uniforms.fogLight = glm::vec4(glm::clamp(fog.maxOpacity, 0.0f, 1.0f),
+                                  glm::clamp(fog.anisotropy, -0.95f, 0.95f),
+                                  0.0f,
+                                  m_frame.farPlane);
+  m_uniforms.air =
+      glm::vec4(glm::vec3(0.0f), airGridOn() ? fog.litReach : 0.0f);
 
-  if (fog.enabled)
+  if (const PhysicalSky* physical = m_frame.sky.physical.get())
   {
-    m_uniforms.haze.x = 0.0f;
-    m_uniforms.fog = glm::vec4(std::max(fog.density, 0.0f),
-                               std::max(fog.heightFalloff, 0.0f),
-                               fog.baseHeight,
-                               std::max(fog.startDistance, 0.0f));
-    m_uniforms.fogLight = glm::vec4(std::clamp(fog.maxOpacity, 0.0f, 1.0f),
-                                    std::max(fog.sunGlow, 0.0f),
-                                    1.0f,
-                                    m_frame.farPlane);
+    constexpr float PER_METRE = 0.001f; // (the sky's are per km)
+    const glm::vec3 taken =
+        (physical->rayleighScattering() + physical->mieExtinction()) *
+        (PER_METRE * glm::max(physical->settings().airScale, 0.0f));
+    m_uniforms.air = glm::vec4(taken, m_uniforms.air.w);
   }
 
   // Ambient occlusion and contact shadows: their map counts where it's
@@ -672,7 +716,7 @@ void FramePlan::finish(
 
   if (cascades.count > 1)
   {
-    const uint32_t count = std::min(cascades.count, kMaxShadowCascades);
+    const uint32_t count = glm::min(cascades.count, kMaxShadowCascades);
     const glm::vec2 atlas(shadowAtlasSize(count, shadowMapResolution));
     const glm::vec2 tile = glm::vec2(resolution) / atlas;
 
@@ -686,7 +730,7 @@ void FramePlan::finish(
           tile);
       const float texel = 2.0f * cascade.radius / resolution;
       const float bias = shadows.depthBias * 4.0f * cascade.radius /
-                         std::max(cascade.depthRange, 1e-4f);
+                         glm::max(cascade.depthRange, 1e-4f);
       m_uniforms.cascadeParams[c] =
           glm::vec4(texel, bias, glm::vec2(softness) / atlas);
     }
@@ -708,34 +752,30 @@ void FramePlan::finish(
   if (sky.physical)
   {
     const SkySettings& settings = sky.physical->settings();
-    // Eyes adapted to a dim sky see its light brighter: the sun's, its
-    // diffuse light and the background here, its reflections in the shader.
-    const float adapted = std::max(sky.adaptation, 0.0f);
     // (Clouds hide the stars.)
     m_uniforms.skyMode = glm::vec4(
         1.0f, 0.0f, 0.0f, settings.nightBrightness * (1.0f - sky.cloudCover));
     // (The sun's light is faded as it rises clear of the horizon; its disk
     // isn't.)
     m_uniforms.skyLight =
-        glm::vec4(adapted,
+        glm::vec4(unitInterval(sky.lampContrast),
                   sky.moonLit ? 1.0f : PhysicalSky::clearOfHorizon(sky.toSun),
-                  std::clamp(sky.lampScale, 0.0f, 1.0f),
+                  settings.lampLight,
                   0.0f);
     m_uniforms.sunLight =
-        glm::vec4(sky.sunLight * adapted,
-                  PhysicalSky::kSunRadius * std::max(settings.sunSize, 0.0f));
-    m_uniforms.skyScale =
-        glm::vec4(glm::max(sky.scale, glm::vec3(0.0f)) * adapted,
-                  settings.sunSize > 0.0f ? 40.0f : 0.0f);
+        glm::vec4(sky.sunLight,
+                  PhysicalSky::kSunRadius * glm::max(settings.sunSize, 0.0f));
+    m_uniforms.skyScale = glm::vec4(glm::max(sky.scale, glm::vec3(0.0f)),
+                                    settings.sunSize > 0.0f ? 40.0f : 0.0f);
 
     for (std::size_t i = 0; i < 9; ++i)
       m_uniforms.skyIrradiance[i] =
-          glm::vec4(sky.irradiance.coefficients[i] * adapted, 0.0f);
+          glm::vec4(sky.irradiance.coefficients[i], 0.0f);
 
     // The moon's disk, bigger than the sun's (as it looks), its light the
     // sky's own through the air, behind whatever clouds.
     const float moonRadius =
-        2.5f * PhysicalSky::kSunRadius * std::max(settings.sunSize, 0.0f);
+        2.5f * PhysicalSky::kSunRadius * glm::max(settings.sunSize, 0.0f);
     m_uniforms.moon =
         glm::vec4(sky.toMoon, sky.toMoon.z > -0.02f ? moonRadius : 0.0f);
     m_uniforms.moonSun = glm::vec4(sky.toSun, sky.moonPhase);
@@ -753,7 +793,7 @@ void FramePlan::finish(
   const float rainfall = m_frame.rainfall;
   const float wetness = m_frame.globals[kShaderGlobalWetness].x;
   m_uniforms.rainClouds = glm::vec4(
-      rainfall, 0.0f, 0.0f, std::clamp(lighting.cloudCover, 0.0f, 1.0f));
+      rainfall, 0.0f, 0.0f, glm::clamp(lighting.cloudCover, 0.0f, 1.0f));
   m_uniforms.windDrift =
       glm::vec4(windVelocity(m_frame.wind), m_frame.cloudDrift);
   m_uniforms.globals = m_frame.globals;
@@ -778,10 +818,10 @@ void FramePlan::finish(
                 static_cast<float>(rainStreaks(rain, rainfall)),
                 static_cast<float>(rainSplashes(rain, rainfall)));
   m_uniforms.rainStreaks =
-      glm::vec4(std::max(rain.length, 0.0f),
-                std::max(rain.width, 0.0f) * 0.001f,
-                std::max(rain.brightness, 0.0f),
-                rain.enabled ? std::max(rain.ripples, 0.0f) : 0.0f);
+      glm::vec4(glm::max(rain.length, 0.0f),
+                glm::max(rain.width, 0.0f) * 0.001f,
+                glm::max(rain.brightness, 0.0f),
+                rain.enabled ? glm::max(rain.ripples, 0.0f) : 0.0f);
   m_uniforms.rainVeil = glm::vec4(rainVeilDensity(rain, rainfall),
                                   static_cast<float>(viewport.x),
                                   static_cast<float>(viewport.y),
@@ -796,20 +836,19 @@ void FramePlan::finish(
         static_cast<float>(drips.count), drips.rate, drips.trickle, drips.line);
   }
 
-  // Lightning, under a physical sky, adapted as the sky's light is.
+  // Lightning, under a physical sky.
   const FrameLightning& lightning = m_frame.lightning;
 
   if (sky.physical && lightning.active)
   {
-    const float adapted = std::max(sky.adaptation, 0.0f);
     m_uniforms.lightningLow =
         glm::vec4(lightning.low,
                   strikeShadowed ? static_cast<float>(strikeShadow) : -1.0f);
     m_uniforms.lightningHigh =
         glm::vec4(lightning.high, lightning.channel ? 1.0f : 0.0f);
-    m_uniforms.lightningLight = glm::vec4(
-        lightning.channelLight * adapted, std::max(lightning.glowRadius, 1.0f));
-    m_uniforms.lightningGlow = glm::vec4(lightning.cloudGlow * adapted, 1.0f);
+    m_uniforms.lightningLight =
+        glm::vec4(lightning.channelLight, glm::max(lightning.glowRadius, 1.0f));
+    m_uniforms.lightningGlow = glm::vec4(lightning.cloudGlow, 1.0f);
   }
   else
     m_uniforms.lightningLow.w = -1.0f;
@@ -843,7 +882,7 @@ void FramePlan::finish(
   assignDecals(m_grid, view, m_decalSpheres, m_clusters);
 
   const float texel =
-      1.0f / static_cast<float>(std::max(pointShadowResolution, 1u));
+      1.0f / static_cast<float>(glm::max(pointShadowResolution, 1u));
   m_gpuLights.resize(count);
 
   for (std::size_t i = 0; i < count; ++i)
@@ -853,7 +892,7 @@ void FramePlan::finish(
     const PointLight& light = lights[i];
     const float fade =
         light.spot()
-            ? 1.0f / std::max(light.spotCosInner - light.spotCosOuter, 1e-4f)
+            ? 1.0f / glm::max(light.spotCosInner - light.spotCosOuter, 1e-4f)
             : 0.0f;
     m_gpuLights[i] = {glm::vec4(light.position, light.radius),
                       glm::vec4(light.color, light.intensity),
@@ -916,23 +955,31 @@ void FramePlan::finish(
 std::optional<FocusUniforms> FramePlan::focusUniforms(glm::ivec2 viewport) const
 {
   const DepthOfFieldSettings& settings = m_frame.depthOfField;
+  const glm::mat4& projection = m_frame.projection;
 
-  if (!settings.enabled || !(settings.blur > 0.0f))
+  // A parallel projection has no lens to blur through.
+  if (!settings.enabled || projection[2][3] == 0.0f)
     return std::nullopt;
 
-  // Depth back to distance, by the projection (perspective or not); the blur
-  // as wide on any screen, about 16 pixels a side at 1080p.
-  const glm::mat4& projection = m_frame.projection;
+  // A thin lens in front of a sensor: its focal length from how
+  // much it sees, its opening from its f-number. Focused at s, a point d away
+  // spreads over a disc of opening x focal length / (s - focal length) x
+  // |d - s| / d on the sensor. (Metres: a world unit is one.)
+  const float sensorHeight = glm::max(settings.sensorHeight, 0.1f) * 0.001f;
+  const float focalLength = 0.5f * sensorHeight * glm::abs(projection[1][1]);
+  const float opening = focalLength / glm::max(settings.fStop, 0.01f);
+  const float focus = glm::max(m_frame.focusDistance, 2.0f * focalLength);
   const glm::ivec2 half = glm::max(viewport / 2, glm::ivec2(1));
+  const float farRadius = 0.5f * opening * focalLength / (focus - focalLength) /
+                          sensorHeight * static_cast<float>(half.y);
+  const float tile = static_cast<float>(focusTileSize(viewport));
+  // Half the widest disc's width, in half-size texels.
+  const float most =
+      0.5f * glm::max(settings.maxBlur, 0.0f) * static_cast<float>(half.y);
   return FocusUniforms{
-      glm::vec4(projection[2][2],
-                projection[3][2],
-                projection[2][3] != 0.0f ? 1.0f : 0.0f,
-                0.0f),
-      glm::vec4(std::max(m_frame.focusDistance, 0.01f),
-                std::max(settings.range, 0.0f) * 0.5f,
-                settings.blur * 8.0f * static_cast<float>(viewport.y) / 1080.0f,
-                std::max(settings.hyperfocal, 0.0f)),
+      glm::vec4(
+          projection[2][2], projection[3][2], std::ceil(most / tile), 0.0f),
+      glm::vec4(focus, farRadius, most, tile),
       glm::vec4(1.0f / glm::vec2(half), 0.0f, 0.0f)};
 }
 
@@ -940,7 +987,7 @@ OcclusionUniforms FramePlan::occlusionUniforms(glm::ivec2 size,
                                                glm::ivec2 blurStep) const
 {
   const AmbientOcclusionSettings& settings = m_frame.ambientOcclusion;
-  const glm::vec2 texels(std::max(size.x, 1), std::max(size.y, 1));
+  const glm::vec2 texels(glm::max(size.x, 1), glm::max(size.y, 1));
   // A perspective projection's w grows with depth; an orthographic one's
   // doesn't.
   const bool perspective = m_frame.projection[2][3] != 0.0f;
@@ -951,15 +998,15 @@ OcclusionUniforms FramePlan::occlusionUniforms(glm::ivec2 size,
   // Half the pass's height spans 1 / projection[1][1] world units at depth 1
   // (orthographic: at any depth).
   out.params = glm::vec4(
-      std::max(settings.radius, 0.01f),
-      std::max(settings.intensity, 0.0f),
-      static_cast<float>(std::clamp(
+      glm::max(settings.radius, 0.01f),
+      glm::max(settings.intensity, 0.0f),
+      static_cast<float>(glm::clamp(
           settings.samples, kMinOcclusionSamples, kMaxOcclusionSamples)),
       0.5f * texels.y * std::abs(m_frame.projection[1][1]));
   out.size = glm::vec4(texels, 1.0f / texels);
   // Fading out from 60% of the far plane (or 120 m) to 90% of it (180 m), so
   // far-off detail (which depth holds less finely) doesn't speckle.
-  const float reach = std::min(m_frame.farPlane, 200.0f);
+  const float reach = glm::min(m_frame.farPlane, 200.0f);
   out.blur = glm::vec4(glm::vec2(blurStep), reach * 0.6f, reach * 0.9f);
 
   // Contact shadows toward the frame's light (the moon's, when it's in the
@@ -972,9 +1019,9 @@ OcclusionUniforms FramePlan::occlusionUniforms(glm::ivec2 size,
   if (contactShadowsOn())
   {
     const ContactShadowSettings& contact = m_frame.contactShadows;
-    out.contact = glm::vec4(std::max(contact.length, 0.01f),
-                            std::max(contact.thickness, 0.01f),
-                            std::clamp(contact.strength, 0.0f, 1.0f),
+    out.contact = glm::vec4(glm::max(contact.length, 0.01f),
+                            glm::max(contact.thickness, 0.01f),
+                            glm::clamp(contact.strength, 0.0f, 1.0f),
                             reach * 0.5f);
   }
 
@@ -1012,7 +1059,7 @@ SkyUniforms FramePlan::skyUniforms() const
   out.planet = glm::vec4(PhysicalSky::kGroundRadius,
                          PhysicalSky::kTopRadius,
                          PhysicalSky::kViewerAltitude,
-                         PhysicalSky::kMultipleScattering);
+                         0.0f);
   // The clouds as they are where the camera is (its place in their pattern).
   const glm::vec2 origin =
       glm::vec2(m_frame.cameraPosition) * 0.001f + m_frame.cloudDrift;
@@ -1045,7 +1092,7 @@ FoliageUniforms foliageMaterialUniforms(const MeshMaterial& material)
 {
   const FoliageSettings& foliage = material.foliage;
   return {standardMaterialUniforms(material),
-          glm::vec4(std::max(foliage.translucency, 0.0f),
+          glm::vec4(glm::max(foliage.translucency, 0.0f),
                     foliage.bend,
                     foliage.sway,
                     foliage.flutter)};
@@ -1092,38 +1139,33 @@ TerrainUniforms terrainMaterialUniforms(const TerrainMaterial& terrain,
                                         bool patch)
 {
   TerrainUniforms out{};
-  const float sharpness = std::clamp(terrain.triplanarSharpness, 0.0f, 1.0f);
+  const float sharpness = glm::clamp(terrain.triplanarSharpness, 0.0f, 1.0f);
   const std::size_t count =
-      std::min(terrain.layers.size(), std::size_t{kMaxTerrainLayers});
+      glm::min(terrain.layers.size(), std::size_t{kMaxTerrainLayers});
 
   for (std::size_t i = 0; i < kMaxTerrainLayers; ++i)
   {
-    // A layer it doesn't have: as the first (or plain white).
-    const TerrainLayer layer =
-        i < count ? terrain.layers[i]
-                  : (count > 0 ? terrain.layers[0] : TerrainLayer{});
+    const TerrainLayer& layer = terrainLayer(terrain, i);
     out.layers[i] = glm::vec4(glm::max(layer.tint, glm::vec3(0.0f)),
-                              1.0f / std::max(layer.tileSize, 0.01f));
-    out.detail[i] = glm::vec4(std::clamp(layer.roughness, 0.0f, 1.0f),
+                              1.0f / glm::max(layer.tileSize, 0.01f));
+    out.detail[i] = glm::vec4(glm::clamp(layer.roughness, 0.0f, 1.0f),
                               layer.normalScale,
-                              std::clamp(layer.meadow, 0.0f, 1.0f),
+                              glm::clamp(layer.meadow, 0.0f, 1.0f),
                               // Its side projections' blend: the normal's
                               // weights raised to this (0: from above only).
                               layer.triplanar ? 1.0f + 3.0f * sharpness : 0.0f);
   }
 
   out.params = glm::vec4(static_cast<float>(std::max<std::size_t>(count, 1)),
-                         std::clamp(terrain.blendSharpness, 0.0f, 1.0f),
+                         glm::clamp(terrain.blendSharpness, 0.0f, 1.0f),
                          terrain.antiTiling ? 1.0f : 0.0f,
-                         std::clamp(terrain.variation, 0.0f, 1.0f));
+                         glm::clamp(terrain.variation, 0.0f, 1.0f));
 
   for (std::size_t i = 0; i < kMaxTerrainLayers; ++i)
   {
-    const TerrainLayer layer =
-        i < count ? terrain.layers[i]
-                  : (count > 0 ? terrain.layers[0] : TerrainLayer{});
+    const TerrainLayer& layer = terrainLayer(terrain, i);
     out.puddleLayers[i / 4][static_cast<int>(i % 4)] =
-        std::clamp(layer.puddles, 0.0f, 1.0f);
+        glm::clamp(layer.puddles, 0.0f, 1.0f);
   }
 
   const bool mapped =
@@ -1143,9 +1185,9 @@ TerrainUniforms terrainMaterialUniforms(const TerrainMaterial& terrain,
     out.deformWindows = windowsOf(*deformation);
     out.deformPatch = glm::vec4(deformation->patchCenter,
                                 deformation->patchHalf,
-                                std::max(deformation->patchBand, 1e-3f));
+                                glm::max(deformation->patchBand, 1e-3f));
     out.deformGround = glm::vec4(deformation->groundOrigin,
-                                 std::max(deformation->groundTexel, 1e-3f),
+                                 glm::max(deformation->groundTexel, 1e-3f),
                                  0.0f);
   }
 
@@ -1159,7 +1201,7 @@ std::vector<glm::vec4> graphMaterialParameters(const MeshMaterial& material)
   std::vector<glm::vec4> parameters(
       std::max<std::size_t>(count, 1), glm::vec4(0.0f));
   std::copy_n(material.shaderParameters.begin(),
-              std::min(material.shaderParameters.size(), parameters.size()),
+              glm::min(material.shaderParameters.size(), parameters.size()),
               parameters.begin());
   return parameters;
 }
@@ -1201,11 +1243,11 @@ glm::mat4 cubeFaceView(int face, const glm::vec3& light)
 float grassKeptShare(const GrassGrowUniforms& uniforms, float distance)
 {
   const glm::vec4& thinning = uniforms.thinning;
-  const float full = std::min(
-      std::pow(thinning.x / std::max(distance, 1e-3f), thinning.y), 1.0f);
+  const float full = glm::min(
+      std::pow(thinning.x / glm::max(distance, 1e-3f), thinning.y), 1.0f);
   const float far = uniforms.camera.w;
-  const float t = std::clamp(
-      (distance - thinning.z) / std::max(far - thinning.z, 1e-3f), 0.0f, 1.0f);
+  const float t = glm::clamp(
+      (distance - thinning.z) / glm::max(far - thinning.z, 1e-3f), 0.0f, 1.0f);
   return full * (1.0f - t * t * (3.0f - 2.0f * t));
 }
 
@@ -1222,14 +1264,14 @@ float grassShadowReach(const GrassBatch& batch, const FrameParams& frame)
 
   const float reach =
       frame.cascades.count > 1
-          ? std::min(frame.cascades
-                         .cascades[std::min(frame.cascades.count,
+          ? glm::min(frame.cascades
+                         .cascades[glm::min(frame.cascades.count,
                                             kGrassShadowCascades) -
                                    1]
                          .splitFar,
                      kGrassShadowMostReach)
           : kGrassShadowOneMapReach;
-  return std::clamp(reach, 0.0f, std::max(batch.drawDistance, 0.0f));
+  return glm::clamp(reach, 0.0f, glm::max(batch.drawDistance, 0.0f));
 }
 
 void grassFarGround(GrassUniforms& uniforms, const TerrainMaterial* terrain)
@@ -1244,7 +1286,7 @@ void grassFarGround(GrassUniforms& uniforms, const TerrainMaterial* terrain)
   {
     // (A channel with no layer of its own: the first's, as the terrain
     // draws it.)
-    return std::clamp(
+    return glm::clamp(
         terrain->layers[layer < terrain->layers.size() ? layer : 0].meadow,
         0.0f,
         1.0f);
@@ -1272,11 +1314,11 @@ void grassVigourUniforms(const GrassVigourSettings& settings,
 
   vigour = glm::vec4(settings.scale,
                      settings.bias,
-                     std::clamp(settings.lengthLeast, 0.0f, 1.0f),
-                     std::clamp(settings.densityLeast, 0.0f, 1.0f));
+                     glm::clamp(settings.lengthLeast, 0.0f, 1.0f),
+                     glm::clamp(settings.densityLeast, 0.0f, 1.0f));
   vigourRect = rect;
   vigourDetail = glm::vec4(settings.detail,
-                           std::max(settings.detailSize, 1e-3f),
+                           glm::max(settings.detailSize, 1e-3f),
                            settings.drivesData0 ? 1.0f : 0.0f,
                            settings.outside);
 }
@@ -1294,12 +1336,12 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
   const glm::vec3 acrossX(model[0]), acrossY(model[1]);
   // World area per square unit of its own XY, and the least a unit across it
   // is in the world.
-  const float area = std::max(glm::length(glm::cross(acrossX, acrossY)), 1e-8f);
+  const float area = glm::max(glm::length(glm::cross(acrossX, acrossY)), 1e-8f);
   const float least =
-      std::max(std::min(glm::length(acrossX), glm::length(acrossY)), 1e-6f);
-  const float density = std::min(shape.density, 20000.0f);
+      glm::max(glm::min(glm::length(acrossX), glm::length(acrossY)), 1e-6f);
+  const float density = glm::min(shape.density, 20000.0f);
   const float cell = 1.0f / std::sqrt(density * area);
-  const float distance = std::max(batch.drawDistance, 1.0f);
+  const float distance = glm::max(batch.drawDistance, 1.0f);
   const glm::mat4 normalMatrix(glm::transpose(glm::inverse(glm::mat3(model))));
   const glm::vec4 maps =
       field.mapsGrid.empty()
@@ -1312,26 +1354,27 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
   GrassPlan plan;
   // How it's drawn (its ground, even with no blades in reach), and its
   // blades' shadows.
-  plan.draw = {field.trampleBounds,
-               glm::vec4(std::clamp(batch.stiffness, 0.0f, 1.0f),
-                         distance,
-                         GRASS_GROUND_TINT,
-                         shape.height),
-               maps,
-               glm::vec4(std::clamp(batch.selfShadow, 0.0f, 1.0f),
-                         shadowReach,
-                         GRASS_SHADOW_WIDTH,
-                         0.0f),
-               model,
-               normalMatrix,
-               glm::inverse(model),
-               glm::vec4(std::max({GRASS_VERTEX_SUN_FROM,
-                                   distance * GRASS_FINE_DETAIL,
-                                   shadowReach}),
-                         GRASS_VERTEX_SUN_BAND,
-                         0.0f,
-                         0.0f)};
-  plan.draw.far.z = GRASS_FADE_FROM * distance;
+  plan.draw = {
+      field.trampleBounds,
+      glm::vec4(glm::clamp(batch.stiffness, 0.0f, 1.0f),
+                distance,
+                GRASS_GROUND_TINT,
+                shape.height),
+      maps,
+      glm::vec4(glm::clamp(batch.selfShadow, 0.0f, 1.0f),
+                shadowReach,
+                GRASS_SHADOW_WIDTH,
+                0.0f),
+      model,
+      normalMatrix,
+      glm::inverse(model),
+      glm::vec4(
+          std::max({GRASS_VERTEX_SUN_FROM,
+                    distance * GRASS_FINE_DETAIL,
+                    shadowReach}),
+          GRASS_VERTEX_SUN_BAND,
+          shadowReach > 0.0f ? density * shape.width * GRASS_BLADE_SHADE : 0.0f,
+          0.0f)};
   // Short grass's turf under it (meshGrass.wgsl; for a before and after,
   // SFS_GRASS_NO_TURF=1: none).
   static const bool noTurf = std::getenv("SFS_GRASS_NO_TURF") != nullptr;
@@ -1359,7 +1402,7 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
   uniforms.forward =
       glm::vec4(frame.cameraForward,
                 sunUp > kGrassLowestCulledSun
-                    ? std::sqrt(std::max(1.0f - sunUp * sunUp, 0.0f)) / sunUp
+                    ? std::sqrt(glm::max(1.0f - sunUp * sunUp, 0.0f)) / sunUp
                     : -1.0f);
   const GrassGrid& ground = field.groundGrid;
   uniforms.ground = glm::vec4(ground.min, ground.texelSize());
@@ -1375,11 +1418,13 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
                               shadowReach,
                               0.0f);
   const bool legacy = grassLegacyThinning();
-  uniforms.thinning = glm::vec4(std::min(GRASS_FULL_CELLS / std::sqrt(density),
+  uniforms.thinning = glm::vec4(glm::min(GRASS_FULL_CELLS / std::sqrt(density),
                                          GRASS_MOST_FULL * distance),
                                 GRASS_THINNING,
                                 GRASS_FADE_FROM * distance,
                                 legacy ? 0.0f : 1.0f);
+  // The ground takes over as the blades thin.
+  plan.draw.far.z = uniforms.thinning.x;
 
   // Each lattice's cells within its reach of the camera, on the ground (from
   // its own origin: see meshGrassGrow.wgsl).
@@ -1396,13 +1441,16 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
     // a quarter of the next finer's (see meshGrassGrow.wgsl), and the
     // coarsest's all the way down.
     const float lowest = std::pow(0.25f, static_cast<float>(k + 1));
-    const float reach =
-        legacy  ? distance * GRASS_REACH[k]
-        : k < 3 ? std::min(uniforms.thinning.x *
-                               std::pow((1.0f + GRASS_GROW_IN) / lowest,
-                                        1.0f / GRASS_THINNING),
-                           distance)
-                : distance;
+    float reach = distance;
+
+    if (legacy)
+      reach = distance * GRASS_REACH[k];
+    else if (k < 3)
+      reach = glm::min(
+          uniforms.thinning.x *
+              std::pow((1.0f + GRASS_GROW_IN) / lowest, 1.0f / GRASS_THINNING),
+          distance);
+
     uniforms.reach[k] = reach;
     const float size = cell * static_cast<float>(1 << k);
     const float own = reach / least;
@@ -1472,7 +1520,7 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
     if (legacy)
       for (int k = 0; k < 4; ++k)
       {
-        const double reach = std::min(radius, uniforms.reach[k]);
+        const double reach = glm::min(radius, uniforms.reach[k]);
         count += density * (k < 3 ? 0.75 : 1.0) / double(1 << (2 * k)) *
                  glm::pi<double>() * reach * reach;
       }
@@ -1480,13 +1528,13 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
     {
       // Those kept in each ring (with those growing in).
       constexpr int RINGS = 128;
-      const double step = std::min(radius, distance) / RINGS;
+      const double step = glm::min(radius, distance) / RINGS;
 
       for (int ring = 0; ring < RINGS; ++ring)
       {
         const double middle = (ring + 0.5) * step;
         const double kept =
-            std::min(grassKeptShare(uniforms, static_cast<float>(middle)) *
+            glm::min(grassKeptShare(uniforms, static_cast<float>(middle)) *
                          (1.0 + GRASS_GROW_IN),
                      1.0);
         count += density * kept * 2.0 * glm::pi<double>() * middle * step;
@@ -1506,11 +1554,11 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
   for (int list = 0; list < 3; ++list)
   {
     needed[list] =
-        std::min(bands[list + 1] - bands[list], whole) * 1.15 + 256.0;
+        glm::min(bands[list + 1] - bands[list], whole) * 1.15 + 256.0;
     total += needed[list];
   }
 
-  const double fit = std::min(1.0, GRASS_MOST_BLADES / total);
+  const double fit = glm::min(1.0, GRASS_MOST_BLADES / total);
   bool grow = false;
 
   for (int list = 0; list < 3; ++list)
@@ -1522,7 +1570,7 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
   // The shadow casters: those within its reach, whichever list they're in.
   const double casting =
       shadowReach > 0.0f
-          ? std::min(within(shadowReach), whole) * fit * 1.15 + 256.0
+          ? glm::min(within(shadowReach), whole) * fit * 1.15 + 256.0
           : 0.0;
 
   if (grow)
@@ -1531,16 +1579,16 @@ std::optional<GrassPlan> planGrass(const GrassBatch& batch,
     for (int list = 0; list < 3; ++list)
     {
       const double room =
-          std::max(needed[list] * 1.25, double(field.capacity[list]));
+          glm::max(needed[list] * 1.25, double(field.capacity[list]));
       plan.capacity[list] = static_cast<uint32_t>(
-          (static_cast<uint64_t>(std::min(room, GRASS_MOST_BLADES)) + 7) / 8 *
+          (static_cast<uint64_t>(glm::min(room, GRASS_MOST_BLADES)) + 7) / 8 *
           8);
     }
 
   // Theirs likewise (a multiple of 64, as it's cheap).
   if (casting > field.shadowCapacity)
     plan.shadowCapacity = static_cast<uint32_t>(
-        (static_cast<uint64_t>(std::min(casting * 1.25, GRASS_MOST_BLADES)) +
+        (static_cast<uint64_t>(glm::min(casting * 1.25, GRASS_MOST_BLADES)) +
          63) /
         64 * 64);
 

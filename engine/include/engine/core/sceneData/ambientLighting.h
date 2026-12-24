@@ -8,7 +8,7 @@ namespace sfs
 /**
  * The light from all around, as an ambient or sky light in Unity, Unreal or
  * Godot: how much of it everything gets, and the sky's colour (what the
- * background, haze and shiny things' reflections show, under a flat sky). The
+ * background, fog and shiny things' reflections show, under a flat sky). The
  * renderer reads it each frame, in every style.
  */
 struct [[sfs::scene_data]] AmbientLighting

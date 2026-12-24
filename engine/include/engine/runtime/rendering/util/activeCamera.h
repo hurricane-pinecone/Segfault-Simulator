@@ -50,19 +50,15 @@ viewThrough(const CameraComponent& camera, const glm::mat4& world, Camera& view)
 // The bloom and the depth of field seen through `camera`.
 inline BloomSettings bloomOf(const CameraComponent& camera)
 {
-  return {camera.bloom,
-          camera.bloomIntensity,
-          camera.bloomThreshold,
-          camera.bloomSoftness,
-          camera.bloomRadius};
+  return {camera.bloom, camera.bloomIntensity, camera.bloomRadius};
 }
 
 inline DepthOfFieldSettings depthOfFieldOf(const CameraComponent& camera)
 {
-  return {camera.depthOfField,
-          camera.focusRange,
-          camera.focusBlur,
-          camera.focusHyperfocal};
+  return {.enabled = camera.depthOfField,
+          .fStop = camera.fStop,
+          .sensorHeight = camera.sensorHeight,
+          .maxBlur = camera.maxBlur};
 }
 
 } // namespace sfs

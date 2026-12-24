@@ -335,7 +335,7 @@ void sceneLook(EditorContext& context,
   }
 
   ImGui::SetItemTooltip(
-      "A whole look, from a .style asset: its grading, bloom, haze, fog, "
+      "A whole look, from a .style asset: its grading, bloom, fog, "
       "ambient\nocclusion and shadows replace the scene's own, its light "
       "multiplies the "
       "scene's, and\nmaterials draw as their variants for its tag. Switch "

@@ -230,6 +230,7 @@ if(SFS_CODEGEN_AVAILABLE)
             "${ENGINE_SCENE_DATA_DIR}/ambientLighting.h"
             "${ENGINE_SCENE_DATA_DIR}/celestialBodies.h"
             "${ENGINE_SCENE_DATA_DIR}/clouds.h"
+            "${ENGINE_SCENE_DATA_DIR}/fog.h"
             "${ENGINE_SCENE_DATA_DIR}/rain.h"
             "${ENGINE_SCENE_DATA_DIR}/shaderGlobals.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/engine/core/types/blendMode.h"

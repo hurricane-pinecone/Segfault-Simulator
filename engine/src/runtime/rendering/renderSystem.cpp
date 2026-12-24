@@ -29,6 +29,7 @@
 #include "engine/core/sceneData/celestialBodies.h"
 #include "engine/core/sceneData/clouds.h"
 #include "engine/core/sceneData/directionalLighting.h"
+#include "engine/core/sceneData/fog.h"
 #include "engine/core/sceneData/rain.h"
 #include "engine/core/sceneData/shaderGlobals.h"
 #include "engine/core/sceneData/wind.h"
@@ -93,6 +94,7 @@ constexpr std::size_t MOST_LIGHTNING_STRIKES = 4;
 const sfs::Wind kStillAir{};
 const sfs::Clouds kClearSky{};
 const sfs::Rain kDry{};
+const sfs::Fog kClearAir{.density = 0.0f};
 
 // A strike as the lightning functions take it: where it strikes (its
 // entity's place in the world) and its settings.
@@ -188,11 +190,6 @@ ColorGrading RenderSystem::effectiveGrading() const
   return m_style ? m_style->grading : m_grading;
 }
 
-HazeSettings RenderSystem::effectiveHaze() const
-{
-  return m_style && m_style->haze ? *m_style->haze : m_haze;
-}
-
 ShadowSettings RenderSystem::effectiveShadows() const
 {
   return m_style ? m_style->shadows(m_shadows) : m_shadows;
@@ -242,6 +239,11 @@ const Clouds& RenderSystem::sceneClouds() const
   return registry ? registry->requireSceneData<const Clouds>() : kClearSky;
 }
 
+const Fog& RenderSystem::sceneFog() const
+{
+  return registry ? registry->requireSceneData<const Fog>() : kClearAir;
+}
+
 const Rain& RenderSystem::sceneRain() const
 {
   return registry ? registry->requireSceneData<const Rain>() : kDry;
@@ -281,8 +283,8 @@ glm::vec3 RenderSystem::stepCamera()
     return value ? std::atoi(value) : fallback;
   };
   static const int first = setting("SFS_SCREENSHOT_FRAME", 60);
-  static const int every = std::max(setting("SFS_SCREENSHOT_EVERY", 0), 1);
-  static const int count = std::max(setting("SFS_SCREENSHOT_COUNT", 1), 1);
+  static const int every = glm::max(setting("SFS_SCREENSHOT_EVERY", 0), 1);
+  static const int count = glm::max(setting("SFS_SCREENSHOT_COUNT", 1), 1);
 
   if (kTour)
   {
@@ -295,7 +297,7 @@ glm::vec3 RenderSystem::stepCamera()
       while (at <= text.size())
       {
         const std::size_t end =
-            std::min(text.find_first_of(";|", at), text.size());
+            glm::min(text.find_first_of(";|", at), text.size());
         glm::vec3 eye(0.0f), target(0.0f);
 
         if (std::sscanf(text.substr(at, end - at).c_str(),
@@ -317,7 +319,7 @@ glm::vec3 RenderSystem::stepCamera()
     if (tour.empty())
       return glm::vec3(0.0f);
 
-    const int shot = std::clamp((m_renderedFrames - first + every / 2) / every,
+    const int shot = glm::clamp((m_renderedFrames - first + every / 2) / every,
                                 0,
                                 static_cast<int>(tour.size()) - 1);
     const auto& [eye, target] = tour[std::size_t(shot)];
@@ -337,7 +339,7 @@ glm::vec3 RenderSystem::stepCamera()
               &step[5]);
   const Camera held = m_camera;
   const int steps =
-      std::clamp((m_renderedFrames - first + every / 2) / every, 0, count - 1);
+      glm::clamp((m_renderedFrames - first + every / 2) / every, 0, count - 1);
   const float n = static_cast<float>(steps);
   // Moved, then orbited round what it looks at, then turned where it stands.
   m_camera.target += m_camera.groundForward() * (step[0] * n) +
@@ -472,17 +474,14 @@ void RenderSystem::render()
   frame.rainWind =
       m_rainDrift.started ? m_rainDrift.wind : windVelocity(frame.wind);
   frame.lightning = m_lightning;
-  // Haze is distance from the camera, which in a 2D game is the same for
-  // everything on its plane: there it would only fog the whole picture.
-  const HazeSettings haze = effectiveHaze();
-  frame.haze = m_space2D ? HazeSettings{0.0f, haze.distance} : haze;
-  // So are height fog, ambient occlusion, contact shadows and rain: a 3D
-  // world's.
+  // Fog, ambient occlusion, contact shadows and rain are a 3D world's: in a 2D
+  // game everything on its plane is as far from the camera.
   frame.rain.enabled = false;
 
   if (!m_space2D)
   {
     frame.fog = effectiveFog();
+    frame.fogDensity = sceneFog().density;
     frame.ambientOcclusion = effectiveAmbientOcclusion();
     frame.contactShadows = effectiveContactShadows();
     frame.rain = effectiveRain();
@@ -618,7 +617,7 @@ glm::vec2 RenderSystem::drawnViewportSize() const
   if (size.x <= 0 || size.y <= 0)
     size = m_renderer.viewportSize();
 
-  return glm::vec2(std::max(size.x, 1), std::max(size.y, 1));
+  return glm::vec2(glm::max(size.x, 1), glm::max(size.y, 1));
 }
 
 namespace
@@ -767,7 +766,7 @@ std::optional<FeedView> RenderSystem::chooseFeed()
       continue;
 
     const double late =
-        now - feed.filmed - 1.0 / std::max(double(lens.rate), 0.1);
+        now - feed.filmed - 1.0 / glm::max(double(lens.rate), 0.1);
 
     if (late >= 0.0 && late > mostLate)
     {
@@ -783,7 +782,7 @@ std::optional<FeedView> RenderSystem::chooseFeed()
   // (Not let fall behind further than a frame: a feed shown again after a
   // while starts its beat afresh.)
   const CameraFeedComponent* lens = chosenFeed;
-  const double period = 1.0 / std::max(double(lens->rate), 0.1);
+  const double period = 1.0 / glm::max(double(lens->rate), 0.1);
   chosenFeed->filmed = mostLate > period ? now : now - mostLate;
   m_feedFilming = chosenFeed->picture.get();
 
@@ -794,9 +793,9 @@ std::optional<FeedView> RenderSystem::chooseFeed()
       glm::vec3(world[3]), glm::vec3(world[0]), 10.0f, glm::vec3(world[2]));
   camera.projection = Camera::Projection::Perspective;
   camera.fieldOfView =
-      glm::radians(std::clamp(lens->fieldOfView, 1.0f, 170.0f));
-  camera.nearPlane = std::max(lens->nearPlane, 0.001f);
-  camera.farPlane = std::max(lens->farPlane, camera.nearPlane * 2.0f);
+      glm::radians(glm::clamp(lens->fieldOfView, 1.0f, 170.0f));
+  camera.nearPlane = glm::max(lens->nearPlane, 0.001f);
+  camera.farPlane = glm::max(lens->farPlane, camera.nearPlane * 2.0f);
   const glm::ivec2 size = m_feedFilming->size();
   const float aspect = static_cast<float>(size.x) / static_cast<float>(size.y);
 
@@ -810,7 +809,7 @@ std::optional<FeedView> RenderSystem::chooseFeed()
   view.farPlane = camera.farPlane;
   view.size = size;
   view.grassBlades = lens->grassBlades;
-  view.grassReach = std::max(lens->grassReach, 1.0f);
+  view.grassReach = glm::max(lens->grassReach, 1.0f);
   m_context.feedOn = true;
   m_context.feedFrustum = Frustum::fromViewProjection(view.viewProjection);
   return view;
@@ -917,14 +916,14 @@ void RenderSystem::followSceneCamera()
     point += cameraFollow->shakeOffset * glm::vec2(1.0f, m_space2D->ySign());
 
   const glm::vec3 centre = m_space2D->place(point);
-  const float back = std::max(lens->farPlane * 0.5f, 1.0f);
+  const float back = glm::max(lens->farPlane * 0.5f, 1.0f);
   m_camera.setPose(glm::vec3(centre.x, centre.y, back),
                    glm::vec3(0.0f, 0.0f, -1.0f),
                    back,
                    glm::vec3(0.0f, 1.0f, 0.0f));
   m_camera.projection = lens->orthographic ? Camera::Projection::Orthographic
                                            : Camera::Projection::Perspective;
-  const float magnify = std::max(lens->zoom, 0.01f);
+  const float magnify = glm::max(lens->zoom, 0.01f);
   m_camera.orthoHeight = lens->orthoHeight / magnify;
   m_camera.fieldOfView = glm::radians(lens->fieldOfView);
   m_camera.nearPlane = lens->nearPlane;
@@ -988,7 +987,7 @@ void RenderSystem::updateSky()
 
   const glm::vec3 toSun = m_toSun;
   const float night = PhysicalSky::nightScale(m_moonShare);
-  const SkyClouds clouds{std::clamp(m_worldLighting.cloudCover, 0.0f, 1.0f),
+  const SkyClouds clouds{glm::clamp(m_worldLighting.cloudCover, 0.0f, 1.0f),
                          unitInterval(sceneClouds().darkness)};
 
   // The sky's diffuse light and reflections change slowly with the sun (and
@@ -1024,7 +1023,7 @@ void RenderSystem::updateSky()
   auto shown = [this](double at)
   {
     const float t = m_skyEasing > 0.0
-                        ? static_cast<float>(std::clamp(
+                        ? static_cast<float>(glm::clamp(
                               (at - m_skyCame) / m_skyEasing, 0.0, 1.0))
                         : 1.0f;
     SkyLight light = m_skyTo;
@@ -1055,7 +1054,7 @@ void RenderSystem::updateSky()
       // weather forced, goes quickly).
       m_skyFrom = shown(now);
       m_skyEasing =
-          std::clamp(1.25 * (light.asked - m_skyTo.asked), 1.0 / 120.0, 0.5);
+          glm::clamp(1.25 * (light.asked - m_skyTo.asked), 1.0 / 120.0, 0.5);
     }
     else
     {
@@ -1097,7 +1096,7 @@ void RenderSystem::updateSky()
   {
     constexpr float RESKY = 0.99999048f;      // cos(0.25 degrees)
     constexpr float RESSKY_LOW = 0.99999848f; // cos(0.1 degrees)
-    const bool low = std::min(std::abs(toSun.z), std::abs(m_skySun.z)) < 0.17f;
+    const bool low = glm::min(std::abs(toSun.z), std::abs(m_skySun.z)) < 0.17f;
     const bool moved = glm::dot(toSun, m_skySun) < (low ? RESSKY_LOW : RESKY) ||
                        std::abs(night - m_skyNight) > 0.03f * m_skyNight ||
                        std::abs(clouds.cover - m_skyClouds.cover) > 0.01f ||
@@ -1148,25 +1147,23 @@ void RenderSystem::updateSky()
 
   m_frameSky.physical = m_physicalSky;
   // The sun itself, every frame (it's cheap), so it sets smoothly; once it
-  // has, the moon. Then what eyes adapt to: the light as it would be without
-  // the clouds (eyes adapt to the dusk, not the weather: an overcast day
-  // stays dull, a cloudy night darker than a clear one).
+  // has, the moon. Then how lamps compare with the light on the ground.
   const float clear = clearSky(m_worldLighting.cloudCover);
   const glm::vec3 toLight =
       m_moonLit ? glm::normalize(m_worldLighting.sun.direction) : toSun;
   m_frameSky.sunLight = m_moonLit
                             ? m_physicalSky->moonLight(toLight, m_moonShare)
                             : m_physicalSky->sunLight(toSun) * clear;
-  m_frameSky.adaptation = m_physicalSky->adaptation(
-      toLight, m_frameSky.sunLight / clear, m_clearSkyLight);
-  m_frameSky.lampScale = m_physicalSky->lampScale(m_frameSky.adaptation);
+  m_frameSky.lampContrast = m_physicalSky->lampContrast(
+      m_frameSky.sunLight * glm::max(toLight.z, 0.0f) +
+      light.irradiance.at(glm::vec3(0.0f, 0.0f, 1.0f)));
   m_frameSky.scale = m_style ? m_style->skyScale() : glm::vec3(1.0f);
   // The moon's disk, unless it's below the horizon or behind clouds.
   const MoonLight& moon = m_worldLighting.moon;
   m_frameSky.toMoon = glm::dot(moon.direction, moon.direction) > 1e-12f
                           ? glm::normalize(moon.direction)
                           : glm::vec3(0.0f, 0.0f, -1.0f);
-  m_frameSky.moonPhase = std::clamp(moon.phase, 0.0f, 1.0f);
+  m_frameSky.moonPhase = glm::clamp(moon.phase, 0.0f, 1.0f);
   m_frameSky.cloudCover = clouds.cover;
   m_frameSky.moonLit = m_moonLit;
 
@@ -1230,7 +1227,7 @@ glm::vec3 glowAt(const MeshMaterial& material,
     return surface.alpha < surface.alphaClip ? glm::vec3(0.0f) : emission;
   case AlphaMode::Blend:
   case AlphaMode::Additive:
-    return emission * std::clamp(surface.alpha, 0.0f, 1.0f);
+    return emission * glm::clamp(surface.alpha, 0.0f, 1.0f);
   }
 
   return emission;
@@ -1361,24 +1358,6 @@ std::vector<ModuleSetting> RenderSystem::settings()
                    [this] { return m_shadows.distance; },
                    [this](float v) { m_shadows.distance = v; }));
 
-  // Haze is a 3D world's.
-  if (!m_space2D)
-    out.insert(out.end(),
-               {
-                   settings::floatRange(
-                       "Haze",
-                       0.0f,
-                       1.0f,
-                       [this] { return m_haze.strength; },
-                       [this](float v) { m_haze.strength = v; }),
-                   settings::floatRange(
-                       "Haze distance",
-                       5.0f,
-                       1000.0f,
-                       [this] { return m_haze.distance; },
-                       [this](float v) { m_haze.distance = v; }),
-               });
-
   out.push_back(settings::enumChoice(
       "Projection",
       {"Perspective", "Orthographic"},
@@ -1423,7 +1402,8 @@ void RenderSystem::chooseShadowedLights()
     // By day, under a physical sky, a lamp too dim to see casts nothing
     // either.
     if (m_frameSky.physical &&
-        PhysicalSky::lampShadow(light.intensity, m_frameSky.lampScale) <= 0.0f)
+        PhysicalSky::lampShadow(light.intensity, m_frameSky.lampContrast) <=
+            0.0f)
     {
       light.castsShadow = false;
       continue;
@@ -1475,10 +1455,10 @@ void RenderSystem::emitLightning()
   if (m_space2D || !registry)
     return;
 
-  // As bright to the eye by day as at night (emission is drawn x the
-  // lamps' scale): far brighter than anything else in view, so it blooms.
+  // Emission is drawn x a lamp's light under a physical sky: made up for
+  // here, so the channel's far brighter than anything else in view.
   const float lamp =
-      m_frameSky.physical ? std::max(m_frameSky.lampScale, 0.1f) : 1.0f;
+      m_frameSky.physical ? m_frameSky.physical->settings().lampLight : 1.0f;
 
   for (auto [entity, strike] :
        registry->query<LightningComponent, With<TransformComponent>>())
@@ -1489,7 +1469,7 @@ void RenderSystem::emitLightning()
     const LightningStrike shape = strikeOf(entity, strike);
     const float age = shownAge(strike);
     const float light = lightningChannelBrightness(shape, age) *
-                        std::max(strike.intensity, 0.0f) *
+                        glm::max(strike.intensity, 0.0f) *
                         (LIGHTNING_CHANNEL_GLOW / lamp);
 
     if (light <= 0.0f)
@@ -1514,7 +1494,7 @@ void RenderSystem::emitLightning()
     // Branches are lit by the first stroke; the later ones mostly follow
     // the main channel.
     const float branches =
-        light * (1.0f - 0.8f * std::clamp((age - 0.03f) / 0.07f, 0.0f, 1.0f));
+        light * (1.0f - 0.8f * glm::clamp((age - 0.03f) / 0.07f, 0.0f, 1.0f));
 
     for (const auto& [mesh, glow] : {std::pair(strike.channel, light),
                                      std::pair(strike.branches, branches)})
@@ -1710,7 +1690,7 @@ void RenderSystem::gatherPointLights()
       else
       {
         position = m_space2D->place(transform.position2D() + offset);
-        position.z += std::max(light.offset.z, radius * 0.25f);
+        position.z += glm::max(light.offset.z, radius * 0.25f);
       }
     }
 
@@ -1820,7 +1800,7 @@ void RenderSystem::placeLightning()
     m_lightning.active = true;
     const float light =
         lightningBrightness(strikeOf(entity, strike), shownAge(strike)) *
-        std::max(strike.intensity, 0.0f);
+        glm::max(strike.intensity, 0.0f);
 
     if (light > m_lightningLight)
     {
@@ -1838,7 +1818,7 @@ void RenderSystem::placeLightning()
   // cloud base glowing around it (dimmer the less cloud there is to light).
   const glm::vec3 color(0.82f, 0.86f, 1.0f);
   const float cloud =
-      0.15f + 0.85f * std::clamp(m_worldLighting.cloudCover, 0.0f, 1.0f);
+      0.15f + 0.85f * glm::clamp(m_worldLighting.cloudCover, 0.0f, 1.0f);
   m_lightning.channel = !brightest->inCloud;
   m_lightning.low = strikeOf(brightestEntity, *brightest).position;
   m_lightning.high = brightest->top;
@@ -1908,7 +1888,7 @@ void RenderSystem::submit(const MeshDrawCommand& command)
   m_stats.drawCalls += 1;
   m_stats.instances += command.instances.size();
   m_stats.largestBatch =
-      std::max(m_stats.largestBatch, command.instances.size());
+      glm::max(m_stats.largestBatch, command.instances.size());
   m_stats.shadowInstances += command.shadowInstances.size();
   m_stats.lightShadowInstances += command.lightShadowInstances.size();
 }
@@ -1952,7 +1932,7 @@ void RenderSystem::updateLightning(float seconds)
         const glm::vec3 eye = m_camera.position();
         const glm::vec3 nearest =
             lightningLightCentre(shape.position, strike.top, eye);
-        strike.width = std::max(0.8f, glm::distance(eye, nearest) * 0.0013f);
+        strike.width = glm::max(0.8f, glm::distance(eye, nearest) * 0.0013f);
         const std::vector<LightningSegment> segments =
             lightningChannel(shape, strike.top);
         const MeshData channel =

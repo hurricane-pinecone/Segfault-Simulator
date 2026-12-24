@@ -1,21 +1,21 @@
 // The renderer's passes after the lit scene: bloom, then the composite
 // into the target. Each draws one full-screen triangle.
 //
-// Bloom: the prefilter keeps what of the light that blooms (the scene x each
-// material's Bloom, which the lit pass writes beside it) is brighter than the
-// threshold, while halving it (a lone bright pixel counted for less, see
-// karis()); downsamples halve it again and again (a 13-tap
-// filter, so the result doesn't shimmer); upsamples then add each level onto the one above
-// it, spread by a tent filter, back up to the first. The composite adds that
-// glow to the scene, then grades it (ColorGrading): exposure, white balance,
-// contrast and saturation on the light, a tone mapper (or, with none, a clamp
-// to 0..1), then lift / gamma / gain and a vignette. Ungraded (the default)
-// it only clamps: lit surfaces never go above 1 then, so without bloom the
-// picture is as it always was.
+// Bloom, as a lens scatters a little of all the light through it: the light
+// that blooms (the scene x each material's Bloom, which the lit pass writes
+// beside it) is halved (a lone bright pixel counted for less, see karis()) and
+// halved again and again (a 13-tap filter, so the result doesn't shimmer);
+// each level is then mixed, by a tent filter, into the one above it, back up to
+// the first: the picture spread wide, no brighter than it was. The composite
+// takes that share of its light from there, then grades it (ColorGrading):
+// exposure, white balance, contrast and saturation on the light, a tone mapper
+// (or, with none, a clamp to 0..1), then lift / gamma / gain and a vignette, and
+// dithers it. Ungraded (the default) it only clamps: lit surfaces never go above
+// 1 then.
 
 struct Post {
   texel: vec4f,    // xy the source's texel size; the composite's z, w: SFS_FIREFLIES
-  bloom: vec4f,    // x threshold, y softness, z radius (texels), w intensity
+  bloom: vec4f,    // x how much of each wider level the next takes in, w how much of the light spreads
   tone: vec4f,     // x tone mapper (0 none, 1 ACES, 2 AgX, 3 neutral), y exposure (x), z contrast, w saturation
   grade: vec4f,    // x graded (0: only clamp), y vignette, z its softness, w aspect (width / height)
   balance0: vec4f, // white balance: a 3x3 matrix's columns
@@ -115,14 +115,7 @@ fn downsampleSteady(uv: vec2f) -> vec3f {
 
 @fragment
 fn fs_prefilter(in: Varyings) -> @location(0) vec4f {
-  let color = downsampleSteady(in.uv);
-  // Only light above the threshold, eased in: the part above it, x itself /
-  // (itself + softness), so it starts gently and nothing at or below the
-  // threshold blooms at all.
-  let brightness = max(max(color.r, color.g), color.b);
-  let excess = max(brightness - post.bloom.x, 0.0);
-  let kept = excess * excess / (excess + post.bloom.y + 1e-5);
-  return vec4f(color * (kept / max(brightness, 1e-5)), 1.0);
+  return vec4f(downsampleSteady(in.uv), 1.0);
 }
 
 @fragment
@@ -130,16 +123,16 @@ fn fs_downsample(in: Varyings) -> @location(0) vec4f {
   return vec4f(downsample(in.uv), 1.0);
 }
 
-// Added (blended) onto the level above: a 3x3 tent spread by the radius.
+// Mixed into the level above (blended, by its alpha): a 3x3 tent.
 @fragment
 fn fs_upsample(in: Varyings) -> @location(0) vec4f {
-  let t = post.texel.xy * post.bloom.z;
+  let t = post.texel.xy;
   var sum = tap(in.uv) * 4.0;
   sum += (tap(in.uv + vec2f(-t.x, 0.0)) + tap(in.uv + vec2f(t.x, 0.0)) + tap(in.uv + vec2f(0.0, -t.y)) +
           tap(in.uv + vec2f(0.0, t.y))) * 2.0;
   sum += tap(in.uv + vec2f(-t.x, -t.y)) + tap(in.uv + vec2f(t.x, -t.y)) + tap(in.uv + vec2f(-t.x, t.y)) +
          tap(in.uv + vec2f(t.x, t.y));
-  return vec4f(sum / 16.0, 1.0);
+  return vec4f(sum / 16.0, post.bloom.x);
 }
 
 // --- Tone mappers: linear light in, linear 0..1 out ---------------------------
@@ -242,6 +235,19 @@ fn grade(light: vec3f, uv: vec2f) -> vec3f {
   return c * (1.0 - post.grade.y * edge);
 }
 
+// A tone-mapped colour (linear) with up to half a step of the screen's 8 bits
+// of noise either way, so a smooth sky doesn't show in bands: interleaved
+// gradient noise, which looks even. The target encodes it as sRGB, near enough
+// a square root for how much light a step is.
+fn dithered(color: vec3f, pixel: vec2f) -> vec3f {
+  if (post.tone.x < 0.5) {
+    return color;
+  }
+  let noise = fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715)))) - 0.5;
+  let step = max(2.0 * sqrt(max(color, vec3f(0.0))), vec3f(1.0 / 12.92)) / 255.0;
+  return color + step * noise;
+}
+
 @fragment
 fn fs_composite(in: Varyings) -> @location(0) vec4f {
   // Drawn at the output's resolution, read pixel for pixel; at a render
@@ -273,11 +279,11 @@ fn fs_composite(in: Varyings) -> @location(0) vec4f {
       return vec4f(1.0, clamp(log2(here) * 8.0 + 64.0, 0.0, 200.0) / 255.0, 1.0, 1.0);
     }
   }
-  let bloom = textureSampleLevel(glow, linearClamp, in.uv, 0.0).rgb * post.bloom.w;
+  let light = mix(scene, textureSampleLevel(glow, linearClamp, in.uv, 0.0).rgb, post.bloom.w);
   // The target's alpha stays 1 (the editor shows the viewport as an image).
   if (post.grade.x < 0.5) {
-    return vec4f(min(scene + bloom, vec3f(1.0)), 1.0);
+    return vec4f(min(light, vec3f(1.0)), 1.0);
   }
   let corrected = exp2(textureLoad(exposureMap, vec2i(0), 0).r);
-  return vec4f(grade((scene + bloom) * corrected, in.uv), 1.0);
+  return vec4f(dithered(grade(light * corrected, in.uv), in.position.xy), 1.0);
 }

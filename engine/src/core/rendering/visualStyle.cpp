@@ -75,14 +75,6 @@ std::optional<VisualStyle> VisualStyle::fromJson(const nlohmann::json& json)
   if (const auto it = json.find("bloom"); it != json.end() && it->is_object())
     style.bloom = bloomFromJson(*it);
 
-  if (const auto it = json.find("haze"); it != json.end() && it->is_object())
-  {
-    HazeSettings haze;
-    read(*it, "strength", haze.strength);
-    read(*it, "distance", haze.distance);
-    style.haze = haze;
-  }
-
   if (const auto it = json.find("shadows"); it != json.end() && it->is_object())
   {
     const auto number = [&](const char* key) -> std::optional<float>
@@ -175,9 +167,6 @@ nlohmann::json VisualStyle::toJson() const
   if (bloom)
     out["bloom"] = bloomToJson(*bloom);
 
-  if (haze)
-    out["haze"] = {{"strength", haze->strength}, {"distance", haze->distance}};
-
   nlohmann::json shadows = nlohmann::json::object();
 
   if (shadowSoftness)
@@ -223,8 +212,6 @@ nlohmann::json bloomToJson(const BloomSettings& bloom)
 {
   return {{"enabled", bloom.enabled},
           {"intensity", bloom.intensity},
-          {"threshold", bloom.threshold},
-          {"softness", bloom.softness},
           {"radius", bloom.radius}};
 }
 
@@ -238,8 +225,6 @@ BloomSettings bloomFromJson(const nlohmann::json& json,
 
   read(json, "enabled", out.enabled);
   read(json, "intensity", out.intensity);
-  read(json, "threshold", out.threshold);
-  read(json, "softness", out.softness);
   read(json, "radius", out.radius);
   return out;
 }

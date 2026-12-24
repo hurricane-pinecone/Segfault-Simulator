@@ -36,7 +36,10 @@ int main()
     grading.vignetteSoftness = 0.7f;
     grading.autoExposure = true;
     grading.exposureTarget = 0.25f;
-    grading.exposureDarken = 2.0f;
+    grading.exposureAdaptation = 0.5f;
+    grading.exposureDarken = 1.0f;
+    grading.exposureIgnoreDark = 0.2f;
+    grading.exposureIgnoreBright = 0.05f;
     grading.exposureBrighten = 0.0f;
     grading.exposureSpeed = 3.0f;
     CHECK(!grading.neutral());
@@ -80,7 +83,6 @@ int main()
     VisualStyle plain;
     const nlohmann::json plainJson = plain.toJson();
     CHECK(!plainJson.contains("bloom"));
-    CHECK(!plainJson.contains("haze"));
     CHECK(!plainJson.contains("shadows"));
     CHECK(VisualStyle::fromJson(plainJson) == plain);
     CHECK(plain.lightBalance().neutral());
@@ -93,8 +95,7 @@ int main()
     style.ambientIntensity = 0.8f;
     style.ambientTint = {0.85f, 0.95f, 1.1f};
     style.skyIntensity = 1.2f;
-    style.bloom = BloomSettings{.intensity = 0.3f, .threshold = 1.6f};
-    style.haze = HazeSettings{0.25f, 150.0f};
+    style.bloom = BloomSettings{.intensity = 0.3f, .radius = 1.6f};
     style.shadowSoftness = 2.5f;
     style.materialVariant = "realistic";
     const std::optional<VisualStyle> loaded =
@@ -164,12 +165,13 @@ int main()
     style.ambientOcclusion = AmbientOcclusionSettings{
         .enabled = true, .radius = 1.5f, .intensity = 0.8f, .samples = 16};
     style.fog = FogSettings{.enabled = true,
-                            .density = 0.01f,
                             .heightFalloff = 0.3f,
                             .baseHeight = -2.0f,
                             .startDistance = 10.0f,
                             .maxOpacity = 0.7f,
-                            .sunGlow = 0.4f};
+                            .anisotropy = 0.4f,
+                            .lampGlow = 2.0f,
+                            .litReach = 150.0f};
     style.temporalAntiAliasing = true;
     const std::optional<VisualStyle> loaded =
         VisualStyle::fromJson(style.toJson());
@@ -178,7 +180,7 @@ int main()
     // Missing keys keep their defaults; samples are kept within bounds.
     const std::optional<VisualStyle> partial = VisualStyle::fromJson(
         {{"ambientOcclusion", {{"enabled", true}, {"samples", 100}}},
-         {"fog", {{"density", 0.05}}}});
+         {"fog", {{"baseHeight", 0.5}}}});
     CHECK(partial && partial->ambientOcclusion && partial->fog);
     CHECK(partial->ambientOcclusion->samples == kMaxOcclusionSamples);
     CHECK(testing::approx(partial->ambientOcclusion->radius, 1.0f));
@@ -208,27 +210,28 @@ int main()
     const std::optional<VisualStyle> reread =
         VisualStyle::fromJson(overriding.toJson());
     CHECK(reread && reread->materials == overriding.materials);
-    CHECK(testing::approx(partial->fog->density, 0.05f));
+    CHECK(testing::approx(partial->fog->baseHeight, 0.5f));
   }
 
   TEST("height fog should thicken with distance, thin with height, start "
        "where it starts and stop at its most")
   {
     FogSettings fog;
-    CHECK(fogOpacity(fog, {0, 0, 1}, {100, 0, 1}) == 0.0f); // off
+    CHECK(fogOpacity(fog, 0.02f, {0, 0, 1}, {100, 0, 1}) == 0.0f); // off
     fog.enabled = true;
-    fog.density = 0.02f;
+    const float density = 0.02f;
     fog.heightFalloff = 0.0f;
     // Uniform: Beer-Lambert along the line.
-    CHECK(testing::approx(
-        fogOpacity(fog, {0, 0, 0}, {50, 0, 0}), 1.0f - std::exp(-1.0f), 1e-4f));
-    CHECK(fogOpacity(fog, {0, 0, 0}, {10, 0, 0}) <
-          fogOpacity(fog, {0, 0, 0}, {100, 0, 0}));
+    CHECK(testing::approx(fogOpacity(fog, density, {0, 0, 0}, {50, 0, 0}),
+                          1.0f - std::exp(-1.0f),
+                          1e-4f));
+    CHECK(fogOpacity(fog, density, {0, 0, 0}, {10, 0, 0}) <
+          fogOpacity(fog, density, {0, 0, 0}, {100, 0, 0}));
 
     // Exponential in height: level at 10 m up, e^-2 as thick (falloff 0.2).
     fog.heightFalloff = 0.2f;
-    const float low = fogOpacity(fog, {0, 0, 0}, {50, 0, 0});
-    const float high = fogOpacity(fog, {0, 0, 10}, {50, 0, 10});
+    const float low = fogOpacity(fog, density, {0, 0, 0}, {50, 0, 0});
+    const float high = fogOpacity(fog, density, {0, 0, 10}, {50, 0, 10});
     CHECK(testing::approx(high, 1.0f - std::exp(-std::exp(-2.0f)), 1e-4f));
     CHECK(high < low);
     // A sloped line: the integral of the density along it (by sums).
@@ -244,38 +247,43 @@ int main()
           0.02 * std::exp(-0.2 * at.z) * (glm::length(point - camera) / steps);
     }
 
-    CHECK(testing::approx(fogOpacity(fog, camera, point),
+    CHECK(testing::approx(fogOpacity(fog, density, camera, point),
                           static_cast<float>(1.0 - std::exp(-depth)),
                           1e-3f));
     // Looking straight up and down, too (far below the base it's thick).
-    CHECK(fogOpacity(fog, {0, 0, 0}, {0, 0, 1000}) > 0.0f);
-    CHECK(fogOpacity(fog, {0, 0, 0}, {0, 0, 1000}) < 0.1f);
-    CHECK(std::isfinite(fogOpacity(fog, {0, 0, 0}, {0, 0, -1000})));
+    CHECK(fogOpacity(fog, density, {0, 0, 0}, {0, 0, 1000}) > 0.0f);
+    CHECK(fogOpacity(fog, density, {0, 0, 0}, {0, 0, 1000}) < 0.1f);
+    CHECK(std::isfinite(fogOpacity(fog, density, {0, 0, 0}, {0, 0, -1000})));
 
     // Nothing nearer than where it starts; never more than its most.
     fog.startDistance = 20.0f;
-    CHECK(fogOpacity(fog, {0, 0, 0}, {15, 0, 0}) == 0.0f);
-    CHECK(fogOpacity(fog, {0, 0, 0}, {30, 0, 0}) <
+    CHECK(fogOpacity(fog, density, {0, 0, 0}, {15, 0, 0}) == 0.0f);
+    CHECK(fogOpacity(fog, density, {0, 0, 0}, {30, 0, 0}) <
           fogOpacity(FogSettings{.enabled = true, .heightFalloff = 0.2f},
+                     density,
                      {0, 0, 0},
                      {30, 0, 0}));
     fog.maxOpacity = 0.4f;
-    CHECK(testing::approx(fogOpacity(fog, {0, 0, 0}, {5000, 0, 0}), 0.4f));
+    CHECK(testing::approx(
+        fogOpacity(fog, density, {0, 0, 0}, {5000, 0, 0}), 0.4f));
   }
 
   TEST("the fog's glow should be brightest toward the sun, and integrate to "
        "1 over the sphere")
   {
-    CHECK(fogPhase(1.0f) > fogPhase(0.5f));
-    CHECK(fogPhase(0.5f) > fogPhase(-1.0f));
+    constexpr float G = 0.6f;
+    CHECK(fogPhase(1.0f, G) > fogPhase(0.5f, G));
+    CHECK(fogPhase(0.5f, G) > fogPhase(-1.0f, G));
+    CHECK(testing::approx(fogPhase(1.0f, 0.0f), fogPhase(-1.0f, 0.0f)));
     double sum = 0.0;
     const int steps = 4000;
 
     for (int i = 0; i < steps; ++i)
     {
       const double theta = 3.14159265358979 * (i + 0.5) / steps;
-      sum += fogPhase(static_cast<float>(std::cos(theta))) * std::sin(theta) *
-             2.0 * 3.14159265358979 * (3.14159265358979 / steps);
+      sum += fogPhase(static_cast<float>(std::cos(theta)), G) *
+             std::sin(theta) * 2.0 * 3.14159265358979 *
+             (3.14159265358979 / steps);
     }
 
     CHECK(testing::approx(static_cast<float>(sum), 1.0f, 1e-2f));

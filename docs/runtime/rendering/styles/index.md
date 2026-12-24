@@ -199,7 +199,7 @@ A 2D game's sun direction (its `DirectionalLighting`'s `direction`, see
 [Light](../light-and-sky/index.md#light)) is in the game's own space: x and y
 across its plane
 (y down the screen if the plane's y runs down), z up from it (toward the
-viewer, in a flat game). The render system turns it into the world's. Haze is
+viewer, in a flat game). The render system turns it into the world's. Fog is
 a 3D world's: it fades things by their distance from the camera, which in a 2D
 game is the same for everything on the plane, so a 2D game draws none. Wind
 (what grass sways in) is a 3D world's too. In the editor, pick

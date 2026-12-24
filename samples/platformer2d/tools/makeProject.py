@@ -57,8 +57,7 @@ def main():
          'TransformComponent': transform(6 * TILE, -2 * TILE),
          'CameraComponent': {'active': True, 'orthographic': True, 'orthoHeight': 760.0,
                              'zoom': 1.0, 'nearPlane': 1.0, 'farPlane': 100000.0,
-                             'bloom': True, 'bloomIntensity': 0.9, 'bloomThreshold': 0.85,
-                             'bloomSoftness': 0.5, 'bloomRadius': 1.0, 'depthOfField': False},
+                             'bloom': True, 'bloomIntensity': 0.2, 'bloomRadius': 1.0, 'depthOfField': False},
          'CameraFollowComponent': {'target': -1, 'offset': [5 * TILE, -1.5 * TILE, 0.0],
                                    'smoothing': 7.0, 'shakeMaxOffset': 36.0}},
         # The backdrop: sky fixed on screen, two skylines drifting slower than

@@ -17,11 +17,6 @@
 // that blooms: the colour x the material's Bloom, so a material can bloom more
 // or less than its brightness alone would.
 
-@group(0) @binding(1) var shadowMap: texture_depth_2d;
-@group(0) @binding(2) var shadowSampler: sampler_comparison;
-
-const PI: f32 = 3.14159265;
-
 struct VertexOut {
   // Invariant: grass's ground (meshGrass.wgsl's vs_ground) is the same mesh
   // drawn again over it, and must land on exactly the same depth.
@@ -45,7 +40,7 @@ struct VertexOut {
 }
 
 // A physical sky's (see skyCommon.wgsl and sky.wgsl): its reflections, sharp
-// (mip 0) to rough; the sampler; the sky itself (what haze fades into); and
+// (mip 0) to rough; the sampler; the sky itself (what far things fade into); and
 // the split-sum BRDF table (r scale, g bias on f0; by n.v across, roughness
 // down).
 @group(0) @binding(7) var skyReflections: texture_2d<f32>;
@@ -233,163 +228,6 @@ fn screenOcclusionAt(pixel: vec2f, worldPosition: vec3f) -> vec2f {
   return sum / total;
 }
 
-// Sun visibility: 1 = lit, 0 = fully in shadow. A grid of hardware-filtered
-// comparison taps, spread by `softness` texels, gives soft edges.
-fn sunVisibility(worldPosition: vec3f, normal: vec3f) -> f32 {
-  if (frame.shadow.x < 0.5) {
-    return 1.0;
-  }
-  if (frame.cascadeInfo.x > 1.5) {
-    return cascadedVisibility(worldPosition, normal);
-  }
-
-  // Nudge the lookup off the surface along its normal, by a texel and a half
-  // of world distance, so a surface never shadows itself at grazing sun
-  // angles.
-  let offsetPosition = worldPosition + normal * (frame.shadow.w * 1.5);
-  let lightClip = frame.lightViewProjection * vec4f(offsetPosition, 1.0);
-  let ndc = lightClip.xyz / lightClip.w;
-  let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-
-  // Outside the shadow map's coverage: treat as lit.
-  if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || ndc.z > 1.0) {
-    return 1.0;
-  }
-
-  let depth = ndc.z - frame.shadow.y;
-  let spread = frame.shadow.z;
-  var sum = 0.0;
-  for (var y = -1; y <= 1; y++) {
-    for (var x = -1; x <= 1; x++) {
-      let tap = uv + vec2f(f32(x), f32(y)) * spread;
-      sum += textureSampleCompareLevel(shadowMap, shadowSampler, tap, depth);
-    }
-  }
-  return sum / 9.0;
-}
-
-// One cascade's look at a point: x its visibility, y how far inside the
-// cascade it is (0 at its edge, 1 at its centre; below 0: outside it).
-fn cascadeTap(cascade: u32, worldPosition: vec3f, normal: vec3f) -> vec2f {
-  let params = frame.cascadeParams[cascade];
-  // Off the surface by a texel and a half of this cascade's, as the one map.
-  let offsetPosition = worldPosition + normal * (params.x * 1.5);
-  let lightClip = frame.cascades[cascade] * vec4f(offsetPosition, 1.0);
-  let ndc = lightClip.xyz / lightClip.w;
-  let inside = 1.0 - max(abs(ndc.x), abs(ndc.y));
-  if (inside <= 0.0 || ndc.z > 1.0 || ndc.z < 0.0) {
-    return vec2f(1.0, -1.0);
-  }
-  // Into its tile of the atlas, the filter's taps kept within it.
-  let rect = frame.cascadeRects[cascade];
-  let margin = params.zw / rect.zw * 1.5 + vec2f(1e-4);
-  let local = clamp(vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5), margin, vec2f(1.0) - margin);
-  let uv = rect.xy + local * rect.zw;
-  let depth = ndc.z - params.y;
-  var sum = 0.0;
-  for (var y = -1; y <= 1; y++) {
-    for (var x = -1; x <= 1; x++) {
-      let tap = uv + vec2f(f32(x), f32(y)) * params.zw;
-      sum += textureSampleCompareLevel(shadowMap, shadowSampler, tap, depth);
-    }
-  }
-  return vec2f(sum / 9.0, inside);
-}
-
-// Sun visibility from cascades: the finest whose box holds the point,
-// blended into the next over its edge, fading out at the far end.
-fn cascadedVisibility(worldPosition: vec3f, normal: vec3f) -> f32 {
-  let count = u32(frame.cascadeInfo.x);
-  let band = frame.cascadeInfo.y;
-  let along = dot(worldPosition - frame.cameraPosition.xyz, frame.cameraForward.xyz);
-  let fade = smoothstep(frame.cascadeInfo.z, frame.cascadeInfo.w, along);
-  if (fade >= 1.0) {
-    return 1.0;
-  }
-  for (var c = 0u; c < count; c++) {
-    let tap = cascadeTap(c, worldPosition, normal);
-    if (tap.y < 0.0) {
-      continue;
-    }
-    var visibility = tap.x;
-    if (tap.y < band && c + 1u < count) {
-      let next = cascadeTap(c + 1u, worldPosition, normal);
-      if (next.y >= 0.0) {
-        visibility = mix(next.x, tap.x, tap.y / band);
-      }
-    }
-    return mix(visibility, 1.0, fade);
-  }
-  return 1.0;
-}
-
-// The frame's point lights, and which of them each cluster (a screen tile x a
-// depth slice) lists; see lightClusters.h, whose ClusterGrid this must match.
-struct PointLight {
-  positionRadius: vec4f, // xyz world position, w reach
-  colorIntensity: vec4f, // rgb tint, w intensity
-  shadow: vec4f,         // x its shadow map's layer (-1: none), y 1 / its face size,
-                         // z how big it is (its source's radius), w a spot's
-                         // 1 / (cos inner - cos outer) (0: not a spot)
-  spot: vec4f,           // a spot's: xyz its axis, w the cosine of its outer angle
-}
-
-@group(0) @binding(3) var<storage, read> pointLights: array<PointLight>;
-// Per cluster: its lights' first index and count, its decals' (see
-// lightClusters.h).
-@group(0) @binding(4) var<storage, read> clusterRanges: array<vec4u>;
-// Indices into pointLights, then into decals.
-@group(0) @binding(5) var<storage, read> clusterLights: array<u32>;
-// The shadowed lights' cube shadow maps: each texel how far the nearest
-// surface in its direction is from the light, / the light's reach (see
-// meshPointShadow.wgsl).
-@group(0) @binding(6) var pointShadowMaps: texture_depth_cube_array;
-
-// How much of a shadowed light reaches a point (0 to 1): its distance from
-// the light against the nearest surface's in that direction, softened over a
-// few texels. 1 for a light without shadows.
-fn pointShadow(light: PointLight, worldPosition: vec3f, geometryNormal: vec3f) -> f32 {
-  let layer = i32(light.shadow.x);
-  if (layer < 0) {
-    return 1.0;
-  }
-  // Under a physical sky, a lamp's shadow fades out as daylight drowns the
-  // lamp out (PhysicalSky::lampShadow), until it's no longer drawn.
-  var shows = 1.0;
-  if (frame.skyMode.x > 0.5) {
-    shows = smoothstep(0.2, 0.4, light.colorIntensity.w * frame.skyLight.z);
-  }
-  let center = light.positionRadius.xyz;
-  // A texel there is about this wide (a face spans 90 degrees): step off the
-  // surface by a little more, so it doesn't shadow itself.
-  let texel = 2.0 * distance(worldPosition, center) * light.shadow.y;
-  let toPoint = worldPosition + geometryNormal * (texel * 1.5) - center;
-  let reference = length(toPoint) / light.positionRadius.w - 0.002;
-
-  // Five taps: the direction, and a texel either way across it.
-  let direction = normalize(toPoint);
-  let helper = select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(direction.z) > 0.9);
-  let across = normalize(cross(direction, helper)) * (2.0 * light.shadow.y);
-  let up = cross(direction, across);
-  var lit = textureSampleCompareLevel(pointShadowMaps, shadowSampler, direction, layer, reference);
-  lit += textureSampleCompareLevel(pointShadowMaps, shadowSampler, direction + across, layer, reference);
-  lit += textureSampleCompareLevel(pointShadowMaps, shadowSampler, direction - across, layer, reference);
-  lit += textureSampleCompareLevel(pointShadowMaps, shadowSampler, direction + up, layer, reference);
-  lit += textureSampleCompareLevel(pointShadowMaps, shadowSampler, direction - up, layer, reference);
-  return mix(1.0, lit / 5.0, shows);
-}
-
-// The cluster a pixel (framebuffer position) at a world position is in.
-fn clusterOf(pixel: vec2f, worldPosition: vec3f) -> u32 {
-  let size = frame.clusterSize;
-  let depthRange = frame.clusterDepth;
-  let tile = min(vec2u(floor(pixel / depthRange.w)), size.xy - vec2u(1u));
-  let depth = dot(worldPosition - frame.cameraPosition.xyz, frame.cameraForward.xyz);
-  let slice = clamp(floor(log(max(depth, depthRange.x) / depthRange.x) * depthRange.z), 0.0,
-                    f32(size.z - 1u));
-  return (u32(slice) * size.y + tile.y) * size.x + tile.x;
-}
-
 // A projected decal (GpuDecal, framePlan.h): an image laid on whatever
 // surfaces lie inside its box.
 struct Decal {
@@ -506,28 +344,15 @@ fn pointLighting(pixel: vec2f, worldPosition: vec3f, normal: vec3f, geometryNorm
     let light = pointLights[index];
     let toLight = light.positionRadius.xyz - worldPosition;
     let dist = length(toLight);
-    let radius = light.positionRadius.w;
-    if (dist >= radius) {
+    let shone = lightAt(light, worldPosition);
+    if (shone <= 0.0) {
       continue;
     }
 
     let direction = toLight / max(dist, 1e-4);
-    // A spot lights only its cone, fading out between its inner and outer
-    // angles (a point light's w is 0: all round).
-    var cone = 1.0;
-    if (light.shadow.w > 0.0) {
-      cone = clamp((dot(-direction, light.spot.xyz) - light.spot.w) * light.shadow.w, 0.0, 1.0);
-      if (cone <= 0.0) {
-        continue;
-      }
-      cone = cone * cone * (3.0 - 2.0 * cone);
-    }
-
-    let reach = clamp(1.0 - dist / radius, 0.0, 1.0);
-    let attenuation = reach * reach * reach * (reach * (reach * 6.0 - 15.0) + 10.0) * cone;
     let ndotl = max(dot(normal, direction), 0.0);
     let diffuse = mix(0.12, 1.0, pow(ndotl, 0.8));
-    let strength = light.colorIntensity.w * attenuation * pointShadow(light, worldPosition, geometryNormal);
+    let strength = shone * pointShadow(light, worldPosition, geometryNormal);
     let amount = strength * diffuse;
 
     var color = light.colorIntensity.rgb;
@@ -622,38 +447,7 @@ fn skyReflection(direction: vec3f, roughness: f32) -> vec3f {
   if (frame.skyMode.y < 0.5) {
     return skyIrradianceAt(direction);
   }
-  return textureSampleLevel(skyReflections, skySampler, octEncode(direction), roughness * frame.skyMode.z).rgb *
-         frame.skyLight.x;
-}
-
-// The sky at the horizon behind a point: what haze fades it into, under a
-// physical sky (as the background shows it).
-fn hazeSky(worldPosition: vec3f) -> vec3f {
-  let away = worldPosition - frame.cameraPosition.xyz;
-  let level = normalize(vec3f(away.xy, max(away.z, 0.0) + 0.05 * length(away.xy) + 1e-4));
-  if (frame.skyMode.y < 0.5) {
-    return skyIrradianceAt(level) * frame.skyScale.rgb;
-  }
-  return overcastHaze(textureSampleLevel(skyRadiance, skySampler, octEncode(level), 0.0).rgb) * frame.skyScale.rgb;
-}
-
-// How much of the sun's (or the moon's) light a physical sky's clouds let
-// reach a point, x frame.cloudBase.w (sunLight is dimmed by their average:
-// this puts it back where they aren't, and takes it where they are): their
-// layer where the light's line to the point crosses it. 1 without clouds.
-fn cloudShadowAt(worldPosition: vec3f) -> f32 {
-  if (frame.cloudBase.w <= 0.0) {
-    return 1.0;
-  }
-  let toLight = frame.sunDirection.xyz;
-  let rise = CLOUD_ALTITUDE * 1000.0 - worldPosition.z;
-  let slant = toLight.xy / max(toLight.z, 0.08);
-  let p = (worldPosition.xy + slant * rise) * 0.001 + frame.windDrift.zw;
-  // A closing deck has no gaps left to let the sun through (as clearSky()).
-  let deck = smoothstep(0.75, 1.0, frame.rainClouds.w);
-  let density = mix(cloudDensityAt(p, frame.rainClouds.w, 4), 1.0, deck);
-  let blocked = (0.85 + 0.12 * frame.cloudLight.w) * density;
-  return (1.0 - blocked) * (1.0 - 0.9 * deck) * frame.cloudBase.w;
+  return textureSampleLevel(skyReflections, skySampler, octEncode(direction), roughness * frame.skyMode.z).rgb;
 }
 
 // A lightning strike's light on a surface (under a physical sky; see
@@ -710,8 +504,8 @@ fn lightningLighting(worldPosition: vec3f, normal: vec3f, geometryNormal: vec3f,
 // A surface lit by a physical sky: the sun's light (through the air; none
 // once it's set) as Lambert diffuse and a GGX glint, the sky's diffuse light
 // (its SH9) and its reflections (prefiltered, split sum), and point lights
-// as under a flat sky, which with emission eyes adapted to daylight see
-// dimmer (frame.skyLight.z). A visual style scales the sun's light and the sky's
+// as under a flat sky, which like emission are in the sky's units
+// (x frame.skyLight.z). A visual style scales the sun's light and the sky's
 // (diffuse and reflected) by its balance. Contact shadows (`contact`, the
 // sun's light they leave) take only the sun's, as its shadow maps and the
 // clouds' shadows do.
@@ -742,8 +536,7 @@ fn shadePhysical(in: VertexOut, s: Surface, normal: vec3f, geometryNormal: vec3f
     skyLight += skyIrradianceAt(-normal) * ambient * (open * s.translucency * 0.8);
   }
 
-  // Point lights and emission are as bright as they are, lit for eyes
-  // adapted to the night: by day those eyes see them dimmer (x lamp), and
+  // Point lights and emission, in the sky's units (x lamp): against the sun,
   // daylight drowns all but strong ones out.
   let lamp = frame.skyLight.z;
   let pointLit = pointLighting(in.clip.xy, in.worldPosition, normal, geometryNormal,
@@ -769,20 +562,6 @@ fn shadePhysical(in: VertexOut, s: Surface, normal: vec3f, geometryNormal: vec3f
   let lightColor = albedo * (1.0 - metallic) * diffuse + reflection + glint +
                    max(s.emission, vec3f(0.0)) * (in.tint.rgb * lamp);
   return Lit(lightColor, alpha, s.bloom);
-}
-
-// The colour of height fog toward `away` (from the camera): under a physical
-// sky, the sky at the horizon that way (as haze), glowing toward the sun; under
-// a flat one, the sky colour.
-fn fogColor(away: vec3f) -> vec3f {
-  if (frame.skyMode.x < 0.5) {
-    return frame.sky.rgb;
-  }
-  let direction = normalize(away);
-  // (Lit up by lightning's glowing clouds, as the air is: the veil of rain,
-  // the haze toward the horizon.)
-  return hazeSky(frame.cameraPosition.xyz + away) + fogSunGlow(direction) +
-         lightningGlowAt(frame.cameraPosition.xyz + away * 0.5) * 0.3;
 }
 
 // How much of the sun's light a translucent surface (a leaf) lets through to
@@ -815,43 +594,11 @@ struct Lit {
   bloom: f32,
 }
 
-// How hazed a point is (see HazeSettings), 0 to its strength.
-fn hazeAt(worldPosition: vec3f) -> f32 {
-  let away = distance(worldPosition, frame.cameraPosition.xyz) * frame.haze.y;
-  return frame.haze.x * (1.0 - exp2(-away * away));
-}
-
-// What the air between the camera and a point does to its light: rgb the
-// light it adds, w how much of the point's own gets through. Into the haze,
-// toward the sky (the horizon's, under a physical sky); into height fog (in
-// haze's place, when it's on); and behind rain's veil.
-fn airAt(worldPosition: vec3f) -> vec4f {
-  let haze = hazeAt(worldPosition);
-  var sky = frame.sky.rgb;
-  if (frame.skyMode.x > 0.5) {
-    sky = hazeSky(worldPosition);
-  }
-  var added = sky * haze;
-  var through = 1.0 - haze;
-  let veiled = rainVeilAt(worldPosition);
-  if (frame.fogLight.z > 0.5 || veiled > 0.0) {
-    let fog = fogColor(worldPosition - frame.cameraPosition.xyz);
-    if (frame.fogLight.z > 0.5) {
-      let fogged = fogAt(worldPosition);
-      added = mix(added, fog, fogged);
-      through *= 1.0 - fogged;
-    }
-    added = mix(added, fog, veiled);
-    through *= 1.0 - veiled;
-  }
-  return vec4f(added, through);
-}
-
 // A point's light seen through the air (airAt()), and the light of it that
 // blooms (glowing less, the more it's hidden).
-fn seenThrough(lit: Lit, air: vec4f) -> LitOut {
-  return LitOut(vec4f(lit.color * air.w + air.rgb, lit.alpha),
-                vec4f(lit.color * (max(lit.bloom, 0.0) * air.w), lit.alpha));
+fn seenThrough(lit: Lit, air: Air) -> LitOut {
+  return LitOut(vec4f(lit.color * air.through + air.added, lit.alpha),
+                vec4f(lit.color * air.through * max(lit.bloom, 0.0), lit.alpha));
 }
 
 @fragment
@@ -872,10 +619,10 @@ fn shade(in: VertexOut) -> LitOut {
 // What a point's light takes that was found elsewhere (grass's blades find
 // some at their vertices, see meshGrass.wgsl): what the air does (airAt()),
 // the share of the sun's light the clouds let through (cloudShadowAt()) and
-// its shadows do (sunVisibility()); each below 0 (w for the air): found at
-// the point.
+// its shadows do (sunVisibility()); each below 0 (`through` for the air):
+// found at the point.
 struct Found {
-  air: vec4f,
+  air: Air,
   clouds: f32,
   sun: f32,
   decals: bool, // whether projected decals mark it (not grass's blades)
@@ -925,7 +672,7 @@ fn shadeSeen(in: VertexOut, found: Found) -> LitOut {
     alpha = in.tint.a; // what's left is solid
   }
   var air = found.air;
-  if (air.w < 0.0) {
+  if (air.through.x < 0.0) {
     air = airAt(in.worldPosition);
   }
 

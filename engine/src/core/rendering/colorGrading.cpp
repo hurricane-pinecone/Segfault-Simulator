@@ -81,8 +81,11 @@ ColorGrading ColorGrading::fromJson(const nlohmann::json& json,
     out.autoExposure = it->get<bool>();
 
   read(json, "exposureTarget", out.exposureTarget);
+  read(json, "exposureAdaptation", out.exposureAdaptation);
   read(json, "exposureDarken", out.exposureDarken);
   read(json, "exposureBrighten", out.exposureBrighten);
+  read(json, "exposureIgnoreDark", out.exposureIgnoreDark);
+  read(json, "exposureIgnoreBright", out.exposureIgnoreBright);
   read(json, "exposureSpeed", out.exposureSpeed);
   return out;
 }
@@ -103,8 +106,11 @@ nlohmann::json ColorGrading::toJson() const
       {"vignetteSoftness", vignetteSoftness},
       {"autoExposure", autoExposure},
       {"exposureTarget", exposureTarget},
+      {"exposureAdaptation", exposureAdaptation},
       {"exposureDarken", exposureDarken},
       {"exposureBrighten", exposureBrighten},
+      {"exposureIgnoreDark", exposureIgnoreDark},
+      {"exposureIgnoreBright", exposureIgnoreBright},
       {"exposureSpeed", exposureSpeed},
   };
 }

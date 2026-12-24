@@ -48,6 +48,23 @@ fn deepIn(height: f32, t: f32) -> f32 {
   return grass.shadow.x * below * sqrt(below) * mix(0.35, 1.0, smoothstep(0.03, 0.3, height));
 }
 
+// How much of the sun's light the blades over it leave a point `t` up blades
+// `height` tall, on average: what their shadows take there, where they're not
+// in the sun's shadow maps. Light crossing leaves falls off by how many it
+// meets (Beer's law): those above it (they taper, so most are low down), and
+// more the lower the sun, as it comes through more of the field.
+fn sunThroughBlades(height: f32, t: f32) -> f32 {
+  let up = clamp(normalize(frame.sunDirection.xyz).z, 0.1, 1.0);
+  let above = 2.0 / 3.0 - t + t * t * t / 3.0;
+  return exp(-grass.vertexSun.z * height * above * sqrt(1.0 - up * up) / up);
+}
+
+// How much of blades' shadows is in the shadow maps so far away: all of it
+// near, none past their reach (as meshGrassShadow.wgsl narrows them).
+fn bladeShadowsAt(away: f32) -> f32 {
+  return 1.0 - smoothstep(grass.shadow.y * 0.7, grass.shadow.y, away);
+}
+
 // A blade's vertex, for its fragments: as little as can be (what's the same
 // all over the blade they take from the blade, see bladeVertexOut()).
 //
@@ -182,7 +199,8 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
   out.dripped = dripLineWetness(position, normal);
   out.blade = grassList.x + instance;
   if ((GRASS_AT_VERTICES & 1u) != 0u) {
-    out.air = airAt(position);
+    let air = airAt(position);
+    out.air = vec4f(air.added, dot(air.through, vec3f(0.2126, 0.7152, 0.0722)));
   }
   if ((GRASS_AT_VERTICES & 2u) != 0u) {
     out.clouds = cloudShadowAt(position);
@@ -204,9 +222,21 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
 fn shadeBlade(in: BladeOut, front: bool) -> LitOut {
   var seen = bladeVertexOut(in);
   seen.normal = select(-seen.normal, seen.normal, front);
-  let air = select(vec4f(-1.0), in.air, (GRASS_AT_VERTICES & 1u) != 0u);
+  var air = Air(vec3f(0.0), vec3f(-1.0));
+  if ((GRASS_AT_VERTICES & 1u) != 0u) {
+    air = Air(in.air.rgb, vec3f(in.air.w));
+  }
   let clouds = select(-1.0, in.clouds, (GRASS_AT_VERTICES & 2u) != 0u);
-  let sun = select(-1.0, in.sun, (GRASS_AT_VERTICES & 4u) != 0u);
+  var sun = select(-1.0, in.sun, (GRASS_AT_VERTICES & 4u) != 0u);
+  if (sun < 0.0) {
+    sun = sunVisibility(in.worldPosition, normalize(seen.normal));
+  }
+  // Past the reach of the blades' shadows, what they'd take on average: so the
+  // field is as bright either side of it.
+  let shadowed = bladeShadowsAt(distance(in.worldPosition, frame.cameraPosition.xyz));
+  if (shadowed < 1.0) {
+    sun *= mix(sunThroughBlades(blades[in.blade].root.w, in.along.x), 1.0, shadowed);
+  }
   return shadeSeen(seen, Found(air, clouds, sun, false));
 }
 
@@ -310,16 +340,20 @@ fn vs_ground(in: VertexIn) -> GroundOut {
 // over to what lies past them.
 const kGroundMapsEdge = 0.04;
 
-// Grass's ground as it stands in for blades seen from afar (fs_ground), as
+// Grass's ground as it stands in for the blades on it (fs_ground), as
 // measured against them (by noon, golden hour, overcast and in autumn, within
 // about 3%): its tone (the vertex colour's, as theirs is on average as seen
-// from afar: mostly their upper parts), how far up a blade it's shut in by
-// the others as (deepIn()), how much they lean back from facing the camera
-// (bladesFacing()), how strong the grain of them is, the finest it gets (m),
+// from afar: mostly their upper parts), how far up a blade it's shut in from the
+// sun by the others as (deepIn()) and how much of the sun's light that takes
+// (their tops are open to the sky, so its light isn't shut out), how much they
+// lean back from facing the camera and how much of the sun's light comes through
+// them (bladesFacing()), how strong the grain of them is, the finest it gets (m),
 // and how much lighter or darker it gets as gusts bend them.
-const kFarTone = 0.37;
+const kFarTone = 0.45;
 const kFarUp = 0.3;
+const kFarShade = 0.81;
 const kFarLean = 1.67;
+const kFarThrough = 0.4;
 const kFarGrain = 2.8;
 const kFarFinestGrain = 0.02;
 const kFarGusts = 0.15;
@@ -388,31 +422,37 @@ fn groundGrain(p: vec2f, toward: vec2f, pixel: f32, finest: f32) -> f32 {
   return mix(first, second, f) * (1.0 + 0.8 * f * (1.0 - f));
 }
 
-// Which way the ground faces as it stands in for blades seen from afar,
-// on `ground` (a unit normal): so the sun lights it as much as it does them
-// on average. They face every way round, each turned toward the camera
-// (`toward`, over the ground), and up off the ground by about `lean` (what's
-// level for every 1 that's up); so the sun lights more of them the lower it
-// is (their sides), and those it's behind more than those it's in front of.
-// Its normal is then the one, between straight up and the sun's way over
-// the ground, it lights as much.
+// Which way the ground faces as it stands in for the blades on it, on
+// `ground` (a unit normal), seen from `toward` (a unit direction): so the sun
+// lights it as much as it does them on average. They face every way round, up
+// off the ground by about `lean` (what's level for every 1 that's up), and are
+// seen the more the more they face the camera (but all of them some, past each
+// other); so the sun lights more of them the lower it is (their sides), and
+// those it's behind more than those it's in front of, though some of its light
+// comes through these. Straight down, they're all seen alike. Its normal is then the one,
+// between straight up and the sun's way over the ground, it lights as much.
 fn bladesFacing(ground: vec3f, toward: vec3f, lean: f32) -> vec3f {
   let toSun = normalize(frame.sunDirection.xyz);
-  let side = cross(ground, toward);
-  var lit = 0.0;
-  for (var i = 0; i < 6; i++) {
-    let a = (f32(i) + 0.5) / 6.0 * 3.14159265 - 1.5707963;
-    let facing = normalize(ground + (toward * cos(a) + side * sin(a)) * lean);
-    lit += max(dot(facing, toSun), 0.0);
-  }
-  lit /= 6.0;
   let level = toSun - ground * dot(toSun, ground);
-  if (dot(level, level) < 1e-6 || dot(toward, toward) < 0.5) {
+  if (dot(level, level) < 1e-6) {
     return ground;
   }
+  let sunward = normalize(level);
+  let side = cross(ground, sunward);
+  var lit = 0.0;
+  var seen = 0.0;
+  for (var i = 0; i < 8; i++) {
+    let a = (f32(i) + 0.5) / 8.0 * 6.2831853;
+    let facing = normalize(ground + (sunward * cos(a) + side * sin(a)) * lean);
+    let shows = max(dot(facing, toward), 0.0) + 1.0;
+    let sunny = dot(facing, toSun);
+    lit += max(sunny, -sunny * kFarThrough) * shows;
+    seen += shows;
+  }
+  lit /= seen;
   let high = asin(clamp(dot(toSun, ground), -1.0, 1.0));
   let tilt = clamp(asin(clamp(lit, 0.0, 1.0)) - high, -1.2, 1.2);
-  return normalize(ground * cos(tilt) + normalize(level) * sin(tilt));
+  return normalize(ground * cos(tilt) + sunward * sin(tilt));
 }
 
 // The shape maps at `uv` as the ground under the blades takes them: r how
@@ -487,52 +527,48 @@ fn fs_ground(in: GroundOut) -> LitOut {
   let normal = normalize(in.normal);
   let toCamera = frame.cameraPosition.xyz - in.worldPosition;
   let distanceAway = length(toCamera);
-  let away = distanceAway / max(grass.blade.y, 1.0);
-  // Near, the ground down between the blades, in among them: shaded by the
-  // grass around it, and a field seen from afar shows more of their tops,
-  // so a little less; farther out, where it stands in for the blades
-  // thinning out, as dark as they look together there (their lower parts,
-  // and the shade between them, show among their tops).
-  var tone = vec3f(0.62 * mix(1.0, 0.84, smoothstep(0.3, 0.9, away) * coverage));
-  // (The turf a little lighter than the shade down in long grass, and mottled finely.)
-  let mottle = groundNoise(in.worldPosition.xy * 5.0 + 17.0) - 0.5 + 0.5 * (groundNoise(in.worldPosition.xy * 13.0) - 0.5);
-  tone = mix(tone, vec3f(0.74 * (1.0 + mottle * 0.22)), short);
-  var deep = deepIn(tall * grass.blade.w, mix(0.15, 0.45, smoothstep(0.2, 1.0, away)));
-  var facing = normal;
-  // As the blades thin out to none (from grass.far.z to the draw distance),
-  // and past them, it looks as they do from afar instead: as bright as they
-  // are on average, turned toward the camera as they are, a grain of them
-  // too fine to tell apart, and their gusts rolling over it.
+  // It looks as the blades do together at any distance: as bright as they are
+  // on average, turned toward the camera as they are. So however much of it
+  // shows between them (more looking straight down, more the farther off),
+  // the field is as bright. Farther out, where it stands in for blades that
+  // thin out (from grass.far.z to the draw distance) and past them, it takes
+  // on a grain of them too fine to tell apart, and their gusts rolling over it.
   let gone = smoothstep(grass.far.z, grass.blade.y, distanceAway);
+  let toward = toCamera / max(distanceAway, 1e-4);
+  let facing = bladesFacing(normal, toward, kFarLean);
+  // What the blades take of the sun's light: in among them, and by their
+  // shadows, deeper the more straight down it's seen.
+  let height = tall * grass.blade.w;
+  let sunShare = (1.0 - deepIn(height, kFarUp) * kFarShade) *
+                 sunThroughBlades(height, 1.0 - (1.0 - kFarUp) * clamp(dot(toward, normal), 0.0, 1.0));
+  // (Short grass's turf mottled finely, while it's near enough to see.)
+  let mottle = groundNoise(in.worldPosition.xy * 5.0 + 17.0) - 0.5 + 0.5 * (groundNoise(in.worldPosition.xy * 13.0) - 0.5);
+  var tone = vec3f(kFarTone * (1.0 + mottle * 0.22 * short * (1.0 - gone)));
   if (gone > 0.0) {
-    let level = toCamera - normal * dot(toCamera, normal);
-    let toward = select(vec3f(0.0), normalize(level), dot(level, level) > 1e-6);
-    let bladeFacing = bladesFacing(normal, toward, kFarLean);
     let wind = frame.wind;
     let wave = sin(dot(in.worldPosition.xy, wind.xy) * 0.35 - frame.time.x * 1.7) * 0.5 + 0.5;
     let gusts = mix(0.75, 0.3 + wave * 1.1, wind.w);
-    let give = (1.0 - clamp(grass.blade.x, 0.0, 1.0) * 0.85) * smoothstep(0.03, 0.35, tall * grass.blade.w);
+    let give = (1.0 - clamp(grass.blade.x, 0.0, 1.0) * 0.85) * smoothstep(0.03, 0.35, height);
     let swayed = 1.0 + (gusts - 0.75) * clamp(wind.z, 0.0, 1.5) * give * kFarGusts;
     // The grain only as near and low as it reads as blades: from high up or
     // far off its streaks, all pointing back at the camera, look like paint
     // run down the screen; there the field is smooth instead, but for gentle
     // patches tens of metres across (as a field looks from a plane).
-    let height = frame.cameraPosition.z - in.worldPosition.z;
+    let above = frame.cameraPosition.z - in.worldPosition.z;
     let fine = (1.0 - smoothstep(kFarGrainPixels.x, kFarGrainPixels.y, pixel)) *
-               (1.0 - smoothstep(kFarGrainHeights.x, kFarGrainHeights.y, height));
+               (1.0 - smoothstep(kFarGrainHeights.x, kFarGrainHeights.y, above));
     var grain = 0.0;
     if (fine > 0.0) {
-      grain = groundGrain(in.worldPosition.xy, toward.xy, pixel, kFarFinestGrain) * fine;
+      let level = toCamera - normal * dot(toCamera, normal);
+      let along = select(vec2f(0.0), normalize(level).xy, dot(level, level) > 1e-6);
+      grain = groundGrain(in.worldPosition.xy, along, pixel, kFarFinestGrain) * fine;
     }
     let patches = (groundNoise(in.worldPosition.xy / 23.0 + 5.3) - 0.5) +
                   (groundNoise(in.worldPosition.xy / 61.0 - 11.7) - 0.5);
     let hue = (groundNoise(in.worldPosition.xy / 47.0 + 31.1) - 0.5) * kFarPatches.y;
-    let farTone = kFarTone * max(1.0 + grain * kFarGrain, 0.1) * swayed *
-                  (1.0 + patches * kFarPatches.x * (1.0 - fine));
-    let farColour = vec3f(farTone) * mix(vec3f(1.0), vec3f(1.0 + hue, 1.0, 1.0 - hue), 1.0 - fine);
-    tone = mix(tone, farColour, gone);
-    deep = mix(deep, deepIn(tall * grass.blade.w, kFarUp), gone);
-    facing = normalize(mix(normal, bladeFacing, gone));
+    let varied = max(1.0 + grain * kFarGrain, 0.1) * swayed * (1.0 + patches * kFarPatches.x * (1.0 - fine));
+    let farColour = varied * mix(vec3f(1.0), vec3f(1.0 + hue, 1.0, 1.0 - hue), 1.0 - fine);
+    tone *= mix(vec3f(1.0), farColour, gone);
   }
 
   var here: VertexOut;
@@ -542,10 +578,12 @@ fn fs_ground(in: GroundOut) -> LitOut {
   here.vertexColor = tone;
   here.uv = vec2f(0.5, 0.95);
   here.tint = vec4f(1.0);
-  here.grass = vec4f(tall, 0.05, 0.5, deep);
+  here.grass = vec4f(tall, 0.05, 0.5, 0.0);
   here.grassData = data;
   here.rain = vec2f(-1.0, 0.0);
-  let lit = shade(here);
+  // (The shadows on it: at the blades' tops, clear of their own.)
+  let sun = sunVisibility(in.worldPosition + normal * height, facing) * sunShare;
+  let lit = shadeSeen(here, Found(airAt(in.worldPosition), -1.0, sun, true));
   // As much as grass covers it, where it faces up enough to grow any (out
   // to the horizon: past the maps, as much as its terrain's layers are
   // meadow, see meshTerrainSurface.wgsl); under the blades a little of the

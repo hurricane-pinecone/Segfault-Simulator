@@ -107,6 +107,9 @@
     0.27,
     0.42
    ]
+  },
+  "sfs::Fog": {
+   "density": 0.03
   }
  },
  "render": {
@@ -119,9 +122,10 @@
    "pointLights": 4,
    "pointResolution": 512
   },
-  "haze": {
-   "strength": 0.3,
-   "distance": 60.0
+  "fog": {
+   "enabled": true,
+   "heightFalloff": 0.0,
+   "maxOpacity": 0.3
   }
  },
  "entities": [

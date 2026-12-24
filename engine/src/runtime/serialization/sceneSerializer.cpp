@@ -710,9 +710,6 @@ json renderToJson(const RenderSystem& render)
         {"softness", cleanFloat(shadows.softness)},
         {"pointLights", shadows.pointLights},
         {"pointResolution", shadows.pointResolution}}},
-      {"haze",
-       {{"strength", cleanFloat(render.hazeSettings().strength)},
-        {"distance", cleanFloat(render.hazeSettings().distance)}}},
       {"grading", gradingToJson(render.colorGrading())},
       // The visual style ("asset:<id>"; "" none): while it's set, its look
       // stands in for the scene's own (see VisualStyle).
@@ -838,14 +835,6 @@ void renderFromJson(const json& value, RenderSystem& render)
   const json& debug = value.value("debug", json::object());
   render.setDrawColliders(debug.is_object() &&
                           jsonValueOr(debug, "drawColliders", false));
-
-  if (const json& in = value.value("haze", json::object()); in.is_object())
-  {
-    HazeSettings haze = render.hazeSettings();
-    haze.strength = jsonValueOr(in, "strength", haze.strength);
-    haze.distance = jsonValueOr(in, "distance", haze.distance);
-    render.setHazeSettings(haze);
-  }
 
   // Older files have neither: no grading (tone mapping None), no style.
   if (const json& in = value.value("grading", json::object()); in.is_object())

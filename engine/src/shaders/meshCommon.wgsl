@@ -16,7 +16,8 @@ struct Frame {
   clusterSize: vec4u,   // the light clusters: x tiles across, y down, z depth slices, w lights
   clusterDepth: vec4f,  // x near, y far, z slices per log(depth / near), w tile size (pixels)
   wind: vec4f,          // xy which way it blows (unit), z how hard things sway (windSway()), w gustiness
-  haze: vec4f,          // x strength, y 1 / the distance it's half that
+  air: vec4f,           // rgb how much of the light a metre of a physical sky's clear air takes, w how far
+                        // the grid of fog near the camera reaches (m; 0: none: airVolume.wgsl)
   sunBalance: vec4f,    // rgb the sun's share of a surface's light x this, w 1 if re-balanced (a visual style)
   ambientBalance: vec4f, // rgb ambient's share x this, w the brightest light gets (1 unless tone mapped)
   inverseViewProjection: mat4x4f, // clip space back to the world (the background's view rays)
@@ -31,24 +32,24 @@ struct Frame {
   sunLight: vec4f,     // rgb a physical sky's sun on a surface facing it, w its disk's radius (radians)
   skyScale: vec4f,     // rgb a visual style's scale on the sky, w the sun disk's brightness
   skyIrradiance: array<vec4f, 9>, // a physical sky's diffuse light: SH9 (rgb), convolved, / pi
-  skyLight: vec4f,     // x what eyes adapted to a dim sky scale its light by (its reflections: the
-                       // rest is already scaled), y how much of the sun's light clears the horizon
-                       // (sunLight is faded by it; its disk isn't), z what they scale lamps by
-                       // (point lights, emission: lit for eyes adapted to the night)
+  skyLight: vec4f,     // x how a lamp of intensity 1 compares with the light around it
+                       // (PhysicalSky::lampContrast), y how much of the sun's light clears the
+                       // horizon (sunLight is faded by it; its disk isn't), z how bright that lamp
+                       // is in the sky's units (point lights, emission: SkySettings::lampLight)
   ambientOcclusion: vec4f, // x on (0/1: its map is read), y how near in depth (of a pixel's) the
                            // map's must be to count
   fog: vec4f,          // height fog: x density, y height falloff, z base height, w start distance
-  fogLight: vec4f,     // x the most it hides, y its glow toward the sun, z on (0/1), w how far
-                       // away the background is
+  fogLight: vec4f,     // x the most it hides, y how far forward it scatters light (Henyey-Greenstein's
+                       // g), w how far away the background is; z unused
   moon: vec4f,         // a physical sky's moon: xyz toward it, w its disk's radius (0: none drawn)
   moonSun: vec4f,      // xyz toward the sun (the moon's lit side), w how much of it is lit (0..1)
-  moonLight: vec4f,    // rgb its disk's light (not adapted), w 1 if it's the frame's light (in the
+  moonLight: vec4f,    // rgb its disk's light, w 1 if it's the frame's light (in the
                        // sun's place: sunDirection, sunLight)
   rainClouds: vec4f,   // each 0..1: x how hard it rains (Rain), w the clouds' cover (Clouds); yz unused
   windDrift: vec4f,    // xy the Wind's velocity (m/s, world XY), zw how far the clouds have drifted (km)
   cloudLight: vec4f,   // a physical sky's clouds: rgb the light on their tops (the sun's at their
-                       // height, or the moon's; not adapted), w how dark they are (0..1)
-  cloudBase: vec4f,    // rgb their undersides lit through (not adapted), w 1 / the share of the sun's
+                       // height, or the moon's), w how dark they are (0..1)
+  cloudBase: vec4f,    // rgb their undersides lit through, w 1 / the share of the sun's
                        // light they let through on average (sunLight is dimmed by it); 0: no clouds
   // Rain (RainSettings, while it rains; see rain.wgsl):
   rainView: mat4x4f,   // the overhead map's view-projection (straight down, z 0 at its top)
@@ -61,7 +62,7 @@ struct Frame {
                        // slant in (m/s, eased)
   rainDrips: vec4f,    // drips off edges: x how many places they're looked for, y the share that
                        // drip each round, z how much they trickle, w how wet the drip line is
-  // Lightning (see LightningStrike; none while lightningGlow.w is 0), its light adapted:
+  // Lightning (see LightningStrike; none while lightningGlow.w is 0):
   lightningLow: vec4f,   // xyz its channel's bottom (world), w the point light with its shadow (-1: none)
   lightningHigh: vec4f,  // xyz its top, where the cloud base glows, w 1 if the channel lights
   lightningLight: vec4f, // rgb a metre of the channel's light, w how wide the glow is (m)
@@ -84,7 +85,7 @@ fn frameClouds() -> CloudLayer {
                     frame.cloudLight.rgb, frame.cloudBase.rgb, frame.sunDirection.xyz);
 }
 
-// The clear sky toward the horizon (not adapted) as haze and fog take it on
+// The clear sky toward the horizon as the air far off takes it on
 // under clouds: paler, and greyer toward their light the more overcast.
 fn overcastHaze(sky: vec3f) -> vec3f {
   if (frame.cloudBase.w <= 0.0) {
@@ -96,8 +97,8 @@ fn overcastHaze(sky: vec3f) -> vec3f {
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 
-// A lightning strike's glowing cloud base lighting a point from above (rgb,
-// adapted): brightest under the middle of the glow, falling off past its
+// A lightning strike's glowing cloud base lighting a point from above (rgb):
+// brightest under the middle of the glow, falling off past its
 // width. 0 while nothing flashes.
 fn lightningGlowAt(p: vec3f) -> vec3f {
   if (frame.lightningGlow.w <= 0.0) {
@@ -109,7 +110,7 @@ fn lightningGlowAt(p: vec3f) -> vec3f {
 }
 
 // The cloud base lit up by a strike, seen from `origin` toward `direction`
-// (rgb, adapted: the sky's light there brightened by it): where the ray
+// (rgb: the sky's light there brightened by it): where the ray
 // meets the layer, near the flash, mottled by the clouds' pattern; faded far
 // off as the clouds are. 0 below the layer's horizon, or with no flash.
 fn lightningCloudsToward(origin: vec3f, direction: vec3f) -> vec3f {

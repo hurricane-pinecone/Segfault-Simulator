@@ -949,11 +949,12 @@ def scene():
             'DirectionalLighting': {'direction': [0.6, 0.3, 0.75], 'color': [0.55, 0.62, 0.9],
                                     'intensity': 0.12},
             'AmbientLighting': {'intensity': 0.07, 'skyColor': [0.22, 0.27, 0.42]},
+            'Fog': {'density': 0.03},
         },
         'render': {'style': {'kind': '3d'},
                    'shadows': {'enabled': True, 'distance': 50.0, 'pointLights': 4,
                                'pointResolution': 512},
-                   'haze': {'strength': 0.3, 'distance': 60.0}},
+                   'fog': {'enabled': True, 'heightFalloff': 0.0, 'maxOpacity': 0.3}},
         'entities': entities,
     })
 

@@ -11,6 +11,7 @@ defaults until the scene file or a game sets it.
 | `sfs::AmbientLighting` | an ambient or sky light | The light from all around, and the sky's colour |
 | `sfs::CelestialBodies` | Unity HDRP's celestial bodies | Where a physical sky's sun and moon are, and how full the moon is |
 | `sfs::Clouds` | | How much of the sky the clouds cover, and how heavy they are |
+| `sfs::Fog` | the density of a fog in Unity, Unreal or Godot | How thick the air is, where the look has [height fog](../visual-styles/index.md#height-fog) |
 | `sfs::Rain` | | How hard it's raining |
 | `sfs::Wind` | Unity's directional WindZone, Unreal's WindDirectionalSource | Which way and how fast the wind blows, and how gusty it is |
 | `sfs::ShaderGlobals` | Unreal's Material Parameter Collection, Godot's global shader uniforms | Named values every material and shader can read, which a game sets |
@@ -34,7 +35,7 @@ The fields are in [Lighting](../meshes-and-lighting/index.md#lighting).
   other engines turn and dim one directional light. At `intensity` 0 the scene
   has no directional light and no shadows from one.
 - **AmbientLighting** (`intensity`, `skyColor`) is the base brightness
-  everything receives and the sky's colour (what the background, haze and
+  everything receives and the sky's colour (what the background, fog and
   shiny things' reflections show under a flat sky).
 - **Clouds** (`cover`, `darkness`) dim the directional light (as overcast as
   they are) and soften shadows; a physical sky draws them.

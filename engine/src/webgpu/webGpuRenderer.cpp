@@ -80,6 +80,15 @@ constexpr uint32_t SKY_SIZE = 256;
 constexpr uint32_t SKY_REFLECTION_SIZE = 128;
 constexpr uint32_t SKY_REFLECTION_MIPS = 5;
 constexpr int BRDF_TABLE_SIZE = 32;
+// The grid of lit air near the camera (airVolume.wgsl): its cells across and
+// down the picture and away from the camera, how many a workgroup finds, and
+// how much of the last frame's light each keeps (they smooth over about ten).
+constexpr WGPUExtent3D AIR_GRID = {160, 90, 64};
+constexpr WGPUTextureFormat AIR_FORMAT = WGPUTextureFormat_RGBA16Float;
+constexpr uint32_t AIR_LIGHT_WORKGROUP = 4;
+constexpr uint32_t AIR_GATHER_WORKGROUP = 8;
+constexpr float AIR_KEPT = 0.9f;
+constexpr uint32_t AIR_JITTERS = 16;
 // Samples each reflection mip's texels take of the sky (rougher: more).
 constexpr std::array<float, SKY_REFLECTION_MIPS> SKY_REFLECTION_SAMPLES =
     {1.0f, 64.0f, 128.0f, 256.0f, 256.0f};
@@ -104,6 +113,39 @@ struct SkinningUniforms
   uint32_t joints = 0;
   uint32_t pad = 0;
 };
+
+// The i-th (from 1) number of Halton's sequence in `base`, 0..1: evenly spread,
+// however many are taken.
+float halton(uint32_t i, uint32_t base)
+{
+  float f = 1.0f;
+  float r = 0.0f;
+
+  for (; i > 0; i /= base)
+  {
+    f /= static_cast<float>(base);
+    r += f * static_cast<float>(i % base);
+  }
+
+  return r;
+}
+
+// A grid of air's texture (see AIR_GRID), written by a compute pass and read by
+// what's drawn after.
+wgpu::TextureView
+makeAirTexture(WGPUDevice device, WGPUExtent3D size, wgpu::Texture& texture)
+{
+  WGPUTextureDescriptor desc = {};
+  desc.usage =
+      WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding;
+  desc.dimension = WGPUTextureDimension_3D;
+  desc.size = size;
+  desc.format = AIR_FORMAT;
+  desc.mipLevelCount = 1;
+  desc.sampleCount = 1;
+  texture.reset(wgpuDeviceCreateTexture(device, &desc));
+  return wgpu::TextureView(wgpuTextureCreateView(texture.get(), nullptr));
+}
 
 // The mesh names a switch lists, comma separated, each a glob (globMatch():
 // "crate*" for every name it begins).
@@ -460,8 +502,8 @@ bool WebGpuRenderer::initialize()
   m_glowTarget = !debugFeatures::flag("SFS_BLOOM_FROM_SCENE");
 
   if (!m_glowTarget)
-    LOG_INFO("Drawing no glow target: bloom takes the scene's light above its "
-             "threshold (SFS_BLOOM_FROM_SCENE)");
+    LOG_INFO("Drawing no glow target: bloom takes the scene's light "
+             "(SFS_BLOOM_FROM_SCENE)");
 
   m_rainMapExcluded =
       meshPatterns(debugFeatures::environment("SFS_RAIN_MAP_EXCLUDE"));
@@ -3845,6 +3887,7 @@ void WebGpuRenderer::endFrame()
   {
     SFS_PROFILE_SCOPE("gpu/uploads");
     m_occluded = prepareOcclusion();
+    m_aired = prepareAir();
     m_rained = m_plan.rainMapOn() && ensureRainMap();
     uploadFrame();
     uploadLights();
@@ -3888,6 +3931,12 @@ void WebGpuRenderer::endFrame()
     step("gpu/rain map", [&] { encodeRainMap(); });
 
   step("gpu/point shadows", [&] { encodePointShadows(); });
+
+  if (m_aired)
+    step("gpu/air", [&] { encodeAir(); });
+  else
+    m_airPrevious.reset();
+
   step("gpu/lit", [&] { encodeLitPass(); });
   step("gpu/taa", [&] { encodeTaa(); });
   step("gpu/depth of field", [&] { m_focused = encodeDepthOfField(); });
@@ -4007,7 +4056,10 @@ bool WebGpuRenderer::createTextureResources()
       m_noOcclusionView.reset(
           wgpuTextureCreateView(m_noOcclusion.get(), nullptr));
   }
-  return m_linearSampler && m_nearestSampler && m_white && m_noOcclusionView;
+  // And the lit air's, until there's fog or rain to light.
+  m_noAirView = makeAirTexture(device, {1, 1, 1}, m_noAir);
+  return m_linearSampler && m_nearestSampler && m_white && m_noOcclusionView &&
+         m_noAirView;
 }
 
 std::shared_ptr<WebGpuRenderer::GpuTexture>
@@ -4862,7 +4914,8 @@ bool WebGpuRenderer::createPipelines()
     // placed), and its heights.
     // And the projected decals, and their atlas's images and normal maps
     // (read with the sky's sampler).
-    std::array<WGPUBindGroupLayoutEntry, 17> entries{};
+    // And the grid of lit air (grass blades' vertices read it too).
+    std::array<WGPUBindGroupLayoutEntry, 18> entries{};
     entries[0] = uniformEntry;
     // (Grass blades' vertices far off read the sun's shadow too.)
     entries[1].binding = 1;
@@ -4912,6 +4965,11 @@ bool WebGpuRenderer::createPipelines()
     entries[13].texture.viewDimension = WGPUTextureViewDimension_2D;
     entries[14] = wgpu::storageEntry(
         14, WGPUShaderStage_Fragment, WGPUBufferBindingType_ReadOnlyStorage);
+
+    entries[17].binding = 17;
+    entries[17].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
+    entries[17].texture.sampleType = WGPUTextureSampleType_Float;
+    entries[17].texture.viewDimension = WGPUTextureViewDimension_3D;
 
     for (const uint32_t binding : {15u, 16u})
     {
@@ -5765,8 +5823,7 @@ void WebGpuRenderer::ensureTargets()
     return wgpu::BindGroup(wgpuDeviceCreateBindGroup(device, &desc));
   };
 
-  // Level 0 from the light that blooms, or without its target the scene
-  // (the prefilter keeps what's above the threshold either way).
+  // Level 0 from the light that blooms, or without its target the scene.
   const WGPUTextureView blooming =
       m_glowTarget ? m_glowSourceView.get() : m_sceneView.get();
 
@@ -5787,18 +5844,26 @@ void WebGpuRenderer::ensureTargets()
                m_compositeParams,
                m_bloom.empty() ? black->view.get() : m_bloom[0].view.get());
 
-  // Depth of field: half-size targets, and the passes' bindings (a source,
-  // the sampler, the parameters, the depth, and what fs_combine mixes in).
+  // Depth of field: its targets, and the passes' bindings (a source, the
+  // sampler, the parameters, the depth, and the far and near blur laid over
+  // the scene, or the tiles the near one is gathered by).
   const glm::ivec2 half = glm::max(m_sceneSize / 2, glm::ivec2(1));
-  m_focusHalf.view = colorTexture(half, m_focusHalf.texture);
-  m_focusBlur.view = colorTexture(half, m_focusBlur.texture);
-  m_focusOut.view = colorTexture(m_sceneSize, m_focusOut.texture);
+  const int tile = focusTileSize(m_sceneSize);
+  const glm::ivec2 tiles = (half + tile - 1) / tile;
+  const std::array<glm::ivec2, FocusStepCount> focusSizes = {
+      half, tiles, tiles, half, half, m_sceneSize};
+
+  for (std::size_t i = 0; i < m_focus.size(); ++i)
+    m_focus[i].view = colorTexture(focusSizes[i], m_focus[i].target);
+
   m_focusParams = makeBuffer(device,
                              sizeof(FocusUniforms),
                              WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
-  const auto focusBindings = [&](WGPUTextureView source, WGPUTextureView mixIn)
+  const auto focusBindings = [&](WGPUTextureView source,
+                                 WGPUTextureView farBlur,
+                                 WGPUTextureView nearBlur)
   {
-    std::array<WGPUBindGroupEntry, 5> entries{};
+    std::array<WGPUBindGroupEntry, 6> entries{};
     entries[0].binding = 0;
     entries[0].textureView = source;
     entries[1].binding = 1;
@@ -5809,7 +5874,9 @@ void WebGpuRenderer::ensureTargets()
     entries[3].binding = 3;
     entries[3].textureView = m_depthView.get();
     entries[4].binding = 4;
-    entries[4].textureView = mixIn;
+    entries[4].textureView = farBlur;
+    entries[5].binding = 5;
+    entries[5].textureView = nearBlur;
     WGPUBindGroupDescriptor desc = {};
     desc.layout = m_focusLayout.get();
     desc.entryCount = entries.size();
@@ -5819,12 +5886,20 @@ void WebGpuRenderer::ensureTargets()
 
   if (m_capabilities.depthOfField)
   {
-    m_focusPrepareBindings =
-        focusBindings(m_sceneView.get(), black->view.get());
-    m_focusBlurBindings =
-        focusBindings(m_focusHalf.view.get(), black->view.get());
-    m_focusCombineBindings =
-        focusBindings(m_sceneView.get(), m_focusBlur.view.get());
+    const WGPUTextureView none = black->view.get();
+    const WGPUTextureView halved = m_focus[FocusPrepare].view.get();
+    m_focus[FocusPrepare].bindings =
+        focusBindings(m_sceneView.get(), none, none);
+    m_focus[FocusTiles].bindings = focusBindings(halved, none, none);
+    m_focus[FocusSpread].bindings =
+        focusBindings(m_focus[FocusTiles].view.get(), none, none);
+    m_focus[FocusFar].bindings = focusBindings(halved, none, none);
+    m_focus[FocusNear].bindings =
+        focusBindings(halved, m_focus[FocusSpread].view.get(), none);
+    m_focus[FocusCombine].bindings =
+        focusBindings(m_sceneView.get(),
+                      m_focus[FocusFar].view.get(),
+                      m_focus[FocusNear].view.get());
   }
 
   // The composite of the scene through it: as the plain one, from its output.
@@ -5833,7 +5908,7 @@ void WebGpuRenderer::ensureTargets()
     entries[4].binding = 4;
     entries[4].textureView = m_exposureView[0].get();
     entries[0].binding = 0;
-    entries[0].textureView = m_focusOut.view.get();
+    entries[0].textureView = m_focus[FocusCombine].view.get();
     entries[1].binding = 1;
     entries[1].sampler = m_clampSampler.get();
     entries[2].binding = 2;
@@ -5983,7 +6058,8 @@ void WebGpuRenderer::rebuildLitBindings()
   if (!m_lightBuffer || !m_clusterRangeBuffer || !m_clusterIndexBuffer ||
       !m_pointShadowCubes || !m_skyReflections.view || !m_brdfTableView ||
       !m_noOcclusionView || !m_rainMapView || !m_rainHeightsView ||
-      !m_decalBuffer || !m_decalImages.view || !m_decalNormals.view)
+      !m_decalBuffer || !m_decalImages.view || !m_decalNormals.view ||
+      !m_noAirView)
     return;
 
   m_litBindings = makeLitBindings(m_frameUniforms.get(),
@@ -5994,6 +6070,7 @@ void WebGpuRenderer::rebuildLitBindings()
                                   m_occlusion.occlusionView
                                       ? m_occlusion.occlusionView.get()
                                       : m_noOcclusionView.get());
+  bindAirLight();
 }
 
 wgpu::BindGroup WebGpuRenderer::makeLitBindings(WGPUBuffer frameUniforms,
@@ -6003,7 +6080,7 @@ wgpu::BindGroup WebGpuRenderer::makeLitBindings(WGPUBuffer frameUniforms,
                                                 uint64_t indexBytes,
                                                 WGPUTextureView occlusion)
 {
-  std::array<WGPUBindGroupEntry, 17> entries{};
+  std::array<WGPUBindGroupEntry, 18> entries{};
   entries[0].binding = 0;
   entries[0].buffer = frameUniforms;
   entries[0].size = sizeof(FrameUniforms);
@@ -6043,6 +6120,9 @@ wgpu::BindGroup WebGpuRenderer::makeLitBindings(WGPUBuffer frameUniforms,
   entries[15].textureView = m_decalImages.view.get();
   entries[16].binding = 16;
   entries[16].textureView = m_decalNormals.view.get();
+  entries[17].binding = 17;
+  entries[17].textureView =
+      m_air.gatheredView ? m_air.gatheredView.get() : m_noAirView.get();
 
   WGPUBindGroupDescriptor desc = {};
   desc.layout = m_litLayout.get();
@@ -6544,18 +6624,19 @@ bool WebGpuRenderer::createPostPipelines()
   const wgpu::ShaderModule module(
       wgpu::makeShader(device, std::string(shaders::postWgsl).c_str(), "post"));
 
-  const auto build = [&](const char* entry, WGPUTextureFormat format, bool add)
+  const auto build = [&](const char* entry, WGPUTextureFormat format, bool mix)
   {
-    // Upsampling adds onto the level it draws into.
-    WGPUBlendState adding = {};
-    adding.color = {
-        WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_One};
-    adding.alpha = {
+    // Upsampling mixes into the level it draws into, by its alpha.
+    WGPUBlendState mixing = {};
+    mixing.color = {WGPUBlendOperation_Add,
+                    WGPUBlendFactor_SrcAlpha,
+                    WGPUBlendFactor_OneMinusSrcAlpha};
+    mixing.alpha = {
         WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One};
     WGPUColorTargetState color = {};
     color.format = format;
     color.writeMask = WGPUColorWriteMask_All;
-    color.blend = add ? &adding : nullptr;
+    color.blend = mix ? &mixing : nullptr;
 
     WGPUFragmentState fragment = {};
     fragment.module = module.get();
@@ -6735,7 +6816,7 @@ bool WebGpuRenderer::createPostPipelines()
 
   if (m_capabilities.depthOfField)
   {
-    std::array<WGPUBindGroupLayoutEntry, 5> focus{};
+    std::array<WGPUBindGroupLayoutEntry, 6> focus{};
     focus[0] = entries[0];
     focus[1] = entries[1];
     focus[2] = entries[2];
@@ -6746,6 +6827,8 @@ bool WebGpuRenderer::createPostPipelines()
     focus[3].texture.multisampled = m_sampleCount > 1;
     focus[4] = entries[3];
     focus[4].binding = 4;
+    focus[5] = entries[3];
+    focus[5].binding = 5;
     WGPUBindGroupLayoutDescriptor focusDesc = {};
     focusDesc.entryCount = focus.size();
     focusDesc.entries = focus.data();
@@ -6786,18 +6869,25 @@ bool WebGpuRenderer::createPostPipelines()
       return wgpu::RenderPipeline(
           wgpuDeviceCreateRenderPipeline(device, &desc));
     };
-    m_focusPreparePipeline = focusPipeline("fs_prepare");
-    m_focusBlurPipeline = focusPipeline("fs_blur");
-    m_focusCombinePipeline = focusPipeline("fs_combine");
+    constexpr std::array<const char*, FocusStepCount> ENTRIES = {"fs_prepare",
+                                                                 "fs_tiles",
+                                                                 "fs_spread",
+                                                                 "fs_far",
+                                                                 "fs_near",
+                                                                 "fs_combine"};
+
+    for (std::size_t i = 0; i < m_focus.size(); ++i)
+      m_focus[i].pipeline = focusPipeline(ENTRIES[i]);
 
     if (const std::optional<std::string> error = focusScope.end())
     {
       LOG_ERROR("The \"depth of field\" pipelines don't build: frames draw "
                 "without it: " +
                 *error);
-      m_focusPreparePipeline.reset();
-      m_focusBlurPipeline.reset();
-      m_focusCombinePipeline.reset();
+
+      for (FocusPass& pass : m_focus)
+        pass.pipeline.reset();
+
       m_capabilities.depthOfField = false;
     }
   }
@@ -6806,8 +6896,10 @@ bool WebGpuRenderer::createPostPipelines()
          m_downsamplePipeline && m_upsamplePipeline && m_compositePipeline &&
          m_exposurePipeline &&
          (!m_capabilities.depthOfField ||
-          (m_focusLayout && m_focusPreparePipeline && m_focusBlurPipeline &&
-           m_focusCombinePipeline));
+          (m_focusLayout && std::ranges::all_of(m_focus,
+                                                [](const FocusPass& pass) {
+                                                  return bool(pass.pipeline);
+                                                })));
 }
 
 void WebGpuRenderer::drawFullscreen(WGPUTextureView target,
@@ -6843,8 +6935,8 @@ void WebGpuRenderer::encodeBloom()
         m_context.queue(), buffer.get(), 0, &uniforms, sizeof(uniforms));
   };
 
-  // Down: the blooming light above the threshold into level 0, then each
-  // level halved into the next.
+  // Down: the blooming light halved into level 0, then each level into the
+  // next.
   for (std::size_t i = 0; i < m_bloom.size(); ++i)
   {
     write(m_bloom[i].downParams, i == 0 ? m_sceneSize : m_bloom[i - 1].size);
@@ -6855,7 +6947,7 @@ void WebGpuRenderer::encodeBloom()
         false);
   }
 
-  // Up: each level spread and added onto the one above, back to level 0.
+  // Up: each level mixed into the one above, back to level 0.
   for (std::size_t i = m_bloom.size() - 1; i-- > 0;)
   {
     write(m_bloom[i].upParams, m_bloom[i + 1].size);
@@ -7525,6 +7617,7 @@ void WebGpuRenderer::encodeFeed()
   }
 
   uniforms.ambientOcclusion.x = 0.0f;
+  uniforms.air.w = 0.0f; // (the lit air's grid is the main view's)
   uniforms.rainView = frame.rainView;
   uniforms.rainMap = frame.rainMap;
 
@@ -7763,6 +7856,9 @@ bool WebGpuRenderer::createSkyResources()
       {PhysicalSky::kTransmittanceAngles, PhysicalSky::kTransmittanceHeights},
       m_skyTable,
       m_skyTableView);
+  halfTexture({PhysicalSky::kMultipleAngles, PhysicalSky::kMultipleHeights},
+              m_skyMultiple,
+              m_skyMultipleView);
   halfTexture({BRDF_TABLE_SIZE, BRDF_TABLE_SIZE}, m_brdfTable, m_brdfTableView);
   {
     const std::vector<glm::vec2> brdf = brdfTable(BRDF_TABLE_SIZE);
@@ -7792,12 +7888,14 @@ bool WebGpuRenderer::createSkyResources()
   m_skySampler.reset(wgpuDeviceCreateSampler(device, &sampler));
 
   if (!m_skyRadiance.view || !m_skyCloudy.view || !m_skyReflections.view ||
-      !m_skyTableView || !m_brdfTableView || !m_skySampler)
+      !m_skyTableView || !m_skyMultipleView || !m_brdfTableView ||
+      !m_skySampler)
     return false;
 
   // The passes' group 0: the atmosphere, a source (the transmittance table,
-  // or the sky), its sampler, and the pass's own parameters.
-  std::array<WGPUBindGroupLayoutEntry, 4> entries{};
+  // or the sky), its sampler, the pass's own parameters, and the multiple
+  // scattering table.
+  std::array<WGPUBindGroupLayoutEntry, 5> entries{};
   entries[0] = wgpu::storageEntry(
       0, WGPUShaderStage_Fragment, WGPUBufferBindingType_Uniform);
   entries[1].binding = 1;
@@ -7809,6 +7907,8 @@ bool WebGpuRenderer::createSkyResources()
   entries[2].sampler.type = WGPUSamplerBindingType_Filtering;
   entries[3] = wgpu::storageEntry(
       3, WGPUShaderStage_Fragment, WGPUBufferBindingType_Uniform);
+  entries[4] = entries[1];
+  entries[4].binding = 4;
   WGPUBindGroupLayoutDescriptor layoutDesc = {};
   layoutDesc.entryCount = entries.size();
   layoutDesc.entries = entries.data();
@@ -7840,7 +7940,7 @@ bool WebGpuRenderer::createSkyResources()
                    WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst));
     wgpuQueueWriteBuffer(queue, buffer.get(), 0, &params, sizeof(params));
 
-    std::array<WGPUBindGroupEntry, 4> bindings{};
+    std::array<WGPUBindGroupEntry, 5> bindings{};
     bindings[0].binding = 0;
     bindings[0].buffer = m_skyUniforms.get();
     bindings[0].size = sizeof(SkyUniforms);
@@ -7853,6 +7953,8 @@ bool WebGpuRenderer::createSkyResources()
     bindings[3].binding = 3;
     bindings[3].buffer = buffer.get();
     bindings[3].size = sizeof(SkyPassUniforms);
+    bindings[4].binding = 4;
+    bindings[4].textureView = m_skyMultipleView.get();
     WGPUBindGroupDescriptor desc = {};
     desc.layout = m_skyLayout.get();
     desc.entryCount = bindings.size();
@@ -7959,22 +8061,32 @@ void WebGpuRenderer::encodeSky()
   if (!sky.physical || !m_skyRadiancePipeline || !m_skyPrefilterPipeline)
     return;
 
-  // A new atmosphere (its settings changed): its transmittance table.
+  // A new atmosphere (its settings changed): its tables.
   if (sky.physical != m_skyModel)
   {
-    const std::vector<glm::vec4>& table = sky.physical->transmittanceTable();
-    std::vector<uint64_t> texels(table.size());
+    const auto upload = [&](const std::vector<glm::vec4>& table,
+                            const wgpu::Texture& texture,
+                            glm::ivec2 size)
+    {
+      std::vector<uint64_t> texels(table.size());
 
-    for (std::size_t i = 0; i < table.size(); ++i)
-      texels[i] = glm::packHalf4x16(table[i]);
+      for (std::size_t i = 0; i < table.size(); ++i)
+        texels[i] = glm::packHalf4x16(table[i]);
 
-    writeTexture(
-        m_context.queue(),
-        m_skyTable.get(),
-        {0, 0},
-        {PhysicalSky::kTransmittanceAngles, PhysicalSky::kTransmittanceHeights},
-        texels.data(),
-        sizeof(uint64_t));
+      writeTexture(m_context.queue(),
+                   texture.get(),
+                   {0, 0},
+                   size,
+                   texels.data(),
+                   sizeof(uint64_t));
+    };
+    upload(sky.physical->transmittanceTable(),
+           m_skyTable,
+           {PhysicalSky::kTransmittanceAngles,
+            PhysicalSky::kTransmittanceHeights});
+    upload(sky.physical->multipleScatteringTable(),
+           m_skyMultiple,
+           {PhysicalSky::kMultipleAngles, PhysicalSky::kMultipleHeights});
     m_skyModel = sky.physical;
     m_skyReady = false;
   }
@@ -8291,18 +8403,11 @@ bool WebGpuRenderer::encodeDepthOfField()
 
   wgpuQueueWriteBuffer(
       m_context.queue(), m_focusParams.get(), 0, &*uniforms, sizeof(*uniforms));
-  drawFullscreen(m_focusHalf.view.get(),
-                 m_focusPreparePipeline.get(),
-                 m_focusPrepareBindings.get(),
-                 false);
-  drawFullscreen(m_focusBlur.view.get(),
-                 m_focusBlurPipeline.get(),
-                 m_focusBlurBindings.get(),
-                 false);
-  drawFullscreen(m_focusOut.view.get(),
-                 m_focusCombinePipeline.get(),
-                 m_focusCombineBindings.get(),
-                 false);
+
+  for (const FocusPass& pass : m_focus)
+    drawFullscreen(
+        pass.view.get(), pass.pipeline.get(), pass.bindings.get(), false);
+
   return true;
 }
 
@@ -8504,19 +8609,6 @@ void WebGpuRenderer::uploadFrame()
 
   if (temporalAntiAliasing())
   {
-    const auto halton = [](uint32_t i, uint32_t base)
-    {
-      float f = 1.0f;
-      float r = 0.0f;
-
-      for (; i > 0; i /= base)
-      {
-        f /= static_cast<float>(base);
-        r += f * static_cast<float>(i % base);
-      }
-
-      return r;
-    };
     m_taaFrame = m_taaFrame % 8 + 1;
     const glm::vec2 offset(
         halton(m_taaFrame, 2) - 0.5f, halton(m_taaFrame, 3) - 0.5f);
@@ -8540,6 +8632,10 @@ void WebGpuRenderer::uploadFrame()
   // Ambient occlusion and contact shadows, if their passes run this frame.
   if (!m_occluded)
     uniforms.ambientOcclusion.x = 0.0f;
+
+  // The grid of lit air, if its passes run this frame.
+  if (!m_aired)
+    uniforms.air.w = 0.0f;
 
   // Rain's overhead map, if it's drawn this frame.
   if (!m_rained)
@@ -9428,6 +9524,227 @@ void WebGpuRenderer::encodeOcclusion()
                  m_occlusionBlurPipeline.get(),
                  m_occlusion.bindings[2].get(),
                  false);
+}
+
+bool WebGpuRenderer::prepareAir()
+{
+  // (OpenGL has no arrays of cube shadow maps in compute.)
+  if (!m_plan.airGridOn() || m_airBroken || m_context.onOpenGL())
+    return false;
+
+  if (m_airGatherPipeline)
+    return true;
+
+  const WGPUDevice device = m_context.device();
+  ValidationScope scope(m_context);
+
+  // Group 0: what lights the air, at the lit pass's numbers.
+  {
+    std::array<WGPUBindGroupLayoutEntry, 7> entries{};
+    entries[0] = wgpu::storageEntry(
+        0, WGPUShaderStage_Compute, WGPUBufferBindingType_Uniform);
+    entries[1].binding = 1;
+    entries[1].visibility = WGPUShaderStage_Compute;
+    entries[1].texture.sampleType = WGPUTextureSampleType_Depth;
+    entries[1].texture.viewDimension = WGPUTextureViewDimension_2D;
+    entries[2].binding = 2;
+    entries[2].visibility = WGPUShaderStage_Compute;
+    entries[2].sampler.type = WGPUSamplerBindingType_Comparison;
+
+    for (uint32_t binding = 3; binding <= 5; ++binding)
+      entries[binding] =
+          wgpu::storageEntry(binding,
+                             WGPUShaderStage_Compute,
+                             WGPUBufferBindingType_ReadOnlyStorage);
+
+    entries[6].binding = 6;
+    entries[6].visibility = WGPUShaderStage_Compute;
+    entries[6].texture.sampleType = WGPUTextureSampleType_Depth;
+    entries[6].texture.viewDimension = WGPUTextureViewDimension_CubeArray;
+    WGPUBindGroupLayoutDescriptor desc = {};
+    desc.entryCount = entries.size();
+    desc.entries = entries.data();
+    m_airLightLayout.reset(wgpuDeviceCreateBindGroupLayout(device, &desc));
+  }
+  // Group 1: a pass's settings, the grid it reads and the one it writes.
+  {
+    std::array<WGPUBindGroupLayoutEntry, 4> entries{};
+    entries[0] = wgpu::storageEntry(
+        0, WGPUShaderStage_Compute, WGPUBufferBindingType_Uniform);
+    entries[1].binding = 1;
+    entries[1].visibility = WGPUShaderStage_Compute;
+    entries[1].texture.sampleType = WGPUTextureSampleType_Float;
+    entries[1].texture.viewDimension = WGPUTextureViewDimension_3D;
+    entries[2].binding = 2;
+    entries[2].visibility = WGPUShaderStage_Compute;
+    entries[2].sampler.type = WGPUSamplerBindingType_Filtering;
+    entries[3].binding = 3;
+    entries[3].visibility = WGPUShaderStage_Compute;
+    entries[3].storageTexture.access = WGPUStorageTextureAccess_WriteOnly;
+    entries[3].storageTexture.format = AIR_FORMAT;
+    entries[3].storageTexture.viewDimension = WGPUTextureViewDimension_3D;
+    WGPUBindGroupLayoutDescriptor desc = {};
+    desc.entryCount = entries.size();
+    desc.entries = entries.data();
+    m_airLayout.reset(wgpuDeviceCreateBindGroupLayout(device, &desc));
+  }
+
+  AirGrid grid;
+  grid.params = makeBuffer(device,
+                           sizeof(AirVolumeUniforms),
+                           WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+  grid.gatheredView = makeAirTexture(device, AIR_GRID, grid.gathered);
+
+  for (std::size_t i = 0; i < grid.light.size(); ++i)
+    grid.lightViews[i] = makeAirTexture(device, AIR_GRID, grid.light[i]);
+
+  const auto bind =
+      [&](const wgpu::TextureView& reads, const wgpu::TextureView& writes)
+  {
+    std::array<WGPUBindGroupEntry, 4> entries{};
+    entries[0].binding = 0;
+    entries[0].buffer = grid.params.get();
+    entries[0].size = sizeof(AirVolumeUniforms);
+    entries[1].binding = 1;
+    entries[1].textureView = reads.get();
+    entries[2].binding = 2;
+    entries[2].sampler = m_skySampler.get();
+    entries[3].binding = 3;
+    entries[3].textureView = writes.get();
+    WGPUBindGroupDescriptor desc = {};
+    desc.layout = m_airLayout.get();
+    desc.entryCount = entries.size();
+    desc.entries = entries.data();
+    return wgpu::BindGroup(wgpuDeviceCreateBindGroup(device, &desc));
+  };
+
+  for (std::size_t i = 0; i < grid.light.size(); ++i)
+  {
+    grid.lightPass[i] = bind(grid.lightViews[1 - i], grid.lightViews[i]);
+    grid.gatherPass[i] = bind(grid.lightViews[i], grid.gatheredView);
+  }
+
+  const std::array<WGPUBindGroupLayout, 2> groups = {
+      m_airLightLayout.get(), m_airLayout.get()};
+  WGPUPipelineLayoutDescriptor layoutDesc = {};
+  layoutDesc.bindGroupLayoutCount = groups.size();
+  layoutDesc.bindGroupLayouts = groups.data();
+  const wgpu::PipelineLayout layout(
+      wgpuDeviceCreatePipelineLayout(device, &layoutDesc));
+  const wgpu::ShaderModule module(
+      wgpu::makeShader(device, shaders::airVolumePasses().c_str(), "air"));
+  const auto build = [&](const char* entry, const char* label)
+  {
+    WGPUComputePipelineDescriptor desc = {};
+    desc.layout = layout.get();
+    desc.compute.module = module.get();
+    desc.compute.entryPoint = wgpu::sv(entry);
+    desc.label = wgpu::sv(label);
+    return wgpu::ComputePipeline(
+        wgpuDeviceCreateComputePipeline(device, &desc));
+  };
+  m_airLightPipeline = build("cs_light", "air: light");
+  m_airGatherPipeline = build("cs_gather", "air: gather");
+  const std::optional<std::string> error = scope.end();
+
+  if (error || !m_airLightPipeline || !m_airGatherPipeline)
+  {
+    LOG_ERROR("The \"air\" pipelines don't build: fog shows no shadows or "
+              "lamps" +
+              (error ? ": " + *error : std::string()));
+    m_airLightPipeline.reset();
+    m_airGatherPipeline.reset();
+    m_airBroken = true;
+    return false;
+  }
+
+  m_air = std::move(grid);
+  rebuildLitBindings();
+  return true;
+}
+
+void WebGpuRenderer::bindAirLight()
+{
+  if (!m_airLightLayout || m_airBroken)
+    return;
+
+  std::array<WGPUBindGroupEntry, 7> entries{};
+
+  for (uint32_t binding = 0; binding < entries.size(); ++binding)
+    entries[binding].binding = binding;
+
+  entries[0].buffer = m_frameUniforms.get();
+  entries[0].size = sizeof(FrameUniforms);
+  entries[1].textureView = m_shadowView.get();
+  entries[2].sampler = m_shadowSampler.get();
+  entries[3].buffer = m_lightBuffer.get();
+  entries[3].size = m_lightCapacity * sizeof(GpuPointLight);
+  entries[4].buffer = m_clusterRangeBuffer.get();
+  entries[4].size = m_clusterRangeCapacity * sizeof(glm::uvec4);
+  entries[5].buffer = m_clusterIndexBuffer.get();
+  entries[5].size = m_clusterIndexCapacity * sizeof(uint32_t);
+  entries[6].textureView = m_pointShadowCubes.get();
+  WGPUBindGroupDescriptor desc = {};
+  desc.layout = m_airLightLayout.get();
+  desc.entryCount = entries.size();
+  desc.entries = entries.data();
+  m_airLightBindings.reset(
+      wgpuDeviceCreateBindGroup(m_context.device(), &desc));
+}
+
+void WebGpuRenderer::encodeAir()
+{
+  const FrameParams& frame = m_plan.frame();
+  const std::size_t turn = m_airFrame % 2;
+  m_airFrame = m_airFrame % (2 * AIR_JITTERS) + 1;
+
+  AirVolumeUniforms uniforms = m_plan.airVolumeUniforms();
+
+  // Averaged over frames: each looks somewhere else in the cells. (Not with
+  // the first's, nor while lightning flashes, which would trail behind.)
+  if (m_airPrevious)
+  {
+    const float kept = frame.lightning.active ? 0.0f : AIR_KEPT;
+    uniforms.params.x = halton(m_airFrame, 2);
+    uniforms.previous = m_airPrevious->viewProjection;
+    uniforms.previousCamera = glm::vec4(m_airPrevious->camera, kept);
+    uniforms.previousForward =
+        glm::vec4(m_airPrevious->forward, m_airPrevious->reach);
+  }
+
+  m_airPrevious = {.viewProjection = frame.viewProjection,
+                   .camera = frame.cameraPosition,
+                   .forward = frame.cameraForward,
+                   .reach = m_plan.frameUniforms().air.w};
+  wgpuQueueWriteBuffer(
+      m_context.queue(), m_air.params.get(), 0, &uniforms, sizeof(uniforms));
+
+  const auto workgroups = [](uint32_t cells, uint32_t size)
+  { return (cells + size - 1) / size; };
+  WGPUComputePassDescriptor passDesc = {};
+  passDesc.timestampWrites = timedComputePass();
+  const WGPUComputePassEncoder pass =
+      wgpuCommandEncoderBeginComputePass(m_encoder, &passDesc);
+  wgpuComputePassEncoderSetBindGroup(
+      pass, 0, m_airLightBindings.get(), 0, nullptr);
+  wgpuComputePassEncoderSetPipeline(pass, m_airLightPipeline.get());
+  wgpuComputePassEncoderSetBindGroup(
+      pass, 1, m_air.lightPass[turn].get(), 0, nullptr);
+  wgpuComputePassEncoderDispatchWorkgroups(
+      pass,
+      workgroups(AIR_GRID.width, AIR_LIGHT_WORKGROUP),
+      workgroups(AIR_GRID.height, AIR_LIGHT_WORKGROUP),
+      workgroups(AIR_GRID.depthOrArrayLayers, AIR_LIGHT_WORKGROUP));
+  wgpuComputePassEncoderSetPipeline(pass, m_airGatherPipeline.get());
+  wgpuComputePassEncoderSetBindGroup(
+      pass, 1, m_air.gatherPass[turn].get(), 0, nullptr);
+  wgpuComputePassEncoderDispatchWorkgroups(
+      pass,
+      workgroups(AIR_GRID.width, AIR_GATHER_WORKGROUP),
+      workgroups(AIR_GRID.height, AIR_GATHER_WORKGROUP),
+      1);
+  wgpuComputePassEncoderEnd(pass);
+  wgpuComputePassEncoderRelease(pass);
 }
 
 void WebGpuRenderer::ensureGrassCulling()

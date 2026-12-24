@@ -28,7 +28,7 @@ namespace sfs
  *
  * While a style is active:
  * - what it sets replaces the scene's own: its colour grading and tone
- *   mapping always; bloom (the camera's), haze, the sky, each shadow
+ *   mapping always; bloom (the camera's), the sky, each shadow
  *   setting, ambient occlusion, contact shadows and fog only when the style has
  * them (each optional: left out, the scene's stays);
  * - the scene's light is re-balanced, not replaced, so a day/night cycle
@@ -49,9 +49,7 @@ namespace sfs
  *       "ambientIntensity": 1, "ambientTint": [1, 1, 1],
  *       "skyIntensity": 1, "skyTint": [1, 1, 1]
  *     },
- *     "bloom": {"enabled": true, "intensity": 0.6, "threshold": 1,
- *               "softness": 0.5, "radius": 1},
- *     "haze": {"strength": 0.2, "distance": 120},
+ *     "bloom": {"enabled": true, "intensity": 0.04, "radius": 1},
  *     "shadows": {"softness": 2.5, "cascades": 4, "cascadeDistance": 200,
  *                 "cascadeSplit": 0.75},
  *     "sky": { ...SkySettings::toJson()... },
@@ -94,13 +92,12 @@ struct VisualStyle
   glm::vec3 sunTint{1.0f};
   float ambientIntensity = 1.0f;
   glm::vec3 ambientTint{1.0f};
-  float skyIntensity = 1.0f; // the sky colour (the background, haze, what
+  float skyIntensity = 1.0f; // the sky colour (the background, fog, what
                              // shiny things reflect)
   glm::vec3 skyTint{1.0f};
 
   // Set: replaces the scene's (bloom: the scene camera's).
   std::optional<BloomSettings> bloom;
-  std::optional<HazeSettings> haze;
   // The sun's shadows: each key of the "shadows" section separately.
   std::optional<float> shadowSoftness;
   std::optional<uint32_t> shadowCascades;
@@ -108,8 +105,7 @@ struct VisualStyle
   std::optional<float> shadowCascadeSplit;
   // The sky (e.g. a physical one, with its image-based lighting).
   std::optional<SkySettings> sky;
-  // Ambient occlusion, contact shadows and height fog (which, on, takes
-  // haze's place).
+  // Ambient occlusion, contact shadows and height fog.
   std::optional<AmbientOcclusionSettings> ambientOcclusion;
   std::optional<ContactShadowSettings> contactShadows;
   std::optional<FogSettings> fog;

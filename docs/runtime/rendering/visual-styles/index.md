@@ -2,7 +2,7 @@
 
 A scene's *look* is everything about how it's drawn that isn't what's in it:
 how light is turned into what the screen shows (tone mapping), the colour
-grade, how strong the sun is against the sky light, bloom, haze, how soft
+grade, how strong the sun is against the sky light, bloom, how soft
 shadows are, and which version of each material is drawn. This page covers:
 
 - **Tone mapping and colour grading** (`ColorGrading`), the last step of
@@ -28,14 +28,16 @@ shadows are, and which version of each material is drawn. This page covers:
 ## Tone mapping and grading
 
 The scene is lit into an HDR texture. The final pass (`fs_composite` in
-`post.wgsl`) adds [bloom](../meshes-and-lighting/index.md#bloom) to it, then
-grades it, all in one full-screen pass:
+`post.wgsl`) spreads [bloom](../meshes-and-lighting/index.md#bloom)'s share of
+its light, then grades it, all in one full-screen pass:
 
 1. **On the light** (linear, before tone mapping): exposure, white balance
    (temperature and tint, in LMS cone space from D65, as cameras do it),
    contrast (around mid-grey, in stops) and saturation.
 2. **The tone mapper**: light into the screen's 0..1.
-3. **On what the screen shows**: lift / gamma / gain, then the vignette.
+3. **On what the screen shows**: lift / gamma / gain, then the vignette; and,
+   with a tone mapper, a dither of half a step of the screen's 8 bits, so smooth
+   skies don't show in bands.
 
 `ColorGrading` (`engine/core/rendering/colorGrading.h`):
 
@@ -50,8 +52,16 @@ grades it, all in one full-screen pass:
 | `vignette`, `vignetteSoftness` | How much the corners darken (0), and how far in it starts (0.5) |
 | `autoExposure` | The exposure follows what's on screen, as eyes do: a view brighter than the target darkens, a dimmer one brightens, easing there over a second or so (false) |
 | `exposureTarget` | The average brightness auto exposure aims for, in stops from mid-grey (0) |
-| `exposureDarken`, `exposureBrighten` | The most it darkens a bright view and brightens a dim one, in stops (1.5, 0.5). On top of a physical sky's own adaptation to dusk and night: 0 brightening keeps nights as dark as the sky makes them |
+| `exposureAdaptation` | How much of a dim view's darkness it makes up for: 1 all of it, so a grey day looks as bright as a sunny one; less, and dim days look dim (0.8) |
+| `exposureDarken`, `exposureBrighten` | The most it darkens a bright view and brightens a dim one, in stops (2, 3). The most it brightens is what keeps nights dark |
+| `exposureIgnoreDark`, `exposureIgnoreBright` | How much of the view, its darkest and its brightest, doesn't count, 0..1 (0.1, 0.1) |
 | `exposureSpeed` | How fast it adapts, about stops a second (1.5) |
+
+Auto exposure meters a grid of points over the lit scene (`exposure.wgsl`): it
+sorts them by brightness and averages them in stops, leaving out the darkest and
+the brightest (`exposureIgnoreDark`, `exposureIgnoreBright`: a tenth each), so
+neither a black corner nor the sun's disk or a lamp sways it. It's the one place dim light is made up for: a physical sky's dusk and
+night are as dim, next to its day, as they are, so turn it on with one.
 
 The tone mappers:
 
@@ -64,7 +74,6 @@ The tone mappers:
 
 With any tone mapper but `None`, lighting is no longer clamped at white: a
 sunlit surface can be brighter than 1, and the curve rolls it off instead.
-Raise bloom's threshold to match (or a sunlit field blooms).
 
 A scene's own grading is `RenderSystem::setColorGrading()`, saved in its
 render settings as `"grading"`; Scene Settings shows it under **Look** while
@@ -88,15 +97,14 @@ A visual style is a `.style` asset (JSON, with a `.meta` like every asset;
     "ambientIntensity": 0.75, "ambientTint": [0.82, 0.92, 1.08],
     "skyIntensity": 1.0, "skyTint": [0.9, 0.97, 1.05]
   },
-  "bloom": {"enabled": true, "intensity": 0.25, "threshold": 1.4, "softness": 0.6, "radius": 1.2},
-  "haze": {"strength": 0.35, "distance": 90},
+  "bloom": {"enabled": true, "intensity": 0.04, "radius": 1.2},
   "shadows": {"softness": 2.6, "cascades": 4, "cascadeDistance": 200, "cascadeSplit": 0.75},
   "sky": {"model": "physical", "turbidity": 2.5, "groundAlbedo": 0.25, "sunSize": 1.5,
           "intensity": 1, "nightBrightness": 1},
   "ambientOcclusion": {"enabled": true, "radius": 1.2, "intensity": 1, "samples": 12},
   "contactShadows": {"enabled": true, "length": 0.5, "thickness": 0.3, "strength": 0.8},
-  "fog": {"enabled": true, "density": 0.006, "heightFalloff": 0.12, "baseHeight": 0,
-          "startDistance": 15, "maxOpacity": 0.85, "sunGlow": 0.6},
+  "fog": {"enabled": true, "heightFalloff": 0.12, "baseHeight": 0,
+          "startDistance": 15, "maxOpacity": 0.85, "anisotropy": 0.6},
   "materialVariant": "realistic"
 }
 ```
@@ -110,8 +118,8 @@ While a style is on (precedence, simply):
 
 | | |
 | --- | --- |
-| **Replaces** | The scene's grading and tone mapping, always. Bloom (the scene camera's), haze, the sky, each shadow setting (`softness`, `cascades`, `cascadeDistance`, `cascadeSplit`), ambient occlusion, contact shadows, fog and rain, only when the style has them (`bloom`, `haze`, `sky`, `ambientOcclusion`, `contactShadows`, `fog`, `rain` (see [Rain](../meshes-and-lighting/index.md#rain)), and each key of `shadows`, are optional; left out, the scene's stay). A style's section with `"enabled": false` turns the scene's off while it's on. |
-| **Multiplies** | The scene's light: the sun's share of each surface's light (what shadow and turning away take) by `sunIntensity` x `sunTint`; the ambient rest by `ambientIntensity` x `ambientTint`; the sky colour (background, haze, reflections) by `skyIntensity` x `skyTint`. A day/night cycle that sets the lighting every frame keeps working underneath. Under a [physical sky](#physical-sky-and-image-based-lighting): the sun's light by the sun balance, the sky's diffuse light and reflections by the ambient balance, the background and haze by the sky balance. |
+| **Replaces** | The scene's grading and tone mapping, always. Bloom (the scene camera's), the sky, each shadow setting (`softness`, `cascades`, `cascadeDistance`, `cascadeSplit`), ambient occlusion, contact shadows, fog and rain, only when the style has them (`bloom`, `sky`, `ambientOcclusion`, `contactShadows`, `fog`, `rain` (see [Rain](../meshes-and-lighting/index.md#rain)), and each key of `shadows`, are optional; left out, the scene's stay). A style's section with `"enabled": false` turns the scene's off while it's on. |
+| **Multiplies** | The scene's light: the sun's share of each surface's light (what shadow and turning away take) by `sunIntensity` x `sunTint`; the ambient rest by `ambientIntensity` x `ambientTint`; the sky colour (background, fog, reflections) by `skyIntensity` x `skyTint`. A day/night cycle that sets the lighting every frame keeps working underneath. Under a [physical sky](#physical-sky-and-image-based-lighting): the sun's light by the sun balance, the sky's diffuse light and reflections by the ambient balance, the background and the clear air by the sky balance. |
 | **Switches** | Materials with a variant for its `materialVariant` tag draw as it (below); and any material named in its `"materials"` (name -> material) draws as that one, including materials a game makes in code, which have no variants (e.g. `{"game:ground-paint": "asset:<terrain>"}`). A terrain standing in for a material with a base texture is tinted by that texture, so what the game paints there still shows; one with a `terrainPaint` (and `terrainTint`) has its layers painted by the game (see [terrain](../meshes-and-lighting/index.md)). |
 
 The scene's own settings are never changed: switch the style off and they're
@@ -125,7 +133,7 @@ render.setVisualStyle(name, style);   // as given (an edit being previewed)
 render.reloadVisualStyle();           // its file changed
 render.visualStyleName();             // saved with the scene as "visualStyle"
 render.visualStyle();                 // null if none, or it couldn't be loaded
-render.effectiveGrading();            // what the frame uses (also Bloom/Haze/Shadows)
+render.effectiveGrading();            // what the frame uses (also Bloom/Fog/Shadows)
 ```
 
 A scene names its style in its render settings, `"visualStyle": "asset:<id>"`
@@ -146,7 +154,7 @@ lights the scene in turn:
 - **Behind everything**: the sky as seen from the ground. Blue by day, paler
   toward the horizon; at sunrise and sunset, warm toward the sun and dimmer
   overhead; after dark, a dark blue night glow with stars. The sun's disk
-  (darker at its edge) is bright enough to bloom.
+  (darker at its edge) is bright enough to glow (bloom).
 - **The sun's light** is what gets through the air from it: near white at
   noon, orange then red as it sets, none once it's down. The scene's sun
   *direction* is all that's used: its colour, strength and the sky colour are
@@ -159,7 +167,9 @@ lights the scene in turn:
 - **Reflections**: the sky prefiltered for each roughness (GGX, split-sum with
   a BRDF table), so metal and glossy paint reflect a blurred sky; plus the
   sun's own glint.
-- **Haze** fades far things into the sky at the horizon behind them.
+- **The clear air** turns far things blue, then pale, until they're the sky at
+  the horizon behind them. As it would be, that takes kilometres; `airScale`
+  brings it nearer, for a small world made to look big.
 
 Surfaces under it are lit physically: Lambert diffuse from the sun, the sky's
 diffuse light, split-sum specular reflections and GGX sun glints. Point lights
@@ -174,17 +184,23 @@ diffuse light, split-sum specular reflections and GGX sun glints. Point lights
 | `sunSize` | The sun's disk, x the real sun's size; 0 draws none (1) |
 | `intensity` | How bright the sun and sky are, x (1) |
 | `nightBrightness` | The night sky's glow and its stars, x; 0 a black night (1) |
-| `adaptation` | How much eyes adapt as the sky dims (dusk, night): 0 a fixed exposure (physically dark evenings), 1 fully, up to 3 stops (0.5). It brightens the sky's own light (the sun's, the sky's, its reflections, the background). Point lights and glowing things keep the brightness they were tuned to for night eyes, so by day they look dimmer by as much (an eighth at noon, adapted fully): daylight drowns them out unless they're strong, and point lights too dim to see cast no shadows (none are drawn) |
+| `lampLight` | How bright a lamp of intensity 1 is against the noon sun (0.125, an eighth) |
+| `airScale` | How much clear air each metre counts as, for how blue and pale far things turn (1) |
+
+Lamps (point lights and emission) are in the sky's units too: one of intensity 1
+is `lampLight` as bright as the noon sun on what faces it. So daylight drowns lamps out unless they're strong,
+and by night, exposed for the dark, they light the place; point lights too dim to
+stand out from the daylight cast no shadows (none are drawn).
 
 Its light is scaled so a sunlit mid-grey shows as mid-grey with no exposure
 (the noon sun is about 1 on a surface facing it); the sun's disk goes far
-past white, so a physical sky wants a tone mapper (Grading) and blooms. It's
-a 3D scene's; a 2D game's sky is always flat.
+past white, so a physical sky wants a tone mapper and auto exposure (Grading).
+It's a 3D scene's; a 2D game's sky is always flat.
 
-**The model** (`PhysicalSky`): single scattering through Earth's air
-(Rayleigh, Mie, ozone; Hillaire's coefficients) with an approximation of
-multiple scattering, from a transmittance table worked out on the CPU. The
-same model runs on the GPU (`sky.wgsl`) to render the sky into a small
+**The model** (`PhysicalSky`): light scattered once by Earth's air (Rayleigh,
+Mie, ozone; Hillaire's coefficients) and, by Hillaire's 2020 method, any number
+of times more, from two small tables worked out on the CPU when the settings
+change. The same model runs on the GPU (`sky.wgsl`) to render the sky into a small
 octahedral texture (256 x 256, the whole sphere) and its reflections (128 x
 128, five roughness mips) with fragment passes, only when the sun has moved a
 twentieth of a degree, or the light they hold changed a couple of percent (or
@@ -301,30 +317,34 @@ from ghosting.
 `FogSettings` (`engine/core/rendering/fog.h`; `RenderSystem::setFogSettings()`,
 saved as `"fog"` once it's not the default; a style's `"fog"` replaces it) is
 air thicker low down: exponential height fog, as mist lies in a valley of a
-morning. What's seen through it fades toward the fog's colour: under a
-physical sky, the sky at the horizon toward where you look, plus the sun's
-light scattered forward by the fog (Henyey-Greenstein, g 0.75) so it glows
-toward a low sun; under a flat sky, the sky colour (as haze). Opaque things,
-grass, see-through things and the sky's background (out to the far plane)
-are fogged alike, and what's fogged blooms less.
+morning. How thick it is there is scene data, `sfs::Fog`
+([Light, sky, wind](../light-and-sky/index.md)), so a game's weather or time of
+day can thicken and clear it whatever style is on.
+
+Under a physical sky it's lit as the air would be: by the sky all around, and by
+the sun and lamps where their light gets to it. So shafts of sunlight stand
+between shadows (trees', buildings', clouds'), and lamps glow in it by night. The
+light is found in a grid over the view reaching `litReach` from the camera, and
+averaged over about ten frames; past it the fog is lit as if nothing stood in the
+way. Falling rain's veil is lit in the same grid. Under a flat sky fog is the sky
+colour, with no shafts. Opaque things, grass, see-through things and the sky's
+background (out to the far plane) are fogged alike, and what's fogged blooms
+less. How much shafts show depends on how thick the fog is: clear air has none.
 
 | Field | Meaning (default) |
 | --- | --- |
 | `enabled` | Whether at all (false) |
-| `density` | How thick it is at its base height: how much light a metre takes (0.02) |
 | `heightFalloff` | How quickly it thins going up, per metre: 0 the same at every height (0.2) |
-| `baseHeight` | The height (world Z) it's `density` thick at (0) |
+| `baseHeight` | The height (world Z) it's `Fog::density` thick at (0) |
 | `startDistance` | How far from the camera it starts (0) |
 | `maxOpacity` | The most it hides anything, however far (1) |
-| `sunGlow` | Its glow toward the sun, under a physical sky: 0 none, 1 about physical (0.5) |
+| `anisotropy` | How far forward it scatters light (Henyey-Greenstein's g): 0 evenly, the nearer 1 the brighter toward the sun (0.6) |
+| `lampGlow` | How much lamps light it, x (1) |
+| `litReach` | How far from the camera shadows and lamps show in it, m: the farther, the coarser; 0 never (200) |
 
 The amount is the density integrated along the line from the camera in
 closed form, 1 - e^-depth, so it's exact for any slope (`fogOpacity()` works
-it out on the CPU the same way, `fog.wgsl` on the GPU).
-
-**It takes haze's place**: while fog is on, haze (the scene's or the style's)
-isn't drawn. Off, haze is exactly as it was, so scenes and styles from before
-fog look the same.
+it out on the CPU the same way, `air.wgsl` on the GPU).
 
 ### Cascaded shadows
 
@@ -406,7 +426,10 @@ Ambient occlusion adds a half-size pass drawing every opaque object again
 (depth and normals only) and three half-size full-screen passes; off, it adds
 nothing. Contact shadows share those passes (12 more texture reads a
 half-size pixel when they're on; with ambient occlusion off they bring the
-passes in themselves). Height fog adds a few instructions a pixel and no passes. A terrain
+passes in themselves). Height fog adds a few
+instructions a pixel; under a physical sky, fog and rain also light a grid of
+160 x 90 x 64 cells of air each frame (two compute passes, the same at any
+resolution). A terrain
 material samples, per layer present at a pixel, its two arrays three times
 (with anti-tiling), so ground where two layers meet costs about twelve
 texture reads; a `triplanar` layer twice that, but only on ground steeper than

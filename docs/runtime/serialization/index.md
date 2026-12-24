@@ -31,7 +31,7 @@ which sets the scene data back to its defaults.
   children are listed under its `"children"` key, beside its components. A
   component can't be called `children`.
 - **The scene's render settings**, when it has a `RenderSystem`: its
-  [style](#the-style), shadows, haze, its look and the camera. In an editor scene, that camera is the viewport's
+  [style](#the-style), shadows, fog, its look and the camera. In an editor scene, that camera is the viewport's
   view. (Its environment, wind and global shader parameters are scene data:
   an older file's render `"lighting"`, `"wind"` and `"weather"` are converted
   to them as it loads; see

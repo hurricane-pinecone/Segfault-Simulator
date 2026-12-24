@@ -436,17 +436,9 @@ fn fs_rain(in: RainOut) -> LitOut {
   }
 
   var color = rainLight(in.worldPosition, in.clip.xy) * frame.rainStreaks.z;
-  // Into the haze, fog and veil, as surfaces.
-  let away = in.worldPosition - frame.cameraPosition.xyz;
-  if (frame.skyMode.x > 0.5) {
-    color = mix(color, hazeSky(in.worldPosition), hazeAt(in.worldPosition));
-  } else {
-    color = mix(color, frame.sky.rgb, hazeAt(in.worldPosition));
-  }
-  if (frame.fogLight.z > 0.5) {
-    color = mix(color, fogColor(away), fogAt(in.worldPosition));
-  }
-  color = mix(color, fogColor(away), rainVeilAt(in.worldPosition));
+  // Through the air, as surfaces.
+  let air = airAt(in.worldPosition);
+  color = color * air.through + air.added;
   // The scene's alpha keeps 1 - the rain over it (the pipeline blends it so).
   return LitOut(vec4f(color, alpha), vec4f(vec3f(0.0), alpha));
 }

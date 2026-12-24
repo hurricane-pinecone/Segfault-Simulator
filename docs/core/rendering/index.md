@@ -18,7 +18,7 @@ terrain are meshes and materials too, just placed on its plane.
   pixel for picking.
 - **Lighting:** `SceneLighting` (a frame's sun, moon, ambient light, sky
   colour and cloud cover, worked out from the scene's light scene data),
-  `PointLight`, and the settings for shadows, bloom, depth of field and haze
+  `PointLight`, and the settings for shadows, bloom, depth of field and fog
   (`lighting.h`). The scene's environment, wind and global shader parameters
   are scene data (`engine/core/sceneData/`: see
   [Light, sky, wind and global shader parameters](../../runtime/rendering/light-and-sky/index.md)).

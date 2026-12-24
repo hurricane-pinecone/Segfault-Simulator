@@ -17,6 +17,7 @@
 #include "engine/core/rendering/sunShadow.h"
 #include "engine/core/rendering/visualStyle.h"
 #include "engine/core/sceneData/clouds.h"
+#include "engine/core/sceneData/fog.h"
 #include "engine/core/sceneData/rain.h"
 #include "engine/core/sceneData/wind.h"
 #include "engine/runtime/rendering/commands.h"
@@ -61,7 +62,7 @@ class IRenderer;
  * gives it a Space2D (setSpace2D()).
  *
  * What the scene shows it reads live each frame, where it lives: the scene's
- * DirectionalLighting, AmbientLighting, Clouds, Rain, Wind, ShaderGlobals
+ * DirectionalLighting, AmbientLighting, Clouds, Fog, Rain, Wind, ShaderGlobals
  * and, under a physical sky, CelestialBodies (scene data), and its lights and
  * lightning strikes (PointLightComponent and LightningComponent entities). A
  * game changes them there, never through this system.
@@ -169,14 +170,11 @@ public:
    */
   void finishSkyWork();
 
-  /** The scene's haze (see HazeSettings); a 3D scene's only. */
-  void setHazeSettings(const HazeSettings& settings) { m_haze = settings; }
-  const HazeSettings& hazeSettings() const { return m_haze; }
-
   /**
-   * The scene's height fog (see FogSettings; on, it takes haze's place) and
-   * ambient occlusion (see AmbientOcclusionSettings) and contact shadows (see
-   * ContactShadowSettings); all off by default, and a 3D scene's only.
+   * The scene's height fog (see FogSettings; how thick it is, the
+   * scene's Fog's), ambient occlusion (see AmbientOcclusionSettings) and
+   * contact shadows (see ContactShadowSettings); all off by default, and a 3D
+   * scene's only.
    */
   void setFogSettings(const FogSettings& settings) { m_fog = settings; }
   const FogSettings& fogSettings() const { return m_fog; }
@@ -280,7 +278,6 @@ public:
    */
   ColorGrading effectiveGrading() const;
   BloomSettings effectiveBloom() const;
-  HazeSettings effectiveHaze() const;
   ShadowSettings effectiveShadows() const;
   SkySettings effectiveSky() const;
   FogSettings effectiveFog() const;
@@ -332,7 +329,7 @@ public:
    */
   std::shared_ptr<const RenderTexture> cameraFeed(Entity entity);
 
-  /** Shadow, haze and camera knobs for the debug UI. */
+  /** Shadow and camera knobs for the debug UI. */
   std::vector<ModuleSetting> settings() override;
 
   /**
@@ -382,8 +379,9 @@ private:
   // The scene's Wind, or still air with no scene.
   const Wind& sceneWind() const;
 
-  // The scene's Clouds and Rain, or a clear, dry sky with no scene.
+  // The scene's Clouds, Fog and Rain, or a clear, dry sky with no scene.
   const Clouds& sceneClouds() const;
+  const Fog& sceneFog() const;
   const Rain& sceneRain() const;
 
   // Shape the strikes (LightningComponent) seen for the first time (their
@@ -456,7 +454,6 @@ private:
   SceneLighting m_worldLighting;
   ShadowSettings m_shadows;
   BloomSettings m_bloom;
-  HazeSettings m_haze;
   glm::vec2 m_cloudDrift{0.0f}; // km (driftClouds())
   RainDrift m_rainDrift;
   FrameLightning m_lightning;

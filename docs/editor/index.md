@@ -133,7 +133,7 @@ In a 2D scene:
   Sphere...) and the grass brush are a 3D scene's, so they're hidden.
 - A **Box Collider 2D** added to a sprite fits itself to the sprite (flat
   scenes); **Fit to Sprite** fits it again.
-- Scene Settings hides what only a 3D world has (haze, rain, the grass count),
+- Scene Settings hides what only a 3D world has (fog, rain, the grass count),
   and the DirectionalLighting's direction is in the game's own space (see
   [Styles](../runtime/rendering/styles/index.md#lighting-in-2d)).
 
@@ -942,7 +942,7 @@ why.
 
 A visual style (a `.style` asset) is a whole look for a scene: tone mapping
 and colour grading, how strong and what colour the sun and the ambient light
-are against the scene's own, bloom, haze, shadow softness and cascades, the
+are against the scene's own, bloom, shadow softness and cascades, the
 sky (e.g. a physical one, with image-based lighting), and which material
 variants draw. Keep several (say *Cozy* and *Realistic*) and switch between
 them to compare. See
@@ -956,7 +956,7 @@ what each setting does.
 - **Edit one**: select it in Assets (or **Edit Style** in Scene Settings). The
   Inspector shows every field; each change is saved, and shows in the scene
   at once if the scene uses that style (**Use in Scene** otherwise). Under
-  **Replaces The Scene's**, each of Bloom, Haze, Shadow Softness, **Shadow
+  **Replaces The Scene's**, each of Bloom, Shadow Softness, **Shadow
   Cascades** (with their distance and split) and **Sky** is ticked on to
   stand in for the scene's own.
 - **Material variants**: a selected material's **Variants** section maps a
@@ -999,8 +999,8 @@ the draw distance, out to the horizon, in the grass material's colour: so far
 grass changes with the season, dryness and the weather just as the blades do.
 On a terrain it carries on over the layers marked **Meadow**, past where the
 grass's maps reach (a big mesh has them only around the camera); without a
-terrain, the ground's own material shows past them. **Haze** in
-Scene Settings fades the distance into the sky.
+terrain, the ground's own material shows past them. The sky's
+**Air Scale** and **Height Fog** in Scene Settings fade the distance into the sky.
 
 Grass on a big mesh, like land out to the horizon, grows only around the
 camera, in a window that follows it, so it costs no more than a small field.
@@ -1058,8 +1058,9 @@ instead. Grass on the mesh follows as you paint.
 
 Scene Settings > **Occlusion & Fog** turns on **Ambient Occlusion** (radius,
 intensity, samples), **Contact Shadows** (length, thickness, strength) and
-**Height Fog** (density, height falloff, base height, start distance, max
-opacity, sun glow), each showing its settings only while on. A visual style can carry its own of each (Inspector > Replaces The
+**Height Fog** (height falloff, base height, start distance, max
+opacity, sun glow; how thick it is, Scene Data's **Fog**), each showing its
+settings only while on. A visual style can carry its own of each (Inspector > Replaces The
 Scene's), and its **Material Overrides** draw any material, a game's own
 included, as another while it's on.
 

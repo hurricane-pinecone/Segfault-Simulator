@@ -191,8 +191,9 @@ bool grading(EditorHistory* history, sfs::ColorGrading& grading)
   ImGui::SetItemTooltip(
       "The exposure follows what's on screen, as eyes do: a bright view\n"
       "darkens toward the target, a dim one brightens, within the limits,\n"
-      "easing there over a second or so. On top of a physical sky's own\n"
-      "adaptation to dusk and night: keep Brighten small for dark nights.");
+      "easing there over a second or so. A physical sky wants it: its dusk\n"
+      "and night are as dim as real ones. A lower Brighten keeps nights "
+      "darker.");
 
   if (!grading.autoExposure)
     return changed;
@@ -205,6 +206,14 @@ bool grading(EditorHistory* history, sfs::ColorGrading& grading)
              3.0f,
              "The average brightness it aims for, in stops from mid-grey");
   changed |= slider(history,
+                    "Adaptation",
+                    grading.exposureAdaptation,
+                    0.0f,
+                    1.0f,
+                    "How much of a dim view's darkness it makes up for: 1 all "
+                    "of it, a grey\nday as bright as a sunny one; less, and "
+                    "dim days look dim");
+  changed |= slider(history,
                     "Darken",
                     grading.exposureDarken,
                     0.0f,
@@ -214,8 +223,21 @@ bool grading(EditorHistory* history, sfs::ColorGrading& grading)
                     "Brighten",
                     grading.exposureBrighten,
                     0.0f,
-                    4.0f,
+                    6.0f,
                     "The most it brightens a dim view, in stops");
+  changed |= slider(history,
+                    "Ignore Dark",
+                    grading.exposureIgnoreDark,
+                    0.0f,
+                    0.5f,
+                    "How much of the view, its darkest, doesn't count");
+  changed |= slider(history,
+                    "Ignore Bright",
+                    grading.exposureIgnoreBright,
+                    0.0f,
+                    0.5f,
+                    "How much of the view, its brightest, doesn't count: the "
+                    "sun's disk, a lamp");
   changed |= slider(history,
                     "Speed",
                     grading.exposureSpeed,
@@ -286,13 +308,21 @@ bool sky(EditorHistory* history, sfs::SkySettings& sky)
                     "The night sky's glow (moon- and starlight), and its "
                     "stars, x; 0 a black night");
   changed |= slider(history,
-                    "Adaptation",
-                    sky.adaptation,
-                    0.0f,
+                    "Lamp Light",
+                    sky.lampLight,
+                    0.01f,
                     1.0f,
-                    "How much eyes adapt as the sky dims (dusk, night): 0 a "
-                    "fixed exposure,\n1 fully (up to 3 stops). It brightens "
-                    "the sky's light, not lamps or glowing things");
+                    "How bright a lamp of intensity 1 is against the noon "
+                    "sun: the lower, the\nmore daylight drowns lamps out");
+  changed |= slider(history,
+                    "Air Scale",
+                    sky.airScale,
+                    0.0f,
+                    50.0f,
+                    "How much clear air each metre counts as, turning far "
+                    "things blue and pale:\n1 as it would be; a small world "
+                    "made to look big wants more",
+                    "%.1f");
   return changed;
 }
 
@@ -507,21 +537,13 @@ bool fog(EditorHistory* history, sfs::FogSettings& fog)
       [&](bool& on)
       { return ImGui::Checkbox(row("Height Fog").c_str(), &on); });
   ImGui::SetItemTooltip(
-      "Air thicker low down, as morning mist: far things fade into the sky's\n"
-      "colour toward where you look (glowing toward the sun, under a\n"
-      "physical sky). Takes haze's place while on.");
+      "Air thicker low down, as morning mist. Under a physical sky it's lit\n"
+      "by the sky, and by the sun and lamps where they reach it (shafts\n"
+      "between shadows). How thick it is, the scene data's Fog says.");
 
   if (!fog.enabled)
     return changed;
 
-  changed |= slider(history,
-                    "Density",
-                    fog.density,
-                    0.0f,
-                    0.2f,
-                    "How thick it is at its base height (0.02: things 50 m "
-                    "away about two-thirds hidden)",
-                    "%.4f");
   changed |= slider(history,
                     "Height Falloff",
                     fog.heightFalloff,
@@ -535,7 +557,7 @@ bool fog(EditorHistory* history, sfs::FogSettings& fog)
                     fog.baseHeight,
                     -50.0f,
                     100.0f,
-                    "The height (world Z) it's that thick at",
+                    "The height (world Z) it's as thick as Fog says at",
                     "%.1f");
   changed |= slider(history,
                     "Start Distance",
@@ -551,11 +573,26 @@ bool fog(EditorHistory* history, sfs::FogSettings& fog)
                     1.0f,
                     "The most it hides anything, however far");
   changed |= slider(history,
-                    "Sun Glow",
-                    fog.sunGlow,
+                    "Anisotropy",
+                    fog.anisotropy,
                     0.0f,
-                    2.0f,
-                    "How much it glows toward the sun (a physical sky's)");
+                    0.95f,
+                    "How far forward it scatters light: 0 evenly, the nearer "
+                    "1 the brighter toward the sun (a physical sky's)");
+  changed |= slider(history,
+                    "Lamp Glow",
+                    fog.lampGlow,
+                    0.0f,
+                    4.0f,
+                    "How much lamps light it, x (under a physical sky)");
+  changed |= slider(history,
+                    "Lit Reach",
+                    fog.litReach,
+                    0.0f,
+                    1000.0f,
+                    "How far from the camera shadows and lamps show in it: "
+                    "the farther, the coarser (0: they don't)",
+                    "%.0f");
   return changed;
 }
 
@@ -590,7 +627,7 @@ bool visualStyle(sfs::VisualStyle& style)
                     style.skyIntensity,
                     0.0f,
                     4.0f,
-                    "The sky colour: the background, the haze, what shiny "
+                    "The sky colour: the background, the fog, what shiny "
                     "things reflect");
   changed |= color(nullptr, "Sky Tint", style.skyTint, "The sky's colour, x");
 
@@ -621,52 +658,16 @@ bool visualStyle(sfs::VisualStyle& style)
     sfs::BloomSettings& bloom = *style.bloom;
     changed |= widgets::propertyCheckbox("Glow", &bloom.enabled);
     changed |=
-        slider(nullptr, "Intensity", bloom.intensity, 0.0f, 3.0f, "How strong");
-    changed |= slider(nullptr,
-                      "Threshold",
-                      bloom.threshold,
-                      0.0f,
-                      4.0f,
-                      "Light above this blooms (1: full white)");
-    changed |= slider(nullptr,
-                      "Softness",
-                      bloom.softness,
-                      0.0f,
-                      2.0f,
-                      "How gently it starts above the threshold");
+        slider(nullptr,
+               "Intensity",
+               bloom.intensity,
+               0.0f,
+               0.5f,
+               "How much of the light spreads (a clean lens: a few hundredths)",
+               "%.3f");
     changed |= slider(
         nullptr, "Radius", bloom.radius, 0.1f, 3.0f, "How far it spreads");
     ImGui::PopID();
-    ImGui::Unindent();
-  }
-
-  if (optional("Haze",
-               style.haze.has_value(),
-               "On: this haze instead of the scene's"))
-  {
-    style.haze =
-        style.haze
-            ? std::nullopt
-            : std::optional<sfs::HazeSettings>(sfs::HazeSettings{0.2f, 120.0f});
-    changed = true;
-  }
-
-  if (style.haze)
-  {
-    ImGui::Indent();
-    changed |= slider(nullptr,
-                      "Haze Strength",
-                      style.haze->strength,
-                      0.0f,
-                      1.0f,
-                      "How hazed the farthest things get");
-    changed |= slider(nullptr,
-                      "Haze Distance",
-                      style.haze->distance,
-                      5.0f,
-                      1000.0f,
-                      "How far away things are half that hazed",
-                      "%.0f");
     ImGui::Unindent();
   }
 
@@ -736,8 +737,7 @@ bool visualStyle(sfs::VisualStyle& style)
 
   if (optional("Fog",
                style.fog.has_value(),
-               "On: this height fog instead of the scene's (it takes haze's "
-               "place while it's on)"))
+               "On: this height fog instead of the scene's"))
   {
     style.fog = style.fog ? std::nullopt
                           : std::optional<sfs::FogSettings>(

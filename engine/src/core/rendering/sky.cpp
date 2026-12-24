@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace sfs
@@ -44,12 +45,11 @@ constexpr float SUN_LIGHT = 1.05f;
 constexpr float RAYLEIGH_HEIGHT = PhysicalSky::kRayleighHeight;
 constexpr float MIE_HEIGHT = PhysicalSky::kMieHeight;
 constexpr float MIE_G = PhysicalSky::kMieG;
-constexpr float MULTIPLE_SCATTERING = PhysicalSky::kMultipleScattering;
 constexpr float SUN_RADIUS = PhysicalSky::kSunRadius;
 constexpr glm::vec3 NIGHT_GLOW{0.0018f, 0.0030f, 0.0075f};
 // A full moon's light on a surface facing it, above the air: more than the
-// real moon's (a millionth of the sun's), but only enough that, once eyes
-// adapt, a moonlit landscape is a little lighter and bluer than a moonless
+// real moon's (a millionth of the sun's), but only enough that, exposed for
+// the night, a moonlit landscape is a little lighter and bluer than a moonless
 // one.
 constexpr glm::vec3 MOON_LIGHT{0.0045f, 0.0058f, 0.0090f};
 // How much a full moon high in a clear sky brightens the night glow: hardly
@@ -58,7 +58,7 @@ constexpr float MOON_SKY_GLOW = 0.1f;
 
 float ozoneDensity(float altitude)
 {
-  return std::max(0.0f, 1.0f - std::abs(altitude - 25.0f) / 15.0f);
+  return glm::max(0.0f, 1.0f - std::abs(altitude - 25.0f) / 15.0f);
 }
 
 // Distance from radius `r` along `cosZenith` to the top of the air.
@@ -66,7 +66,7 @@ float distanceToTop(float r, float cosZenith)
 {
   const float top = PhysicalSky::kTopRadius;
   const float disc = r * r * (cosZenith * cosZenith - 1.0f) + top * top;
-  return std::max(0.0f, -r * cosZenith + std::sqrt(std::max(disc, 0.0f)));
+  return glm::max(0.0f, -r * cosZenith + std::sqrt(glm::max(disc, 0.0f)));
 }
 
 // Distance to the ground along `cosZenith`, or a negative number if the ray
@@ -79,7 +79,7 @@ float distanceToGround(float r, float cosZenith)
   if (cosZenith >= 0.0f || disc < 0.0f)
     return -1.0f;
 
-  return std::max(0.0f, -r * cosZenith - std::sqrt(disc));
+  return glm::max(0.0f, -r * cosZenith - std::sqrt(disc));
 }
 
 float rayleighPhase(float cosAngle)
@@ -93,7 +93,7 @@ float miePhase(float cosAngle)
   const float g = MIE_G;
   const float g2 = g * g;
   const float denominator =
-      std::pow(std::max(1.0f + g2 - 2.0f * g * cosAngle, 1e-4f), 1.5f);
+      std::pow(glm::max(1.0f + g2 - 2.0f * g * cosAngle, 1e-4f), 1.5f);
   return 3.0f / (8.0f * PI) * (1.0f - g2) * (1.0f + cosAngle * cosAngle) /
          ((2.0f + g2) * denominator);
 }
@@ -110,6 +110,60 @@ std::array<float, 9> shBasis(const glm::vec3& d)
           0.315392f * (3.0f * d.z * d.z - 1.0f),
           1.092548f * d.x * d.z,
           0.546274f * (d.x * d.x - d.y * d.y)};
+}
+
+// Where `position` (0..1 along it) falls between a table's `size` texels: the
+// one before it, and how far on toward the next.
+std::pair<int, float> between(float position, int size)
+{
+  const float at = glm::clamp(position * static_cast<float>(size - 1),
+                              0.0f,
+                              static_cast<float>(size - 1));
+  const int before = glm::min(static_cast<int>(at), size - 2);
+  return {before, at - static_cast<float>(before)};
+}
+
+// Both of the sky's tables are laid out alike: a column per cosine of the
+// zenith angle and a row per altitude, each closer together toward the horizon
+// and the ground. Where a value falls along each, 0..1, and back.
+float columnOf(float cosZenith)
+{
+  const float c = glm::clamp(cosZenith, -1.0f, 1.0f);
+  return 0.5f * (std::copysign(std::sqrt(std::abs(c)), c) + 1.0f);
+}
+
+float rowOf(float altitude)
+{
+  return std::sqrt(glm::clamp(altitude / TABLE_TOP, 0.0f, 1.0f));
+}
+
+float cosZenithAt(int column, int columns)
+{
+  const float s =
+      2.0f * static_cast<float>(column) / static_cast<float>(columns - 1) -
+      1.0f;
+  return s * std::abs(s);
+}
+
+float altitudeAt(int row, int rows)
+{
+  const float v = static_cast<float>(row) / static_cast<float>(rows - 1);
+  return v * v * TABLE_TOP;
+}
+
+glm::vec3 readTable(const std::vector<glm::vec4>& table,
+                    int columns,
+                    int rows,
+                    float altitude,
+                    float cosZenith)
+{
+  const auto [x, fx] = between(columnOf(cosZenith), columns);
+  const auto [y, fy] = between(rowOf(altitude), rows);
+  const std::size_t at = std::size_t(y) * columns + x;
+  return glm::vec3(
+      glm::mix(glm::mix(table[at], table[at + 1], fx),
+               glm::mix(table[at + columns], table[at + columns + 1], fx),
+               fy));
 }
 
 // The clear sky between clouds, paler the cloudier it is (haze and thin
@@ -143,7 +197,8 @@ SkySettings SkySettings::fromJson(const nlohmann::json& json,
   read("sunSize", out.sunSize);
   read("intensity", out.intensity);
   read("nightBrightness", out.nightBrightness);
-  read("adaptation", out.adaptation);
+  read("lampLight", out.lampLight);
+  read("airScale", out.airScale);
   return out;
 }
 
@@ -160,7 +215,8 @@ nlohmann::json SkySettings::toJson() const
           {"sunSize", sunSize},
           {"intensity", intensity},
           {"nightBrightness", nightBrightness},
-          {"adaptation", adaptation}};
+          {"lampLight", lampLight},
+          {"airScale", airScale}};
 }
 
 glm::vec3 SkyIrradiance::at(const glm::vec3& normal) const
@@ -176,30 +232,29 @@ glm::vec3 SkyIrradiance::at(const glm::vec3& normal) const
 
 PhysicalSky::PhysicalSky(const SkySettings& settings) : m_settings(settings)
 {
-  m_settings.turbidity = std::clamp(m_settings.turbidity, 0.5f, 20.0f);
-  m_settings.groundAlbedo = std::clamp(m_settings.groundAlbedo, 0.0f, 1.0f);
-  m_settings.intensity = std::max(m_settings.intensity, 0.0f);
-  m_settings.nightBrightness = std::max(m_settings.nightBrightness, 0.0f);
-  m_settings.adaptation = std::clamp(m_settings.adaptation, 0.0f, 1.0f);
+  m_settings.turbidity = glm::clamp(m_settings.turbidity, 0.5f, 20.0f);
+  m_settings.groundAlbedo = glm::clamp(m_settings.groundAlbedo, 0.0f, 1.0f);
+  m_settings.intensity = glm::max(m_settings.intensity, 0.0f);
+  m_settings.nightBrightness = glm::max(m_settings.nightBrightness, 0.0f);
+  m_settings.lampLight = glm::max(m_settings.lampLight, 0.001f);
 
   m_transmittance.resize(std::size_t(kTransmittanceAngles) *
                          kTransmittanceHeights);
 
   for (int y = 0; y < kTransmittanceHeights; ++y)
   {
-    const float v = static_cast<float>(y) / (kTransmittanceHeights - 1);
-    const float altitude = v * v * TABLE_TOP;
+    const float altitude = altitudeAt(y, kTransmittanceHeights);
 
     for (int x = 0; x < kTransmittanceAngles; ++x)
     {
-      const float s =
-          2.0f * static_cast<float>(x) / (kTransmittanceAngles - 1) - 1.0f;
-      const float cosZenith = s * std::abs(s);
-      const glm::vec3 depth = opticalDepth(altitude, cosZenith);
+      const glm::vec3 depth =
+          opticalDepth(altitude, cosZenithAt(x, kTransmittanceAngles));
       m_transmittance[std::size_t(y) * kTransmittanceAngles + x] =
           glm::vec4(glm::exp(-depth), 1.0f);
     }
   }
+
+  buildMultipleScattering();
 }
 
 float PhysicalSky::clearOfHorizon(const glm::vec3& toSun)
@@ -212,7 +267,7 @@ float PhysicalSky::clearOfHorizon(const glm::vec3& toSun)
   if (length < 1e-6f)
     return 0.0f;
 
-  const float elevation = std::asin(std::clamp(toSun.z / length, -1.0f, 1.0f));
+  const float elevation = std::asin(glm::clamp(toSun.z / length, -1.0f, 1.0f));
   return glm::smoothstep(-SUN_RADIUS, kHorizonHaze, elevation);
 }
 
@@ -242,11 +297,11 @@ glm::vec3 PhysicalSky::groundRadiance(const glm::vec3& toSun,
     const glm::vec3 light = cloudSunLight(sun);
     const glm::vec3 base = cloudBase(light, sun, above, clouds) +
                            light * (0.5f * cloudSides(clouds.cover, sun.z));
-    sky = glm::mix(above, base, std::clamp(clouds.cover, 0.0f, 1.0f));
+    sky = glm::mix(above, base, glm::clamp(clouds.cover, 0.0f, 1.0f));
   }
 
   const glm::vec3 direct =
-      sunLight(sun) * (std::max(sun.z, 0.0f) * clearSky(clouds.cover));
+      sunLight(sun) * (glm::max(sun.z, 0.0f) * clearSky(clouds.cover));
   return m_settings.groundAlbedo * (direct + sky);
 }
 
@@ -263,14 +318,20 @@ float PhysicalSky::mieScattering() const
 glm::vec3 PhysicalSky::moonLight(const glm::vec3& toMoon, float share) const
 {
   const glm::vec3 moon = glm::normalize(toMoon);
-  return MOON_LIGHT * (m_settings.intensity * std::max(share, 0.0f)) *
-         transmittance(kViewerAltitude, std::max(moon.z, 0.0f));
+  return MOON_LIGHT * (m_settings.intensity * glm::max(share, 0.0f)) *
+         transmittance(kViewerAltitude, glm::max(moon.z, 0.0f));
+}
+
+glm::vec3 PhysicalSky::multipleScattering(float altitude, float cosZenith) const
+{
+  return readTable(
+      m_multiple, kMultipleAngles, kMultipleHeights, altitude, cosZenith);
 }
 
 glm::vec3 PhysicalSky::nightGlow(const glm::vec3& direction, float night) const
 {
   // Brighter toward the horizon (airglow), a little.
-  const float up = std::clamp(direction.z, -1.0f, 1.0f);
+  const float up = glm::clamp(direction.z, -1.0f, 1.0f);
   const float horizon = 1.0f - std::abs(up);
   return NIGHT_GLOW * (1.0f + 1.5f * horizon * horizon * horizon) *
          (m_settings.nightBrightness * m_settings.intensity * night);
@@ -278,7 +339,7 @@ glm::vec3 PhysicalSky::nightGlow(const glm::vec3& direction, float night) const
 
 float PhysicalSky::nightScale(float moonShare)
 {
-  return 1.0f + MOON_SKY_GLOW * std::max(moonShare, 0.0f);
+  return 1.0f + MOON_SKY_GLOW * glm::max(moonShare, 0.0f);
 }
 
 glm::vec3 PhysicalSky::ozoneAbsorption() const { return OZONE; }
@@ -333,41 +394,111 @@ glm::vec3 PhysicalSky::sunLight(const glm::vec3& toSun) const
 
   const glm::vec3 sun = toSun / length;
   return glm::vec3(SUN_LIGHT * m_settings.intensity) *
-         transmittance(kViewerAltitude, std::max(sun.z, 0.0f)) *
+         transmittance(kViewerAltitude, glm::max(sun.z, 0.0f)) *
          clearOfHorizon(sun);
 }
 
 glm::vec3 PhysicalSky::transmittance(float altitude, float cosZenith) const
 {
-  const glm::vec2 uv = transmittanceUv(altitude, cosZenith);
-  const float x = std::clamp(uv.x * kTransmittanceAngles - 0.5f,
-                             0.0f,
-                             static_cast<float>(kTransmittanceAngles - 1));
-  const float y = std::clamp(uv.y * kTransmittanceHeights - 0.5f,
-                             0.0f,
-                             static_cast<float>(kTransmittanceHeights - 1));
-  const int x0 = std::min(static_cast<int>(x), kTransmittanceAngles - 2);
-  const int y0 = std::min(static_cast<int>(y), kTransmittanceHeights - 2);
-  const float fx = x - static_cast<float>(x0);
-  const float fy = y - static_cast<float>(y0);
-  const auto at = [&](int ix, int iy)
-  {
-    return glm::vec3(
-        m_transmittance[std::size_t(iy) * kTransmittanceAngles + ix]);
-  };
-  return glm::mix(glm::mix(at(x0, y0), at(x0 + 1, y0), fx),
-                  glm::mix(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx),
-                  fy);
+  return readTable(m_transmittance,
+                   kTransmittanceAngles,
+                   kTransmittanceHeights,
+                   altitude,
+                   cosZenith);
 }
 
 glm::vec2 PhysicalSky::transmittanceUv(float altitude, float cosZenith)
 {
-  const float v = std::sqrt(std::clamp(altitude / TABLE_TOP, 0.0f, 1.0f));
-  const float c = std::clamp(cosZenith, -1.0f, 1.0f);
-  const float u = 0.5f * (std::copysign(std::sqrt(std::abs(c)), c) + 1.0f);
   // Onto texel centres.
-  return {(u * (kTransmittanceAngles - 1) + 0.5f) / kTransmittanceAngles,
-          (v * (kTransmittanceHeights - 1) + 0.5f) / kTransmittanceHeights};
+  return {(columnOf(cosZenith) * (kTransmittanceAngles - 1) + 0.5f) /
+              kTransmittanceAngles,
+          (rowOf(altitude) * (kTransmittanceHeights - 1) + 0.5f) /
+              kTransmittanceHeights};
+}
+
+void PhysicalSky::buildMultipleScattering()
+{
+  m_multiple.resize(std::size_t(kMultipleAngles) * kMultipleHeights);
+
+  for (int y = 0; y < kMultipleHeights; ++y)
+    for (int x = 0; x < kMultipleAngles; ++x)
+      m_multiple[std::size_t(y) * kMultipleAngles + x] =
+          glm::vec4(multipleScatteringAt(altitudeAt(y, kMultipleHeights),
+                                         cosZenithAt(x, kMultipleAngles)),
+                    1.0f);
+}
+
+glm::vec3 PhysicalSky::multipleScatteringAt(float altitude,
+                                            float cosZenith) const
+{
+  // Hillaire 2020: `twice`, the light scattered once toward this point from
+  // all around (and off the ground); and `again`, how much of any even light
+  // the air around sends back here, so each further scattering is that share
+  // of the one before: a geometric series.
+  constexpr int RINGS = 8;
+  constexpr int SEGMENTS = 4; // half way round: the other half's the same
+  constexpr int STEPS = 20;
+  constexpr float SHARE = 1.0f / (RINGS * SEGMENTS);
+  constexpr float EVEN_PHASE = 1.0f / (4.0f * PI);
+  const float r0 =
+      kGroundRadius + glm::clamp(altitude, 0.0f, TABLE_TOP - 0.01f);
+  const glm::vec3 sun(
+      std::sqrt(glm::max(1.0f - cosZenith * cosZenith, 0.0f)), 0.0f, cosZenith);
+  const float mieScatter = mieScattering();
+  const float mieExtinct = mieExtinction();
+  glm::vec3 twice(0.0f);
+  glm::vec3 again(0.0f);
+
+  for (int i = 0; i < RINGS; ++i)
+  {
+    const float up = 1.0f - 2.0f * (static_cast<float>(i) + 0.5f) / RINGS;
+    const float across = std::sqrt(1.0f - up * up);
+    const float toGround = distanceToGround(r0, up);
+    const bool hitsGround = toGround >= 0.0f;
+    const float end = hitsGround ? toGround : distanceToTop(r0, up);
+    const float dt = end / STEPS;
+
+    for (int j = 0; j < SEGMENTS; ++j)
+    {
+      const float phi = (static_cast<float>(j) + 0.5f) / SEGMENTS * PI;
+      const glm::vec3 direction(
+          across * std::cos(phi), across * std::sin(phi), up);
+      glm::vec3 depth(0.0f);
+
+      for (int k = 0; k < STEPS; ++k)
+      {
+        const glm::vec3 position =
+            glm::vec3(0.0f, 0.0f, r0) +
+            direction * ((static_cast<float>(k) + 0.5f) * dt);
+        const float r = glm::length(position);
+        const float h = glm::max(r - kGroundRadius, 0.0f);
+        const float densityR = std::exp(-h / RAYLEIGH_HEIGHT);
+        const float densityM = std::exp(-h / MIE_HEIGHT);
+        const glm::vec3 scatter =
+            RAYLEIGH * densityR + glm::vec3(mieScatter * densityM);
+        const glm::vec3 extinction = RAYLEIGH * densityR +
+                                     glm::vec3(mieExtinct * densityM) +
+                                     OZONE * ozoneDensity(h);
+        const glm::vec3 reaching =
+            glm::exp(-(depth + extinction * (0.5f * dt))) * scatter * dt;
+        depth += extinction * dt;
+        again += reaching * SHARE;
+        twice += reaching * transmittance(h, glm::dot(position / r, sun)) *
+                 (EVEN_PHASE * SHARE);
+      }
+
+      if (!hitsGround)
+        continue;
+
+      const glm::vec3 position =
+          glm::vec3(0.0f, 0.0f, r0) + direction * toGround;
+      const float height = glm::dot(glm::normalize(position), sun);
+      twice += glm::exp(-depth) * transmittance(0.0f, height) *
+               (glm::max(height, 0.0f) * m_settings.groundAlbedo / PI * SHARE);
+    }
+  }
+
+  return twice / (1.0f - again);
 }
 
 glm::vec3 PhysicalSky::opticalDepth(float altitude, float cosZenith) const
@@ -433,7 +564,7 @@ glm::vec3 PhysicalSky::skyRadiance(const glm::vec3& direction,
 
     const glm::vec3 position = glm::vec3(0.0f, 0.0f, r0) + dir * t;
     const float r = glm::length(position);
-    const float h = std::max(r - kGroundRadius, 0.0f);
+    const float h = glm::max(r - kGroundRadius, 0.0f);
     const float sunCos = glm::dot(position / r, sun);
     const float densityR = std::exp(-h / RAYLEIGH_HEIGHT);
     const float densityM = std::exp(-h / MIE_HEIGHT);
@@ -447,8 +578,9 @@ glm::vec3 PhysicalSky::skyRadiance(const glm::vec3& direction,
     const glm::vec3 scatterR = RAYLEIGH * densityR;
     const glm::vec3 scatterM(mieScatter * densityM);
     const glm::vec3 single = scatterR * phaseR + scatterM * phaseM;
-    const glm::vec3 multiple = (scatterR + scatterM) * MULTIPLE_SCATTERING;
-    light += throughView * throughSun * (single + multiple) * dt;
+    const glm::vec3 multiple =
+        (scatterR + scatterM) * multipleScattering(h, sunCos);
+    light += throughView * (throughSun * single + multiple) * dt;
   }
 
   light *= solarIrradiance();
@@ -482,34 +614,18 @@ namespace
 // deck, thicker again for rain cloud (skyCommon.wgsl's cloudThickness).
 float cloudThickness(const SkyClouds& clouds)
 {
-  const float cover = std::clamp(clouds.cover, 0.0f, 1.0f);
-  const float darkness = std::clamp(clouds.darkness, 0.0f, 1.0f);
+  const float cover = glm::clamp(clouds.cover, 0.0f, 1.0f);
+  const float darkness = glm::clamp(clouds.darkness, 0.0f, 1.0f);
   return (2.0f + 7.0f * cover) * (1.0f + 2.0f * darkness);
 }
 
 } // namespace
 
-float PhysicalSky::adaptation(const glm::vec3& toSun,
-                              const glm::vec3& sunLight,
-                              const glm::vec3& skyLight) const
-{
-  // The light on the ground against noon's (about 0.9 x intensity), adapted
-  // to by a share of the stops between, at most 3.
-  const glm::vec3 sun = glm::normalize(toSun);
-  const glm::vec3 ground = sunLight * std::max(sun.z, 0.0f) + skyLight;
-  const float light =
-      0.2126f * ground.r + 0.7152f * ground.g + 0.0722f * ground.b;
-  const float noon = 0.9f * std::max(m_settings.intensity, 1e-3f);
-  const float stops =
-      std::log2(noon / std::max(light, 1e-6f)) * m_settings.adaptation;
-  return std::exp2(std::clamp(stops, 0.0f, std::log2(kMostAdaptation)));
-}
-
 float PhysicalSky::apparentCover(float up, float cover)
 {
   // Toward the horizon, the line of sight crosses more of the layer.
-  const float c = std::clamp(cover, 0.0f, 1.0f);
-  const float across = 1.0f - std::clamp(up, 0.0f, 1.0f);
+  const float c = glm::clamp(cover, 0.0f, 1.0f);
+  const float across = 1.0f - glm::clamp(up, 0.0f, 1.0f);
   return 1.0f - std::pow(1.0f - c, 1.0f + 2.0f * across * across * across);
 }
 
@@ -522,7 +638,7 @@ glm::vec3 PhysicalSky::cloudBase(const glm::vec3& light,
   // estimate for cloud's strongly forward scattering).
   const float through = 1.0f / (1.0f + 0.25f * cloudThickness(clouds));
   const float up = glm::length(toLight) > 1e-6f
-                       ? std::max(glm::normalize(toLight).z, 0.0f)
+                       ? glm::max(glm::normalize(toLight).z, 0.0f)
                        : 0.0f;
   return (light * up + skyAbove) * through;
 }
@@ -530,7 +646,7 @@ glm::vec3 PhysicalSky::cloudBase(const glm::vec3& light,
 float PhysicalSky::cloudSides(float cover, float lightUp)
 {
   const float low = 1.0f - glm::smoothstep(0.0f, 0.35f, lightUp);
-  return (1.0f - 0.8f * std::clamp(cover, 0.0f, 1.0f)) * (0.25f + 0.5f * low);
+  return (1.0f - 0.8f * glm::clamp(cover, 0.0f, 1.0f)) * (0.25f + 0.5f * low);
 }
 
 SkyIrradiance PhysicalSky::irradiance(const glm::vec3& toSun,
@@ -541,7 +657,7 @@ SkyIrradiance PhysicalSky::irradiance(const glm::vec3& toSun,
   const glm::vec3 ground = groundRadiance(sun, night, clouds);
   // Clouds, on average: their undersides over as much of each direction as
   // they cover, the sky between them paler.
-  const float cover = std::clamp(clouds.cover, 0.0f, 1.0f);
+  const float cover = glm::clamp(clouds.cover, 0.0f, 1.0f);
   glm::vec3 cloud(0.0f);
 
   if (cover > 0.0f)
@@ -614,9 +730,9 @@ SkyIrradiance PhysicalSky::irradiance(const glm::vec3& toSun,
     const float bounced = 0.6f * m_settings.groundAlbedo * reflected;
     const float sky = luminance(out.at(glm::vec3(0.0f, 0.0f, 1.0f)));
     const float direct =
-        luminance(sunLight(sun)) * std::max(sun.z, 0.0f) * clearSky(cover);
+        luminance(sunLight(sun)) * glm::max(sun.z, 0.0f) * clearSky(cover);
     const float extra = (sky + direct) * bounced / (1.0f - bounced);
-    const float scale = 1.0f + closed * day * extra / std::max(sky, 1e-6f);
+    const float scale = 1.0f + closed * day * extra / glm::max(sky, 1e-6f);
 
     for (glm::vec3& coefficient : out.coefficients)
       coefficient *= scale;
@@ -625,44 +741,36 @@ SkyIrradiance PhysicalSky::irradiance(const glm::vec3& toSun,
   return out;
 }
 
-float PhysicalSky::lampScale(float adapted) const
+float PhysicalSky::lampContrast(const glm::vec3& groundLight) const
 {
-  return std::clamp(adapted / mostAdaptation(), 0.0f, 1.0f);
+  const float light = 0.2126f * groundLight.r + 0.7152f * groundLight.g +
+                      0.0722f * groundLight.b;
+  return m_settings.lampLight / glm::max(light, m_settings.lampLight);
 }
 
-float PhysicalSky::lampShadow(float intensity, float lampScale)
+float PhysicalSky::lampShadow(float intensity, float contrast)
 {
-  const float t = std::clamp((intensity * lampScale - kLampShadowFrom) /
-                                 (kLampShadowFull - kLampShadowFrom),
-                             0.0f,
-                             1.0f);
-  return t * t * (3.0f - 2.0f * t);
-}
-
-float PhysicalSky::mostAdaptation() const
-{
-  // Adapted to (next to) no light at all.
-  return adaptation(
-      glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0.0f), glm::vec3(0.0f));
+  return glm::smoothstep(
+      kLampShadowFrom, kLampShadowFull, intensity * contrast);
 }
 
 std::vector<glm::vec2> brdfTable(int size)
 {
-  size = std::max(size, 2);
+  size = glm::max(size, 2);
   constexpr uint32_t SAMPLES = 256;
   std::vector<glm::vec2> out(std::size_t(size) * size);
 
   for (int y = 0; y < size; ++y)
   {
     const float roughness =
-        std::max((static_cast<float>(y) + 0.5f) / size, 0.02f);
+        glm::max((static_cast<float>(y) + 0.5f) / size, 0.02f);
     const float a = roughness * roughness;
     const float k = a * 0.5f; // Schlick-GGX for image-based light
 
     for (int x = 0; x < size; ++x)
     {
       const float ndotv =
-          std::max((static_cast<float>(x) + 0.5f) / size, 1e-3f);
+          glm::max((static_cast<float>(x) + 0.5f) / size, 1e-3f);
       const glm::vec3 view(std::sqrt(1.0f - ndotv * ndotv), 0.0f, ndotv);
       float scale = 0.0f;
       float bias = 0.0f;
@@ -690,11 +798,11 @@ std::vector<glm::vec2> brdfTable(int size)
         if (ndotl <= 0.0f)
           continue;
 
-        const float ndoth = std::max(half.z, 0.0f);
-        const float vdoth = std::max(glm::dot(view, half), 0.0f);
+        const float ndoth = glm::max(half.z, 0.0f);
+        const float vdoth = glm::max(glm::dot(view, half), 0.0f);
         const float g = (ndotl / (ndotl * (1.0f - k) + k)) *
                         (ndotv / (ndotv * (1.0f - k) + k));
-        const float visibility = g * vdoth / std::max(ndoth * ndotv, 1e-6f);
+        const float visibility = g * vdoth / glm::max(ndoth * ndotv, 1e-6f);
         const float fresnel = std::pow(1.0f - vdoth, 5.0f);
         scale += (1.0f - fresnel) * visibility;
         bias += fresnel * visibility;

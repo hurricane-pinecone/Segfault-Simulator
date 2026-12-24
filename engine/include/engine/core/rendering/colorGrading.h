@@ -44,7 +44,8 @@ std::optional<ToneMapper> toneMapperFromName(std::string_view name);
  * the colourist's controls. Applied in this order to the scene's light (bloom
  * added): exposure, white balance, contrast and saturation (on the light,
  * before tone mapping), the tone mapper, then lift / gamma / gain and the
- * vignette (on what the screen shows). The defaults change nothing.
+ * vignette (on what the screen shows). With a tone mapper, the picture is
+ * dithered too, so smooth skies don't band. The defaults change nothing.
  *
  * @param toneMapper  see ToneMapper
  * @param exposure    in stops (EV): +1 doubles the light, -1 halves it
@@ -64,11 +65,22 @@ std::optional<ToneMapper> toneMapperFromName(std::string_view name);
  *                    (or a camera) do: brightening a dim view and darkening a
  *                    bright one toward `exposureTarget`, by at most
  *                    `exposureBrighten` / `exposureDarken` stops, easing there
- *                    at about `exposureSpeed` stops a second. On top of a
- *                    physical sky's own adaptation to dusk and night (keep
- *                    exposureBrighten small to keep nights dark)
+ *                    at about `exposureSpeed` stops a second. Under a
+ *                    physical sky it's what makes dusk and night, far dimmer
+ *                    than day, light enough to see by
  * @param exposureTarget the average brightness it aims for, in stops from
  *                    mid-grey (0.18)
+ * @param exposureAdaptation how much of a dim view's darkness it makes up for:
+ *                    1 all of it, a grey day as bright as a sunny one; less
+ *                    and dim days look dim, 0 it never brightens
+ * @param exposureDarken the most it darkens a bright view, in stops
+ * @param exposureBrighten the most it brightens a dim one, in stops: what
+ *                    keeps nights dark
+ * @param exposureIgnoreDark how much of the view, its darkest, doesn't count
+ *                    (0..1), so a black corner doesn't sway it
+ * @param exposureIgnoreBright how much, its brightest, doesn't (0..1): the
+ *                    sun's disk, a lamp
+ * @param exposureSpeed how fast it follows, about stops a second
  */
 struct ColorGrading
 {
@@ -97,8 +109,11 @@ struct ColorGrading
   float vignetteSoftness = 0.5f;
   bool autoExposure = false;
   float exposureTarget = 0.0f;
-  float exposureDarken = 1.5f;
-  float exposureBrighten = 0.5f;
+  float exposureAdaptation = 0.8f;
+  float exposureDarken = 2.0f;
+  float exposureBrighten = 3.0f;
+  float exposureIgnoreDark = 0.1f;
+  float exposureIgnoreBright = 0.1f;
   float exposureSpeed = 1.5f;
 };
 

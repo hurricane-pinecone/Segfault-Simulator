@@ -15,8 +15,12 @@ source:
   clouds' helpers), `meshSurface.wgsl` (what a surface gives the passes), then
   the material's surface (`meshStandardSurface.wgsl`, `meshFoliageSurface.wgsl`,
   `meshTerrainSurface.wgsl`, or a material graph's compiled WGSL from
-  `graphSurface()`), then the pass (`litPass()`: `meshLit.wgsl`, `fog.wgsl`
-  and a vertex stage; the shadow, depth and point-shadow passes).
+  `graphSurface()`), then the pass (`litPass()`: `lightReach.wgsl`, `air.wgsl`,
+  `airSeen.wgsl`, `meshLit.wgsl` and a vertex stage; the shadow, depth and
+  point-shadow passes).
+- The grid of lit air near the camera (`airVolume.wgsl`) shares
+  `lightReach.wgsl` (what light gets to a place) and `air.wgsl` (how thick fog
+  is and how it scatters) with the lit pass, so the two always agree.
 - Grass, rain, the sky background, debug lines, post-processing and the
   compute passes (grass growth and culling, puddles) are composed the same
   way, each from the files it needs.

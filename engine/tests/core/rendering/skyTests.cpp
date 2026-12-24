@@ -55,8 +55,9 @@ int main()
     sky.groundAlbedo = 0.2f;
     sky.sunSize = 2.0f;
     sky.intensity = 1.25f;
+    sky.lampLight = 0.25f;
+    sky.airScale = 8.0f;
     sky.nightBrightness = 0.5f;
-    sky.adaptation = 0.8f;
     CHECK(SkySettings::fromJson(sky.toJson()) == sky);
     CHECK(sky.toJson()["model"] == "physical");
     // Missing keys keep the defaults given; an unknown model keeps its.
@@ -254,45 +255,44 @@ int main()
     CHECK(luminance(night.at({0, 0, 1})) < 0.01f);
   }
 
-  TEST("eyes should adapt to a dim sky by a share of the stops it's dimmer, "
-       "up to three, and not at all by day")
+  TEST("light scattered more than once should be a small, even share by day, "
+       "bluer than the sun's, and none at night")
   {
-    const auto adapted = [](const PhysicalSky& model, float degrees)
-    {
-      const glm::vec3 sun = sunAt(degrees);
-      return model.adaptation(
-          sun, model.sunLight(sun), model.irradiance(sun).at({0, 0, 1}));
-    };
-    CHECK(testing::approx(adapted(sky, 60.0f), 1.0f, 0.05f));
-    const float dusk = adapted(sky, 4.0f);
-    const float night = adapted(sky, -20.0f);
-    CHECK(dusk > 1.3f && dusk < night);
-    CHECK(testing::approx(night, 8.0f, 1e-3f) || night < 8.0f);
-    SkySettings fixed;
-    fixed.adaptation = 0.0f;
-    CHECK(adapted(PhysicalSky(fixed), -20.0f) == 1.0f);
+    CHECK(sky.multipleScatteringTable().size() ==
+          std::size_t(PhysicalSky::kMultipleAngles) *
+              PhysicalSky::kMultipleHeights);
+    const glm::vec3 noon = sky.multipleScattering(0.1f, 1.0f);
+    const glm::vec3 low = sky.multipleScattering(0.1f, 0.1f);
+    const glm::vec3 night = sky.multipleScattering(0.1f, -0.5f);
+    // Once-scattered light is an even share of 1 / 4 pi (0.08) at most.
+    CHECK(luminance(noon) > 0.005f && luminance(noon) < 0.08f);
+    CHECK(noon.b > noon.r);
+    CHECK(luminance(low) < luminance(noon));
+    CHECK(luminance(night) < luminance(noon) * 0.01f);
+
+    // A brighter ground sends more back up into the air.
+    SkySettings snow;
+    snow.groundAlbedo = 0.9f;
+    CHECK(luminance(PhysicalSky(snow).multipleScattering(0.1f, 1.0f)) >
+          luminance(noon) * 1.1f);
   }
 
-  TEST("lamps should look as bright as they are at night, and dimmer as eyes "
-       "adapt to daylight; their shadows only once they show")
+  TEST("lamps should be drowned out by day and stand out at night; their "
+       "shadows only once they show")
   {
-    const auto lamps = [](const PhysicalSky& model, float degrees)
+    const auto contrast = [&](float degrees)
     {
       const glm::vec3 sun = sunAt(degrees);
-      return model.lampScale(model.adaptation(
-          sun, model.sunLight(sun), model.irradiance(sun).at({0, 0, 1})));
+      return sky.lampContrast(sky.sunLight(sun) * glm::max(sun.z, 0.0f) +
+                              sky.irradiance(sun).at({0, 0, 1}));
     };
-    CHECK(testing::approx(sky.mostAdaptation(), PhysicalSky::kMostAdaptation));
-    CHECK(testing::approx(sky.lampScale(PhysicalSky::kMostAdaptation), 1.0f));
-    CHECK(testing::approx(lamps(sky, 60.0f), 0.125f, 0.01f));
-    CHECK(lamps(sky, 4.0f) > lamps(sky, 60.0f));
-    CHECK(lamps(sky, -20.0f) > lamps(sky, 4.0f));
-    // Eyes that don't adapt see lamps as they are, day and night.
-    SkySettings fixed;
-    fixed.adaptation = 0.0f;
-    const PhysicalSky still(fixed);
-    CHECK(still.mostAdaptation() == 1.0f);
-    CHECK(lamps(still, 60.0f) == 1.0f);
+    CHECK(contrast(60.0f) > 0.1f && contrast(60.0f) < 0.2f);
+    CHECK(contrast(4.0f) > contrast(60.0f));
+    CHECK(contrast(-20.0f) == 1.0f);
+
+    SkySettings strong;
+    strong.lampLight = 0.5f;
+    CHECK(PhysicalSky(strong).lampContrast(glm::vec3(1.0f)) == 0.5f);
 
     CHECK(PhysicalSky::lampShadow(1.0f, 0.125f) == 0.0f);
     CHECK(PhysicalSky::lampShadow(1.0f, 1.0f) == 1.0f);

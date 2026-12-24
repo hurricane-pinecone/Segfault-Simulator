@@ -57,7 +57,7 @@ Every graph ends in one **Material Output** node. Its inputs are the surface:
 | Metallic | 0 for paint, wood and plastic; 1 for bare metal |
 | Roughness | 0 is mirror-smooth; 1 is matte |
 | Normal | Which way the surface faces, for bumps: link a Normal Map node here |
-| Emission | Light the surface gives off, unaffected by the scene's lighting (glows, screens). It lights the things around it too, more strongly the brighter it glows and farther the more of it there is (see [Emission lights](../../runtime/rendering/meshes-and-lighting/index.md#emission-lights)). Above 1 (brighter than white) it also blooms. |
+| Emission | Light the surface gives off, unaffected by the scene's lighting (glows, screens). It lights the things around it too, more strongly the brighter it glows and farther the more of it there is (see [Emission lights](../../runtime/rendering/meshes-and-lighting/index.md#emission-lights)). Well above 1 (brighter than white) it shows a glow around it (bloom). |
 | Alpha Clip | For cut-out materials: parts with less Alpha than this aren't drawn |
 | Bloom | How much of its light blooms (1). 0 never blooms, however bright; above 1 blooms more than its brightness alone would. The camera sets how bloom looks. |
 

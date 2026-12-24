@@ -1,15 +1,15 @@
 // A physical sky's reflections (after skyCommon.wgsl): fs_radiance renders
 // the sky, seen from the ground, into an octahedral texture (the background
-// and the lit pass's haze read it); fs_clouds draws its clouds over it into
+// and the air of the lit pass read it); fs_clouds draws its clouds over it into
 // another; fs_prefilter blurs that into each mip of the reflections the lit
 // pass reads, sharp to rough (GGX, importance sampled). Each draws one
 // full-screen triangle.
 //
 // The atmosphere is PhysicalSky's (sky.cpp), worked out the same way, so what
 // the CPU's diffuse light and sun see is what's drawn: single scattering by
-// air (Rayleigh) and haze (Mie) with ozone absorbing, an isotropic share for
-// light scattered more than once, the ground's light below the horizon, and
-// the night glow on top. Lengths in kilometres.
+// air (Rayleigh) and haze (Mie) with ozone absorbing, the light scattered more
+// than once from its table, the ground's light below the horizon, and the
+// night glow on top. Lengths in kilometres.
 
 struct Sky {
   toSun: vec4f,    // xyz toward the sun (unit), w the solar irradiance
@@ -18,7 +18,7 @@ struct Sky {
   ozone: vec4f,    // rgb absorption per km at its densest
   ground: vec4f,   // rgb what the ground reflects
   night: vec4f,    // rgb the night glow at the zenith
-  planet: vec4f,   // x ground radius, y top of the air, z the viewer's altitude, w multiple scattering's share
+  planet: vec4f,   // x ground radius, y top of the air, z the viewer's altitude
   clouds: vec4f,       // xy the viewer's place in the clouds' pattern (km), z cover, w darkness
   cloudLight: vec4f,   // rgb the light on their tops, w their altitude (km)
   cloudBase: vec4f,    // rgb their undersides, lit through
@@ -34,11 +34,15 @@ struct SkyPass {
 @group(0) @binding(1) var source: texture_2d<f32>;
 @group(0) @binding(2) var linearClamp: sampler;
 @group(0) @binding(3) var<uniform> skyPass: SkyPass;
+// The multiple scattering table (fs_radiance's).
+@group(0) @binding(4) var multipleTable: texture_2d<f32>;
 
 const PI: f32 = 3.14159265;
 const VIEW_SAMPLES: i32 = 24;      // PhysicalSky::kViewSamples
 const TABLE_ANGLES: f32 = 128.0;   // PhysicalSky::kTransmittanceAngles
 const TABLE_HEIGHTS: f32 = 32.0;   // PhysicalSky::kTransmittanceHeights
+const MULTIPLE_ANGLES: f32 = 32.0;  // PhysicalSky::kMultipleAngles
+const MULTIPLE_HEIGHTS: f32 = 16.0; // PhysicalSky::kMultipleHeights
 
 struct Varyings {
   @builtin(position) position: vec4f,
@@ -54,16 +58,27 @@ fn vs_main(@builtin(vertex_index) index: u32) -> Varyings {
   return out;
 }
 
-// How much light gets through from `altitude` along `cosZenith` to space
-// (PhysicalSky::transmittance).
-fn transmittance(altitude: f32, cosZenith: f32) -> vec3f {
+// Where (altitude, cosZenith) lands in one of the sky's tables, `size` texels.
+fn tableUv(altitude: f32, cosZenith: f32, size: vec2f) -> vec2f {
   let top = sky.planet.y - sky.planet.x;
   let v = sqrt(clamp(altitude / top, 0.0, 1.0));
   let c = clamp(cosZenith, -1.0, 1.0);
   let u = 0.5 * (sign(c) * sqrt(abs(c)) + 1.0);
-  let uv = vec2f((u * (TABLE_ANGLES - 1.0) + 0.5) / TABLE_ANGLES,
-                 (v * (TABLE_HEIGHTS - 1.0) + 0.5) / TABLE_HEIGHTS);
+  return (vec2f(u, v) * (size - 1.0) + 0.5) / size;
+}
+
+// How much light gets through from `altitude` along `cosZenith` to space
+// (PhysicalSky::transmittance).
+fn transmittance(altitude: f32, cosZenith: f32) -> vec3f {
+  let uv = tableUv(altitude, cosZenith, vec2f(TABLE_ANGLES, TABLE_HEIGHTS));
   return textureSampleLevel(source, linearClamp, uv, 0.0).rgb;
+}
+
+// The light scattered more than once that reaches `altitude`, the sun
+// `cosZenith` from straight up (PhysicalSky::multipleScattering).
+fn multipleScattering(altitude: f32, cosZenith: f32) -> vec3f {
+  let uv = tableUv(altitude, cosZenith, vec2f(MULTIPLE_ANGLES, MULTIPLE_HEIGHTS));
+  return textureSampleLevel(multipleTable, linearClamp, uv, 0.0).rgb;
 }
 
 fn ozoneDensity(altitude: f32) -> f32 {
@@ -125,8 +140,8 @@ fn skyRadiance(direction: vec3f) -> vec3f {
     let scatterR = sky.rayleigh.rgb * densityR;
     let scatterM = vec3f(sky.mie.x * densityM);
     let single = scatterR * phaseR + scatterM * phaseM;
-    let multiple = (scatterR + scatterM) * sky.planet.w;
-    light += throughView * throughSun * (single + multiple) * dt;
+    let multiple = (scatterR + scatterM) * multipleScattering(h, sunCos);
+    light += throughView * (throughSun * single + multiple) * dt;
   }
   light *= sky.toSun.w;
   if (hitsGround) {

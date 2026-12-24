@@ -9,7 +9,6 @@
 #include <glm/glm/ext/vector_float4.hpp>
 #include <glm/glm/geometric.hpp>
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -41,7 +40,7 @@ glm::mat4 fitSunShadow(const glm::vec3& sunDirection,
   // The covered region then only ever shifts by whole texels.
   const glm::mat4 viewProjection = projection * view;
   const float texelsPerUnit =
-      static_cast<float>(std::max(resolution, 1u)) * 0.5f;
+      static_cast<float>(glm::max(resolution, 1u)) * 0.5f;
   const glm::vec4 origin = viewProjection * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
   const glm::vec2 originTexels = glm::vec2(origin) * texelsPerUnit;
   const glm::vec2 offset =
@@ -57,10 +56,10 @@ glm::mat4 fitSunShadow(const glm::vec3& sunDirection,
 std::array<float, kMaxShadowCascades + 1>
 cascadeSplits(uint32_t count, float nearPlane, float farPlane, float lambda)
 {
-  count = std::clamp(count, 1u, kMaxShadowCascades);
-  const float n = std::max(nearPlane, 1e-3f);
-  const float f = std::max(farPlane, n * 1.001f);
-  const float blend = std::clamp(lambda, 0.0f, 1.0f);
+  count = glm::clamp(count, 1u, kMaxShadowCascades);
+  const float n = glm::max(nearPlane, 1e-3f);
+  const float f = glm::max(farPlane, n * 1.001f);
+  const float blend = glm::clamp(lambda, 0.0f, 1.0f);
   std::array<float, kMaxShadowCascades + 1> splits{};
   splits.fill(f);
   splits[0] = n;
@@ -80,7 +79,7 @@ glm::vec2
 cascadeSphere(const CascadeView& view, float splitNear, float splitFar)
 {
   const float n = splitNear;
-  const float f = std::max(splitFar, n);
+  const float f = glm::max(splitFar, n);
 
   if (!view.perspective)
   {
@@ -95,9 +94,9 @@ cascadeSphere(const CascadeView& view, float splitNear, float splitFar)
   // far; past the far plane, the far corners' circle bounds it all.
   const float t2 = view.halfExtent.x * view.halfExtent.x +
                    view.halfExtent.y * view.halfExtent.y;
-  const float center = std::min(0.5f * (f + n) * (1.0f + t2), f);
+  const float center = glm::min(0.5f * (f + n) * (1.0f + t2), f);
   const float radius =
-      std::max(std::sqrt((f - center) * (f - center) + f * f * t2),
+      glm::max(std::sqrt((f - center) * (f - center) + f * f * t2),
                std::sqrt((center - n) * (center - n) + n * n * t2));
   return {center, radius};
 }
@@ -111,7 +110,7 @@ SunCascade fitSunCascade(const glm::vec3& sunDirection,
   const glm::vec3 toSun = glm::normalize(sunDirection);
   const glm::vec3 up = std::abs(toSun.z) > 0.99f ? glm::vec3(0.0f, 1.0f, 0.0f)
                                                  : glm::vec3(0.0f, 0.0f, 1.0f);
-  const float reach = std::max(casterReach, radius);
+  const float reach = glm::max(casterReach, radius);
   const glm::vec3 eye = center + toSun * (radius + reach);
   const float depth = 2.0f * radius + reach;
   const glm::mat4 view = glm::lookAtRH(eye, center, up);
@@ -121,7 +120,7 @@ SunCascade fitSunCascade(const glm::vec3& sunDirection,
   // Snapped as fitSunShadow's: the world origin on a texel corner.
   const glm::mat4 viewProjection = projection * view;
   const float texelsPerUnit =
-      static_cast<float>(std::max(resolution, 1u)) * 0.5f;
+      static_cast<float>(glm::max(resolution, 1u)) * 0.5f;
   const glm::vec4 origin = viewProjection * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
   const glm::vec2 originTexels = glm::vec2(origin) * texelsPerUnit;
   const glm::vec2 offset =
@@ -147,14 +146,14 @@ SunCascades fitSunCascades(const glm::vec3& sunDirection,
                            uint32_t resolution)
 {
   SunCascades out;
-  out.count = std::clamp(count, 1u, kMaxShadowCascades);
+  out.count = glm::clamp(count, 1u, kMaxShadowCascades);
   const float farPlane =
-      std::min(std::max(maxDistance, view.nearPlane * 2.0f), view.farPlane);
+      glm::min(glm::max(maxDistance, view.nearPlane * 2.0f), view.farPlane);
   const std::array<float, kMaxShadowCascades + 1> splits =
       cascadeSplits(out.count, view.nearPlane, farPlane, lambda);
   // Casters as far toward the sun as the shadows reach still cast into the
   // nearest cascades.
-  const float reach = std::max(farPlane * 0.5f, 20.0f);
+  const float reach = glm::max(farPlane * 0.5f, 20.0f);
 
   for (uint32_t i = 0; i < out.count; ++i)
   {
@@ -202,8 +201,8 @@ glm::mat4 cascadeBounds(const glm::vec3& sunDirection,
     // Its eye is depthRange - radius before its centre; its far side,
     // radius past it (the view looks down -z).
     nearest =
-        std::min(nearest, -center.z - (cascade.depthRange - cascade.radius));
-    farthest = std::max(farthest, -center.z + cascade.radius);
+        glm::min(nearest, -center.z - (cascade.depthRange - cascade.radius));
+    farthest = glm::max(farthest, -center.z + cascade.radius);
   }
 
   return glm::orthoRH_ZO(low.x, high.x, low.y, high.y, nearest, farthest) *

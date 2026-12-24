@@ -60,16 +60,20 @@ inline std::string skyPasses()
 inline std::string skyBackground()
 {
   return std::string(meshCommonWgsl) + std::string(skyCommonWgsl) +
-         std::string(skyBackgroundWgsl) + std::string(fogWgsl);
+         std::string(airWgsl) + std::string(airSeenWgsl) +
+         std::string(skyBackgroundWgsl);
 }
 
 /**
- * The lit pass's lighting (meshLit.wgsl, with height fog), then its vertex
- * stage: meshLitVertex.wgsl's for meshes, meshGrass.wgsl's for grass.
+ * The lit pass's lighting (meshLit.wgsl, with what light reaches a point and
+ * the air it's seen through), then its vertex stage: meshLitVertex.wgsl's for
+ * meshes, meshGrass.wgsl's for grass.
  */
 inline std::string litPass(std::string_view vertex)
 {
-  return std::string(meshLitWgsl) + std::string(fogWgsl) + std::string(vertex);
+  return std::string(airWgsl) + std::string(airSeenWgsl) +
+         std::string(lightReachWgsl) + std::string(meshLitWgsl) +
+         std::string(vertex);
 }
 
 /** Grass's lit vertex stage (for litPass()): its blades, and its ground. */
@@ -117,6 +121,14 @@ inline std::string debugLinePass()
 {
   return std::string(meshCommonWgsl) + std::string(skyCommonWgsl) +
          std::string(debugLinesWgsl);
+}
+
+/** The passes lighting the air near the camera (airVolume.wgsl). */
+inline std::string airVolumePasses()
+{
+  return std::string(meshCommonWgsl) + std::string(skyCommonWgsl) +
+         std::string(airWgsl) + std::string(lightReachWgsl) +
+         std::string(airVolumeWgsl);
 }
 
 /** The standard surface's WGSL (for materials without a graph). */

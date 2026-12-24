@@ -79,10 +79,9 @@ struct FrameSky
   SkyIrradiance irradiance;
   glm::vec3 groundLight{0.0f}; // PhysicalSky::groundRadiance()
   glm::vec3 scale{1.0f};       // a visual style's on the sky (its skyScale())
-  float adaptation = 1.0f;     // eyes adapted: x the sky's light (see
-                               // PhysicalSky::adaptation)
-  float lampScale = 1.0f;      // what lamps (point lights, emission) look
-                               // like to those eyes (PhysicalSky::lampScale)
+  float lampContrast = 1.0f;   // how a lamp of intensity 1 compares with
+                               // the light around it
+                               // (PhysicalSky::lampContrast)
   float night = 1.0f;          // x its night glow (the moon brightens it)
   // The moon's disk: toward it (unit; below the horizon, not drawn), how
   // much of it is lit (0 new .. 1 full), and how overcast it is (0..1).
@@ -92,7 +91,7 @@ struct FrameSky
   bool moonLit = false; // the moon is the frame's light (see above)
   // The clouds' light (none drawn while cloudCover is 0): what lights their
   // tops (the sun's at their height, or the moon's) and their undersides
-  // lit through (PhysicalSky::cloudBase), neither adapted; and how heavy
+  // lit through (PhysicalSky::cloudBase); and how heavy
   // they are (Clouds::darkness).
   glm::vec3 cloudLight{0.0f};
   glm::vec3 cloudBase{0.0f};
@@ -102,7 +101,7 @@ struct FrameSky
 
 /**
  * A frame's lightning (see LightningComponent): its brightest strike's light,
- * as it flashes now (not adapted: the backend adapts it as the sky's), under
+ * as it flashes now, under
  * a physical sky. `active` while any strike is still going (afterimages
  * too): auto exposure holds while it is, so a flash brightens the scene.
  */
@@ -169,7 +168,6 @@ struct FrameParams
   // things sway in it (windSway(); 0 without one).
   Wind wind;
   float sway = 0.0f;
-  HazeSettings haze;
   // How hard it's raining (the scene's Rain, 0..1), and how far the clouds
   // have drifted on the wind (km, within kCloudPeriod).
   float rainfall = 0.0f;
@@ -184,9 +182,10 @@ struct FrameParams
   glm::vec2 rainDrift{0.0f};
   glm::vec2 rainWind{0.0f};
   FrameLightning lightning;
-  // Height fog (on: in haze's place), ambient occlusion and contact shadows
-  // (all off: none).
+  // Height fog and how thick it is (the scene's Fog),
+  // ambient occlusion and contact shadows (all off: none).
   FogSettings fog;
+  float fogDensity = 0.0f;
   AmbientOcclusionSettings ambientOcclusion;
   ContactShadowSettings contactShadows;
   // Temporal anti-aliasing: the camera jittered a fraction of a pixel each

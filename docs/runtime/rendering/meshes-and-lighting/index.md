@@ -1,7 +1,7 @@
 # Meshes, materials & lighting
 
 What the renderer draws and how it lights it: meshes and their materials, the
-camera, the sun and point lights, shadows, bloom, depth of field, haze and
+camera, the sun and point lights, shadows, bloom, depth of field, fog and
 grass. It's the same in every [style](../styles/index.md): a flat or
 isometric game's sprites, particles and voxel terrain are meshes too, lit by
 the same lights, so the lighting, shadows and effects here apply to them as
@@ -543,9 +543,9 @@ eye.addComponent<sfs::CameraComponent>();
 | `orthoHeight` | Visible world height (orthographic) |
 | `zoom` | Magnification on top of the projection (2: everything twice as big) |
 | `nearPlane`, `farPlane` | The visible depth range |
-| `focusDistance` | How far ahead the camera's attention is. The sun's shadows are sharpest there, and when there are too many point lights, the ones nearest it are kept. |
-| `bloom` and `bloomIntensity`, `bloomThreshold`, `bloomSoftness`, `bloomRadius` | The camera's [bloom](#bloom) |
-| `depthOfField` and `focusRange`, `focusBlur`, `focusHyperfocal` | The camera's [depth of field](#depth-of-field) |
+| `focusDistance` | How far ahead the camera's attention is. With one shadow map the sun's shadows are centred there; when there are too many point lights, the ones nearest it are kept. |
+| `bloom` and `bloomIntensity`, `bloomRadius` | The camera's [bloom](#bloom) |
+| `depthOfField` and `fStop`, `sensorHeight`, `maxBlur` | The camera's [depth of field](#depth-of-field) |
 
 Roll is ignored, so the view stays level.
 
@@ -580,7 +580,7 @@ a day/night cycle and a storm).
 | | `color` | Its tint |
 | | `intensity` | How much surfaces facing it brighten over ambient (a full moon's is about 0.12) |
 | `AmbientLighting` | `intensity` | Base brightness |
-| | `skyColor` | The sky's colour: the background, what haze and shiny things show |
+| | `skyColor` | The sky's colour: the background, what fog and shiny things show |
 | `Clouds` | `cover` | How overcast it is (0..1): dims the directional light and softens shadows. A physical sky draws the clouds (see [Clouds and rain](#clouds-and-rain)). |
 | | `darkness` | How heavy the clouds are: white fair-weather cloud (0) to dark rain cloud (1) |
 | `Rain` | `intensity` | How hard it's raining (0..1; see [Rain](#rain)) |
@@ -750,11 +750,11 @@ mirror beside a lava pool reflects the lava's glow, not specks of light.
 
 ### Bloom
 
-Lit surfaces never go brighter than white (unless a
-[tone mapper](../visual-styles/index.md#tone-mapping-and-grading) is on),
-but emission can. A material whose
-emission goes above 1 glows past its edges onto what's around it, as bright
-lights do through a real lens. Ordinary surfaces don't bloom at all.
+A lens scatters a little of all the light through it, so bright things glow past
+their edges. Bloom does the same: it takes a small share of the picture's light
+and spreads it wide and soft around where it came from. It adds no light, so
+only what's far brighter than what's around it shows a glow: a lamp at night, a
+glint, a material whose emission goes well above 1.
 
 A single very bright pixel (a glint on something thinner than a pixel)
 counts for less as bloom is gathered (Karis's average over its first
@@ -770,11 +770,9 @@ freely. A scene without a camera entity uses `setBloomSettings(BloomSettings)`.
 
 | Field | Meaning |
 | --- | --- |
-| `bloom` | Whether bright light blooms |
-| `bloomIntensity` | How strong the glow is (0.6) |
-| `bloomThreshold` | How bright light must be to bloom (1, white) |
-| `bloomSoftness` | How gently it eases in above the threshold (0.5) |
-| `bloomRadius` | How far the glow spreads (1) |
+| `bloom` | Whether light blooms |
+| `bloomIntensity` | How much of the light spreads, 0..1 (0.04, about a clean lens's; a tenth or more is a strong glow) |
+| `bloomRadius` | How far it spreads (1) |
 
 How much each object blooms is up to the object: how bright its emission is,
 times its material's **Bloom** (the Material Output's input, 1 by default). At
@@ -789,10 +787,10 @@ ends, and everything after it works on the resolved picture. Depth of field
 reads each pixel's first depth sample.
 
 The scene draws into an HDR texture, and beside it the light that blooms (its
-colour x each material's Bloom). Bloom then takes the part of that above the
-threshold and halves it down a chain of textures, up to six. It adds each one
-back onto the next size up, which spreads the glow wide and soft. Finally the
-scene and the glow are added together and
+colour x each material's Bloom). Bloom halves that down a chain of textures, up
+to six, then mixes each one back into the next size up, which spreads the light
+wide and soft without brightening it. Finally the scene takes `bloomIntensity` of
+its light from there and is
 [graded](../visual-styles/index.md#tone-mapping-and-grading) (by default only
 clamped at white) into the target.
 
@@ -811,51 +809,47 @@ entity has none.
 | Field | Meaning |
 | --- | --- |
 | `depthOfField` | Whether to blur at all |
-| `focusRange` | How deep the sharp part around the focus is, in world units (10) |
-| `focusBlur` | How blurred the farthest and nearest things get (1) |
-| `focusHyperfocal` | The lens's hyperfocal distance, in world units: focused this far or farther, everything beyond the focus is sharp (80; 0: only `focusRange`) |
+| `fStop` | How wide the lens opens, its f-number: 1.4 wide open, 2.8, 5.6, 16 nearly all sharp (2.8) |
+| `sensorHeight` | How high the camera's sensor is, mm: 24 full frame; a smaller one keeps more sharp (24) |
+| `maxBlur` | The widest anything is blurred, across, as a share of the view's height (0.067) |
 
-Depth of field is off on wgpu's OpenGL fallback. Blur grows with distance
-beyond the sharp range. It's full one and a half focus
-distances past it, and grows by as much toward the camera.
+It's a real lens's blur, worked out from the camera. The lens is a thin one in
+front of a sensor `sensorHeight` high, its focal length what gives the
+camera's field of view (28 mm at 46 degrees, full frame), and a world unit is a metre.
+Focused at `s`, a point at distance `d` spreads over a disc
+`opening x focal length / (s - focal length) x |d - s| / d` wide on the sensor,
+the opening being the focal length over `fStop`. So:
 
-The sharp part also deepens as the focus moves off, as through a real lens.
-A thin lens's blur at distance `d`, focused at `s`, goes as
-`aperture × |d − s| / d`, which is `focusHyperfocal × |1/s − 1/d|` in shares
-of the most that still looks sharp. Each pixel takes the lesser of that blur
-and the sharp range's. Close up, where a real lens keeps very little sharp,
-`focusRange` still is. Zoomed out to an overview, most of the landscape is
-sharp; focused `focusHyperfocal` away or farther, all of it is out to the
-horizon. Raise `focusHyperfocal` to keep far views softer for longer.
+- Focused tens of metres off, everything from a few metres away to the horizon is
+  sharp, as in any photograph of a landscape.
+- Focused on something a few metres off, what's behind it softens.
+- A longer lens (a narrower field of view, or `zoom`), a lower `fStop` or a nearer
+  focus blurs more.
+
+An orthographic camera has no lens and blurs nothing, and depth of field is off
+on wgpu's OpenGL fallback.
 
 It runs between the lit pass and bloom (`postFocus.wgsl`), reading the depth
-buffer:
+buffer. What's behind the focus and what's before it are blurred apart, at half
+size:
 
-1. It halves the scene, and stores beside each pixel how blurred it is.
-2. It blurs that with a 32-tap disc as wide as each pixel's blur. Taps only
-   count where their own blur reaches, so sharp things don't smear over
-   blurred ones.
-3. It mixes the result over the full-size scene, by each pixel's blur.
+1. It halves the scene, and stores beside each pixel how wide its disc is.
+2. It finds the widest near blur in each tile of that and the tiles in reach of it, so
+   a sharp pixel knows what may be blurred over it.
+3. It gathers the far blur, 48 taps over each pixel's own disc, counting only far
+   taps whose own blur reaches: what's behind never bleeds over a sharp edge in
+   front of it.
+4. It gathers the near blur, over the tile's widest, with how much of each pixel
+   it covers: what's in front does spread over what's behind it.
+5. It lays the two over the full-size scene. What's blurred by less than about a
+   pixel is left exactly as it was drawn.
 
-### Haze
-
-`setHazeSettings(HazeSettings)` sets the scene's haze, which Scene Settings
-shows as **Haze** and **Haze distance**. It's saved with the scene. Haze fades
-far things into the sky colour, as distance does outdoors, and hides where
-things stop being drawn, such as grass's draw distance. It's off by default.
-
-| Field | Meaning |
-| --- | --- |
-| `strength` | How hazed the farthest things get (0: none, 1: fully) |
-| `distance` | How far away things are half that hazed |
-
-It's applied as each surface is lit, so hazed things glow (bloom) less too.
+A very wide `maxBlur` (a tenth or more) shows the taps it's made of.
 
 ### Height fog, ambient occlusion and contact shadows
 
-`setFogSettings(FogSettings)` turns on exponential height fog (mist thicker low
-down, coloured by the sky and glowing toward the sun), which takes haze's
-place while it's on; `setAmbientOcclusionSettings(AmbientOcclusionSettings)`
+`setFogSettings(FogSettings)` turns on exponential height fog (mist, as thick as
+the scene's `sfs::Fog` says and thicker low down, lit by the sky, and by the sun and lamps where they reach it); `setAmbientOcclusionSettings(AmbientOcclusionSettings)`
 turns on screen-space ambient occlusion (the light from all around kept out of
 creases and the foot of walls; never the sun's or point lights');
 `setContactShadowSettings(ContactShadowSettings)` turns on screen-space contact
@@ -888,10 +882,10 @@ the stars. The more overcast it is, the flatter the light gets:
 - The sun's light dims, its shadows soften (up to 3x their softness), and
   only clouds' moving shadows take it where they pass.
 - The sky's light turns grey and even, and the blue between clouds pales.
-- Haze and fog take on the clouds' grey.
-- Eyes don't adapt to it the way they adapt to dusk (see the sky's
-  `adaptation`), so an overcast noon stays dull and a cloudy night stays
-  darker than a clear one.
+- Fog and the air far off take on the clouds' grey.
+- [Auto exposure](../visual-styles/index.md#tone-mapping-and-grading) makes up
+  for only some of it (`exposureAdaptation`), so an overcast noon looks dull,
+  and a cloudy night stays darker than a clear one.
 
 The background draws the clouds per pixel each frame as they drift. The sky's
 reflection textures redraw them each time they've drifted (or the camera's
@@ -916,7 +910,7 @@ While `rain` is above 0:
   field of drops sideways. Each is at least a pixel wide
   (thinner ones are drawn fainter). The sky lights them (brightest looking
   toward the sun), and so do the point lights around them. At night they're as
-  dark as the night is. They fade out about 40 m away and go into the haze, fog
+  dark as the night is. They fade out about 40 m away and go into the air, fog
   and veil like any surface.
 - **Splashes**: drops land on the ground ahead of the camera (more near it).
   Each throws up a small crown of droplets and a spreading ring, and lasts a
@@ -1026,7 +1020,7 @@ Under a physical sky a strike really emits light:
   background draws the glow on the clouds, mottled by their pattern. Surfaces
   reflect it where their reflection meets the cloud layer, cheaply (the
   reflection textures aren't redrawn), so puddles flash too. It lights the land
-  softly from above, the veil of rain and the haze, so distant strikes still
+  softly from above, the veil of rain and the fog, so distant strikes still
   flicker the landscape. Rain streaks catch both lights.
 - **Auto exposure holds** while any strike is going, so a flash brightens the
   scene and the dark between strikes stays as dark as it was.
@@ -1095,7 +1089,8 @@ With `cascades` of 2 to 4 (a 3D scene's), the sun's shadow covers the view
 from the camera out to `cascadeDistance` in slices, each with a map of its
 own (the same size as the one map, side by side in one atlas): small and
 sharp near the camera, bigger farther away. The slices split the view by the
-practical split scheme (`cascadeSplit` between logarithmic and even);
+practical split scheme (`cascadeSplit` between logarithmic and even), always at
+the same distances from the camera, so shadows don't change as it zooms;
 `cascadeSplits()`, `fitSunCascades()` (`engine/core/rendering/sunShadow.h`)
 work them out.
 
@@ -1124,7 +1119,7 @@ up to `pointLights` of them get shadows, the ones nearest what the camera
 looks at (counting how far they reach). The rest light without shadows that
 frame. A light that's off (intensity 0: a muzzle flash between shots) takes no
 place, so a flash can cast shadows and cost nothing while it's dark. Under a physical sky by day, a light too dim to see against daylight
-(its intensity x what eyes adapted to the day see lamps by, under 0.2) gets
+(its light against what the sun and the sky give the ground, under 0.2) gets
 none at all, and its shadow fades in as dusk falls (full by 0.4). On wgpu's OpenGL fallback there are no point-light shadows (see
 [Render backends](../backends/index.md#what-each-graphics-api-can-do)).
 
@@ -1362,13 +1357,14 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
     shape (its vertices slide onto the coarser strip's), so the step doesn't
     show. The cost follows what's on screen, not how big the field is.
 - **The ground:** before its blades, the grass draws its mesh again in the
-  grass material's colour (shaded as low down in the grass), blended over the
-  ground by `Coverage`, so the gaps between blades look like grass while a
-  bare path shows the ground's own material. As the blades thin out to none
-  (from `kGrassFadeFrom` of the draw distance to it), it takes on how they
-  look from afar instead (`fs_ground` in `meshGrass.wgsl`): their tone on
-  average, its normal turned toward the camera as theirs are, a grain fixed to
-  the world about a pixel fine, and the wind's gusts in step with theirs.
+  grass material's colour, blended over the ground by `Coverage`, so the gaps
+  between blades look like grass while a bare path shows the ground's own
+  material. At any distance it's as bright as the blades are together
+  (`fs_ground` in `meshGrass.wgsl`): their tone on average, its normal turned
+  toward the camera as theirs are. So however much of it shows between them
+  (more looking straight down, or from higher up), the field is as bright. As
+  the blades thin out to none, it also takes on a grain fixed to the world
+  about a pixel fine, and the wind's gusts in step with theirs.
   The grain fades out as pixels grow past 7 to 25 cm and the camera rises
   past 35 to 110 m. From high or far off it would look like paint run toward
   the camera. There the field is smooth colour, with gentle lighter, darker,
@@ -1442,13 +1438,16 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
   with it. It's turned square to the sun and drawn 1.6 times wider, so it
   doesn't vanish edge-on or flicker at the map's resolution. It's pushed back
   from the sun by about its width, so a blade isn't shadowed by itself, and it
-  thins out toward the end of the reach. `GrassComponent::castsShadows` turns
+  thins out toward the end of the reach. Past it the blades lose as much of the
+  sun as those shadows would take on average, worked out from the grass's
+  density, width and height and the sun's height (`sunThroughBlades()` in
+  `meshGrass.wgsl`), so no bright ring shows where they end. `GrassComponent::castsShadows` turns
   it off.
 - **Self-shadowing:** the blades are darker toward their roots, where the
   grass around them shuts out the sky's light and half the sun's. This uses
   `SurfaceIn::grass.w`, 0 on anything else, which takes from ambient
   occlusion and the sun's visibility in the lit pass. The ground drawn under
-  the blades counts as deep in the grass, a little less so far away. So a
+  the blades is shaded as they are together, at any distance. So a
   field reads as deep at any distance, past the reach of its shadows.
   `GrassComponent::selfShadow` sets how strong it is.
 
@@ -1465,7 +1464,7 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
 
 ## Debug settings
 
-`RenderSystem::settings()` exposes shadow, haze and projection controls as `ModuleSetting`s, so the debug panel shows them like any
+`RenderSystem::settings()` exposes shadow and projection controls as `ModuleSetting`s, so the debug panel shows them like any
 other system's settings. The environment variables below are
 [debug features](../debug-drawing/index.md#debug-features): they work in the
 editor, Debug builds and development exports, and a release export ignores
@@ -1508,7 +1507,7 @@ read them as they start.
 | Variable | What changes |
 | --- | --- |
 | `SFS_SCENE_SAMPLES=1`, `2` or `4` | The samples a pixel the lit pass draws with (4 by default). At 1 the lit pass draws straight into the scene's textures, and temporal anti-aliasing is on whatever the frame says, to smooth the edges instead; Other counts than 1 and 4 need the adapter's own format features (natively, the device is made with them), and the renderer checks as it starts that the device can draw the scene's formats with that many: where it can't (many devices offer 1, 4 and 8 only), the switch is ignored and logged. Ignored on OpenGL, which always draws one. |
-| `SFS_BLOOM_FROM_SCENE=1` | The lit pass draws no second target for the light that blooms (each material's Bloom), only the scene; bloom takes the scene's own light above the threshold (`BloomSettings::threshold`), so every bright thing blooms, whatever its material's Bloom. |
+| `SFS_BLOOM_FROM_SCENE=1` | The lit pass draws no second target for the light that blooms (each material's Bloom), only the scene; bloom takes the scene's own light, so everything blooms alike, whatever its material's Bloom. |
 | `SFS_RAIN_MAP_EXCLUDE=<names>` | The meshes named (comma separated globs of their names, e.g. `props:bush*,props:reed`) are left out of rain's overhead map: rain falls through them as through grass, and lands on what's under them. |
 | `SFS_FAR_CASCADES_EXCLUDE=<names>` | The meshes named (as above) cast no shadow into the far half of the sun's cascades (cascades 2 and 3 of 4; cascade 1 of 2), only the near ones. |
 | `SFS_DEFORMATION_NO_PATCH=1` | Deformed ground is drawn without its patch (the fine mesh displaced around the camera): the ground isn't cut away under it, and its parallax shows the ruts all over. |

@@ -54,11 +54,17 @@ std::optional<SkyModel> skyModelFromName(std::string_view name);
  * @param intensity     how bright the sun and sky are, x
  * @param nightBrightness the night sky's glow (moon- and starlight, airglow),
  *                      x; 0 a black night
- * @param adaptation    how much eyes adapt as the sky's light dims (dusk,
- *                      night): 0 not at all (a fixed exposure, physically
- *                      dark evenings), 1 fully (up to 3 stops). It brightens
- *                      the sky's own light (sun, sky, reflections, the
- *                      background), not point lights or glowing things
+ * @param lampLight     how bright a lamp (a point light, or emission) of
+ *                      intensity 1 is against the noon sun, which gives a
+ *                      surface facing it about 1: an eighth, so lamps set to
+ *                      look right by night pale in daylight
+ * @param airScale      how much clear air each metre counts as, for how blue
+ *                      and pale it turns far things: 1 as it would be, where
+ *                      only hills kilometres off change; a small world made to
+ *                      look big wants more
+ *
+ * Its light is as dim at dusk and by night as it would be: what a camera or
+ * eyes make up for is the exposure's (ColorGrading::autoExposure).
  */
 struct SkySettings
 {
@@ -79,7 +85,8 @@ struct SkySettings
   float sunSize = 1.0f;
   float intensity = 1.0f;
   float nightBrightness = 1.0f;
-  float adaptation = 0.5f;
+  float lampLight = 0.125f;
+  float airScale = 1.0f;
 };
 
 /**
@@ -111,12 +118,12 @@ struct SkyIrradiance
 };
 
 /**
- * A physical sky: a single-scattering atmosphere (Rayleigh, Mie and ozone,
- * Earth's, after Hillaire 2020 without the LUTs it doesn't need here) with an
- * approximation of multiple scattering, lit by the sun. Evaluated on the CPU
- * (for the sun's colour and the sky's diffuse light) and, the same way, on
- * the GPU (sky.wgsl: the background and the reflections), from the
- * transmittance table built here.
+ * A physical sky: Earth's atmosphere (Rayleigh, Mie and ozone) lit by the
+ * sun, its light scattered once and, by Hillaire 2020's method, any number of
+ * times more. Evaluated on the CPU (for the sun's colour and the sky's diffuse
+ * light) and, the same way, on the GPU (sky.wgsl: the background and the
+ * reflections), from the two tables built here: how much light the air lets
+ * through, and how much of what it scatters is scattered again.
  *
  * Light is in the units the lit shader shades in: sunLight() is what a
  * surface facing the sun receives (x albedo: its colour), about 1 at noon (so
@@ -129,15 +136,6 @@ class PhysicalSky
 {
 public:
   explicit PhysicalSky(const SkySettings& settings = SkySettings());
-
-  /**
-   * How much brighter eyes adapted to the light the ground gets (the sun's,
-   * `sunLight` on it, and the sky's, `skyLight` from above) see it than at
-   * noon, by the settings' adaptation: 1 by day, up to 8 at night.
-   */
-  float adaptation(const glm::vec3& toSun,
-                   const glm::vec3& sunLight,
-                   const glm::vec3& skyLight) const;
 
   /**
    * How much of the sky toward a direction `up` (its z) the clouds cover,
@@ -196,20 +194,21 @@ public:
                            const SkyClouds& clouds = {}) const;
 
   /**
-   * What lamps (point lights, and emission: their brightness is fixed, set to
-   * look right to eyes adapted to the night) look like to eyes `adapted`
-   * (adaptation()): x their share of mostAdaptation(), so 1 at night and down
-   * to an eighth at noon, where daylight drowns all but strong ones out.
+   * How a lamp of intensity 1 compares with the light around it: lampLight
+   * against `groundLight`, what the sun, the moon and the sky give a surface
+   * facing up. About an eighth at noon, where daylight drowns all but strong
+   * lamps out; 1 (the most) by night.
    */
-  float lampScale(float adapted) const;
+  float lampContrast(const glm::vec3& groundLight) const;
 
   /**
-   * How much of a point light of `intensity` its shadow shows (0..1) to eyes
-   * seeing lamps x `lampScale`: none (it needn't be drawn) when the light is
-   * too dim to see, faded in (kLampShadowFrom to kLampShadowFull) as it
-   * brightens. (meshLit.wgsl's pointShadow() fades it as this does.)
+   * How much of a point light of `intensity` its shadow shows (0..1) where
+   * lamps have `contrast` (lampContrast()): none (it needn't be drawn) when
+   * daylight drowns the light out, faded in (kLampShadowFrom to
+   * kLampShadowFull) as it stands out. (meshLit.wgsl's pointShadow() fades it
+   * as this does.)
    */
-  static float lampShadow(float intensity, float lampScale);
+  static float lampShadow(float intensity, float contrast);
 
   float mieExtinction() const;
 
@@ -223,10 +222,22 @@ public:
   glm::vec3 moonLight(const glm::vec3& toMoon, float share) const;
 
   /**
-   * The adaptation() eyes reach in the deepest dark, by the settings: 1 if
-   * they don't adapt, up to kMostAdaptation.
+   * The light scattered more than once that reaches `altitude` (km) from all
+   * around, the sun `cosZenith` from straight up: x what the air there
+   * scatters, and the sun's irradiance, is what it adds to the sky. From the
+   * table, interpolated.
    */
-  float mostAdaptation() const;
+  glm::vec3 multipleScattering(float altitude, float cosZenith) const;
+
+  /**
+   * The multiple scattering table, rgba (a unused), row per altitude:
+   * kMultipleAngles x kMultipleHeights texels, spaced as the transmittance
+   * table's are.
+   */
+  const std::vector<glm::vec4>& multipleScatteringTable() const
+  {
+    return m_multiple;
+  }
 
   /**
    * The night sky's glow from `direction` (what's left without the sun), x
@@ -298,35 +309,37 @@ public:
   static constexpr float kRayleighHeight = 8.0f; // scale heights
   static constexpr float kMieHeight = 1.2f;
   static constexpr float kMieG = 0.8f; // how forward Mie scattering is
-  // Light scattered more than once, as an isotropic share of what's scattered
-  // once (Hillaire's multiple-scattering term, approximated).
-  static constexpr float kMultipleScattering = 0.12f;
   // The sun's angular radius, radians.
   static constexpr float kSunRadius = 0.004654f;
   // How high the sun climbs (radians: 5 degrees) before nothing near the
   // horizon (low haze, hills, trees) holds its light back.
   static constexpr float kHorizonHaze = 0.0873f;
-  // The most eyes adapt to the dark (3 stops): x8 the light they see.
-  static constexpr float kMostAdaptation = 8.0f;
-  // A point light's strength (as the eye sees it: x lampScale()) below which
-  // its shadow doesn't show (none is drawn), and above which it shows whole.
+  // A point light's strength against the light around it (x lampContrast())
+  // below which its shadow doesn't show (none is drawn), and above which it
+  // shows whole.
   static constexpr float kLampShadowFrom = 0.2f;
   static constexpr float kLampShadowFull = 0.4f;
   // The transmittance table: altitude x the cosine of the zenith angle.
   static constexpr int kTransmittanceHeights = 32;
   static constexpr int kTransmittanceAngles = 128;
+  // The multiple scattering table, the same way: it changes slowly.
+  static constexpr int kMultipleHeights = 16;
+  static constexpr int kMultipleAngles = 32;
   // Samples along a view ray (the GPU takes as many).
   static constexpr int kViewSamples = 24;
   // The cloud layer's height above the ground (km).
   static constexpr float kCloudAltitude = 1.5f;
 
 private:
+  void buildMultipleScattering();
+  glm::vec3 multipleScatteringAt(float altitude, float cosZenith) const;
   glm::vec3 opticalDepth(float altitude, float cosZenith) const;
   glm::vec3 skyRadiance(const glm::vec3& direction,
                         const glm::vec3& toSun,
                         const glm::vec3& ground,
                         float night) const;
 
+  std::vector<glm::vec4> m_multiple;
   SkySettings m_settings;
   std::vector<glm::vec4> m_transmittance;
 };

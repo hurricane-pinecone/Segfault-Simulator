@@ -224,26 +224,21 @@ struct ShadowSettings
 };
 
 /**
- * Bloom: light brighter than full white (emission above 1, bright glints)
- * spreading a soft glow around it, as a camera sees bright lights. Ordinary
- * lit surfaces never go above 1, so only things that should glow do.
+ * Bloom: a little of all the light spread softly around where it came from, as
+ * a lens scatters it. It adds no light, so only what's far brighter than what's
+ * around it (a lamp, a glint, a bright window) shows a glow.
  *
  * @param enabled    whether to bloom at all
- * @param intensity  how strong the glow is
- * @param threshold  brightness (in the brightest channel) above which light
- *                   blooms; 1 is full white
- * @param softness   how gently light starts blooming above the threshold
- *                   (0 = sharply)
- * @param radius     how far the glow spreads (1 = normal)
+ * @param intensity  how much of the light spreads, 0..1 (a clean lens a few
+ *                   hundredths; a tenth or more, a strong glow)
+ * @param radius     how far it spreads (1 = normal)
  */
 struct BloomSettings
 {
   bool operator==(const BloomSettings&) const = default;
 
   bool enabled = true;
-  float intensity = 0.6f;
-  float threshold = 1.0f;
-  float softness = 0.5f;
+  float intensity = 0.04f;
   float radius = 1.0f;
 };
 
@@ -252,44 +247,27 @@ struct BloomSettings
  * through a real lens. The focus is the view's own (Camera::distance: a
  * camera entity's focusDistance, or the editor's orbit target).
  *
- * The sharp part deepens the farther the focus, as through a real lens (a
- * thin lens's circle of confusion: aperture x |d - s| / d, at the focus s):
- * focused `hyperfocal` away or farther, everything beyond it is sharp, so a
- * far overview of a landscape is in focus but for, at most, its horizon.
- * Close up, where a real lens would leave very little sharp, `range` is
- * always kept sharp.
+ * It's a thin lens in front of a sensor, its focal length from the sensor's
+ * height and the camera's field of view, and a world unit a metre. So a view
+ * focused tens of metres off is sharp to the horizon, and only what's focused
+ * on from a few metres stands out from a soft background; a longer lens (a
+ * narrower view) or a wider opening blurs more. A parallel projection has no
+ * lens, and blurs nothing.
  *
- * @param enabled     whether to blur at all
- * @param range       how deep the sharp part around the focus is, at least,
- *                    world units
- * @param blur        how blurred the farthest (and nearest) things get (1 =
- *                    normal; 0: none)
- * @param hyperfocal  the lens's hyperfocal distance, world units: focused
- *                    this far, everything beyond is sharp (0: no lens, only
- *                    `range`)
+ * @param enabled  whether to blur at all
+ * @param fStop    how wide the lens opens, as its f-number: 1.4 wide open (the
+ *                 most blur), 2.8, 5.6, 16 nearly all sharp
+ * @param sensorHeight how high the sensor is, mm: 24 a full-frame camera's; a
+ *                 smaller one (a phone's is about 5) keeps more sharp
+ * @param maxBlur  the widest anything is blurred, across, as a share of the
+ *                 view's height
  */
 struct DepthOfFieldSettings
 {
   bool enabled = false;
-  float range = 10.0f;
-  float blur = 1.0f;
-  float hyperfocal = 80.0f;
-};
-
-/**
- * Haze: the air between the camera and far things, fading them into the sky's
- * colour, as distance does outdoors. It hides where things stop being drawn
- * (grass's draw distance, the far plane).
- *
- * @param strength  how hazed the farthest things get (0: none; 1: fully)
- * @param distance  how far away things are half that hazed, world units
- */
-struct HazeSettings
-{
-  bool operator==(const HazeSettings&) const = default;
-
-  float strength = 0.0f;
-  float distance = 120.0f;
+  float fStop = 2.8f;
+  float sensorHeight = 24.0f;
+  float maxBlur = 0.067f;
 };
 
 } // namespace sfs

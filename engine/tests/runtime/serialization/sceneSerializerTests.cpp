@@ -27,6 +27,7 @@
 #include "engine/core/sceneData/celestialBodies.h"
 #include "engine/core/sceneData/clouds.h"
 #include "engine/core/sceneData/directionalLighting.h"
+#include "engine/core/sceneData/fog.h"
 #include "engine/core/sceneData/rain.h"
 #include "engine/core/sceneData/shaderGlobals.h"
 #include "engine/core/sceneData/wind.h"
@@ -176,7 +177,6 @@ int main()
                                      .distance = 77.0f,
                                      .pointLights = 4,
                                      .pointResolution = 512});
-    source.render.setHazeSettings({.strength = 0.4f, .distance = 300.0f});
     source.render.camera().yaw = 1.25f;
     source.render.camera().projection = Camera::Projection::Orthographic;
 
@@ -188,8 +188,6 @@ int main()
     CHECK(testing::approx(target.render.shadowSettings().distance, 77.0f));
     CHECK(target.render.shadowSettings().pointLights == 4u);
     CHECK(target.render.shadowSettings().pointResolution == 512u);
-    CHECK(testing::approx(target.render.hazeSettings().strength, 0.4f));
-    CHECK(testing::approx(target.render.hazeSettings().distance, 300.0f));
     CHECK(testing::approx(target.render.camera().yaw, 1.25f));
     CHECK(target.render.camera().projection ==
           Camera::Projection::Orthographic);
@@ -307,7 +305,9 @@ int main()
         {.enabled = true, .radius = 2.0f, .intensity = 1.5f, .samples = 8});
     FogSettings fog;
     fog.enabled = true;
-    fog.density = 0.01f;
+    fog.anisotropy = 0.25f;
+    fog.lampGlow = 2.0f;
+    fog.litReach = 120.0f;
     fog.baseHeight = 1.5f;
     fog.maxOpacity = 0.75f;
     source.render.setFogSettings(fog);
@@ -349,6 +349,7 @@ int main()
     source.scene.requireSceneData<CelestialBodies>().moonPhase = 0.25f;
     source.scene.requireSceneData<Clouds>() =
         Clouds{.cover = 0.5f, .darkness = 0.25f};
+    source.scene.requireSceneData<Fog>() = Fog{.density = 0.01f};
     source.scene.requireSceneData<Rain>() = Rain{.intensity = 0.75f};
     source.scene.requireSceneData<Wind>() =
         Wind{.direction = 200.0f, .speed = 6.5f, .gustiness = 0.1f};
@@ -374,6 +375,8 @@ int main()
     CHECK(testing::approx(
         target.scene.requireSceneData<const CelestialBodies>().moonPhase,
         0.25f));
+    CHECK(testing::approx(
+        target.scene.requireSceneData<const Fog>().density, 0.01f));
     CHECK(testing::approx(
         target.scene.requireSceneData<const Rain>().intensity, 0.75f));
     const Wind& wind = target.scene.requireSceneData<const Wind>();

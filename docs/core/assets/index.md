@@ -205,7 +205,7 @@ scene's visual style has that tag (see
 [Visual styles](../../runtime/rendering/visual-styles/index.md#material-variants)).
 
 - A **visual style** (`.style`, JSON; see `VisualStyle`) is a whole look for a
-  scene: tone mapping and grading, light balance, bloom, haze, shadow
+  scene: tone mapping and grading, light balance, bloom, fog, shadow
   softness and a material variant tag. `AssetStore::visualStyle(id)` reads
   one. See [Visual styles](../../runtime/rendering/visual-styles/index.md).
 
