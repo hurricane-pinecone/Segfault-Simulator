@@ -8,6 +8,7 @@
 #include "engine/core/ecs/system.h"
 #include "engine/core/hierarchy/hierarchy.h"
 #include "engine/core/rendering/aabb.h"
+#include "engine/core/rendering/camera.h"
 #include "engine/runtime/rendering/util/activeCamera.h"
 
 #include <glm/glm/common.hpp>
@@ -74,7 +75,7 @@ public:
    * Lifts each camera with a CameraCollisionComponent (and a
    * CameraComponent and TransformComponent) over the static colliders
    * between its eye and its pivot, from the pose its controller left it in.
-   * @param deltaTime the frame's real time, for easing back down
+   * @param deltaTime the frame's real time, for easing the lift
    */
   void lateUpdate(double deltaTime) override;
 
@@ -163,6 +164,15 @@ private:
     float radius = 0.0f;
   };
 
+  // The pitch at which the view's line to its pivot passes over what stands
+  // in the way with the eye `back` (a direction over the ground) of the pivot.
+  float clearPitch(const CameraCollisionComponent& collision,
+                   const Camera& view,
+                   const glm::vec2& back,
+                   float focus) const;
+  // Moves its lift on toward the one wanted, without a jump.
+  static void
+  easeLift(CameraCollisionComponent& collision, float wanted, float deltaTime);
   // Fill m_blockers with the blockers within `reach` of `pivot` across the
   // ground that the camera's settings count.
   void gatherBlockers(const CameraCollisionComponent& collision,
@@ -170,6 +180,11 @@ private:
                       float reach);
   // The highest top of the blockers at a point, or nothing where none is.
   bool topAt(const glm::vec2& point, float& top) const;
+  // The pitch for what's in the way (clearPitch()) and, by degrees, for what a
+  // turn to either side would bring there.
+  float wantedPitch(const CameraCollisionComponent& collision,
+                    const Camera& view,
+                    float focus) const;
 
   // Scratch: the blockers near the camera being lifted.
   std::vector<Blocker> m_blockers;

@@ -330,10 +330,10 @@ if(MINGW)
     # libstdc++ and libmingw32 each have a __cxa_thread_atexit, and SDL2 puts
     # libmingw32 first. Its one runs a thread_local's destructor after its
     # memory is freed, so a thread crashes as it ends: libstdc++'s is taken
-    # before any library is searched, in everything that links the engine.
-    target_link_options(engine-core PUBLIC
-        "LINKER:-u,__cxa_thread_atexit"
-        "LINKER:-l:libstdc++.a")
+    # ahead of the other libraries, in everything that links the engine (but
+    # after a program's own objects, which may replace operator new).
+    target_link_options(engine-core PUBLIC "LINKER:-u,__cxa_thread_atexit")
+    target_link_libraries(engine-core PUBLIC "-l:libstdc++.a")
 endif()
 
 if(ENGINE_SANITIZE)

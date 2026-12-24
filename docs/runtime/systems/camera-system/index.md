@@ -94,8 +94,9 @@ looks at clear of solid things, as Unreal's SpringArm and Unity Cinemachine's
 Deoccluder do. Its pivot is the point `focusDistance` (CameraComponent) ahead
 of the eye. Where something stands between the eye and the pivot, the camera
 pitches up about the pivot until its line to the pivot passes over it,
-keeping its distance (Cinemachine's "preserve camera distance"). It goes up at
-once and eases back down once clear.
+keeping its distance (Cinemachine's "preserve camera distance"). It eases up
+as a turn brings something near, before it's in the way, and back down once
+clear.
 
 `CameraSystem` does it in `lateUpdate`, after every game object's update, so
 the camera's controller (an orbit script, a follow) places it as it likes and
@@ -111,7 +112,11 @@ there (found by a ray straight down onto each shape), by a clearance that
 grows from `targetClearance` at the pivot to `eyeClearance` at the eye. Points
 within a metre of the pivot are skipped. The steepest pitch any point asks
 for is the camera's, worked out twice (raising the pitch brings the eye in
-over the ground), and never past `maxPitch`.
+over the ground), and never past `maxPitch`. The same is tested up to
+`anticipation` degrees round to either side, counting for less the further
+round it is, so turning toward a building raises the camera bit by bit rather
+than all at once at its corner. The lift follows on a critically damped spring;
+on the component's first frame it starts where it should be.
 
 | Field | Meaning |
 | --- | --- |
@@ -120,9 +125,11 @@ over the ground), and never past `maxPitch`.
 | `targetClearance`, `eyeClearance` | How far the line keeps above blockers at the pivot end and at the eye, in metres |
 | `samples` | How many points along the line are tested |
 | `maxPitch` | The steepest it ever looks down, in degrees below level |
+| `anticipation` | How far round to either side it looks for what a turn would bring in the way, in degrees. `0` waits until it's in the way. |
+| `easeUp` | How quickly the lift eases up, per second |
 | `easeBack` | How quickly the lift eases back down once clear, per second |
 | `movingBlocks` | Bodies with a `RigidBody3DComponent` block too |
-| `enabled` | Whether it lifts the camera now. Off, the controller's pose is left as it is and the lift eases back as when nothing blocks: turn it off for a view that needs none, such as a driver's seat |
+| `enabled` | Whether it lifts the camera now. Off, the controller's pose is left as it is, and it starts at the lift it needs when it's on again: turn it off for a view that needs none, such as a driver's seat |
 
 ```cpp
 sfs::CameraCollisionComponent collision;

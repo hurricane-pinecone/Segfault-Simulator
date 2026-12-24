@@ -1179,7 +1179,11 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
   (a park in a landscape, say) meets the land's
   grass with no seam, as long as their edge lies on that lattice. Each window's
   maps start from `paint`; a game's changes to them last as long as the
-  window.
+  window. What should always be so (no grass on the roads, say) goes in a
+  painter instead: `GrassModule::setPainter(entity, painter)` takes a function
+  given each window's maps in the job that builds it, before anything grows,
+  so a window is never drawn without it. It runs on any thread, so it reads
+  only what never changes.
 - **Maps:** `GrassMaps` holds seven channels over a grid: `Coverage` (how
   much grows), `Length` (how tall it is), `Data0` to `Data3`, which the engine
   gives no meaning to, for a material to read, and `Bounds` (where it may grow

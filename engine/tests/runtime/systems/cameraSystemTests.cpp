@@ -10,6 +10,7 @@
 #include "engine/core/rendering/camera.h"
 #include "engine/runtime/systems/cameraSystem.h"
 
+#include <glm/glm/common.hpp>
 #include <glm/glm/ext/vector_float2.hpp>
 #include <glm/glm/geometric.hpp>
 #include <glm/glm/trigonometric.hpp>
@@ -64,17 +65,26 @@ struct Orbit
     return entity;
   }
 
+  // Long enough for the lift to have eased to where it's going.
+  void settle()
+  {
+    for (int i = 0; i < 300; ++i)
+      sys.lateUpdate(0.016);
+  }
+
   // The camera's pitch now (radians above its pivot), and its distance.
   float pitch() const
   {
-    const TransformComponent* t = camera.getComponent<TransformComponent>();
+    const TransformComponent* t =
+        camera.getComponent<const TransformComponent>();
     Camera seen;
     seen.setPose(t->position, t->rotation * glm::vec3(1.0f, 0.0f, 0.0f), 20.0f);
     return seen.pitch;
   }
   float distance() const
   {
-    return glm::length(camera.getComponent<TransformComponent>()->position);
+    return glm::length(
+        camera.getComponent<const TransformComponent>()->position);
   }
 
   // The height of the eye's line to the pivot, `out` metres back.
@@ -128,7 +138,7 @@ int main()
 
     sys.update(0.1);
 
-    const auto* t = camera.getComponent<TransformComponent>();
+    const auto* t = camera.getComponent<const TransformComponent>();
     CHECK(testing::approx(t->position.x, smoothed(0.0f, 10.0f, 8.0f, 0.1f)));
     CHECK(testing::approx(t->position.y, 0.0f));
   }
@@ -150,7 +160,7 @@ int main()
 
     sys.update(0.1);
 
-    const auto* t = camera.getComponent<TransformComponent>();
+    const auto* t = camera.getComponent<const TransformComponent>();
     CHECK(testing::approx(t->position.y, smoothed(0.0f, 4.0f, 8.0f, 0.1f)));
   }
 
@@ -173,7 +183,7 @@ int main()
 
     for (const Entity& still : {camera, orphan})
     {
-      const auto* t = still.getComponent<TransformComponent>();
+      const auto* t = still.getComponent<const TransformComponent>();
       CHECK(testing::approx(t->position.x, 3.0f));
       CHECK(testing::approx(t->position.y, 7.0f));
     }
@@ -230,7 +240,7 @@ int main()
 
     sys.update(0.1);
 
-    const auto* t = camera.getComponent<TransformComponent>();
+    const auto* t = camera.getComponent<const TransformComponent>();
     CHECK(testing::approx(t->position.y, smoothed(0.0f, -5.0f, 8.0f, 0.1f)));
     CHECK(testing::approx(t->position.z, smoothed(0.0f, 12.0f, 8.0f, 0.1f)));
   }
@@ -248,7 +258,7 @@ int main()
     Entity camera = addCamera(reg, {5.0f, 5.0f}, cam);
     reg.flushEntities();
 
-    auto* c = camera.getComponent<CameraFollowComponent>();
+    const auto* c = camera.getComponent<const CameraFollowComponent>();
     CameraSystem::shake(camera, 1.0f, 1.0f, 1.0f); // full strength, 1s, linear
     sys.update(0.1);
 
@@ -259,7 +269,7 @@ int main()
     CHECK(std::abs(o.y) <= 1.0f + 1e-4f);
 
     // The base transform is untouched by the shake (no drift).
-    const auto* t = camera.getComponent<TransformComponent>();
+    const auto* t = camera.getComponent<const TransformComponent>();
     CHECK(testing::approx(t->position.x, 5.0f));
     CHECK(testing::approx(t->position.y, 5.0f));
   }
@@ -275,7 +285,7 @@ int main()
     Entity camera = addCamera(reg, {0.0f, 0.0f}, cam);
     reg.flushEntities();
 
-    auto* c = camera.getComponent<CameraFollowComponent>();
+    const auto* c = camera.getComponent<const CameraFollowComponent>();
     CameraSystem::shake(camera, 1.0f, 0.5f);
 
     for (int i = 0; i < 10; i++) // 1.0s elapsed > 0.5s duration
@@ -296,7 +306,7 @@ int main()
     Entity camera = addCamera(reg, {0.0f, 0.0f}, cam);
     reg.flushEntities();
 
-    auto* c = camera.getComponent<CameraFollowComponent>();
+    const auto* c = camera.getComponent<const CameraFollowComponent>();
     CameraSystem::shake(camera, 5.0f, 1.0f); // over-strength: clamps to 1.0
     sys.update(0.05); // early in the shake, amplitude ~ strength
 
@@ -343,7 +353,7 @@ int main()
     orbit.sys.lateUpdate(0.016);
     CHECK(testing::approx(orbit.pitch(), 0.3f, 1e-3f)); // nothing in the way
     orbit.box(10.0f, 8.0f);
-    orbit.sys.lateUpdate(0.016);
+    orbit.settle();
     CHECK(orbit.pitch() > 0.4f);
     CHECK(orbit.lineAt(10.0f) >= 8.0f);
     CHECK(testing::approx(orbit.distance(), 20.0f, 1e-3f));
@@ -379,7 +389,7 @@ int main()
       orbit.sys.lateUpdate(0.016);
       CHECK(testing::approx(orbit.pitch(), 0.3f, 1e-3f));
       orbit.collision().movingBlocks = true;
-      orbit.sys.lateUpdate(0.016);
+      orbit.settle();
       CHECK(orbit.pitch() > 0.4f);
     }
   }
@@ -399,9 +409,6 @@ int main()
     orbit.sys.lateUpdate(0.1);
     const float easing = orbit.pitch();
     CHECK(easing < lifted && easing > 0.3f);
-    // Eased by 1 - e^(-easeBack * dt) of the way.
-    CHECK(testing::approx(
-        easing - 0.3f, (lifted - 0.3f) * std::exp(-3.0f * 0.1f), 1e-3f));
 
     for (int i = 0; i < 100; ++i)
       orbit.sys.lateUpdate(0.1);
@@ -426,20 +433,19 @@ int main()
     }
   }
 
-  TEST("a camera with its collision turned off shouldn't be lifted, its "
-       "lift easing back as when clear")
+  TEST("a camera with its collision turned off shouldn't be lifted, and "
+       "should start at the lift it needs once it's on again")
   {
     Orbit orbit;
     orbit.box(10.0f, 8.0f);
     orbit.sys.lateUpdate(0.016);
-    const float lift = orbit.collision().lift;
-    CHECK(lift > 0.1f);
+    const float lifted = orbit.pitch();
+    CHECK(lifted > 0.4f);
 
     orbit.collision().enabled = false;
     orbit.sys.lateUpdate(0.1);
     CHECK(testing::approx(orbit.pitch(), 0.3f, 1e-3f));
-    CHECK(testing::approx(
-        orbit.collision().lift, lift * std::exp(-3.0f * 0.1f), 1e-4f));
+    CHECK(orbit.collision().lift == 0.0f);
     // Moved by its controller while off: left where the controller put it.
     *orbit.camera.getComponent<TransformComponent>() =
         TransformComponent(orbit.view.position(), orbit.view.orientation());
@@ -448,7 +454,37 @@ int main()
 
     orbit.collision().enabled = true;
     orbit.sys.lateUpdate(0.016);
-    CHECK(orbit.pitch() > 0.4f);
+    CHECK(testing::approx(orbit.pitch(), lifted, 1e-3f));
+  }
+
+  TEST("a camera turning past something should rise and fall smoothly, and be "
+       "over it by the time it's in the way")
+  {
+    Orbit orbit;
+    const float facing = orbit.view.yaw;
+    orbit.box(14.0f, 8.0f);
+    orbit.view.yaw = facing - 1.5f;
+    float last = 0.3f;
+    float quickest = 0.0f;
+    float over = 0.0f;
+
+    // Three radians round at 1.6 a second, 60 frames a second.
+    for (int i = 0; i < 113; ++i)
+    {
+      orbit.view.yaw += 1.6f / 60.0f;
+      *orbit.camera.getComponent<TransformComponent>() =
+          TransformComponent(orbit.view.position(), orbit.view.orientation());
+      orbit.sys.lateUpdate(1.0 / 60.0);
+      const float pitch = orbit.pitch();
+      quickest = glm::max(quickest, std::abs(pitch - last));
+      last = pitch;
+
+      if (std::abs(orbit.view.yaw - facing) < 0.015f)
+        over = orbit.lineAt(14.0f);
+    }
+
+    CHECK(over >= 8.0f);
+    CHECK(quickest < glm::radians(1.5f));
   }
 
   TEST("a lift should never pass maxPitch")

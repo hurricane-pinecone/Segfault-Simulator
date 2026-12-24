@@ -35,6 +35,14 @@ class MeshLibrary;
 class Registry;
 
 /**
+ * Paints a grass's new maps before anything grows on them (say, none on a
+ * road): given the maps, and the grass's placement (its maps' space to
+ * world). It may be called on any thread, so it reads only what never
+ * changes.
+ */
+using GrassPainter = void (*)(GrassMaps& maps, const glm::mat4& model);
+
+/**
  * Render module that grows grass (GrassComponent) on entities' meshes
  * (MeshRendererComponent), and flattens it where things move through it.
  *
@@ -53,8 +61,9 @@ class Registry;
  * when it's ready, so there's no hitch; in a deterministic run that's the
  * frame after it was started. Its blades stay where they were (they're placed
  * from the mesh's own origin, not the window's). Its maps start from `paint`
- * in each new window; a game's changes to them (stamp() and the rest) last
- * only as long as the window does. Where two meshes meet (a smaller mesh set
+ * in each new window, painted by the game's painter if it has one
+ * (setPainter()); a game's changes to them (stamp() and the rest) last only as
+ * long as the window does. Where two meshes meet (a smaller mesh set
  * into a hole in a bigger one), their windows' texels line up, so the two
  * grasses meet without a seam.
  *
@@ -202,6 +211,17 @@ public:
   void setClock(double growthDays);
 
   /**
+   * What paints an entity's grass's maps each time they're made: a big mesh's
+   * windows as they're built (in the background job, so what it keeps bare is
+   * never grown, nor drawn), a small one's as they start from `paint`. Set it
+   * each frame, as setVigour(): only another painter costs anything (the maps
+   * are made again by it).
+   * @param entity the grass's entity
+   * @param painter the painter; null for none
+   */
+  void setPainter(const Entity& entity, GrassPainter painter);
+
+  /**
    * How an entity's grass grows by a field over the world (how wet the
    * ground is, say): its field (null: none; shared, so several grasses can
    * take one) and how (GrassVigourSettings). Set it as often as it changes
@@ -324,6 +344,10 @@ private:
 
     // The component's, as last read into `maps`.
     nlohmann::json paint;
+    // Paints its maps as they're made (setPainter()).
+    GrassPainter painter = nullptr;
+    // Another painter: its maps start over.
+    bool paintStale = false;
     GrassMaps maps;
     // The maps' grid the GPU has.
     GrassGrid uploadedGrid;
@@ -387,6 +411,7 @@ private:
                             float half,
                             float trampleHeight,
                             const GrassMaps* painted,
+                            GrassPainter painter,
                             const TerrainMaterial* terrain,
                             std::optional<double> clock);
   // A coverage texel as much as the terrain under it lets grow (cover: 255

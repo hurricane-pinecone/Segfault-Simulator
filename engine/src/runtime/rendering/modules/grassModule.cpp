@@ -304,6 +304,18 @@ void GrassModule::setClock(double growthDays)
     patch.maps.setClock(growthDays);
 }
 
+void GrassModule::setPainter(const Entity& entity, GrassPainter painter)
+{
+  // (Kept for when it's grown, if it isn't yet: its first maps are painted.)
+  Patch& patch = m_patches[entity.getKey()];
+
+  if (patch.painter == painter)
+    return;
+
+  patch.painter = painter;
+  patch.paintStale = true;
+}
+
 void GrassModule::setVigour(const Entity& entity,
                             std::shared_ptr<const GrassVigourField> field,
                             const GrassVigourSettings& settings)
@@ -370,6 +382,7 @@ GrassModule::Window GrassModule::buildWindow(const Source& source,
                                              float half,
                                              float trampleHeight,
                                              const GrassMaps* painted,
+                                             GrassPainter painter,
                                              const TerrainMaterial* terrain,
                                              std::optional<double> clock)
 {
@@ -404,6 +417,9 @@ GrassModule::Window GrassModule::buildWindow(const Source& source,
           window.maps.set(
               channel, x, y, painted->sample(channel, grid.center(x, y)));
     }
+
+  if (painter)
+    painter(window.maps, model);
 
   if (terrain)
     window.cover = coverOf(window.ground, grid, *terrain);
@@ -816,9 +832,11 @@ GrassModule::Patch* GrassModule::refresh(const Entity& entity)
 
   // Painted again (in the editor, or by setting `paint`): its maps start over
   // from it (a window's: from the next one).
-  if (patch.paint != grass->paint || (rebuild && patch.windowed))
+  if (patch.paint != grass->paint || patch.paintStale ||
+      (rebuild && patch.windowed))
   {
     patch.paint = grass->paint;
+    patch.paintStale = false;
 
     if (patch.windowed)
     {
@@ -832,6 +850,15 @@ GrassModule::Patch* GrassModule::refresh(const Entity& entity)
     else
     {
       patch.maps = GrassMaps::fromJson(grass->paint);
+
+      if (patch.painter && !patch.ground.empty())
+      {
+        if (patch.maps.empty())
+          patch.maps = GrassMaps(patch.ground.grid());
+
+        patch.painter(patch.maps, model);
+      }
+
       patch.sendMaps = true;
       patch.coverMadeMaps = false;
     }
@@ -1276,6 +1303,7 @@ void GrassModule::windowAround(Patch& patch, const GrassComponent& grass)
                           half,
                           trampleHeight,
                           patch.painted.get(),
+                          patch.painter,
                           patch.terrain.get(),
                           m_clock));
     return;
@@ -1289,6 +1317,7 @@ void GrassModule::windowAround(Patch& patch, const GrassComponent& grass)
        half,
        trampleHeight,
        painted = patch.painted,
+       painter = patch.painter,
        terrain = patch.terrain,
        clock = m_clock]
       {
@@ -1298,6 +1327,7 @@ void GrassModule::windowAround(Patch& patch, const GrassComponent& grass)
                            half,
                            trampleHeight,
                            painted.get(),
+                           painter,
                            terrain.get(),
                            clock);
       });

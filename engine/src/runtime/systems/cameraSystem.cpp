@@ -19,7 +19,6 @@
 #include <glm/glm/matrix.hpp>
 #include <glm/glm/trigonometric.hpp>
 
-#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -30,6 +29,9 @@ namespace
 {
 // A ray straight down from above everything it is tested against.
 constexpr glm::vec3 DOWN{0.0f, 0.0f, -1.0f};
+// The directions tested to either side of the view (the last counts for
+// nothing, so it isn't).
+constexpr int SIDE_STEPS = 8;
 
 glm::vec3 scaleOf(const glm::mat4& world)
 {
@@ -73,7 +75,7 @@ float hitCapsule(const glm::vec3& origin,
   const float k = baba - bard * bard;
 
   // Along its axis (or no axis at all): only its ends can be met first.
-  if (k < 1.0e-8f * std::max(baba, 1.0f))
+  if (k < 1.0e-8f * glm::max(baba, 1.0f))
   {
     const float ta = hitSphere(origin, direction, a, radius),
                 tb = hitSphere(origin, direction, b, radius);
@@ -81,7 +83,7 @@ float hitCapsule(const glm::vec3& origin,
     if (ta < 0.0f)
       return tb;
 
-    return tb < 0.0f ? ta : std::min(ta, tb);
+    return tb < 0.0f ? ta : glm::min(ta, tb);
   }
 
   const float rdoa = glm::dot(direction, oa), oaoa = glm::dot(oa, oa);
@@ -114,7 +116,7 @@ void CameraSystem::lateUpdate(double deltaTime)
                        const CameraComponent,
                        CameraCollisionComponent>())
   {
-    const float focus = std::max(camera.focusDistance, 0.01f);
+    const float focus = glm::max(camera.focusDistance, 0.01f);
 
     // Left where it was lifted to: nothing moved it, so the controller's pose
     // is still the one it was lifted from.
@@ -128,10 +130,10 @@ void CameraSystem::lateUpdate(double deltaTime)
     collision.fromPosition = transform.position;
     collision.fromRotation = transform.rotation;
 
-    // Turned off: no lift, and what there was eases back as when clear.
+    // Turned off: no lift, and none left over for when it's on again.
     if (!collision.enabled)
     {
-      collision.lift *= std::exp(-collision.easeBack * dt);
+      collision.lift = collision.liftSpeed = 0.0f;
       collision.wrote = false;
       continue;
     }
@@ -143,48 +145,20 @@ void CameraSystem::lateUpdate(double deltaTime)
         world.position, world.rotation * glm::vec3(1.0f, 0.0f, 0.0f), focus);
     const float maxPitch = glm::radians(collision.maxPitch);
 
-    // Each point along the ground from the pivot back to under the eye wants
-    // the line to pass over what stands there, by more toward the eye; the
-    // steepest it asks for is the pitch. Raising the pitch draws the eye in
-    // over the ground, so it's worked out again from there.
     gatherBlockers(collision, view.target, focus + 2.0f);
-    const glm::vec2 back = -glm::vec2(view.groundForward());
-    const glm::vec2 pivot(view.target);
-    const int samples = std::max(collision.samples, 1);
-    float pitch = view.pitch;
+    const float wanted = wantedPitch(collision, view, focus) - view.pitch;
 
-    if (!m_blockers.empty())
-      for (int pass = 0; pass < 2; ++pass)
-      {
-        const float run = focus * std::cos(pitch);
-        float steepest = view.pitch;
+    // Its first frame (or on again) starts where it should be; after that it
+    // eases there, up quicker than back down.
+    if (collision.wrote)
+      easeLift(collision, wanted, dt);
+    else
+    {
+      collision.lift = wanted;
+      collision.liftSpeed = 0.0f;
+    }
 
-        for (int i = 1; i <= samples; ++i)
-        {
-          const float along = static_cast<float>(i) / samples;
-          const float out = run * along;
-          float top = 0.0f;
-
-          if (out < 1.0f || !topAt(pivot + back * out, top))
-            continue;
-
-          const float clear =
-              top + collision.targetClearance +
-              (collision.eyeClearance - collision.targetClearance) * along;
-          steepest = std::max(steepest, std::atan2(clear - view.target.z, out));
-        }
-
-        pitch = std::min(steepest, maxPitch);
-      }
-
-    // Up at once, easing back down once clear.
-    const float wanted = std::max(pitch - view.pitch, 0.0f);
-    collision.lift =
-        wanted > collision.lift
-            ? wanted
-            : collision.lift + (wanted - collision.lift) *
-                                   (1.0f - std::exp(-collision.easeBack * dt));
-    const float shown = std::min(view.pitch + collision.lift, maxPitch);
+    const float shown = glm::min(view.pitch + collision.lift, maxPitch);
 
     if (shown > view.pitch)
     {
@@ -198,6 +172,63 @@ void CameraSystem::lateUpdate(double deltaTime)
     collision.writtenRotation = transform.rotation;
     collision.wrote = true;
   }
+}
+
+float CameraSystem::clearPitch(const CameraCollisionComponent& collision,
+                               const Camera& view,
+                               const glm::vec2& back,
+                               float focus) const
+{
+  // Each point along the ground from the pivot back to under the eye wants
+  // the line to pass over what stands there, by more toward the eye; the
+  // steepest it asks for is the pitch. Raising the pitch draws the eye in
+  // over the ground, so it's worked out again from there.
+  const glm::vec2 pivot(view.target);
+  const int samples = glm::max(collision.samples, 1);
+  float pitch = view.pitch;
+
+  for (int pass = 0; pass < 2; ++pass)
+  {
+    const float run = focus * std::cos(pitch);
+    float steepest = view.pitch;
+
+    for (int i = 1; i <= samples; ++i)
+    {
+      const float along = static_cast<float>(i) / samples;
+      const float out = run * along;
+      float top = 0.0f;
+
+      if (out < 1.0f || !topAt(pivot + back * out, top))
+        continue;
+
+      const float clear =
+          top + collision.targetClearance +
+          (collision.eyeClearance - collision.targetClearance) * along;
+      steepest = glm::max(steepest, std::atan2(clear - view.target.z, out));
+    }
+
+    pitch = glm::min(steepest, glm::radians(collision.maxPitch));
+  }
+
+  return pitch;
+}
+
+void CameraSystem::easeLift(CameraCollisionComponent& collision,
+                            float wanted,
+                            float deltaTime)
+{
+  // A critically damped spring, solved exactly, so it starts and stops gently
+  // at any frame rate.
+  const float rate =
+      wanted > collision.lift ? collision.easeUp : collision.easeBack;
+  const float off = collision.lift - wanted;
+  const float push = (collision.liftSpeed + rate * off) * deltaTime;
+  const float decay = std::exp(-rate * deltaTime);
+  collision.lift = wanted + (off + push) * decay;
+  collision.liftSpeed = (collision.liftSpeed - rate * push) * decay;
+
+  if (collision.lift < 0.0f)
+    collision.lift = collision.liftSpeed = 0.0f;
 }
 
 void CameraSystem::gatherBlockers(const CameraCollisionComponent& collision,
@@ -249,7 +280,7 @@ void CameraSystem::gatherBlockers(const CameraCollisionComponent& collision,
     Blocker blocker;
     blocker.kind = Blocker::Kind::Sphere;
     blocker.a = glm::vec3(world * glm::vec4(sphere.offset, 1.0f));
-    blocker.radius = sphere.radius * std::max({s.x, s.y, s.z});
+    blocker.radius = sphere.radius * glm::max(s.x, glm::max(s.y, s.z));
     blocker.bounds.expand(blocker.a - glm::vec3(blocker.radius));
     blocker.bounds.expand(blocker.a + glm::vec3(blocker.radius));
     keep(std::move(blocker));
@@ -265,10 +296,10 @@ void CameraSystem::gatherBlockers(const CameraCollisionComponent& collision,
     const glm::vec3 s = scaleOf(world);
     Blocker blocker;
     blocker.kind = Blocker::Kind::Capsule;
-    blocker.radius = capsule.radius * std::max(s.x, s.y);
+    blocker.radius = capsule.radius * glm::max(s.x, s.y);
     // Upright along the entity's own Z.
     const float half =
-        std::max(capsule.height * s.z * 0.5f - blocker.radius, 0.0f);
+        glm::max(capsule.height * s.z * 0.5f - blocker.radius, 0.0f);
     const glm::vec3 centre(world * glm::vec4(capsule.offset, 1.0f));
     const glm::vec3 up =
         s.z > 0.0f ? glm::vec3(world[2]) / s.z : glm::vec3(0.0f, 0.0f, 1.0f);
@@ -330,6 +361,37 @@ bool CameraSystem::topAt(const glm::vec2& point, float& top) const
   }
 
   return found;
+}
+
+float CameraSystem::wantedPitch(const CameraCollisionComponent& collision,
+                                const Camera& view,
+                                float focus) const
+{
+  if (m_blockers.empty())
+    return view.pitch;
+
+  const glm::vec2 back = -glm::vec2(view.groundForward());
+  float wanted = clearPitch(collision, view, back, focus);
+
+  // Round to either side, each counting for less the further round it is: a
+  // turn toward something raises the camera bit by bit.
+  for (int i = 1; i < SIDE_STEPS; ++i)
+  {
+    const float share = static_cast<float>(i) / SIDE_STEPS;
+    const float angle = glm::radians(collision.anticipation) * share;
+    const float weight = 1.0f - glm::smoothstep(0.0f, 1.0f, share);
+
+    for (const float turn : {angle, -angle})
+    {
+      const float c = std::cos(turn);
+      const float s = std::sin(turn);
+      const glm::vec2 round(back.x * c - back.y * s, back.x * s + back.y * c);
+      const float pitch = clearPitch(collision, view, round, focus);
+      wanted = glm::max(wanted, view.pitch + (pitch - view.pitch) * weight);
+    }
+  }
+
+  return wanted;
 }
 
 } // namespace sfs

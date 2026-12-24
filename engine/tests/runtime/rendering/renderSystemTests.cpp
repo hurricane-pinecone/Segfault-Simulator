@@ -1371,6 +1371,51 @@ int main()
     CHECK(!grassModule.windowed(small));
   }
 
+  TEST("a grass's painter should have painted every window's maps by the frame "
+       "that first draws it")
+  {
+    Harness h;
+    GrassModule& grassModule = h.system.withModule<GrassModule>(h.renderer);
+    const MeshHandle land =
+        h.system.meshes().add(meshes::plane({2000.0f, 2000.0f}));
+    Entity field = h.spawn(land, {0.0f, 0.0f, 0.0f});
+    field.addComponent<GrassComponent>(
+        GrassComponent{.density = 20.0f, .drawDistance = 40.0f});
+    const GrassPainter bare = [](GrassMaps& maps, const glm::mat4&)
+    { maps.fill(GrassMaps::Bounds, 0.0f); };
+    const auto bounds = [&]
+    {
+      return grassModule.sample(
+          field, GrassMaps::Bounds, h.system.camera().position());
+    };
+
+    // The first, then one built in the background as the camera moves on.
+    grassModule.setPainter(field, bare);
+    h.frame();
+    CHECK(grassModule.windowed(field));
+    CHECK(bounds() == 0.0f);
+    h.system.camera().target = {300.0f, 0.0f, 0.0f};
+    h.frame();
+    grassModule.finishWindows();
+    CHECK(bounds() == 0.0f);
+
+    // None any more: grown over again.
+    grassModule.setPainter(field, nullptr);
+    h.frame();
+    grassModule.finishWindows();
+    CHECK(bounds() == 1.0f);
+
+    // A small mesh's are painted as they start.
+    const MeshHandle lawn = h.system.meshes().add(meshes::plane({4.0f, 4.0f}));
+    Entity small = h.spawn(lawn, {0.0f, 0.0f, 0.0f});
+    small.addComponent<GrassComponent>(GrassComponent{.density = 20.0f});
+    grassModule.setPainter(small, bare);
+    h.frame();
+    CHECK(!grassModule.windowed(small));
+    CHECK(grassModule.sample(small, GrassMaps::Bounds, glm::vec3(0.0f)) ==
+          0.0f);
+  }
+
   TEST("in lockstep a grass window built as the camera moves on should be "
        "used the frame after, however soon it was ready")
   {
