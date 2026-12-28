@@ -327,7 +327,8 @@ between shadows (trees', buildings', clouds'), and lamps glow in it by night. Th
 light is found in a grid over the view reaching `litReach` from the camera, and
 averaged over about ten frames; past it the fog is lit as if nothing stood in the
 way. Falling rain's veil is lit in the same grid. Under a flat sky fog is the sky
-colour, with no shafts. Opaque things, grass, see-through things and the sky's
+colour, with no shafts. An orthographic camera and wgpu's OpenGL fallback get no
+shafts or lamp glow either. Opaque things, grass, see-through things and the sky's
 background (out to the far plane) are fogged alike, and what's fogged blooms
 less. How much shafts show depends on how thick the fog is: clear air has none.
 

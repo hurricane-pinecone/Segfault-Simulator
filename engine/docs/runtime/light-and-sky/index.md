@@ -23,6 +23,10 @@ What it's for and how a game uses it:
   and glow and works its light out itself from the CelestialBodies, as before
   (its moon substitution in `buildContext()` is unchanged; under a flat sky
   there's no moon in the frame's lighting, so it never substitutes).
+- `Fog` (`engine/core/sceneData/fog.h`) is scene data too: only the density.
+  `RenderSystem::sceneFog()` reads it each frame (none: 0, clear air), and how
+  fog is shaped and lit stays in `FogSettings`
+  ([air](../rendering/index.md#air)).
 - `ShaderParameter` is a `[[sfs::reflect]]` struct, so `ShaderGlobals::parameters`
   is a reflected list of it (`FieldKind::List` of `Struct`; see
   [reflection internals](../../core/reflection/index.md)): the serializer saves
