@@ -83,6 +83,11 @@ A save file:
 }
 ```
 
+A save records the [type key](../../core/reflection/index.md) of what it holds,
+its qualified name. If you rename the struct or move it to another namespace,
+`load()` refuses the saves your players already have, so settle where a saved
+struct lives before you ship it.
+
 ## How it works
 
 Saves are read and written there and then, on the calling thread: a save is

@@ -105,8 +105,8 @@ pointer without warning. `DebugDraw` never warns.
   against the component rule, so they stay.
 - **Lifetime.** A facility is valid for the step that got it; `keeps-facility`
   flags one kept in a member. What a worker needs is a `shared_ptr` the
-  facility hands out (a physics snapshot, the planning scheduler, a lane or
-  coarse graph).
+  facility hands out (a physics snapshot, the planning scheduler, a costmap
+  snapshot or lane graph).
 
 ## Adding one
 

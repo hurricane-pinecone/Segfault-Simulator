@@ -1321,7 +1321,8 @@ brush, see the editor's [Grass](../../../editor/index.md#grass). Underneath:
     as long as it needs (the draws read where each starts), so short grass
     always gets its coarser list.
   - Tiles hidden behind what's drawn opaque (buildings, hills, trees) are
-    left out, when the frame has ambient occlusion: its depth pass (at half
+    left out, when the frame has ambient occlusion or contact shadows: their
+    depth pass (at half
     size) runs before the grass grows, and `grassCulling.wgsl` takes the
     farthest of its depths over blocks of the screen, in levels each with
     blocks twice the size. `cs_count` tests each tile's box (its ground's

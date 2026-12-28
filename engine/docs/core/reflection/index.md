@@ -1,7 +1,8 @@
-# Reflection internals: value types
+# Reflection internals
 
-How enums, sets, structs and lists in reflected fields work inside the engine
-and sfs-codegen. What they are and how a game marks them:
+How type keys, derived types and value types (enums, sets, structs and lists in
+reflected fields) work inside the engine and sfs-codegen. What value types are
+and how a game marks them:
 [Value types](../../../../docs/core/reflection/index.md#value-types-enums-sets-structs-and-lists).
 
 The code is `engine/include/engine/core/reflection/reflection.h` (`FieldKind`,
@@ -11,6 +12,37 @@ The code is `engine/include/engine/core/reflection/reflection.h` (`FieldKind`,
 `engine/src/runtime/serialization/sceneSerializer.cpp`, and in sfs-codegen
 `parser.cpp` (reading), `valueTypes.cpp` (the lookup pass) and
 `generator.cpp` (the generated code).
+
+## Type keys
+
+A type's key (`TypeInfo::key`, `ScriptType::key`) is its qualified C++ name. It
+is what scene files, prefabs, saves and scriptable object records store, so it
+must be the same in every module. Codegen writes a type's own key as a literal
+from the qualified name it parsed. Where a key refers to another type
+(`FieldAttributes::assetType` and `partType`, `TypeInfo::base`), the generated
+code calls `reflect::keyOf<T>()`, which takes the name from the compiler, so a
+type spelled through an alias or a using-declaration still gets its real key.
+
+`TypeRegistry` indexes its types by key in a hash map that looks up a
+`std::string_view` without copying it. The index is rebuilt when types are
+added or a module is removed. Files that name types another way aren't
+upgraded: an unknown key is kept as an unresolved type.
+
+## Derived types
+
+A type deriving from another reflected type is `TypeKind::Derived` to the
+parser, which sets `TypeModel::component` when it is marked
+`[[sfs::component]]`. The generator emits `derivedType<T, Base>()`, which makes
+a scriptable object type or a component type from what T is. A component goes
+through `componentType<T, Base>()`, which also calls
+`declareComponent<T, Base>()`, so registration is what builds the
+[component families](../ecs/index.md#component-families). A marked component
+deriving from a scriptable object fails a generated static_assert.
+
+A component's `ComponentOps::has` and `get` act on the exact type, so the
+serializer and the Inspector handle each component once. `holds` also counts
+derived types, and `reflect::holdsFamily()` says whether an entity has any
+member of a type's family, which tools check before offering to add one.
 
 ## Descriptors
 
@@ -69,7 +101,7 @@ const TypeInfo& struct_game_Wave()
 {
   static const TypeInfo info = []
   {
-    TypeInfo type = structType<game::Wave>("Wave", "Wave", "game");
+    TypeInfo type = structType<game::Wave>("game::Wave", "Wave", "game");
     // fields as for a component, each with its static_assert
     return type;
   }();

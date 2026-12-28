@@ -38,14 +38,14 @@ which sets the scene data back to its defaults.
   [Light, sky, wind and global shader parameters](../rendering/light-and-sky/index.md#older-scene-files).) The game sees through a camera entity, which is saved like any other
   entity.
 - **The scene's [scene data](../../core/ecs/index.md#scene-data)**, by type
-  name, under `"sceneData"` (only when it has some; never in a prefab), each
-  field by field as a component's. Loading, a type no module registers is kept
-  and saved back as read, as is one that isn't scene data (logged); a type
-  the scene already holds is logged and the file's skipped. Scene data
-  saved on an entity (as a component) is logged and kept there as read.
+  key, under `"sceneData"` (never in a prefab), each field by field as a
+  component's. Loading puts the file's values into the scene's own. A type no
+  module registers is kept and saved back as read, as is one that isn't scene
+  data (logged). Scene data saved on an entity (as a component) is logged and
+  kept there as read.
 - **The scene's systems and services** (the `System` scripts it runs when it
   plays, and the engine's optional systems such as `PhysicsSystem3D`, and its
-  `Service` scripts), by name, under `"systems"` and `"services"`
+  `Service` scripts), by type key, under `"systems"` and `"services"`
   (`"services"` only when it has some; a file without it has none). Pass a
   `SceneScripts` (`systems`, `services`) to `save` and get it back from
   `load`; nothing instantiates them until the scene plays.
@@ -53,6 +53,10 @@ which sets the scene data back to its defaults.
   is saved as the name the mesh was given in `MeshLibrary::add(mesh, name)`.
   Name every mesh that a saved entity uses. Saving a mesh with no name logs an
   error.
+
+Files name every component, scene data, system and service by its
+[type key](../../core/reflection/index.md), the qualified C++ name
+(`"sfs::NameComponent"`, `"game::Door"`, or `"Door"` outside any namespace).
 
 ```json
 {
@@ -428,6 +432,8 @@ A scene still loads after the code it was saved with has changed:
 | Field's type changed | Keeps its default; an error is logged |
 | Enum value renamed or removed (no alias kept) | Keeps the field's default (a set leaves it out); a warning is logged once per type, field and name |
 | Component type not registered (renamed, removed, or its module not built yet) | Its data is kept on the entity and written back unchanged on save; it loads as a real component once the type exists |
+| Type moved to another namespace | Its key changed, so the old data is treated as a type that isn't registered |
+| Component [derived from another](../../core/ecs/index.md#component-inheritance) on an entity that already has one of the same family | Not added (logged), and written back unchanged on save |
 | Mesh name not found | A stand-in that keeps the name and draws nothing (an error is logged); saving writes the name back, and it loads as the real mesh once one has that name |
 | Model nodes named by their old ids (place in the model file) | Read as the nodes in those places; saved back with their stable ids |
 | Override or path naming an entity the prefab no longer has | Kept, unused, and saved back unchanged; a warning is logged |

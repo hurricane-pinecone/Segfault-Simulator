@@ -65,8 +65,9 @@ with `SceneDataOps` (get and make, each given a Registry&).
   `const`-stripped): what every reader but the owner takes. Writing through
   it doesn't compile (ecsCompileFail case 18).
 - `resetSceneData()` destroys all of it and makes it afresh at its defaults
-  (the editor's `EditorScene::clear()`, before a snapshot is restored). The
-  registry's destructor destroys it after its services and systems.
+  (the editor's `EditorScene::clear()`, before a snapshot is restored).
+  `Scene::resetSceneData()` also forgets the file data that didn't load
+  (`Scene::unresolvedSceneData()`). The registry's destructor destroys it after its services and systems.
 
 ## Scene files
 

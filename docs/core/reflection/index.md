@@ -72,7 +72,7 @@ These rules decide what is reflected:
   about, and the type is taken as an event.
 - **Scene data:** a struct marked `[[sfs::scene_data]]` is
   [scene data](../ecs/index.md#scene-data): reflected with its fields
-  (`TypeKind::SceneData`, with `TypeInfo::sceneData`'s get, add and remove on
+  (`TypeKind::SceneData`, with `TypeInfo::sceneData`'s get and make on
   a registry), never a component, and codegen writes its compile-time traits
   too. Marked on a component, a tag, an event, a type with a base, or an
   unnamed, nested or template type, it's an error.
